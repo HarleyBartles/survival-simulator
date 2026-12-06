@@ -66,6 +66,10 @@ def _resolve_one(state, person_id, option_id, rng, offered_options):
         events.append(make_event(state, 'hid', [person_id], person['location'], {}))
         return state, events
     if option_id.startswith(('defend:', 'restrain:', 'treat:')):
+        visibility_events = []
+        if person.get('hidden'):
+            person['hidden'] = False
+            visibility_events.append(make_event(state, 'left_hiding', [person_id], person['location'], {}))
         action, target_id = option_id.split(':', 1)
         target = state['people'].get(target_id)
         reachable = bool(target and target['location'] == person['location'] and not target.get('escaped'))
@@ -105,10 +109,16 @@ def _resolve_one(state, person_id, option_id, rng, offered_options):
             else:
                 kind = 'treatment_unavailable'
         person['next_decision_at'] = state['time'] + 1
-        return state, [make_event(state, kind, [person_id], person['location'], {'target': target_id})]
+        return state, [*visibility_events,
+                       make_event(state, kind, [person_id], person['location'], {'target': target_id})]
     if option_id.startswith('approach:'):
         option = next(item for item in offered_options if item['id'] == option_id)
         events = _cancel_travel(state, person, 'approach_changed')
+        stays_hidden = option['approach'] in ('rest_here', 'stay_safe') or (
+            option['approach'] == 'find_room' and option['target'] == person['location'])
+        if person.get('hidden') and not stays_hidden:
+            person['hidden'] = False
+            events.append(make_event(state, 'left_hiding', [person_id], person['location'], {}))
         person['pending_observations'] = []
         state, started = start_approach(state, person_id, option['approach'], option['target'], rng)
         return state, [*events, *started]

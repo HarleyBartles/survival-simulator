@@ -79,6 +79,10 @@ def _start_next_leg(state, person_id, target, pace, remaining, excluded=()):
         raise ValueError('Travel edge is not in this person’s known map')
     if _edge(state, origin, destination) is None:
         raise ValueError('Known travel edge is absent from the hotel topology')
+    visibility_events = []
+    if person.get('hidden'):
+        person['hidden'] = False
+        visibility_events.append(make_event(state, 'left_hiding', [person_id], origin, {}))
     activity_id = f"travel-{person_id}-{state['event_sequence'] + 1}"
     duration = _travel_duration(state, person, origin, destination, pace)
     activity = {'id': activity_id, 'kind': 'travel', 'origin': origin,
@@ -88,7 +92,7 @@ def _start_next_leg(state, person_id, target, pace, remaining, excluded=()):
                 'condition_factor': list(_condition_factor(state, person, pace).as_integer_ratio())}
     person['activity'] = activity
     event = make_event(state, 'travel_started', [person_id], origin, deepcopy(activity))
-    return state, [event]
+    return state, [*visibility_events, event]
 
 
 def start_leg(state, person_id, destination, pace='normal', rng=None):

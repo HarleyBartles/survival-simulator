@@ -355,11 +355,31 @@ def test_hiding_during_an_interrupted_travel_leg_stops_the_traveller():
     assert not any(event['kind'] == 'travel_arrived' for event in travel_events)
 
 
+def test_hidden_person_becomes_visible_when_they_start_travelling():
+    generate, available, _, resolve, *_ = _lifecycle_api()
+    state = generate(17)
+    person = state['people']['person_1']
+    person['intention'] = {'id': 'intent-road', 'kind': 'road_information', 'target': 'road',
+                           'status': 'active', 'started_at': 0, 'reason': 'Check the road'}
+    hidden, _ = resolve(state, [{'person_id': person['id'], 'option_id': 'hide'}], Random(1))
+    person = hidden['people'][person['id']]
+    person['next_decision_at'] = hidden['time']
+    option = next(item for item in available(hidden, person['id'])
+                  if item['id'] == 'approach:ask_reception:reception')
+
+    travelling, events = resolve(hidden, [{'person_id': person['id'], 'option_id': option['id']}], Random(1))
+
+    assert travelling['people'][person['id']]['hidden'] is False
+    assert any(event['kind'] == 'left_hiding' for event in events)
+    assert travelling['people'][person['id']]['activity']['status'] == 'travelling'
+
+
 def test_version_two_defend_choice_stops_a_present_turned_attacker():
     generate, _, _, resolve, *_ = _lifecycle_api()
     state = generate(17)
     actor, turned = state['people']['person_1'], state['people']['person_2']
     actor['location'] = turned['location'] = 'lobby'
+    actor['hidden'] = True
     turned['infection'] = {'status': 'turned'}
     state['configuration']['defence_success_percent'] = 100
     state['scheduled_events'] = [{'time': 30, 'kind': 'zombie_attack', 'person_id': turned['id']}]
@@ -368,6 +388,7 @@ def test_version_two_defend_choice_stops_a_present_turned_attacker():
                                      'option_id': f"defend:{turned['id']}"}], Random(1))
 
     assert after['people'][turned['id']]['infection']['status'] == 'inactive'
+    assert after['people'][actor['id']]['hidden'] is False
     assert not any(item['kind'] == 'zombie_attack' for item in after['scheduled_events'])
     assert any(event['kind'] == 'attacker_stopped' for event in events)
 
