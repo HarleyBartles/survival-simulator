@@ -3,10 +3,13 @@
 from copy import deepcopy
 
 from django.db import transaction
+from django.utils import timezone
 
 from .domain.actions import available_actions, resolve_actions
 from .domain.perception import perceive
 from .domain.randomness import restore
+from .domain.rules import advance_world
+from .domain.scheduler import action_duration, prepare_decisions
 from .domain.scenario import generate_scenario
 from .models import Checkpoint, Decision, Moment, SimulationRun, WorldEvent
 
@@ -21,6 +24,11 @@ class IncompleteMoment(RunStateError):
 
 class InvalidAnswer(RunStateError):
     pass
+
+
+def _assert_lease(run, token):
+    if token is not None and (run.lease_token != token or run.lease_until is None or run.lease_until <= timezone.now()):
+        raise RunStateError('Worker lease is no longer valid')
 
 
 def create_run(seed):
@@ -72,7 +80,7 @@ def prepare_moment(run_id, person_ids=None):
     if run.status != 'running' or run.pause_requested or run.stop_requested:
         raise RunStateError('Run is not accepting a new moment')
     state = deepcopy(run.checkpoint)
-    ids = person_ids if person_ids is not None else list(state['people'])
+    ids = person_ids if person_ids is not None else [request['person_id'] for request in prepare_decisions(state)]
     if len(ids) != len(set(ids)):
         raise RunStateError('A person can have only one decision in a moment')
     moment = Moment.objects.create(run=run, sequence=run.next_moment, time=state['time'], snapshot=state)
@@ -88,8 +96,9 @@ def prepare_moment(run_id, person_ids=None):
 
 
 @transaction.atomic
-def record_answer(run_id, answer):
+def record_answer(run_id, answer, lease_token=None):
     run = SimulationRun.objects.select_for_update().get(pk=run_id)
+    _assert_lease(run, lease_token)
     if run.status != 'running':
         raise RunStateError('Run is not running')
     decision = Decision.objects.select_for_update().filter(
@@ -106,8 +115,9 @@ def record_answer(run_id, answer):
 
 
 @transaction.atomic
-def commit_moment(run_id):
+def commit_moment(run_id, lease_token=None):
     run = SimulationRun.objects.select_for_update().get(pk=run_id)
+    _assert_lease(run, lease_token)
     moment = run.moments.select_for_update().filter(status='open').first()
     if moment is None:
         return run.checkpoint
@@ -119,6 +129,27 @@ def commit_moment(run_id):
     actions = [{'person_id': decision.request['person_id'], 'option_id': decision.answer['option_id']}
                for decision in decisions]
     state, events = resolve_actions(moment.snapshot, actions, restore(moment.snapshot['random_state']))
+    for action in actions:
+        person = state['people'][action['person_id']]
+        person['next_decision_at'] = state['time'] + action_duration(action['option_id'])
+    history_lengths = {person_id: len(person['history']) for person_id, person in state['people'].items()}
+    duration = state['configuration']['duration_seconds']
+    boundary = min(state['time'] + state['configuration']['routine_step_seconds'], duration)
+    recipients = {event['data']['recipient'] for event in events
+                  if event['kind'] == 'message_shared' and 'recipient' in event['data']}
+    if recipients:
+        boundary = min(boundary, state['time'] + 1)
+        for recipient in recipients:
+            state['people'][recipient]['next_decision_at'] = boundary
+    if any(available_actions(state, person_id) for person_id in state['people']) and state['time'] < duration:
+        state, world_events = advance_world(state, boundary, restore(state['random_state']))
+        events.extend(world_events)
+        important = {event['id'] for event in world_events if event['kind'] in
+                     ('turned', 'bitten', 'zombie_moved', 'died', 'power_lost', 'restraint_released')}
+        for person_id, person in state['people'].items():
+            recent = person['history'][history_lengths[person_id]:]
+            if any(item['event_id'] in important for item in recent):
+                person['next_decision_at'] = state['time']
     for event in events:
         WorldEvent.objects.create(run=run, moment=moment, sequence=int(event['id'].removeprefix('event-')), payload=event)
     Checkpoint.objects.create(run=run, moment=moment, snapshot=state)
@@ -126,7 +157,9 @@ def commit_moment(run_id):
     moment.save(update_fields=['status'])
     run.checkpoint = state
     run.next_moment += 1
-    if run.stop_requested:
+    if state['time'] >= duration or not any(available_actions(state, person_id) for person_id in state['people']):
+        run.status = 'completed'
+    elif run.stop_requested:
         run.status = 'stopped'
         run.stop_requested = False
     elif run.pause_requested:

@@ -11,6 +11,8 @@ class SimulationRun(models.Model):
     next_moment = models.PositiveIntegerField(default=0)
     pause_requested = models.BooleanField(default=False)
     stop_requested = models.BooleanField(default=False)
+    lease_token = models.UUIDField(null=True, blank=True)
+    lease_until = models.DateTimeField(null=True, blank=True)
     error = models.JSONField(null=True, blank=True)
     parent = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT)
     created_at = models.DateTimeField(auto_now_add=True)
