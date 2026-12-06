@@ -151,6 +151,8 @@ def test_split_and_unsplit_travel_advance_preserve_rng_and_event_order():
     generate_scenario_v2, start_leg, advance_v2 = _travel_api()
     state = generate_scenario_v2(17)
     state, _ = start_leg(state, 'person_1', 'lobby', 'normal', Random(1))
+    for person in state['people'].values():
+        person['next_decision_at'] = 999999
     one_rng, split_rng = Random(33), Random(33)
 
     whole, whole_events = advance_v2(state, 125, one_rng)

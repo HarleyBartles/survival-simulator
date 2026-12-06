@@ -8,6 +8,7 @@ from math import prod
 from ..v1.events import make_event
 from ..v1.rules import advance_world
 from ..randomness import snapshot
+from .interruptions import capture_observations
 
 
 def _edge(state, origin, destination):
@@ -106,6 +107,8 @@ def start_leg(state, person_id, destination, pace='normal', rng=None):
 
 
 def _blocked_edge(state, person, origin, destination):
+    if origin == 'road' and destination == 'boundary' and state['outside']['road_blocked']:
+        return 'road_blocked'
     edge = _edge(state, origin, destination)
     if edge is None:
         return None
@@ -166,6 +169,8 @@ def _resolve_arrival(state, person_id, rng):
         route = _known_route(state, person, target, excluded)
         if route:
             state, starts = _start_next_leg(state, person_id, target, activity['pace'], route, excluded)
+            if person.get('approach'):
+                person['activity']['approach_id'] = person['approach']['id']
             return [event, *starts]
         person['pending_observations'] = person.get('pending_observations', []) + [
             {'kind': 'route_blocked', 'time': state['time'], 'target': target,
@@ -180,6 +185,15 @@ def _resolve_arrival(state, person_id, rng):
         door['open'] = True
         door['locked'] = False
     person['location'] = destination
+    if destination in ('car_park', 'road') and state['outside']['storm'] and rng.randrange(100) < state['configuration']['storm_travel_injury_percent']:
+        person['health'] = 'injured'
+        injury = make_event(state, 'storm_injury', [person_id], destination, {})
+        person['pending_observations'].append({'event_id': injury['id'], 'kind': 'health_change',
+                                               'time': state['time'], 'location': destination,
+                                               'actors': [person_id], 'description': 'Travel injury'})
+        person['next_decision_at'] = state['time']
+    else:
+        injury = None
     activity['status'] = 'arrived'
     event = make_event(state, 'travel_arrived', [person_id], destination,
                        {'activity_id': activity['id'], 'origin': origin,
@@ -187,13 +201,20 @@ def _resolve_arrival(state, person_id, rng):
                         'started_at': activity['started_at'], 'arrived_at': state['time'],
                         'pace': activity['pace']})
     remaining = activity.get('route_remaining', [])
-    if destination == target:
+    if destination == 'boundary' and target == 'boundary':
+        person['escaped'] = True
         person['activity'] = None
-        return [event]
-    person['activity'] = None
-    state, next_events = _start_next_leg(state, person_id, target, activity['pace'], remaining,
-                                         [tuple(edge) for edge in activity.get('blocked_edges', [])])
-    return [event, *next_events]
+        state['scheduled_events'] = [item for item in state['scheduled_events'] if item.get('person_id') != person_id]
+    elif destination == target:
+        person['activity'] = None
+    else:
+        person['activity'] = None
+        state, next_events = _start_next_leg(state, person_id, target, activity['pace'], remaining,
+                                             [tuple(edge) for edge in activity.get('blocked_edges', [])])
+        if person.get('approach'):
+            person['activity']['approach_id'] = person['approach']['id']
+        return [*([injury] if injury else []), event, *next_events]
+    return [*([injury] if injury else []), event]
 
 
 def advance_v2(state, until, rng):
@@ -202,19 +223,56 @@ def advance_v2(state, until, rng):
     result = deepcopy(state)
     events = _reschedule_changed_travel(result)
     while result['time'] < until or any(item['time'] <= result['time'] for item in result['scheduled_events']):
-        arrivals = [person['activity']['ends_at'] for person in result['people'].values()
-                    if (person.get('activity') or {}).get('status') == 'travelling']
+        activities = [person['activity']['ends_at'] for person in result['people'].values()
+                      if person.get('activity') and person['activity'].get('ends_at', 0) > result['time']]
         scheduled = [item['time'] for item in result['scheduled_events'] if item['time'] <= until]
-        boundary = min([until, *arrivals, *scheduled])
+        decisions = [person['next_decision_at'] for person in result['people'].values()
+                     if result['time'] < person.get('next_decision_at', 0) <= until
+                     and not person.get('activity')]
+        routine = min(until, result['time'] + result['configuration']['routine_step_seconds'])
+        boundary = min([until, routine, *activities, *scheduled, *decisions])
         previous_time = result['time']
+        previous_needs = {person_id: deepcopy(person['needs'])
+                          for person_id, person in result['people'].items()}
         result, physical = advance_world(result, boundary, rng)
+        capture_observations(result, physical)
         events.extend(physical)
+        thresholds = result['configuration'].get('urgent_need_thresholds', {})
+        for person_id, person in sorted(result['people'].items()):
+            crossed = [need for need, threshold in thresholds.items()
+                       if previous_needs[person_id][need] < threshold <= person['needs'][need]]
+            if crossed:
+                event = make_event(result, 'urgent_need', [person_id], person['location'],
+                                   {'needs': crossed, 'values': {need: person['needs'][need] for need in crossed}})
+                person['pending_observations'].append({'event_id': event['id'], 'kind': 'urgent_need',
+                                                       'time': boundary, 'location': person['location'],
+                                                       'actors': [person_id], 'needs': crossed})
+                person['next_decision_at'] = boundary
+                events.append(event)
         events.extend(_reschedule_changed_travel(result))
         for person_id, person in sorted(result['people'].items()):
             activity = person.get('activity')
             if activity and activity.get('status') == 'travelling' and activity['ends_at'] == boundary:
                 events.extend(_resolve_arrival(result, person_id, rng))
+            elif activity and activity.get('kind') in ('wait', 'rest') and activity['ends_at'] == boundary:
+                if activity['kind'] == 'wait':
+                    person['activity'] = None
+                    person['next_decision_at'] = boundary
+                    events.append(make_event(result, 'activity_completed', [person_id], person['location'],
+                                             {'activity_id': activity['id'], 'kind': 'wait'}))
+                else:
+                    from .approaches import complete_approach
+                    result, completed = complete_approach(result, person_id, rng)
+                    events.extend(completed)
+        from .approaches import complete_approach
+        for person_id, person in sorted(result['people'].items()):
+            if person.get('approach') and not person.get('activity') and _valid_traveller(person):
+                result, completed = complete_approach(result, person_id, rng)
+                events.extend(completed)
         result['random_state'] = snapshot(rng)
+        from .scheduler import prepare_decisions_v2
+        if prepare_decisions_v2(result):
+            break
         if boundary == until or (boundary == previous_time and not physical):
             break
     return result, events

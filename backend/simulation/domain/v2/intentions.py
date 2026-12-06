@@ -56,7 +56,13 @@ def summarize_attempts(attempts, intention_id, approach, target):
 def available_decisions_v2(state, person_id):
     person = state['people'][person_id]
     intention = person.get('intention')
-    if not intention or person.get('escaped') or person['health'] == 'dead' or person['infection']['status'] in ('turned', 'inactive'):
+    if person.get('escaped') or person['health'] == 'dead' or person['infection']['status'] in ('turned', 'inactive'):
+        return []
+    activity = person.get('activity') or {}
+    interrupted = bool(person.get('pending_observations'))
+    if activity.get('kind') in ('wait', 'rest') and activity.get('ends_at', 0) > state['time'] and not interrupted:
+        return []
+    if activity.get('status') == 'travelling' and not person.get('pending_observations'):
         return []
     known = set(person['known_locations'])
     location = person['location']
@@ -67,42 +73,98 @@ def available_decisions_v2(state, person_id):
             approaches.append({'id': f"approach:{approach}:{target or 'self'}",
                                'label': label, 'kind': 'approach', 'approach': approach, 'target': target})
 
-    kind = intention['kind']
+    kind = intention['kind'] if intention and intention.get('status') == 'active' else None
     if kind == 'road_information':
         if 'reception' in known:
-            add('ask_reception', 'reception', 'Ask at reception about the road')
+            _add_if_retryable(state, person, approaches, 'ask_reception', 'reception',
+                              'Ask at reception about the road')
         for other in state['people'].values():
             if other['id'] != person_id and other['location'] == location and other['health'] != 'dead':
-                add('ask_person', other['id'], f"Ask {other['name']} what they know")
+                _add_if_retryable(state, person, approaches, 'ask_person', other['id'],
+                                  f"Ask {other['name']} what they know")
         if 'car_park' in known:
-            add('observe_outside', 'car_park', 'Look outside for clues')
+            _add_if_retryable(state, person, approaches, 'observe_outside', 'car_park',
+                              'Look outside for clues')
     elif kind == 'food_water':
         if 'restaurant' in known:
-            add('seek_food', 'restaurant', 'Look for food or water')
+            _add_if_retryable(state, person, approaches, 'seek_food', 'restaurant', 'Look for food or water')
         if 'reception' in known:
-            add('ask_reception', 'reception', 'Ask staff where supplies are')
+            _add_if_retryable(state, person, approaches, 'ask_reception', 'reception', 'Ask staff where supplies are')
     elif kind == 'rest':
         add('rest_here', location, 'Rest here')
         if person.get('bedroom') and person['bedroom'] in known:
             add('find_room', person['bedroom'], 'Go to their room to rest')
     elif kind == 'companionship':
         target = intention.get('target')
-        if target in state['people']:
+        if target in state['people'] and state['people'][target]['location'] == location:
             add('meet_companion', target, f"Find {state['people'][target]['name']}")
-        add('ask_companion', target or location, 'Talk with someone they care about')
+            add('ask_companion', target, 'Talk with someone they care about')
     elif kind in ('help', 'duty'):
-        add('ask_reception', 'reception' if 'reception' in known else location, 'Check for someone who needs help')
+        _add_if_retryable(state, person, approaches, 'ask_reception',
+                          'reception' if 'reception' in known else location,
+                          'Check for someone who needs help')
         if 'staff' in known:
             add('check_first_aid', 'staff', 'Check the first aid supplies')
     elif kind == 'safety':
         add('stay_safe', location, 'Stay in a secure place')
         if person.get('bedroom') in known:
             add('find_room', person['bedroom'], 'Go to their room')
+    elif kind == 'leave':
+        if 'boundary' in known:
+            _add_if_retryable(state, person, approaches, 'start_escape', 'boundary', 'Try to leave the hotel')
+    if kind is None:
+        for new_kind in ('rest', 'food_water', 'companionship', 'road_information', 'safety', 'help', 'leave'):
+            approaches.append({'id': f'new_intention:{new_kind}', 'label': f'Focus on {new_kind.replace("_", " ")}',
+                               'kind': 'intention_change', 'intention_kind': new_kind})
     else:
-        add('wait', location, 'Wait and reassess')
-    approaches.extend([
-        {'id': 'wait', 'label': 'Wait before trying again', 'kind': 'wait'},
-        {'id': 'change', 'label': 'Choose a different intention', 'kind': 'change'},
-        {'id': 'abandon', 'label': 'Abandon this intention', 'kind': 'abandon'},
-    ])
+        if activity.get('kind') not in ('travel', 'wait', 'rest'):
+            approaches.append({'id': 'wait', 'label': 'Wait before trying again', 'kind': 'wait'})
+        for new_kind in ('rest', 'food_water', 'companionship', 'road_information', 'safety', 'help', 'leave'):
+            if new_kind != kind:
+                approaches.append({'id': f'change:{new_kind}', 'label': f'Change focus to {new_kind.replace("_", " ")}',
+                                   'kind': 'intention_change', 'intention_kind': new_kind})
+        approaches.append({'id': 'abandon', 'label': 'Abandon this intention', 'kind': 'abandon'})
+        if (person.get('last_approach_result') or {}).get('outcome') in ('delivered', 'completed'):
+            approaches.append({'id': 'complete', 'label': 'Treat the intention as complete', 'kind': 'complete'})
+    if (person.get('activity') or {}).get('status') == 'travelling':
+        approaches.append({'id': 'continue', 'label': 'Continue with the current plan', 'kind': 'continue'})
+        if not person.get('paused_intention'):
+            approaches.append({'id': 'pause', 'label': 'Pause this intention', 'kind': 'pause'})
+    if person.get('paused_intention'):
+        if intention and intention.get('status') == 'active':
+            approaches.append({'id': 'resume_paused:abandon_active',
+                               'label': 'Resume the paused intention and abandon the current one',
+                               'kind': 'resume'})
+        else:
+            approaches.append({'id': 'resume_paused', 'label': 'Resume the paused intention', 'kind': 'resume'})
+        approaches.append({'id': 'abandon_paused', 'label': 'Abandon the paused intention', 'kind': 'abandon_paused'})
+        for new_kind in ('rest', 'food_water', 'companionship', 'road_information', 'safety', 'help', 'leave'):
+            if new_kind != kind:
+                approaches.append({'id': f'change:{new_kind}:replace_paused',
+                                   'label': f'Change focus to {new_kind.replace("_", " ")} and replace the paused goal',
+                                   'kind': 'intention_change', 'intention_kind': new_kind,
+                                   'paused_slot': 'replace'})
+    if any(item.get('kind') == 'announcement' for item in person.get('pending_observations', [])):
+        approaches.extend([{'id': 'announcement:comply', 'label': 'Follow the request in the announcement',
+                            'kind': 'announcement_response'},
+                           {'id': 'announcement:decline', 'label': 'Do not follow the request',
+                            'kind': 'announcement_response'}])
+    if person['knowledge']:
+        for other in state['people'].values():
+            if other['id'] != person_id and other['location'] == location and not other.get('escaped'):
+                approaches.append({'id': f"approach:tell_person:{other['id']}",
+                                   'label': f"Tell {other['name']} what they know", 'kind': 'approach',
+                                   'approach': 'tell_person', 'target': other['id']})
     return deepcopy(approaches)
+
+
+def _add_if_retryable(state, person, options, approach, target, label):
+    intention_id = person.get('intention', {}).get('id')
+    summary = summarize_attempts(person['attempts'], intention_id, approach, target)
+    if summary['attempt_count']:
+        last_time = summary['last_attempt_at']
+        changed = any(item.get('time', -1) > last_time for item in person['knowledge'])
+        if state['time'] - last_time < state['configuration']['repeat_wait_seconds'] and not changed:
+            return
+    options.append({'id': f'approach:{approach}:{target}', 'label': label, 'kind': 'approach',
+                    'approach': approach, 'target': target})

@@ -52,4 +52,5 @@ def perceive_v2(state, person_id):
             'knowledge': deepcopy(person['knowledge']), 'intention': deepcopy(person['intention']),
             'paused_intention': deepcopy(person['paused_intention']),
             'approach': deepcopy(person['approach']), 'activity': deepcopy(person['activity']),
-            'attempts': attempt_summaries}
+            'attempts': attempt_summaries,
+            'observations': deepcopy(person.get('pending_observations', []))}

@@ -20,6 +20,7 @@ def generate_scenario_v2(seed):
         'travel_fatigue_percent': 225,
         'repeat_wait_seconds': 900,
         'routine_step_seconds': 300,
+        'urgent_need_thresholds': {'hunger': 500, 'thirst': 400, 'fatigue': 100},
     })
     rng = restore(state['random_state'])
     for person in state['people'].values():
@@ -35,6 +36,11 @@ def generate_scenario_v2(seed):
         person['approach'] = None
         person['activity'] = None
         person['attempts'] = []
+        person['pending_observations'] = []
+        person['next_decision_at'] = 0
+        person['last_approach_result'] = None
+        person['known_person_locations'] = {item['person_id']: state['people'][item['person_id']]['location']
+                                            for item in person['relationships']}
     assign_initial_intentions(state, rng)
     state['random_state'] = snapshot(rng)
     return deepcopy(state)

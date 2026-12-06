@@ -66,6 +66,9 @@ def test_attempt_summary_retains_counts_and_distinguishes_delivery_from_failure(
     summary = summarize_attempts(attempts, 'intent-1', 'ask_reception', 'reception')
 
     assert summary['attempt_count'] == 5
+    for count in (2, 3, 4, 5):
+        assert summarize_attempts(attempts[:count], 'intent-1', 'ask_reception',
+                                  'reception')['attempt_count'] == count
     assert summary['last_attempt_at'] == 40
     assert summary['last_outcome'] == 'delivered'
     assert summary['failed_delivery_count'] == 4
