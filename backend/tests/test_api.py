@@ -96,3 +96,16 @@ def test_state_changing_api_rejects_requests_without_csrf_token():
     token = client.cookies['csrftoken'].value
     accepted = client.post('/api/runs/', {'seed': 17}, content_type='application/json', HTTP_X_CSRFTOKEN=token)
     assert accepted.status_code == 201
+
+
+def test_browser_origin_can_create_run_with_csrf_token_but_untrusted_origin_cannot():
+    from django.test import Client
+    client = Client(enforce_csrf_checks=True)
+    client.get('/api/csrf/')
+    token = client.cookies['csrftoken'].value
+    accepted = client.post('/api/runs/', {'seed': 17}, content_type='application/json',
+                           HTTP_X_CSRFTOKEN=token, HTTP_ORIGIN='http://127.0.0.1:5173')
+    assert accepted.status_code == 201
+    denied = client.post('/api/runs/', {'seed': 17}, content_type='application/json',
+                         HTTP_X_CSRFTOKEN=token, HTTP_ORIGIN='http://example.com')
+    assert denied.status_code == 403
