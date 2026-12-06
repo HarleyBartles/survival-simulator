@@ -14,9 +14,23 @@ vi.mock('phaser', () => {
   }
   return {default: {Scene, Game, AUTO: 0, Scale: {FIT: 0, CENTER_BOTH: 0}}};
 });
-import HotelPlayback, {movementOrigin} from './components/HotelPlayback';
+import HotelPlayback, {movementOrigin, routeBetween} from './components/HotelPlayback';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+test('bedroom movement passes through its doorway and into the corridor in either direction', () => {
+  const outward = routeBetween('one', 'bedroom_1', 'corridor_1');
+  expect(outward).toEqual([{x:62, y:145}, {x:62, y:160}]);
+  expect(routeBetween('one', 'corridor_1', 'bedroom_1')).toEqual([...outward!].reverse());
+  expect(routeBetween('one', 'bedroom_1', 'bedroom_2')).toBeNull();
+  expect(routeBetween('two', 'bedroom_1', 'corridor_1')).toBeNull();
+});
+
+test('ground floor paths use actual linked rooms and stair passage', () => {
+  expect(routeBetween('ground', 'lobby', 'restaurant')).toEqual([{x:550,y:115},{x:580,y:115}]);
+  expect(routeBetween('ground', 'lobby', 'stairs')).toEqual([{x:385,y:300},{x:385,y:335}]);
+  expect(routeBetween('ground', 'lobby', 'kitchen')).toBeNull();
+});
 
 test('uses the previous room position only for consecutive playback movement', () => {
   const origin = {x: 42, y: 73, location: 'lobby'};

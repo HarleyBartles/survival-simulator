@@ -4,6 +4,8 @@ import Phaser from 'phaser';
 type Person = { id: string; name: string; role: string; location: string; health: string; infection: string; escaped: boolean; relationships: {person_id: string; kind: string; trust: number}[] };
 type Frame = { sequence: number; time: number; people: Person[]; events: {id: string; kind: string; actors: string[]; location: string; data: Record<string, unknown>}[] };
 type Room = { id: string; x: number; y: number; w: number; h: number; label: string };
+type Point = {x:number; y:number};
+type Passage = {from:string; to:string; path:Point[]};
 export function movementOrigin(previous: {floor:string; sequence:number; positions: Map<string, {x:number; y:number; location:string}>} | null,
   person: {id:string; location:string}, floor:string, sequence:number, playing:boolean) {
   const origin = previous?.positions.get(person.id);
@@ -23,7 +25,32 @@ function rooms(floor: string): Room[] {
   const start = floor === 'one' ? 1 : 21;
   return [...Array.from({length:20}, (_,i) => ({id:`bedroom_${start+i}`,x:25+(i%10)*81,y:i<10?40:265,w:74,h:105,label:`${start+i}`})),
     {id:floor === 'one' ? 'corridor_1' : 'corridor_2',x:25,y:160,w:803,h:90,label:'CORRIDOR'},
-    {id:'stairs',x:350,y:390,w:150,h:55,label:'STAIRS'}];
+    {id:'stairs',x:25,y:390,w:150,h:55,label:'STAIRS'}];
+}
+export function passages(floor:string): Passage[] {
+  if (floor === 'ground') return [
+    {from:'reception',to:'lobby',path:[{x:205,y:95},{x:230,y:95}]},
+    {from:'lounge',to:'lobby',path:[{x:205,y:235},{x:230,y:235}]},
+    {from:'lobby',to:'restaurant',path:[{x:550,y:115},{x:580,y:115}]},
+    {from:'restaurant',to:'kitchen',path:[{x:635,y:185},{x:635,y:210}]},
+    {from:'kitchen',to:'staff',path:[{x:690,y:255},{x:705,y:255}]},
+    {from:'staff',to:'service',path:[{x:760,y:300},{x:760,y:325}]},
+    {from:'lobby',to:'stairs',path:[{x:385,y:300},{x:385,y:335}]},
+  ];
+  if (floor === 'outside') return [
+    {from:'car_park',to:'road',path:[{x:350,y:185},{x:400,y:185}]},
+    {from:'road',to:'boundary',path:[{x:650,y:185},{x:700,y:185}]},
+  ];
+  const floorRooms=rooms(floor), corridor=floor === 'one' ? 'corridor_1' : 'corridor_2';
+  const doors = floorRooms.filter(room=>room.id.startsWith('bedroom_')).map(room => {
+    const x=room.x+room.w/2, upper=room.y<160;
+    return {from:room.id,to:corridor,path:[{x,y:upper?room.y+room.h:room.y},{x,y:upper?160:250}]};
+  });
+  return [...doors,{from:corridor,to:'stairs',path:[{x:25,y:205},{x:10,y:205},{x:10,y:417},{x:25,y:417}]}];
+}
+export function routeBetween(floor:string, from:string, to:string): Point[] | null {
+  const passage=passages(floor).find(item=>(item.from===from && item.to===to) || (item.from===to && item.to===from));
+  return passage ? (passage.from===from ? passage.path : [...passage.path].reverse()) : null;
 }
 const colors: Record<string, number> = { uninfected:0x60d6c0, bitten:0xffbd65, turned:0xff6374, inactive:0x9177a8, dead:0x738398 };
 function clock(seconds:number) { return `Day ${Math.floor(seconds/86400)+1} · ${String(Math.floor(seconds%86400/3600)).padStart(2,'0')}:${String(Math.floor(seconds%3600/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`; }
@@ -46,6 +73,10 @@ function MapCanvas({frame, floor, selected, playing, onSelect, onHover}: {frame:
       const {frame, floor, selected, playing, onSelect, onHover} = stateRef.current;
       const mapRooms = rooms(floor);
       const positions = new Map<string, {x:number; y:number; location:string}>();
+      const links=passages(floor);
+      const paths=this.add.graphics();
+      paths.lineStyle(14,0x1d3042);
+      links.forEach(link=>{ paths.beginPath(); paths.moveTo(link.path[0].x,link.path[0].y); link.path.slice(1).forEach(point=>paths.lineTo(point.x,point.y)); paths.strokePath(); });
       for (const room of mapRooms) {
         this.add.rectangle(room.x+room.w/2,room.y+room.h/2,room.w,room.h,0x1d3042).setStrokeStyle(2,0x4a6b7d);
         this.add.text(room.x+8,room.y+7,room.label,{fontFamily:'Arial',fontSize:'11px',color:'#9fb8c5'});
@@ -54,14 +85,24 @@ function MapCanvas({frame, floor, selected, playing, onSelect, onHover}: {frame:
           const columns = Math.max(1,Math.floor((room.w-20)/17));
           const x=room.x+13+(i%columns)*17, y=room.y+32+Math.floor(i/columns)*17;
           positions.set(person.id, {x, y, location: person.location});
-          const origin = movementOrigin(previous, person, floor, frame.sequence, playing);
+          const candidate = movementOrigin(previous, person, floor, frame.sequence, playing);
+          const route = candidate ? routeBetween(floor, candidate.location, person.location) : null;
+          const origin = route ? candidate : undefined;
           const color=colors[person.health==='dead'?'dead':person.infection] ?? colors.uninfected;
           const dot=this.add.circle(origin?.x ?? x,origin?.y ?? y,6,color).setStrokeStyle(person.id===selected?3:1,person.id===selected?0xffffff:0x193042).setInteractive({useHandCursor:true});
-          if (origin) this.tweens.add({targets:dot, x, y, duration:700, ease:'Sine.easeInOut'});
+          if (origin && route) {
+            const points=[origin,...route,{x,y}];
+            const lengths=points.slice(1).map((point,index)=>Math.hypot(point.x-points[index].x,point.y-points[index].y));
+            const total=lengths.reduce((sum,length)=>sum+length,0) || 1;
+            this.tweens.chain({targets:dot,tweens:points.slice(1).map((point,index)=>({x:point.x,y:point.y,duration:700*lengths[index]/total,ease:'Linear'}))});
+          }
           dot.on('pointerdown',()=>onSelect(person.id));
           dot.on('pointerover',()=>{dot.setScale(1.5);onHover(person.id);}); dot.on('pointerout',()=>{dot.setScale(1);onHover(null);});
         });
       }
+      const doors=this.add.graphics();
+      doors.lineStyle(3,0x87b4bc);
+      links.forEach(link=>{ for (const point of [link.path[0],link.path[link.path.length-1]]) {doors.strokeCircle(point.x,point.y,4);} });
       previous = {floor, sequence:frame.sequence, positions};
       };
       this.game.events.on('hotel:update', draw);
