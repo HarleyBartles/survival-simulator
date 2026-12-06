@@ -8,7 +8,7 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 
 def committed_and_paused():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=1)
     services.resume_run(run_id)
     moment = services.prepare_moment(run_id, person_ids=['person_1', 'person_2'])
     for decision in moment.decisions.all():

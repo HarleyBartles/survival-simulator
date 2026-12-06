@@ -10,7 +10,7 @@ from .domain.v1.perception import perceive
 from .domain.randomness import restore
 from .domain.v1.rules import advance_world
 from .domain.v1.scheduler import action_duration, prepare_decisions
-from .domain.versions import scenario_for_version
+from .domain.versions import functions_for_version, scenario_for_version
 from .models import Checkpoint, Decision, Moment, SimulationRun, WorldEvent
 
 
@@ -31,8 +31,11 @@ def _assert_lease(run, token):
         raise RunStateError('Worker lease is no longer valid')
 
 
-def create_run(seed):
-    state = scenario_for_version(1, seed)
+def create_run(seed, version=2):
+    try:
+        state = scenario_for_version(version, seed)
+    except ValueError as error:
+        raise RunStateError(str(error)) from error
     return SimulationRun.objects.create(initial_state=state, checkpoint=deepcopy(state)).pk
 
 
@@ -76,24 +79,30 @@ def prepare_moment(run_id, person_ids=None):
     run = SimulationRun.objects.select_for_update().get(pk=run_id)
     existing = run.moments.filter(status='open').first()
     if existing and run.status == 'running':
+        try:
+            functions_for_version(existing.snapshot.get('version'))
+        except ValueError as error:
+            raise RunStateError(str(error)) from error
         return existing
     if run.status != 'running' or run.pause_requested or run.stop_requested:
         raise RunStateError('Run is not accepting a new moment')
     state = deepcopy(run.checkpoint)
-    if state.get('version') != 1:
-        raise RunStateError(f"Unsupported snapshot version: {state.get('version')}")
-    ids = person_ids if person_ids is not None else [request['person_id'] for request in prepare_decisions(state)]
+    try:
+        domain = functions_for_version(state.get('version'))
+    except ValueError as error:
+        raise RunStateError(str(error)) from error
+    ids = person_ids if person_ids is not None else [request['person_id'] for request in domain['prepare_decisions'](state)]
     if len(ids) != len(set(ids)):
         raise RunStateError('A person can have only one decision in a moment')
     moment = Moment.objects.create(run=run, sequence=run.next_moment, time=state['time'], snapshot=state)
     request_ids = []
     for person_id in ids:
-        options = available_actions(state, person_id)
+        options = domain['available_actions'](state, person_id)
         if not options:
             continue
         request_id = f'{moment.sequence}:{person_id}'
         request = {'id': request_id, 'person_id': person_id, 'moment': state['time'],
-                   'context': perceive(state, person_id), 'options': options}
+                   'context': domain['perceive'](state, person_id), 'options': options}
         Decision.objects.create(moment=moment, request_id=request_id, request=request)
         request_ids.append(request_id)
     moment.expected_requests = request_ids
@@ -122,9 +131,13 @@ def record_answer(run_id, answer, lease_token=None):
 
 def evolve_moment(snapshot, decisions):
     """Reproduce a committed moment from its frozen state and recorded answers."""
-    if snapshot.get('version') != 1:
-        raise RunStateError(f"Unsupported snapshot version: {snapshot.get('version')}")
-    return evolve_moment_v1(snapshot, decisions)
+    version = snapshot.get('version')
+    if version == 1:
+        return evolve_moment_v1(snapshot, decisions)
+    if version == 2:
+        from .domain.v2.rules import evolve_moment_v2
+        return evolve_moment_v2(snapshot, decisions)
+    raise RunStateError(f"Unsupported snapshot version: {version}")
 
 
 def evolve_moment_v1(snapshot, decisions):
@@ -160,6 +173,9 @@ def has_eligible_actor(snapshot):
     version = snapshot.get('version')
     if version == 1:
         return any(available_actions(snapshot, person_id) for person_id in snapshot['people'])
+    if version == 2:
+        from .domain.v2.scheduler import has_eligible_actor_v2
+        return has_eligible_actor_v2(snapshot)
     raise RunStateError(f'Unsupported snapshot version: {version}')
 
 

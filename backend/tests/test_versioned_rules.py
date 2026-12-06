@@ -31,7 +31,7 @@ def test_version_one_reconstructs_movement_announcement_rng_and_saved_answers(mo
         raise AssertionError('Fork replay must use recorded decisions without calling Jev')
 
     monkeypatch.setattr(JevClient, 'decide', forbidden)
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=1)
     services.resume_run(run_id)
     first = _commit(run_id, {'person_1': 'move:corridor_1', 'person_2': 'stay'})
     services.pause_run(run_id)
@@ -52,7 +52,7 @@ def test_version_one_reconstructs_movement_announcement_rng_and_saved_answers(mo
 
 
 def test_open_version_one_barrier_resumes_without_replacing_saved_sibling_answers():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=1)
     services.resume_run(run_id)
     moment = services.prepare_moment(run_id, person_ids=['person_1', 'person_2'])
     decision = moment.decisions.get(request__person_id='person_1')
@@ -71,7 +71,7 @@ def test_open_version_one_barrier_resumes_without_replacing_saved_sibling_answer
 
 
 def test_unknown_snapshot_version_is_rejected_before_open_moment_is_created():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=1)
     run = SimulationRun.objects.get(pk=run_id)
     run.checkpoint['version'] = 999
     run.save(update_fields=['checkpoint'])
@@ -89,7 +89,7 @@ def test_unknown_snapshot_version_is_rejected_before_open_moment_is_created():
 
 
 def test_fork_rejects_unknown_version_without_creating_a_child():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=1)
     run = SimulationRun.objects.get(pk=run_id)
     run.initial_state['version'] = 999
     run.save(update_fields=['initial_state'])

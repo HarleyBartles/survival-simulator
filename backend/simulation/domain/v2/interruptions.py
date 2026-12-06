@@ -29,7 +29,8 @@ def apply_announcement_v2(state, message):
     if not isinstance(text, str) or not text.strip() or len(text) > 1000:
         raise ValueError('Announcement text must contain 1 to 1000 characters')
     if not state['resources']['power'] or not state['announcement']['working']:
-        raise ValueError('The announcement system is unavailable')
+        from ...services import RunStateError
+        raise RunStateError('The announcement system is unavailable')
     result = deepcopy(state)
     speaker_locations = set(result['announcement']['speaker_locations'])
     recipients = []

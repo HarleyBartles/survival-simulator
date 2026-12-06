@@ -5,6 +5,7 @@ from copy import deepcopy
 from django.db import transaction
 
 from . import services
+from .domain.versions import functions_for_version
 from .models import Checkpoint, Decision, Intervention, Moment, SimulationRun, WorldEvent
 
 
@@ -13,9 +14,13 @@ class ReplayError(ValueError):
 
 
 def apply_announcement(state, message):
-    if state.get('version') != 1:
-        raise ValueError(f"Unsupported snapshot version: {state.get('version')}")
-    return apply_announcement_v1(state, message)
+    version = state.get('version')
+    if version == 1:
+        return apply_announcement_v1(state, message)
+    if version == 2:
+        from .domain.v2.interruptions import apply_announcement_v2
+        return apply_announcement_v2(state, message)
+    raise ValueError(f"Unsupported snapshot version: {version}")
 
 
 def apply_announcement_v1(state, message):
@@ -65,8 +70,10 @@ def announce(run_id, message):
 @transaction.atomic
 def fork_run(run_id, sequence):
     source = SimulationRun.objects.select_for_update().get(pk=run_id)
-    if source.initial_state.get('version') != 1:
-        raise ReplayError(f"Unsupported snapshot version: {source.initial_state.get('version')}")
+    try:
+        functions_for_version(source.initial_state.get('version'))
+    except ValueError as error:
+        raise ReplayError(str(error)) from error
     if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 0:
         raise ReplayError('A committed moment sequence is required')
     moments = list(source.moments.filter(status='committed', sequence__lte=sequence).order_by('sequence'))
@@ -91,8 +98,8 @@ def fork_run(run_id, sequence):
             Intervention.objects.create(run=child, time=intervention.time, boundary_sequence=moment.sequence,
                                         before_state=intervention.before_state, after_state=state, payload=event)
             WorldEvent.objects.create(run=child, sequence=state['event_sequence'], payload=event)
-        if moment.snapshot.get('version') != 1:
-            raise ReplayError(f"Unsupported snapshot version: {moment.snapshot.get('version')}")
+        if moment.snapshot.get('version') != state.get('version'):
+            raise ReplayError(f"Unsupported or inconsistent snapshot version: {moment.snapshot.get('version')}")
         if moment.snapshot != state:
             raise ReplayError('Moment snapshot does not match the preceding history')
         decisions = list(moment.decisions.order_by('request_id'))

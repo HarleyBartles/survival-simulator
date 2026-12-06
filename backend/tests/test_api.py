@@ -73,7 +73,10 @@ def test_events_page_and_fork_copy_a_committed_moment(client):
     client.post(f'/api/runs/{run_id}/start/')
     moment = services.prepare_moment(run_id, person_ids=['person_1', 'person_2'])
     for decision in moment.decisions.all():
-        services.record_answer(run_id, {'request_id': decision.request_id, 'option_id': 'observe', 'evidence': {}})
+        option = next(option['id'] for option in decision.request['options']
+                      if option.get('kind') == 'intention_change')
+        services.record_answer(run_id, {'request_id': decision.request_id,
+                                        'option_id': option, 'evidence': {}})
     services.commit_moment(run_id)
     page = client.get(f'/api/runs/{run_id}/events/?limit=1').json()
     assert len(page['events']) == 1
@@ -88,7 +91,7 @@ def test_events_page_and_fork_copy_a_committed_moment(client):
 
 
 def test_playback_returns_saved_initial_and_committed_positions(client):
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=1)
     services.resume_run(run_id)
     moment = services.prepare_moment(run_id, person_ids=['person_1'])
     decision = moment.decisions.get()

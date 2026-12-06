@@ -1,6 +1,7 @@
 import pytest
 
 from simulation.models import SimulationRun, WorldEvent
+from simulation import services
 from simulation.worker import claim_run, run_once
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -16,9 +17,9 @@ class ScriptedProvider:
 
 
 def test_api_worker_intervention_and_replay_complete_a_short_scenario(client):
-    created = client.post('/api/runs/', {'seed': 17}, content_type='application/json')
-    assert created.status_code == 201
-    run_id = created.json()['id']
+    # Keep this end-to-end fixture on the preserved V1 contract. New API runs
+    # use V2 and have their own end-to-end coverage.
+    run_id = services.create_run(17, version=1)
     run = SimulationRun.objects.get(pk=run_id)
     state = run.checkpoint
     turn_time = state['people']['person_1']['infection']['turn_at']
