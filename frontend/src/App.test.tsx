@@ -44,25 +44,41 @@ test('creates a run and inspects an individual', async () => {
 
 test('does not replace the selected person when an earlier-history request finishes late', async () => {
   const original = vi.mocked(fetch).getMockImplementation()!;
+  const secondRun = {...run, id: 'run-2'};
   let release: ((response: Response) => void) | undefined;
-  vi.mocked(fetch).mockImplementation((input, init) => String(input) === '/api/runs/run-1/people/person_1/?before=2'
-    ? new Promise(resolve => { release = resolve; })
-    : original(input, init));
+  vi.mocked(fetch).mockImplementation((input, init) => {
+    const url = String(input);
+    if (url === '/api/runs/run-1/people/person_1/?before=2') return new Promise(resolve => { release = resolve; });
+    if (url === '/api/runs/' && !init?.method)
+      return Promise.resolve(new Response(JSON.stringify({ runs: [secondRun] }), { status: 200 }));
+    if (url === '/api/runs/run-2/') return Promise.resolve(new Response(JSON.stringify(secondRun), { status: 200 }));
+    if (url === '/api/runs/run-2/locations/')
+      return Promise.resolve(new Response(JSON.stringify({ locations: [{ id: 'lobby', kind: 'lobby', occupants: [{id: 'person_1', name: 'Alex Two', role: 'guest', health: 'healthy', infection: 'uninfected'}] }], connections: [] }), { status: 200 }));
+    if (url === '/api/runs/run-2/events/')
+      return Promise.resolve(new Response(JSON.stringify({ events: [], next_cursor: null }), { status: 200 }));
+    if (url === '/api/runs/run-2/people/person_1/')
+      return Promise.resolve(new Response(JSON.stringify({ person: { id: 'person_1', name: 'Alex Two', role: 'guest', location: 'lobby' }, decisions: [], next_decision_cursor: null }), { status: 200 }));
+    return original(input, init);
+  });
   const user = userEvent.setup();
   render(<App />);
   await user.click(await screen.findByRole('button', { name: 'Create run' }));
   await user.click(await screen.findByRole('button', { name: /Alex/ }));
   await user.click(await screen.findByRole('button', { name: 'Load earlier decisions' }));
-  await user.click(screen.getByRole('button', { name: /Morgan/ }));
-  expect(await screen.findByRole('heading', { name: 'Morgan' })).toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText('Previous runs'), 'run-2');
+  await user.click(await screen.findByRole('button', { name: /Alex Two/ }));
+  expect(await screen.findByRole('heading', { name: 'Alex Two' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Resume' })).toBeDisabled();
   if (!release) throw new Error('Earlier-history request was not started');
   release(new Response(JSON.stringify({
     person: { id: 'person_1', name: 'Alex', role: 'guest', location: 'lobby' },
     decisions: [{ request_id: '1:person_1', moment_sequence: 1, request: {}, answer: { option_id: 'stay' } }],
     next_decision_cursor: null,
   }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-  await waitFor(() => expect(screen.getByRole('heading', { name: 'Morgan' })).toBeInTheDocument());
-  expect(screen.queryByRole('heading', { name: 'Alex' })).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Resume' })).toBeEnabled());
+  expect(screen.getByRole('heading', { name: 'Alex Two' })).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: /^Alex$/ })).not.toBeInTheDocument();
+  expect(screen.getByText('Decisions (0)')).toBeInTheDocument();
 });
 
 test('shows the reason an announcement was rejected', async () => {
