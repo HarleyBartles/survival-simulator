@@ -23,7 +23,7 @@ def available_actions(state, person_id):
         return []
     location = person['location']
     options = [{'id': 'stay', 'label': 'Stay here'}, {'id': 'rest', 'label': 'Rest'},
-               {'id': 'observe', 'label': 'Look and listen'}]
+               {'id': 'observe', 'label': 'Look and listen'}, {'id': 'hide', 'label': 'Hide quietly'}]
     if _has_sound_evidence(person):
         options.append({'id': 'infer:sound', 'label': 'Consider whether the attackers follow sound'})
     if _has_light_evidence(person):
@@ -42,13 +42,15 @@ def available_actions(state, person_id):
             options.append({'id': f"lock:{edge['door']}", 'label': f"Close and lock {edge['door']}"})
             options.append({'id': f"barricade:{edge['door']}", 'label': f"Barricade {edge['door']}"})
     for other in state['people'].values():
-        if other['id'] == person_id or other['location'] != location or other.get('escaped'):
+        if other['id'] == person_id or other['location'] != location or other.get('escaped') or other.get('hidden'):
             continue
         if other['infection']['status'] == 'turned':
             options.append({'id': f"defend:{other['id']}", 'label': f"Defend against {other['name']}"})
             if not other.get('restrained'):
                 options.append({'id': f"restrain:{other['id']}", 'label': f"Restrain {other['name']}"})
             continue
+        options.append({'id': f"request:{other['id']}:follow", 'label': f"Ask {other['name']} to follow"})
+        options.append({'id': f"follow:{other['id']}", 'label': f"Follow {other['name']}"})
         if other['health'] == 'injured' and 'first_aid_kit' in person['possessions']:
             options.append({'id': f"treat:{other['id']}", 'label': f"Treat {other['name']}"})
         for index, belief in enumerate(person['knowledge']):
@@ -67,7 +69,8 @@ def resolve_actions(state, answers, rng):
     events = []
     ordered = list(answers)
     rng.shuffle(ordered)
-    ordered.sort(key=lambda answer: 10 if answer['option_id'].startswith('lock:') else 30)
+    ordered.sort(key=lambda answer: 10 if answer['option_id'].startswith('lock:') else
+                 (40 if answer['option_id'].startswith('follow:') else 30))
     for answer in ordered:
         person_id = answer['person_id']
         person = result['people'][person_id]
@@ -75,6 +78,36 @@ def resolve_actions(state, answers, rng):
         if person.get('escaped') or person['health'] == 'dead' or person['infection']['status'] in ('turned', 'inactive'):
             raise ValueError('Person cannot act')
         if action == 'stay':
+            continue
+        if action.startswith('follow:'):
+            target_id = action.removeprefix('follow:')
+            target = result['people'][target_id]
+            initial_target = state['people'][target_id]
+            destination = target['location']
+            origin = person['location']
+            edge = next((edge for edge in result['connections']
+                         if edge['from'] == origin and edge['to'] == destination), None)
+            door = result['doors'].get(edge['door']) if edge else None
+            if initial_target['location'] != state['people'][person_id]['location']:
+                raise ValueError('Follow target was not present at the decision boundary')
+            if destination == origin:
+                person['activity'] = {'kind': 'following', 'person_id': target_id}
+                events.append(_event(result, len(events), 'waiting_to_follow', person_id, origin, {'target': target_id}))
+            elif edge and not (door and (door['barricaded'] or not door.get('open', False))):
+                person['location'] = destination
+                person['hidden'] = False
+                if destination == 'boundary':
+                    person['escaped'] = True
+                    result['scheduled_events'] = [event for event in result['scheduled_events']
+                                                  if event.get('person_id') != person_id]
+                events.append(_event(result, len(events), 'followed', person_id, destination,
+                                     {'target': target_id, 'from': origin, 'escaped': destination == 'boundary'}))
+            else:
+                events.append(_event(result, len(events), 'follow_failed', person_id, origin, {'target': target_id}))
+            continue
+        if action == 'hide':
+            person['hidden'] = True
+            events.append(_event(result, len(events), 'hid', person_id, person['location'], {}))
             continue
         if action == 'observe':
             signals = perceived_signals(result, person['location'])
@@ -210,6 +243,20 @@ def resolve_actions(state, answers, rng):
             events.append(_event(result, len(events), 'message_shared', person_id,
                                  person['location'], {'recipient': recipient_id, 'claim': belief['claim']}))
             continue
+        if action.startswith('request:'):
+            _, recipient_id, request_kind = action.split(':', 2)
+            if request_kind != 'follow':
+                raise ValueError('Unsupported request')
+            recipient = result['people'][recipient_id]
+            if recipient['location'] != person['location'] or recipient.get('escaped') or recipient.get('hidden'):
+                events.append(_event(result, len(events), 'message_not_delivered', person_id,
+                                     person['location'], {'recipient': recipient_id}))
+            else:
+                recipient['knowledge'].append({'kind': 'request', 'claim': f'{person_id} asks me to follow',
+                                               'source': person_id, 'time': result['time']})
+                events.append(_event(result, len(events), 'message_shared', person_id, person['location'],
+                                     {'recipient': recipient_id, 'request': request_kind}))
+            continue
         if action.startswith('lock:'):
             door_id = action.removeprefix('lock:')
             adjacent = any(edge['from'] == person['location'] and edge['door'] == door_id
@@ -253,6 +300,7 @@ def resolve_actions(state, answers, rng):
             events.append(_event(result, len(events), 'door_opened', person_id, origin,
                                  {'door': edge['door']}))
         person['location'] = destination
+        person['hidden'] = False
         if destination == 'boundary':
             person['escaped'] = True
             result['scheduled_events'] = [event for event in result['scheduled_events']

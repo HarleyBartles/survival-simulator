@@ -101,6 +101,25 @@ def test_companion_who_flees_before_attack_is_not_bitten_through_closed_door():
     assert not any(event['kind'] == 'bitten' for event in events)
 
 
+def test_hiding_prevents_detection_until_the_person_moves():
+    state = generate_scenario(17)
+    turn_time = state['people']['person_1']['infection']['turn_at']
+    turned, _ = advance_world(state, turn_time, Random(1))
+    hidden, _ = resolve_actions(turned, [{'person_id': 'person_2', 'option_id': 'hide'}], Random(1))
+    assert hidden['people']['person_2']['hidden'] is True
+    after, events = advance_world(hidden, turn_time + 30, Random(1))
+    assert after['people']['person_2']['infection']['status'] == 'uninfected'
+    assert not any(event['kind'] == 'bitten' for event in events)
+    moved, _ = resolve_actions(after, [{'person_id': 'person_2', 'option_id': 'move:corridor_1'}], Random(1))
+    assert moved['people']['person_2']['hidden'] is False
+
+
+def test_hidden_person_is_not_visible_to_someone_else_in_the_room():
+    state = generate_scenario(17)
+    state['people']['person_2']['hidden'] = True
+    assert all(person['id'] != 'person_2' for person in perceive(state, 'person_1')['people_here'])
+
+
 def test_zombie_bites_companion_in_same_room_and_schedules_turning():
     state = generate_scenario(17)
     turn_time = state['people']['person_1']['infection']['turn_at']
@@ -323,6 +342,29 @@ def test_message_fails_if_recipient_leaves_before_delivery():
     after, events = resolve_actions(state, [{'person_id': 'person_1', 'option_id': 'share:person_2:0'}], Random(1))
     assert after['people']['person_2']['knowledge'] == []
     assert events[-1]['kind'] == 'message_not_delivered'
+
+
+def test_request_to_follow_informs_recipient_without_forcing_movement():
+    state = generate_scenario(17)
+    sender, recipient = state['people']['person_1'], state['people']['person_2']
+    assert 'request:person_2:follow' in [item['id'] for item in available_actions(state, sender['id'])]
+    after, events = resolve_actions(state, [{'person_id': sender['id'], 'option_id': 'request:person_2:follow'}], Random(1))
+    assert after['people']['person_2']['location'] == recipient['location']
+    assert after['people']['person_2']['knowledge'][-1]['kind'] == 'request'
+    assert after['people']['person_2']['knowledge'][-1]['source'] == sender['id']
+    assert events[-1]['kind'] == 'message_shared'
+
+
+def test_person_can_choose_to_follow_companion_through_an_open_exit():
+    state = generate_scenario(17)
+    options = available_actions(state, 'person_2')
+    assert 'follow:person_1' in [item['id'] for item in options]
+    answers = [{'person_id': 'person_1', 'option_id': 'move:corridor_1'},
+               {'person_id': 'person_2', 'option_id': 'follow:person_1'}]
+    after, events = resolve_actions(state, answers, Random(1))
+    assert after['people']['person_1']['location'] == 'corridor_1'
+    assert after['people']['person_2']['location'] == 'corridor_1'
+    assert any(event['kind'] == 'followed' and event['actors'] == ['person_2'] for event in events)
 
 
 def test_road_traveller_can_return_or_cross_the_boundary_and_escape():

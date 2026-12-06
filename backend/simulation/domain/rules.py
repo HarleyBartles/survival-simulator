@@ -82,7 +82,7 @@ def advance_world(state, until, rng):
             if attacker['infection']['status'] != 'turned' or attacker.get('restrained'):
                 continue
             targets = [p for p in result['people'].values()
-                       if p['location'] == attacker['location'] and not p.get('escaped') and p['health'] != 'dead'
+                       if p['location'] == attacker['location'] and not p.get('escaped') and not p.get('hidden') and p['health'] != 'dead'
                        and p['infection']['status'] == 'uninfected']
             if targets:
                 target = rng.choice(targets)

@@ -24,7 +24,7 @@ def perceived_signals(state, listener):
     for location, cost in distances.items():
         source = state['locations'][location]
         occupants = sum(1 for person in state['people'].values()
-                        if person['location'] == location and not person.get('escaped')
+                        if person['location'] == location and not person.get('escaped') and not person.get('hidden')
                         and person['infection']['status'] not in ('turned', 'inactive')
                         and person['health'] != 'dead')
         electric_light = source.get('light', 0) if state['resources']['power'] else 0

@@ -8,7 +8,7 @@ def perceive(state, person_id):
     location = person['location']
     visible = []
     for other in state['people'].values():
-        if other['location'] != location or other.get('escaped'):
+        if other['location'] != location or other.get('escaped') or (other.get('hidden') and other['id'] != person_id):
             continue
         behaviour = 'violent and unresponsive' if other['infection']['status'] == 'turned' else 'no unusual behaviour observed'
         visible.append({'id': other['id'], 'name': other['name'], 'role': other['role'],
