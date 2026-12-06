@@ -3,6 +3,7 @@ import os
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', 'local-development-only')
 DEBUG = os.environ.get('DJANGO_DEBUG', '1') == '1'
 ALLOWED_HOSTS = ['localhost', '127.0.0.1', 'testserver']
+CSRF_TRUSTED_ORIGINS = ['http://127.0.0.1:5173', 'http://localhost:5173']
 ROOT_URLCONF = 'config.urls'
 INSTALLED_APPS = ['django.contrib.contenttypes', 'django.contrib.auth', 'rest_framework', 'simulation']
 MIDDLEWARE = ['django.middleware.common.CommonMiddleware']
