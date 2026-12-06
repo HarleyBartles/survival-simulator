@@ -254,6 +254,34 @@ def test_asking_a_person_does_not_disclose_their_private_bite_claim():
     assert after['people'][asker['id']]['attempts'][-1]['outcome'] == 'unhelpful_answer'
 
 
+def test_bite_during_a_run_stays_private_when_the_newly_bitten_person_is_asked():
+    generate, available, _, resolve, _, _, advance, _ = _lifecycle_api()
+    state = generate(17)
+    asker, bitten, attacker = (state['people'][person_id]
+                               for person_id in ('person_1', 'person_2', 'person_3'))
+    for person in state['people'].values():
+        person['hidden'] = person['id'] not in (bitten['id'], attacker['id'])
+    asker['location'] = bitten['location'] = attacker['location'] = 'lobby'
+    attacker['infection'] = {'status': 'turned'}
+    state['scheduled_events'] = [{'time': 1, 'kind': 'zombie_attack', 'person_id': attacker['id']}]
+
+    after, events = advance(state, 1, Random(1))
+    assert any(event['kind'] == 'bitten' and bitten['id'] in event['actors'] for event in events)
+    bitten = after['people'][bitten['id']]
+    bite_claim = next(item for item in bitten['knowledge'] if item['kind'] == 'bitten')
+    assert bite_claim['visibility'] == 'private'
+
+    asker = after['people'][asker['id']]
+    asker['hidden'] = False
+    asker['intention'] = {'id': 'intent-ask-new-bite', 'kind': 'road_information', 'target': None,
+                          'status': 'active', 'started_at': after['time'], 'reason': 'Ask what they know'}
+    option = next(item for item in available(after, asker['id'])
+                  if item['id'] == f"approach:ask_person:{bitten['id']}")
+    after, _ = resolve(after, [{'person_id': asker['id'], 'option_id': option['id']}], Random(2))
+
+    assert not any(item.get('claim') == bite_claim['claim'] for item in after['people'][asker['id']]['knowledge'])
+
+
 def test_blocked_travel_records_failed_attempt_and_waits_before_retry():
     generate, available, _, resolve, _, _, advance, _ = _lifecycle_api()
     state = generate(17)
@@ -301,6 +329,30 @@ def test_version_two_hide_choice_hides_the_person_from_attack_selection():
 
     assert after['people'][actor['id']]['hidden'] is True
     assert any(event['kind'] == 'hid' and event['actors'] == [actor['id']] for event in events)
+
+
+def test_hiding_during_an_interrupted_travel_leg_stops_the_traveller():
+    generate, available, _, resolve, _, _, advance, _ = _lifecycle_api()
+    state = generate(17)
+    person = state['people']['person_1']
+    person['intention'] = {'id': 'intent-road', 'kind': 'road_information', 'target': 'road',
+                           'status': 'active', 'started_at': 0, 'reason': 'Check the road'}
+    travelling, _ = resolve(state, [{'person_id': person['id'],
+                                     'option_id': 'approach:ask_reception:reception'}], Random(1))
+    person = travelling['people'][person['id']]
+    person['pending_observations'] = [{'kind': 'turned', 'time': 1, 'location': person['location'],
+                                       'actors': ['person_3']}]
+    option = next(item for item in available(travelling, person['id']) if item['id'] == 'hide')
+    hidden, events = resolve(travelling, [{'person_id': person['id'], 'option_id': option['id']}], Random(1))
+
+    after, travel_events = advance(hidden, 20, Random(1))
+    person = after['people'][person['id']]
+
+    assert person['hidden'] is True
+    assert person['location'] == 'bedroom_1'
+    assert person['activity'] is None
+    assert any(event['kind'] == 'travel_interrupted' for event in events)
+    assert not any(event['kind'] == 'travel_arrived' for event in travel_events)
 
 
 def test_version_two_defend_choice_stops_a_present_turned_attacker():

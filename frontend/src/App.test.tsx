@@ -55,7 +55,7 @@ test('timeline event links select its person and point to its hotel room', async
   const user = userEvent.setup();
   render(<App />);
   await user.click(await screen.findByRole('button', {name:'Create run'}));
-  expect(screen.getByRole('link', {name:'lobby'})).toHaveAttribute('href', '#hotel-location-lobby');
+  expect(await screen.findByRole('link', {name:'lobby'})).toHaveAttribute('href', '#hotel-location-lobby');
   await user.click(await screen.findByRole('button', {name:'View Alex'}));
   expect(await screen.findByRole('heading', {name:'Alex'})).toBeInTheDocument();
 });

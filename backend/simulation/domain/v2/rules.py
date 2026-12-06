@@ -59,9 +59,12 @@ def _change_intention(state, person, kind, replace_paused=False):
 def _resolve_one(state, person_id, option_id, rng, offered_options):
     person = state['people'][person_id]
     if option_id == 'hide':
+        events = _cancel_travel(state, person, 'hid')
         person['hidden'] = True
+        person['pending_observations'] = []
         person['next_decision_at'] = state['time'] + 1
-        return state, [make_event(state, 'hid', [person_id], person['location'], {})]
+        events.append(make_event(state, 'hid', [person_id], person['location'], {}))
+        return state, events
     if option_id.startswith(('defend:', 'restrain:', 'treat:')):
         action, target_id = option_id.split(':', 1)
         target = state['people'].get(target_id)

@@ -7,6 +7,12 @@ MATERIAL_EVENTS = {'turned', 'bitten', 'zombie_moved', 'died', 'power_lost', 're
 
 def capture_observations(state, events):
     for event in events:
+        if event['kind'] == 'bitten' and event.get('actors'):
+            bitten_id = event['actors'][-1]
+            bitten_person = state['people'][bitten_id]
+            for item in bitten_person['knowledge']:
+                if item.get('kind') == 'bitten' and item.get('time') == event['moment']:
+                    item['visibility'] = 'private'
         if event['kind'] not in MATERIAL_EVENTS:
             continue
         for person in state['people'].values():
