@@ -16,7 +16,7 @@ ROLE_LOCATIONS = {
     'housekeeping': {'service', 'staff'} | {f'bedroom_{index}' for index in range(1, 41)},
     'maintenance': {'service', 'staff'},
     'security': {'staff', 'service'} | {f'bedroom_{index}' for index in range(1, 41)},
-    'first_aid': {'staff', 'restaurant'},
+    'first_aid': {'staff', 'kitchen', 'restaurant'},
 }
 
 

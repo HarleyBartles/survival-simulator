@@ -2,6 +2,8 @@
 
 
 def functions_for_version(version):
+    if not isinstance(version, int) or isinstance(version, bool):
+        raise ValueError(f'Unsupported snapshot version: {version}')
     if version == 1:
         from .v1.actions import available_actions
         from .v1.perception import perceive

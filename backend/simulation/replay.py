@@ -15,6 +15,7 @@ class ReplayError(ValueError):
 
 def apply_announcement(state, message):
     version = state.get('version')
+    functions_for_version(version)
     if version == 1:
         return apply_announcement_v1(state, message)
     if version == 2:

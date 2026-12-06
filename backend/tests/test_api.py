@@ -41,6 +41,7 @@ def test_person_decision_history_paginates_to_its_first_record(client):
 def test_invalid_lifecycle_transitions_and_seed_are_rejected(client):
     assert client.post('/api/runs/', {'seed': 'bad'}, content_type='application/json').status_code == 400
     run_id = client.post('/api/runs/', {'seed': 17}, content_type='application/json').json()['id']
+    assert SimulationRun.objects.get(pk=run_id).checkpoint['version'] == 2
     assert client.post(f'/api/runs/{run_id}/pause/').status_code == 409
     assert client.post(f'/api/runs/{run_id}/start/').status_code == 200
     assert client.post(f'/api/runs/{run_id}/start/').status_code == 409

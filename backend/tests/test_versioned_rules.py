@@ -70,10 +70,11 @@ def test_open_version_one_barrier_resumes_without_replacing_saved_sibling_answer
     assert resumed.decisions.count() == 2
 
 
-def test_unknown_snapshot_version_is_rejected_before_open_moment_is_created():
+@pytest.mark.parametrize('version', [999, True])
+def test_unknown_snapshot_version_is_rejected_before_open_moment_is_created(version):
     run_id = services.create_run(17, version=1)
     run = SimulationRun.objects.get(pk=run_id)
-    run.checkpoint['version'] = 999
+    run.checkpoint['version'] = version
     run.save(update_fields=['checkpoint'])
     services.resume_run(run_id)
     before = SimulationRun.objects.get(pk=run_id)

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 
@@ -16,7 +16,7 @@ vi.mock('phaser', () => {
 });
 import HotelPlayback, {movementOrigin, routeBetween, stairTransition, travelPosition} from './components/HotelPlayback';
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 test('bedroom movement passes through its doorway and into the corridor in either direction', () => {
   const outward = routeBetween('one', 'bedroom_1', 'corridor_1');
@@ -76,4 +76,22 @@ test('keeps one map canvas when the floor and recorded moment change', async () 
   await waitFor(() => expect(screen.getByText(/1 \/ 1/)).toBeInTheDocument(), {timeout: 3000});
   expect(screen.getByLabelText('Hotel floor map').querySelectorAll('canvas')).toHaveLength(1);
   view.unmount();
+});
+
+test('playback clock advances between recorded timestamps and pause freezes travel progress', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify({
+    sequence: url.includes('sequence=0') ? 0 : -1,
+    time: url.includes('sequence=0') ? 30 : 0,
+    version: 2, people: [], events: []
+  }), {status: 200})));
+  render(<HotelPlayback runId="run-clock" lastMoment={0} />);
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.click(screen.getByRole('button', {name:'Play recording'}));
+  await act(async () => { await Promise.resolve(); });
+  act(() => { vi.advanceTimersByTime(330); });
+  expect(screen.getByText('Day 1 · 00:00:10')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', {name:'Pause playback'}));
+  act(() => { vi.advanceTimersByTime(660); });
+  expect(screen.getByText('Day 1 · 00:00:10')).toBeInTheDocument();
 });

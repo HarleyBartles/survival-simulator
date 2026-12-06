@@ -179,6 +179,7 @@ export default function HotelPlayback({runId,lastMoment}: {runId:string; lastMom
   useEffect(()=>{let active=true; setError(''); fetch(`/api/runs/${encodeURIComponent(runId)}/playback/?sequence=${sequence}`).then(async response=>{if(!response.ok)throw new Error('Could not load recorded moment'); return response.json() as Promise<Frame>;}).then(data=>{if(active){setFrame(data);setPlaybackTime(data.time);}}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[runId,sequence]);
   useEffect(()=>{if(!playing || lastMoment===null || sequence>=lastMoment){setNextTime(null);return;} let active=true; fetch(`/api/runs/${encodeURIComponent(runId)}/playback/?sequence=${sequence+1}`).then(async response=>{if(!response.ok)throw new Error('Could not load next recorded moment');return response.json() as Promise<Frame>;}).then(data=>{if(active)setNextTime(data.time);}).catch(e=>{if(active)setError(e.message);}); return()=>{active=false;};},[playing,runId,sequence,lastMoment]);
   useEffect(()=>{if(!playing || !frame)return; const timer=window.setInterval(()=>setPlaybackTime(current=>{
+    if(frame.sequence!==sequence)return current;
     if(nextTime!==null && current>=nextTime){setSequence(value=>Math.min(lastMoment??value,value+1));return current;}
     if(sequence===lastMoment && current>=frame.time){setPlaying(false);return current;}
     return current+1;

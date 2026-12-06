@@ -92,3 +92,20 @@ def test_approach_menu_is_structured_and_target_specific():
     assert any(option.get('approach') == 'ask_reception' and option.get('target') == 'reception'
                for option in options)
     assert not any(option.get('target') == 'bedroom_2' for option in options)
+
+
+def test_first_aid_staff_can_follow_known_route_from_staff_room_to_reception():
+    generate_scenario_v2, _, _ = _v2_api()
+    from simulation.domain.v2.travel import _known_route
+
+    state = generate_scenario_v2(17)
+    first_aid = next(person for person in state['people'].values() if person['role'] == 'first_aid')
+
+    assert first_aid['location'] == 'staff'
+    assert _known_route(state, first_aid, 'reception') == ['kitchen', 'restaurant', 'lobby', 'reception']
+    first_aid['intention'] = {'id': 'intent-help', 'kind': 'help', 'status': 'active'}
+    from simulation.domain.v2.intentions import available_decisions_v2
+    for option in available_decisions_v2(state, first_aid['id']):
+        target = option.get('target')
+        if target in state['locations']:
+            assert _known_route(state, first_aid, target) is not None

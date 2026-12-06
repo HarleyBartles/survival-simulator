@@ -56,12 +56,10 @@ def _change_intention(state, person, kind, replace_paused=False):
     person['next_decision_at'] = state['time'] + 1
 
 
-def _resolve_one(state, person_id, option_id, rng):
+def _resolve_one(state, person_id, option_id, rng, offered_options):
     person = state['people'][person_id]
     if option_id.startswith('approach:'):
-        option = next((item for item in available_decisions_v2(state, person_id) if item['id'] == option_id), None)
-        if not option:
-            raise ValueError('Approach is unavailable or its target is not known')
+        option = next(item for item in offered_options if item['id'] == option_id)
         events = _cancel_travel(state, person, 'approach_changed')
         person['pending_observations'] = []
         state, started = start_approach(state, person_id, option['approach'], option['target'], rng)
@@ -164,13 +162,17 @@ def _resolve_one(state, person_id, option_id, rng):
 
 
 def resolve_decisions_v2(snapshot, answers, rng):
+    offered = {person_id: available_decisions_v2(snapshot, person_id)
+               for person_id in snapshot['people']}
+    for answer in answers:
+        if not any(item['id'] == answer['option_id']
+                   for item in offered.get(answer['person_id'], [])):
+            raise ValueError('Decision was not offered for this frozen person state')
     state = deepcopy(snapshot)
     events = []
     for answer in sorted(answers, key=lambda item: item['person_id']):
         person_id, option_id = answer['person_id'], answer['option_id']
-        if not any(item['id'] == option_id for item in available_decisions_v2(state, person_id)):
-            raise ValueError('Decision was not offered for this frozen person state')
-        state, emitted = _resolve_one(state, person_id, option_id, rng)
+        state, emitted = _resolve_one(state, person_id, option_id, rng, offered[person_id])
         events.extend(emitted)
     state['random_state'] = save_random_state(rng)
     return state, events

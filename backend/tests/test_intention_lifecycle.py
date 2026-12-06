@@ -208,3 +208,56 @@ def test_distant_turning_does_not_interrupt_or_enter_an_unaware_persons_context(
 
     assert all(request['person_id'] != 'person_1' for request in requests)
     assert after['people']['person_1']['pending_observations'] == []
+
+
+def test_simultaneous_answers_use_the_options_frozen_for_their_shared_moment():
+    generate, available, _, resolve, *_ = _lifecycle_api()
+    state = generate(17)
+    state['resources']['food'] = 1
+    state['resources']['water_litres'] = 0
+    people = [state['people'][person_id] for person_id in ('person_1', 'person_2')]
+    answers = []
+    for person in people:
+        person['location'] = 'restaurant'
+        person['known_locations'].append('restaurant')
+        person['intention'] = {'id': f"intent-{person['id']}", 'kind': 'food_water',
+                               'target': None, 'status': 'active', 'started_at': 0,
+                               'reason': 'Find supplies'}
+        person['next_decision_at'] = 0
+        options = available(state, person['id'])
+        option = next(option for option in options
+                      if option.get('approach') == 'seek_food')
+        answers.append({'person_id': person['id'], 'option_id': option['id']})
+
+    after, events = resolve(state, answers, Random(17))
+
+    outcomes = {event['actors'][0]: event['data']['outcome'] for event in events
+                if event['kind'] in ('approach_completed', 'approach_failed')}
+    assert outcomes == {'person_1': 'completed', 'person_2': 'unavailable'}
+    assert after['resources']['food'] == 0
+
+
+def test_escape_arrival_completes_the_leave_approach_and_intention():
+    generate, available, _, resolve, _, _, advance, _ = _lifecycle_api()
+    state = generate(17)
+    person = state['people']['person_1']
+    person['location'] = 'road'
+    person['intention'] = {'id': 'intent-leave', 'kind': 'leave', 'target': 'boundary',
+                           'status': 'active', 'started_at': 0, 'reason': 'Leave the hotel'}
+    person['next_decision_at'] = 0
+    person['activity'] = None
+    state['outside']['road_blocked'] = False
+    state['outside']['storm'] = False
+    option = next(item for item in available(state, person['id'])
+                  if item['id'] == 'approach:start_escape:boundary')
+    travelling, _ = resolve(state, [{'person_id': person['id'], 'option_id': option['id']}], Random(17))
+
+    escaped, events = advance(travelling, 60, Random(18))
+    person = escaped['people']['person_1']
+
+    assert person['escaped'] is True
+    assert person['activity'] is None
+    assert person['approach'] is None
+    assert person['attempts'][-1]['outcome'] == 'completed'
+    assert person['intention']['status'] == 'completed'
+    assert [event['kind'] for event in events][-2:] == ['travel_arrived', 'approach_completed']

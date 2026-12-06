@@ -145,3 +145,77 @@ def test_worker_commits_an_empty_barrier_while_multileg_travel_continues():
     assert run.checkpoint['people']['person_1']['location'] == 'lobby'
     assert [event.payload['kind'] for event in run.events.order_by('sequence')].count('travel_arrived') >= 2
     assert run.status == 'running'
+
+
+def test_v2_provider_failure_and_restart_reuse_the_successful_frozen_answer():
+    from simulation.jev import JevError
+
+    run_id = services.create_run(17)
+    run = SimulationRun.objects.get(pk=run_id)
+    for person_id, person in run.checkpoint['people'].items():
+        person['next_decision_at'] = 0 if person_id in ('person_1', 'person_2') else 999999
+    run.initial_state = run.checkpoint
+    run.save(update_fields=['initial_state', 'checkpoint'])
+    services.resume_run(run_id)
+
+    class FailOnePerson:
+        def __init__(self):
+            self.requests = []
+
+        def decide(self, request):
+            self.requests.append(request['person_id'])
+            if request['person_id'] == 'person_2':
+                raise JevError('provider_unavailable', 'Scripted interruption', attempts=1)
+            return {'request_id': request['id'], 'option_id': request['options'][0]['id'], 'evidence': {}}
+
+    failed_provider = FailOnePerson()
+    run_once(run_id, claim_run(run_id), failed_provider)
+    run.refresh_from_db()
+    moment = Moment.objects.get(run_id=run_id)
+    assert run.status == 'decision_failed'
+    assert run.checkpoint['time'] == 0
+    assert Decision.objects.filter(moment=moment, answer__isnull=False,
+                                   request__person_id='person_1').count() == 1
+    assert Decision.objects.filter(moment=moment, answer__isnull=True,
+                                   request__person_id='person_2').count() == 1
+
+    services.resume_run(run_id)
+
+    class ResumeProvider:
+        def __init__(self):
+            self.people = []
+
+        def decide(self, request):
+            self.people.append(request['person_id'])
+            return {'request_id': request['id'], 'option_id': request['options'][0]['id'], 'evidence': {}}
+
+    resumed = ResumeProvider()
+    run_once(run_id, claim_run(run_id), resumed)
+    run.refresh_from_db()
+    assert resumed.people == ['person_2']
+    assert run.status == 'running'
+    assert Moment.objects.get(pk=moment.pk).status == 'committed'
+
+
+def test_v2_run_completes_when_no_person_can_act():
+    run_id = services.create_run(17)
+    run = SimulationRun.objects.get(pk=run_id)
+    state = run.checkpoint
+    state['configuration']['duration_seconds'] = 1
+    state['scheduled_events'] = []
+    for person in state['people'].values():
+        person['health'] = 'dead'
+        person['infection']['status'] = 'inactive'
+        person['next_decision_at'] = 999999
+    run.initial_state = state
+    run.checkpoint = state
+    run.save(update_fields=['initial_state', 'checkpoint'])
+    services.resume_run(run_id)
+
+    moment = services.prepare_moment(run_id)
+    assert moment.expected_requests == []
+    services.commit_moment(run_id)
+
+    run.refresh_from_db()
+    assert run.status == 'completed'
+    assert run.checkpoint['time'] == 1

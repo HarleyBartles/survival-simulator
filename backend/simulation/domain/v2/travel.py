@@ -205,6 +205,10 @@ def _resolve_arrival(state, person_id, rng):
         person['escaped'] = True
         person['activity'] = None
         state['scheduled_events'] = [item for item in state['scheduled_events'] if item.get('person_id') != person_id]
+        if person.get('approach'):
+            from .approaches import complete_approach
+            state, completed = complete_approach(state, person_id, rng)
+            return [*([injury] if injury else []), event, *completed]
     elif destination == target:
         person['activity'] = None
     else:

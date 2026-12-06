@@ -145,7 +145,10 @@ export default function App() {
         <button disabled={busy} onClick={() => perform(fork)}>Fork run</button><small>Leave blank for the latest committed moment.</small></section>}
       <HotelPlayback runId={run.id} lastMoment={run.last_moment} />
       <div className="layout"><HotelView locations={locations} connections={connections} selectPerson={setSelected} />
-        {person ? <PersonDetail details={person} close={() => setSelected(null)} onLoadEarlier={() => perform(loadEarlierDecisions)} /> : <Timeline events={events} more={cursor === null ? undefined : () => perform(moreEvents)} />}</div>
+        {person ? <PersonDetail details={person} close={() => setSelected(null)} onLoadEarlier={() => perform(loadEarlierDecisions)} /> :
+          <Timeline events={events} more={cursor === null ? undefined : () => perform(moreEvents)}
+            people={new Map(locations.flatMap(location => location.occupants.map(occupant => [occupant.id, occupant.name] as const)))}
+            selectPerson={setSelected} />}</div>
     </>}
   </main>;
 }

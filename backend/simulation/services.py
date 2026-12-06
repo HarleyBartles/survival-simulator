@@ -26,6 +26,14 @@ class InvalidAnswer(RunStateError):
     pass
 
 
+def _open_moment(run, lock=False):
+    query = run.moments.filter(status='open').order_by('id')
+    if lock:
+        query = query.select_for_update()
+    moment_id = query.values_list('id', flat=True).first()
+    return Moment.objects.get(pk=moment_id) if moment_id is not None else None
+
+
 def _assert_lease(run, token):
     if token is not None and (run.lease_token != token or run.lease_until is None or run.lease_until <= timezone.now()):
         raise RunStateError('Worker lease is no longer valid')
@@ -77,7 +85,7 @@ def stop_run(run_id):
 @transaction.atomic
 def prepare_moment(run_id, person_ids=None):
     run = SimulationRun.objects.select_for_update().get(pk=run_id)
-    existing = run.moments.filter(status='open').first()
+    existing = _open_moment(run, lock=True)
     if existing and run.status == 'running':
         try:
             functions_for_version(existing.snapshot.get('version'))
@@ -132,6 +140,10 @@ def record_answer(run_id, answer, lease_token=None):
 def evolve_moment(snapshot, decisions):
     """Reproduce a committed moment from its frozen state and recorded answers."""
     version = snapshot.get('version')
+    try:
+        functions_for_version(version)
+    except ValueError as error:
+        raise RunStateError(str(error)) from error
     if version == 1:
         return evolve_moment_v1(snapshot, decisions)
     if version == 2:
@@ -171,6 +183,10 @@ def evolve_moment_v1(snapshot, decisions):
 
 def has_eligible_actor(snapshot):
     version = snapshot.get('version')
+    try:
+        functions_for_version(version)
+    except ValueError as error:
+        raise RunStateError(str(error)) from error
     if version == 1:
         return any(available_actions(snapshot, person_id) for person_id in snapshot['people'])
     if version == 2:
@@ -183,7 +199,7 @@ def has_eligible_actor(snapshot):
 def commit_moment(run_id, lease_token=None):
     run = SimulationRun.objects.select_for_update().get(pk=run_id)
     _assert_lease(run, lease_token)
-    moment = run.moments.select_for_update().filter(status='open').first()
+    moment = _open_moment(run, lock=True)
     if moment is None:
         return run.checkpoint
     if run.status != 'running':
