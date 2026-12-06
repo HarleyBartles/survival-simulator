@@ -10,7 +10,7 @@ from .domain.v1.perception import perceive
 from .domain.randomness import restore
 from .domain.v1.rules import advance_world
 from .domain.v1.scheduler import action_duration, prepare_decisions
-from .domain.v1.scenario import generate_scenario_v1
+from .domain.versions import scenario_for_version
 from .models import Checkpoint, Decision, Moment, SimulationRun, WorldEvent
 
 
@@ -32,7 +32,7 @@ def _assert_lease(run, token):
 
 
 def create_run(seed):
-    state = generate_scenario_v1(seed)
+    state = scenario_for_version(1, seed)
     return SimulationRun.objects.create(initial_state=state, checkpoint=deepcopy(state)).pk
 
 
