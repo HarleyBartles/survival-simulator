@@ -63,7 +63,9 @@ def generate_scenario(seed: int) -> WorldState:
                        'priorities': [rng.choice(['safety', 'family', 'fairness', 'duty', 'autonomy'])],
                        'needs': {'hunger': 0, 'thirst': 0, 'fatigue': 0, 'stress': 0},
                        'health': 'healthy', 'infection': {'status': 'uninfected'},
-                       'relationships': [], 'knowledge': [], 'history': [], 'possessions': [],
+                       'relationships': [], 'knowledge': [], 'history': [],
+                       'possessions': ([f"door_{room.removeprefix('bedroom_')}"] if room else
+                                       (['master_key'] if role in ('housekeeping', 'security', 'manager') else [])),
                        'activity': None}
     for household in households:
         for i in household:

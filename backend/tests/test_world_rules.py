@@ -47,6 +47,24 @@ def test_locked_door_prevents_entry_without_a_key():
     assert events[-1]['kind'] == 'movement_blocked'
 
 
+def test_guest_can_reenter_own_locked_room_using_their_key():
+    state = generate_scenario(17)
+    person = state['people']['person_2']
+    person['location'] = 'corridor_1'
+    after, events = resolve_actions(state, [{'person_id': 'person_2', 'option_id': 'move:bedroom_1'}], Random(1))
+    assert after['people']['person_2']['location'] == 'bedroom_1'
+    assert any(event['kind'] == 'door_opened' for event in events)
+
+
+def test_housekeeping_can_unlock_guest_rooms_using_master_access():
+    state = generate_scenario(17)
+    staff = next(person for person in state['people'].values() if person['role'] == 'housekeeping')
+    staff['location'] = 'corridor_1'
+    after, events = resolve_actions(state, [{'person_id': staff['id'], 'option_id': 'move:bedroom_1'}], Random(1))
+    assert after['people'][staff['id']]['location'] == 'bedroom_1'
+    assert events[-1]['kind'] == 'moved'
+
+
 def test_turning_creates_a_reaction_boundary_before_attack():
     state = generate_scenario(17)
     turn_time = state['people']['person_1']['infection']['turn_at']
@@ -249,6 +267,19 @@ def test_person_cannot_infer_sound_rule_without_observed_evidence():
     assert 'infer:sound' not in [item['id'] for item in available_actions(state, 'person_2')]
 
 
+def test_person_can_form_light_belief_after_observing_light_and_attacker_movement():
+    state = generate_scenario(17)
+    observer = state['people']['person_2']
+    observer['history'].append({'event_id': 'earlier', 'time': 0,
+                                'description': 'A violent person moved into the area', 'actors': ['person_1']})
+    observed, _ = resolve_actions(state, [{'person_id': 'person_2', 'option_id': 'observe'}], Random(1))
+    assert any(item['kind'] == 'saw_light' for item in observed['people']['person_2']['knowledge'])
+    assert any(item['id'] == 'infer:light' for item in available_actions(observed, 'person_2'))
+    inferred, _ = resolve_actions(observed, [{'person_id': 'person_2', 'option_id': 'infer:light'}], Random(1))
+    assert inferred['people']['person_2']['knowledge'][-1]['source'] == 'inference'
+    assert 'light' in inferred['people']['person_2']['knowledge'][-1]['claim'].lower()
+
+
 def test_private_inference_is_not_written_to_nearby_persons_history():
     state = generate_scenario(17)
     person = state['people']['person_2']
@@ -342,6 +373,18 @@ def test_first_aid_kit_can_be_found_and_used_for_injury_without_curing_infection
     assert treated['people']['person_1']['infection']['status'] == 'bitten'
     assert 'first_aid_kit' not in treated['people']['person_2']['possessions']
     assert events[-1]['kind'] == 'injury_treated'
+
+
+def test_receiving_help_increases_trust_in_the_person_who_helped():
+    state = generate_scenario(17)
+    helper, patient = state['people']['person_2'], state['people']['person_1']
+    helper['possessions'].append('first_aid_kit')
+    patient['health'] = 'injured'
+    relation = next(item for item in patient['relationships'] if item['person_id'] == helper['id'])
+    initial_trust = relation['trust']
+    after, _ = resolve_actions(state, [{'person_id': helper['id'], 'option_id': 'treat:person_1'}], Random(1))
+    updated = next(item for item in after['people']['person_1']['relationships'] if item['person_id'] == helper['id'])
+    assert updated['trust'] > initial_trust
 
 
 def test_rest_reduces_fatigue_without_changing_food_or_water():

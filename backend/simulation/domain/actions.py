@@ -12,6 +12,11 @@ def _has_sound_evidence(person):
             and any(item.get('description') == 'A violent person moved into the area' for item in person['history']))
 
 
+def _has_light_evidence(person):
+    return (any(item.get('kind') == 'saw_light' for item in person['knowledge'])
+            and any(item.get('description') == 'A violent person moved into the area' for item in person['history']))
+
+
 def available_actions(state, person_id):
     person = state['people'][person_id]
     if person.get('escaped') or person['health'] == 'dead' or person['infection']['status'] in ('turned', 'inactive'):
@@ -21,6 +26,8 @@ def available_actions(state, person_id):
                {'id': 'observe', 'label': 'Look and listen'}]
     if _has_sound_evidence(person):
         options.append({'id': 'infer:sound', 'label': 'Consider whether the attackers follow sound'})
+    if _has_light_evidence(person):
+        options.append({'id': 'infer:light', 'label': 'Consider whether the attackers follow light'})
     if location == 'staff':
         options.append({'id': 'search:first_aid', 'label': 'Find a first aid kit'})
     if location in ('kitchen', 'restaurant'):
@@ -73,12 +80,16 @@ def resolve_actions(state, answers, rng):
                    for place, value in signals.items()):
                 person['knowledge'].append({'kind': 'heard_noise', 'claim': 'I heard noise nearby',
                                             'source': 'witnessed', 'time': result['time']})
+            if any(value['light'] > 0 for value in signals.values()):
+                person['knowledge'].append({'kind': 'saw_light', 'claim': 'I saw light nearby',
+                                            'source': 'witnessed', 'time': result['time']})
             events.append(_event(result, len(events), 'observed', person_id, person['location'], {}))
             continue
-        if action == 'infer:sound':
-            if not _has_sound_evidence(person):
+        if action in ('infer:sound', 'infer:light'):
+            subject = action.removeprefix('infer:')
+            if not (_has_sound_evidence(person) if subject == 'sound' else _has_light_evidence(person)):
                 raise ValueError('Insufficient observed evidence to form this belief')
-            person['knowledge'].append({'kind': 'belief', 'claim': 'The attackers may follow sound',
+            person['knowledge'].append({'kind': 'belief', 'claim': f'The attackers may follow {subject}',
                                         'source': 'inference', 'time': result['time']})
             events.append(_event(result, len(events), 'belief_formed', person_id, person['location'], {}))
             continue
@@ -107,6 +118,11 @@ def resolve_actions(state, answers, rng):
             else:
                 person['possessions'].remove('first_aid_kit')
                 target['health'] = 'healthy'
+                relation = next((item for item in target['relationships'] if item['person_id'] == person_id), None)
+                if relation is None:
+                    target['relationships'].append({'person_id': person_id, 'kind': 'acquaintance', 'trust': 2})
+                else:
+                    relation['trust'] = min(10, relation['trust'] + 1)
                 events.append(_event(result, len(events), 'injury_treated', person_id,
                                      person['location'], {'target': target_id}))
             continue
@@ -183,7 +199,7 @@ def resolve_actions(state, answers, rng):
                 raise ValueError(f'Door is not adjacent: {door_id}')
             door = result['doors'][door_id]
             inside = result['locations'][person['location']]['kind'] == 'bedroom'
-            if not inside and door_id not in person['possessions']:
+            if not inside and door_id not in person['possessions'] and 'master_key' not in person['possessions']:
                 events.append(_event(result, len(events), 'door_lock_blocked', person_id,
                                      person['location'], {'door': door_id}))
                 continue
@@ -204,7 +220,8 @@ def resolve_actions(state, answers, rng):
         if door and not door.get('open', False):
             inside = result['locations'][origin]['kind'] == 'bedroom'
             can_open = not door['barricaded'] and (not door['locked'] or
-                       (inside and door['opens_from_inside']) or edge['door'] in person['possessions'])
+                       (inside and door['opens_from_inside']) or edge['door'] in person['possessions']
+                       or 'master_key' in person['possessions'])
             if not can_open:
                 events.append(_event(result, len(events), 'movement_blocked', person_id, origin,
                                      {'destination': destination, 'door': edge['door']}))
