@@ -55,8 +55,10 @@ def available_actions(state, person_id):
             options.append({'id': f"treat:{other['id']}", 'label': f"Treat {other['name']}"})
         for index, belief in enumerate(person['knowledge']):
             if belief.get('claim'):
+                claim = belief['claim']
+                preview = claim if len(claim) <= 100 else claim[:97] + '...'
                 options.append({'id': f"share:{other['id']}:{index}",
-                                'label': f"Tell {other['name']}: {belief['claim']}"})
+                                'label': f"Tell {other['name']}: {preview}"})
     return options
 
 

@@ -63,6 +63,47 @@ class JevClient:
 
     def decide(self, request):
         options = request['options']
+        if not options or len({item['id'] for item in options}) != len(options):
+            raise JevError('invalid_request', 'Choice options must be nonempty and distinct')
+        if len(options) <= 255:
+            return self._decide_single(request)
+
+        # Jev supports at most 255 choices. Group by action and, for a
+        # communication, recipient; every offered action remains reachable.
+        groups = {}
+        for option in options:
+            parts = option['id'].split(':')
+            key = ':'.join(parts[:2]) if parts[0] == 'share' and len(parts) > 1 else parts[0]
+            groups.setdefault(key, []).append(option)
+        nodes = []
+        for key, members in groups.items():
+            for offset in range(0, len(members), 200):
+                chunk = members[offset:offset + 200]
+                examples = '; '.join(item['label'][:120] for item in chunk[:2])
+                nodes.append({'label': f'{key}: {len(chunk)} choices, including {examples}', 'options': chunk})
+        while len(nodes) > 255:
+            nodes = [{'label': f"Choices including {chunk[0]['label']} and {len(chunk) - 1} other groups",
+                      'children': chunk} for offset in range(0, len(nodes), 200)
+                     if (chunk := nodes[offset:offset + 200])]
+        stages = []
+        while True:
+            group_request = {**request, 'id': f"{request['id']}:stage{len(stages)}",
+                             'options': [{'id': f'group_{index}', 'label': node['label']}
+                                         for index, node in enumerate(nodes)]}
+            selected = self._decide_single(group_request)
+            stages.append(selected['evidence'])
+            chosen = nodes[int(selected['option_id'].removeprefix('group_'))]
+            if 'children' in chosen:
+                nodes = chosen['children']
+                continue
+            final = self._decide_single({**request, 'options': chosen['options']})
+            stages.append(final['evidence'])
+            final['evidence'] = {**final['evidence'], 'attempts': sum(stage['attempts'] for stage in stages),
+                                 'stages': stages}
+            return final
+
+    def _decide_single(self, request):
+        options = request['options']
         criteria = {item['id']: item['label'] for item in options}
         if not self.api_key:
             raise JevError('authentication', 'Jev API key is not configured')
@@ -95,7 +136,9 @@ class JevClient:
                 raise JevError('authentication', f'Jev authentication failed (HTTP {status})', attempt, status)
             if status != 200:
                 raise JevError('provider_unavailable', f'Jev request failed (HTTP {status})', attempt, status)
-            return self._validate(request, criteria, payload, attempt)
+            result = self._validate(request, criteria, payload, attempt)
+            result['evidence']['question'] = body['questions']
+            return result
         raise AssertionError('Unreachable retry state')
 
     def _validate(self, request, criteria, payload, attempts):

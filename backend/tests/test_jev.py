@@ -107,14 +107,57 @@ def test_endpoint_must_match_selected_provider_origin():
         JevClient(route='typesafe', api_key='secret', endpoint='https://example.com/collect')
 
 
-def test_provider_choice_limit_fails_before_making_a_request():
+def test_decision_context_limits_history_without_deleting_it_from_the_world():
+    state = generate_scenario(17)
+    person = state['people']['person_2']
+    person['history'] = [{'event_id': f'event-{i}', 'time': i, 'description': 'event', 'actors': []} for i in range(200)]
+    person['knowledge'] = [{'kind': 'belief', 'claim': f'belief {i}', 'source': 'inference', 'time': i} for i in range(200)]
+    context = perceive(state, 'person_2')['person']
+    assert len(context['history']) < 200
+    assert len(context['knowledge']) < 200
+    assert context['history'][-1]['event_id'] == 'event-199'
+    assert context['knowledge'][-1]['claim'] == 'belief 199'
+    assert len(state['people']['person_2']['history']) == 200
+    assert len(state['people']['person_2']['knowledge']) == 200
+
+
+def test_large_action_set_is_selected_in_stages_without_losing_options():
     request = request_for(generate_scenario(17))
-    request['options'] = [{'id': f'action-{i}', 'label': f'Action {i}'} for i in range(256)]
+    request['options'] = [{'id': f'group{i // 100}:action-{i}', 'label': f'Action {i}'} for i in range(306)]
     calls = []
     def transport(*args):
-        calls.append(args)
-        return 200, response(request, 'action-0')
-    with pytest.raises(JevError) as error:
-        JevClient(route='typesafe', api_key='test', transport=transport).decide(request)
-    assert error.value.code == 'invalid_request'
-    assert calls == []
+        _, body, _, _ = args
+        calls.append(body)
+        question_id, question = next(iter(body['questions'].items()))
+        options = list(question['criteria'])
+        assert len(options) <= 255
+        choice = options[-1]
+        probabilities = {option: float(option == choice) for option in options}
+        return 200, {'model': 'jev-test', 'answers': {question_id: {'type': 'choice', 'choice': choice,
+                    'probabilities': probabilities}}, 'usage': {'input_tokens': 5, 'output_tokens': 1}}
+    result = JevClient(route='typesafe', api_key='test', transport=transport).decide(request)
+    assert len(calls) == 2
+    assert result['option_id'] == 'group3:action-305'
+    assert len(result['evidence']['stages']) == 2
+    assert result['evidence']['stages'][0]['question'] == calls[0]['questions']
+    json.dumps(result)
+
+
+def test_crowded_hotel_actions_can_be_sent_to_jev():
+    state = generate_scenario(17)
+    for person in state['people'].values():
+        person['location'] = 'lobby'
+    request = request_for(state, 'person_1')
+    assert len(request['options']) > 255
+    calls = []
+    def transport(endpoint, body, headers, timeout):
+        question_id, question = next(iter(body['questions'].items()))
+        choices = list(question['criteria'])
+        calls.append(choices)
+        choice = choices[0]
+        return 200, {'model': 'jev-test', 'answers': {question_id: {'type': 'choice', 'choice': choice,
+                    'probabilities': {item: float(item == choice) for item in choices}}}, 'usage': {}}
+    answer = JevClient(route='openrouter', api_key='test', transport=transport).decide(request)
+    assert answer['option_id'] in {option['id'] for option in request['options']}
+    assert len(calls) == 2
+    assert all(len(choices) <= 255 for choices in calls)

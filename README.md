@@ -1,9 +1,25 @@
 # Survival simulator
 
-The hotel simulation is under development. The current application contains the initial Django and React foundation.
+Run a seven-day hotel outbreak simulation with individual decisions, a timeline, an announcement intervention and replayable forks. The default scenario has 100 people and one infected guest.
 
-Run `docker compose up -d` to start the dedicated MySQL instance on localhost port 33316. From the repository root, create a virtual environment with `python -m venv .venv` and install the backend with `.venv\Scripts\python -m pip install -r backend\requirements.lock`. From `backend`, run `..\.venv\Scripts\python manage.py migrate` and `..\.venv\Scripts\python manage.py runserver 127.0.0.1:8000`. In another terminal, run `npm ci` and `npm run dev` from `frontend`. Visit the URL printed by Vite.
+## Local setup
 
-The default database credentials are for local development. `.env.example` documents configuration; set environment variables for Django separately if overriding them. `docker compose down` stops the database and retains its volume.
+The examples use PowerShell on Windows and Python 3.12.
 
-The Jev adapter supports OpenRouter and TypeSafe System One. Supply `OPENROUTER_API_KEY` for OpenRouter or `TYPESAFE_API_KEY` for TypeSafe in the worker's environment. Never commit keys. Jev receives the decision context and offered choices, so those inputs leave the local machine. A worker and run interface are still under development.
+1. Run `docker compose up -d` from the repository root. The dedicated MySQL instance listens on `127.0.0.1:33316` and keeps its data in a Docker volume.
+2. Run `python -m venv .venv` and `.venv\Scripts\python -m pip install -r backend\requirements.lock`.
+3. From `backend`, run `..\.venv\Scripts\python manage.py migrate`, then `..\.venv\Scripts\python manage.py runserver 127.0.0.1:8000`.
+4. In a second terminal, set a Jev API key in the environment and run `..\.venv\Scripts\python manage.py simulation_worker` from `backend`.
+5. In a third terminal, run `npm ci` and `npm run dev` from `frontend`. Open the URL printed by Vite.
+
+The default database credentials are for local development. `.env.example` documents configuration; Compose reads a root `.env` file, but Django and the worker read their process environment. Set matching environment variables in each terminal if overriding defaults. `docker compose down` stops the database and retains its volume.
+
+## Jev and runs
+
+The default route is OpenRouter. Set `OPENROUTER_API_KEY` in the worker terminal. To use TypeSafe instead, set `JEV_ROUTE=typesafe` and `TYPESAFE_API_KEY`. `JEV_MODEL` can override the default model for the selected route. Never commit keys. Jev receives each decision's person context and offered choices, so those inputs leave the local machine. Provider usage is recorded when returned; actual cost depends on the selected provider and model.
+
+Create a run with a seed, start it, and leave the worker running. You can inspect a person or timeline while it advances. Pause takes effect at a completed decision boundary; once paused, send an announcement if the system has power. A failed decision pauses the run with a reason; Retry keeps already saved sibling answers. Fork from a committed moment to replay the saved history without new Jev calls and continue separately. A fork does not include interventions made after the chosen moment.
+
+## Checks
+
+The MySQL test database is separate from the application database. A fresh Compose volume creates `test_survival` and grants the local application user access to it. From `backend`, run `..\.venv\Scripts\python -m pytest -q`; from `frontend`, run `npm test -- --run` and `npm run build`. Pytest reuses the test database. The end-to-end test uses a scripted provider and a shortened scenario; it does not make paid Jev calls.

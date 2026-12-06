@@ -13,10 +13,15 @@ def perceive(state, person_id):
         behaviour = 'violent and unresponsive' if other['infection']['status'] == 'turned' else 'no unusual behaviour observed'
         visible.append({'id': other['id'], 'name': other['name'], 'role': other['role'],
                         'health': other['health'], 'behaviour': behaviour})
-    return {
-        'person': {key: deepcopy(person[key]) for key in (
+    profile = {key: deepcopy(person[key]) for key in (
             'id', 'name', 'age', 'role', 'traits', 'skills', 'priorities', 'needs',
-            'health', 'relationships', 'knowledge', 'history', 'possessions', 'activity')},
+            'health', 'relationships', 'possessions', 'activity')}
+    # Full history stays in the world; the provider receives a bounded recent view.
+    for key in ('knowledge', 'history'):
+        profile[key] = deepcopy(person[key][-30:])
+    profile['omitted_context'] = {key: max(0, len(person[key]) - 30) for key in ('knowledge', 'history')}
+    return {
+        'person': profile,
         'location': deepcopy(state['locations'][location]),
         'people_here': visible,
         'exits': [{'to': edge['to'], 'door': edge['door']} for edge in state['connections']
