@@ -1,6 +1,6 @@
 import pytest
 
-from simulation.models import SimulationRun
+from simulation.models import Decision, Moment, SimulationRun
 from simulation import services
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -18,6 +18,24 @@ def test_create_run_and_inspect_hotel_and_person(client):
     person = client.get(f'/api/runs/{run_id}/people/person_1/').json()
     assert person['person']['role'] == 'guest'
     assert person['person']['infection']['status'] == 'bitten'
+
+
+def test_person_decision_history_paginates_to_its_first_record(client):
+    run_id = services.create_run(17)
+    run = SimulationRun.objects.get(pk=run_id)
+    for sequence in range(5):
+        moment = Moment.objects.create(run=run, sequence=sequence, time=sequence * 300,
+                                       status='committed', snapshot=run.checkpoint)
+        Decision.objects.create(moment=moment, request_id=f'{sequence}:person_1',
+                                request={'person_id': 'person_1'},
+                                answer={'request_id': f'{sequence}:person_1', 'option_id': 'stay'})
+    first = client.get(f'/api/runs/{run_id}/people/person_1/?limit=2').json()
+    second = client.get(f"/api/runs/{run_id}/people/person_1/?limit=2&before={first['next_decision_cursor']}").json()
+    final = client.get(f"/api/runs/{run_id}/people/person_1/?limit=2&before={second['next_decision_cursor']}").json()
+    assert [item['moment_sequence'] for item in first['decisions']] == [4, 3]
+    assert [item['moment_sequence'] for item in second['decisions']] == [2, 1]
+    assert [item['moment_sequence'] for item in final['decisions']] == [0]
+    assert final['next_decision_cursor'] is None
 
 
 def test_invalid_lifecycle_transitions_and_seed_are_rejected(client):

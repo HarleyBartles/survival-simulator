@@ -61,7 +61,14 @@ export default function App() {
   useEffect(() => {
     if (!runId || !selected) { setPerson(null); return; }
     let active = true;
-    api.person(runId, selected).then(value => { if (active) setPerson(value); })
+    api.person(runId, selected).then(value => {
+      if (active) setPerson(previous => {
+        if (!previous || previous.person.id !== value.person.id || previous.decisions.length <= 50) return value;
+        const unique = new Map([...previous.decisions, ...value.decisions].map(decision => [decision.request_id, decision]));
+        return {...value, decisions: Array.from(unique.values()).sort((left, right) => right.moment_sequence - left.moment_sequence),
+          next_decision_cursor: previous.next_decision_cursor};
+      });
+    })
       .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : 'Could not load person'); });
     return () => { active = false; };
   }, [runId, selected, run?.time]);
@@ -98,6 +105,17 @@ export default function App() {
     appendEvents(page);
   }
 
+  async function loadEarlierDecisions() {
+    if (!runId || !selected || !person || person.next_decision_cursor === null) return;
+    const older = await api.person(runId, selected, person.next_decision_cursor);
+    setPerson(previous => {
+      if (!previous || previous.person.id !== older.person.id) return older;
+      const unique = new Map([...previous.decisions, ...older.decisions].map(decision => [decision.request_id, decision]));
+      return {...previous, decisions: Array.from(unique.values()).sort((left, right) => right.moment_sequence - left.moment_sequence),
+        next_decision_cursor: older.next_decision_cursor};
+    });
+  }
+
   return <main>
     <header><h1>Survival simulator</h1><p>Hotel outbreak</p></header>
     {error && <div role="alert" className="error">{error}</div>}
@@ -118,7 +136,7 @@ export default function App() {
       {run.last_moment !== null && <section className="fork"><label>Fork at moment <input type="number" min="0" max={run.last_moment} placeholder={String(run.last_moment)} value={forkSequence} onChange={event => setForkSequence(event.target.value)} /></label>
         <button disabled={busy} onClick={() => perform(fork)}>Fork run</button><small>Leave blank for the latest committed moment.</small></section>}
       <div className="layout"><HotelView locations={locations} connections={connections} selectPerson={setSelected} />
-        {person ? <PersonDetail details={person} close={() => setSelected(null)} /> : <Timeline events={events} more={cursor === null ? undefined : () => perform(moreEvents)} />}</div>
+        {person ? <PersonDetail details={person} close={() => setSelected(null)} onLoadEarlier={() => perform(loadEarlierDecisions)} /> : <Timeline events={events} more={cursor === null ? undefined : () => perform(moreEvents)} />}</div>
     </>}
   </main>;
 }

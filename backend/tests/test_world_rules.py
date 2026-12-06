@@ -384,6 +384,21 @@ def test_person_can_choose_to_follow_companion_through_an_open_exit():
     assert any(event['kind'] == 'followed' and event['actors'] == ['person_2'] for event in events)
 
 
+def test_following_companion_into_the_storm_applies_the_same_travel_hazard():
+    state = generate_scenario(17)
+    state['people']['person_1']['location'] = 'car_park'
+    state['people']['person_2']['location'] = 'car_park'
+    state['configuration']['storm_travel_injury_percent'] = 100
+    answers = [{'person_id': 'person_1', 'option_id': 'move:road'},
+               {'person_id': 'person_2', 'option_id': 'follow:person_1'}]
+    after, events = resolve_actions(state, answers, Random(1))
+    assert after['people']['person_1']['location'] == 'road'
+    assert after['people']['person_2']['location'] == 'road'
+    assert after['people']['person_1']['health'] == 'injured'
+    assert after['people']['person_2']['health'] == 'injured'
+    assert sum(event['kind'] == 'storm_injury' for event in events) == 2
+
+
 def test_road_traveller_can_return_or_cross_the_boundary_and_escape():
     state = generate_scenario(17)
     state['people']['person_3']['location'] = 'road'

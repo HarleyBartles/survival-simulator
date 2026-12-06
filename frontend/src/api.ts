@@ -17,7 +17,7 @@ export const api = {
   create: (seed: number) => post<Run>('/api/runs/', {seed}),
   run: (id: string) => get<Run>(root(id)),
   locations: (id: string) => get<{locations: Location[]; connections: Connection[]}>(`${root(id)}locations/`),
-  person: (id: string, personId: string) => get<PersonDetails>(`${root(id)}people/${encodeURIComponent(personId)}/`),
+  person: (id: string, personId: string, before?: number) => get<PersonDetails>(`${root(id)}people/${encodeURIComponent(personId)}/${before === undefined ? '' : `?before=${before}`}`),
   events: (id: string, cursor?: number) => get<{events: SimEvent[]; next_cursor: number | null}>(`${root(id)}events/${cursor ? `?cursor=${cursor}` : ''}`),
   control: (id: string, action: string) => post<Run>(`${root(id)}${action}/`),
   announce: (id: string, kind: string, text: string) => post(`${root(id)}announcements/`, {kind, text}),

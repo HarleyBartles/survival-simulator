@@ -66,6 +66,14 @@ def _event(state, index, kind, person_id, location, data):
     return make_event(state, kind, [person_id], location, data)
 
 
+def _storm_injures_traveller(state, person_id, destination, rng):
+    injured = (destination in ('car_park', 'road') and state['outside']['storm']
+               and rng.randrange(100) < state['configuration']['storm_travel_injury_percent'])
+    if injured:
+        state['people'][person_id]['health'] = 'injured'
+    return injured
+
+
 def resolve_actions(state, answers, rng):
     result = deepcopy(state)
     events = []
@@ -95,9 +103,12 @@ def resolve_actions(state, answers, rng):
             if destination == origin:
                 person['activity'] = {'kind': 'following', 'person_id': target_id}
                 events.append(_event(result, len(events), 'waiting_to_follow', person_id, origin, {'target': target_id}))
-            elif edge and not (door and (door['barricaded'] or not door.get('open', False))):
+            elif (edge and not (door and (door['barricaded'] or not door.get('open', False)))
+                  and not (origin == 'road' and destination == 'boundary' and result['outside']['road_blocked'])):
                 person['location'] = destination
                 person['hidden'] = False
+                if _storm_injures_traveller(result, person_id, destination, rng):
+                    events.append(_event(result, len(events), 'storm_injury', person_id, destination, {}))
                 if destination == 'boundary':
                     person['escaped'] = True
                     result['scheduled_events'] = [event for event in result['scheduled_events']
@@ -305,12 +316,9 @@ def resolve_actions(state, answers, rng):
             events.append(_event(result, len(events), 'movement_blocked', person_id, origin,
                                  {'destination': destination, 'reason': 'road_blocked'}))
             continue
-        storm_injury = (destination in ('car_park', 'road') and result['outside']['storm']
-                        and rng.randrange(100) < result['configuration']['storm_travel_injury_percent'])
         person['location'] = destination
         person['hidden'] = False
-        if storm_injury:
-            person['health'] = 'injured'
+        if _storm_injures_traveller(result, person_id, destination, rng):
             events.append(_event(result, len(events), 'storm_injury', person_id, destination, {}))
         if destination == 'boundary':
             person['escaped'] = True

@@ -68,9 +68,25 @@ def person_detail(request, run_id, person_id):
     person = run.checkpoint['people'].get(person_id)
     if person is None:
         return Response({'error': 'Person not found'}, status=404)
-    decisions = list(Decision.objects.filter(moment__run=run, request__person_id=person_id)
-                     .order_by('-moment__sequence').values('request_id', 'request', 'answer')[:50])
-    return Response({'person': person, 'decisions': decisions})
+    try:
+        before = request.query_params.get('before')
+        before = int(before) if before is not None else None
+        limit = int(request.query_params.get('limit', '50'))
+        if (before is not None and before < 0) or not 1 <= limit <= 100:
+            raise ValueError
+    except ValueError:
+        return Response({'error': 'Decision cursor must be nonnegative and limit must be 1 to 100'}, status=400)
+    query = Decision.objects.filter(moment__run=run, request__person_id=person_id)
+    if before is not None:
+        query = query.filter(moment__sequence__lt=before)
+    rows = list(query.order_by('-moment__sequence').values(
+        'request_id', 'request', 'answer', 'moment__sequence')[:limit + 1])
+    has_more = len(rows) > limit
+    decisions = rows[:limit]
+    for decision in decisions:
+        decision['moment_sequence'] = decision.pop('moment__sequence')
+    next_cursor = decisions[-1]['moment_sequence'] if has_more else None
+    return Response({'person': person, 'decisions': decisions, 'next_decision_cursor': next_cursor})
 
 
 @local_api(['GET'])

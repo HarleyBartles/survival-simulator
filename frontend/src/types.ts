@@ -8,4 +8,9 @@ export type Occupant = { id: string; name: string; role: string; health: string;
 export type Location = { id: string; kind: string; occupants: Occupant[] };
 export type Connection = { from: string; to: string; door: string | null };
 export type SimEvent = { id: string; moment: number; kind: string; actors: string[]; location: string; data: Record<string, unknown> };
-export type PersonDetails = { person: { id: string; name: string; role: string; location: string; [key: string]: unknown }; decisions: unknown[] };
+export type PersonDecision = { request_id: string; moment_sequence: number; request: unknown; answer: unknown };
+export type PersonDetails = {
+  person: { id: string; name: string; role: string; location: string; [key: string]: unknown };
+  decisions: PersonDecision[];
+  next_decision_cursor: number | null;
+};
