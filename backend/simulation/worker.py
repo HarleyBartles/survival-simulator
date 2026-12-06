@@ -1,0 +1,91 @@
+"""Lease and execute one durable decision boundary at a time."""
+
+import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import timedelta
+
+from django.db import transaction
+from django.utils import timezone
+
+from . import services
+from .jev import JevError
+from .models import Decision, SimulationRun
+
+# Covers the bounded provider retry window for grouped, staged Jev choices.
+LEASE_SECONDS = 360
+MAX_PROVIDER_CONCURRENCY = 8
+
+
+@transaction.atomic
+def claim_run(run_id):
+    run = SimulationRun.objects.select_for_update().get(pk=run_id)
+    now = timezone.now()
+    if run.status != 'running' or (run.lease_token and run.lease_until and run.lease_until > now):
+        return None
+    token = uuid.uuid4()
+    run.lease_token = token
+    run.lease_until = now + timedelta(seconds=LEASE_SECONDS)
+    run.save(update_fields=['lease_token', 'lease_until'])
+    return token
+
+
+@transaction.atomic
+def renew_lease(run_id, token):
+    run = SimulationRun.objects.select_for_update().get(pk=run_id)
+    services._assert_lease(run, token)
+    run.lease_until = timezone.now() + timedelta(seconds=LEASE_SECONDS)
+    run.save(update_fields=['lease_until'])
+
+
+@transaction.atomic
+def release_lease(run_id, token):
+    run = SimulationRun.objects.select_for_update().get(pk=run_id)
+    if run.lease_token == token:
+        run.lease_token = None
+        run.lease_until = None
+        run.save(update_fields=['lease_token', 'lease_until'])
+
+
+@transaction.atomic
+def fail_decision(run_id, token, request_id, error):
+    run = SimulationRun.objects.select_for_update().get(pk=run_id)
+    services._assert_lease(run, token)
+    run.status = 'stopped' if run.stop_requested else 'decision_failed'
+    run.stop_requested = False
+    run.error = {'request_id': request_id, 'code': getattr(error, 'code', 'invalid_answer'),
+                 'message': str(error), 'attempts': getattr(error, 'attempts', 0)}
+    run.lease_token = None
+    run.lease_until = None
+    run.save(update_fields=['status', 'error', 'stop_requested', 'lease_token', 'lease_until'])
+
+
+def run_once(run_id, token, client):
+    if token is None:
+        raise services.RunStateError('No worker lease')
+    renew_lease(run_id, token)
+    try:
+        moment = services.prepare_moment(run_id)
+        decisions = list(Decision.objects.filter(moment=moment, answer__isnull=True).order_by('request_id'))
+        failure = None
+        for offset in range(0, len(decisions), MAX_PROVIDER_CONCURRENCY):
+            batch = decisions[offset:offset + MAX_PROVIDER_CONCURRENCY]
+            with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+                futures = {pool.submit(client.decide, decision.request): decision for decision in batch}
+                for future in as_completed(futures):
+                    decision = futures[future]
+                    renew_lease(run_id, token)
+                    try:
+                        answer = future.result()
+                        services.record_answer(run_id, answer, lease_token=token)
+                    except (JevError, services.InvalidAnswer) as error:
+                        failure = failure or (decision.request_id, error)
+            if failure:
+                break
+        if failure:
+            request_id, error = failure
+            fail_decision(run_id, token, request_id, error)
+            return
+        renew_lease(run_id, token)
+        services.commit_moment(run_id, lease_token=token)
+    finally:
+        release_lease(run_id, token)
