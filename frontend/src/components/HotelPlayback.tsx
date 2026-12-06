@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import Phaser from 'phaser';
 
-type Person = { id: string; name: string; role: string; location: string; health: string; infection: string; escaped: boolean; relationships: {person_id: string; kind: string; trust: number}[] };
-type Frame = { sequence: number; time: number; people: Person[]; events: {id: string; kind: string; actors: string[]; location: string; data: Record<string, unknown>}[] };
+type Activity = { id:string; kind:string; origin:string; destination:string; started_at:number; ends_at:number; status:string; pace:string } | null;
+type Person = { id: string; name: string; role: string; location: string; health: string; infection: string; escaped: boolean; activity:Activity; intention?:{kind:string;reason:string;status:string}|null; attempts?:{approach:string;outcome:string;target:string}[]; relationships: {person_id: string; kind: string; trust: number}[] };
+type Frame = { sequence: number; time: number; version:number; people: Person[]; events: {id: string; kind: string; actors: string[]; location: string; data: Record<string, unknown>}[] };
 type Room = { id: string; x: number; y: number; w: number; h: number; label: string };
 type Point = {x:number; y:number};
 type Passage = {from:string; to:string; path:Point[]};
@@ -11,6 +12,24 @@ export function movementOrigin(previous: {floor:string; sequence:number; positio
   const origin = previous?.positions.get(person.id);
   return playing && previous?.floor === floor && previous.sequence + 1 === sequence && origin && origin.location !== person.location
     ? origin : undefined;
+}
+export function travelProgress(activity:Activity, time:number):number {
+  if (!activity || activity.kind !== 'travel' || activity.status !== 'travelling') return 0;
+  const duration=activity.ends_at-activity.started_at;
+  return duration<=0 ? 1 : Math.max(0,Math.min(1,(time-activity.started_at)/duration));
+}
+function along(points:Point[], progress:number):Point {
+  const lengths=points.slice(1).map((point,index)=>Math.hypot(point.x-points[index].x,point.y-points[index].y));
+  const total=lengths.reduce((sum,length)=>sum+length,0)||1;
+  let remaining=total*Math.max(0,Math.min(1,progress));
+  for(let i=0;i<lengths.length;i++) {
+    if(remaining<=lengths[i]) { const ratio=lengths[i] ? remaining/lengths[i] : 1; return {x:points[i].x+(points[i+1].x-points[i].x)*ratio,y:points[i].y+(points[i+1].y-points[i].y)*ratio}; }
+    remaining-=lengths[i];
+  }
+  return points[points.length-1];
+}
+export function travelPosition(activity:Activity,time:number,points:Point[]):Point {
+  return along(points,travelProgress(activity,time));
 }
 
 const ground: Room[] = [
@@ -61,11 +80,11 @@ export function routeBetween(floor:string, from:string, to:string): Point[] | nu
 const colors: Record<string, number> = { uninfected:0x60d6c0, bitten:0xffbd65, turned:0xff6374, inactive:0x9177a8, dead:0x738398 };
 function clock(seconds:number) { return `Day ${Math.floor(seconds/86400)+1} · ${String(Math.floor(seconds%86400/3600)).padStart(2,'0')}:${String(Math.floor(seconds%3600/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`; }
 
-function MapCanvas({frame, floor, selected, playing, onSelect, onHover}: {frame:Frame; floor:string; selected:string|null; playing:boolean; onSelect:(id:string)=>void; onHover:(id:string|null)=>void}) {
+function MapCanvas({frame, floor, selected, playing, playbackTime, onSelect, onHover}: {frame:Frame; floor:string; selected:string|null; playing:boolean; playbackTime:number; onSelect:(id:string)=>void; onHover:(id:string|null)=>void}) {
   const container = useRef<HTMLDivElement>(null);
   const gameRef = useRef<Phaser.Game | null>(null);
-  const stateRef = useRef({frame, floor, selected, playing, onSelect, onHover});
-  stateRef.current = {frame, floor, selected, playing, onSelect, onHover};
+  const stateRef = useRef({frame, floor, selected, playing, playbackTime, onSelect, onHover});
+  stateRef.current = {frame, floor, selected, playing, playbackTime, onSelect, onHover};
   useEffect(() => {
     if (!container.current) return;
     class HotelScene extends Phaser.Scene {
@@ -76,7 +95,7 @@ function MapCanvas({frame, floor, selected, playing, onSelect, onHover}: {frame:
       const draw = () => {
       this.tweens.killAll();
       this.children.removeAll(true);
-      const {frame, floor, selected, playing, onSelect, onHover} = stateRef.current;
+      const {frame, floor, selected, playing, playbackTime, onSelect, onHover} = stateRef.current;
       const mapRooms = rooms(floor);
       const visible = new Set(mapRooms.map(room=>room.id));
       const isNext = playing && previous?.floor === floor && previous.sequence + 1 === frame.sequence;
@@ -92,13 +111,22 @@ function MapCanvas({frame, floor, selected, playing, onSelect, onHover}: {frame:
         occupants.forEach((person,i)=> {
           const columns = Math.max(1,Math.floor((room.w-20)/17));
           const x=room.x+13+(i%columns)*17, y=room.y+32+Math.floor(i/columns)*17;
-          positions.set(person.id, {x, y, location: person.location});
-          const candidate = movementOrigin(previous, person, floor, frame.sequence, playing);
+          const activity=person.activity;
+          let shown={x,y};
+          if(activity?.kind==='travel' && activity.status==='travelling' && visible.has(activity.destination)) {
+            const destinationRoom=mapRooms.find(item=>item.id===activity.destination)!;
+            const destination={x:destinationRoom.x+destinationRoom.w/2,y:destinationRoom.y+destinationRoom.h/2};
+            const route=routeBetween(floor,activity.origin,activity.destination);
+            if(route) shown=travelPosition(activity,playbackTime,[{x,y},...route,destination]);
+          }
+          positions.set(person.id, {x:shown.x, y:shown.y, location: person.location});
+          const prior=previous?.people.get(person.id);
+          const arrivalAlreadyRecorded=prior?.activity?.kind==='travel' && prior.activity.ends_at<=frame.time;
+          const candidate = arrivalAlreadyRecorded ? undefined : movementOrigin(previous, person, floor, frame.sequence, playing);
           const route = candidate ? routeBetween(floor, candidate.location, person.location) : null;
           const origin = route ? candidate : undefined;
           const color=colors[person.health==='dead'?'dead':person.infection] ?? colors.uninfected;
-          const dot=this.add.circle(origin?.x ?? x,origin?.y ?? y,6,color).setStrokeStyle(person.id===selected?3:1,person.id===selected?0xffffff:0x193042).setInteractive({useHandCursor:true});
-          const prior = previous?.people.get(person.id);
+          const dot=this.add.circle(origin?.x ?? shown.x,origin?.y ?? shown.y,6,color).setStrokeStyle(person.id===selected?3:1,person.id===selected?0xffffff:0x193042).setInteractive({useHandCursor:true});
           if (isNext && prior && stairTransition(prior.location,person.location,visible)==='arrive') {
             dot.setAlpha(0);
             this.tweens.add({targets:dot, alpha:1, duration:700});
@@ -135,26 +163,32 @@ function MapCanvas({frame, floor, selected, playing, onSelect, onHover}: {frame:
     gameRef.current = game;
     return ()=>{gameRef.current = null; game.canvas?.remove(); game.destroy(true);};
   },[]);
-  useEffect(() => { gameRef.current?.events.emit('hotel:update'); }, [frame, floor, selected, onSelect, onHover]);
+  useEffect(() => { gameRef.current?.events.emit('hotel:update'); }, [frame, floor, selected, onSelect, onHover, playbackTime]);
   return <div ref={container} className="phaser-canvas" aria-label="Hotel floor map" />;
 }
 
 export default function HotelPlayback({runId,lastMoment}: {runId:string; lastMoment:number|null}) {
   const [sequence,setSequence]=useState(-1); const [floor,setFloor]=useState('ground');
   const [frame,setFrame]=useState<Frame|null>(null); const [selected,setSelected]=useState<string|null>(null);
+  const [playbackTime,setPlaybackTime]=useState(0); const [nextTime,setNextTime]=useState<number|null>(null);
   const [hovered,setHovered]=useState<string|null>(null);
   const [playing,setPlaying]=useState(false); const [error,setError]=useState('');
   const selectPerson = useRef((id:string)=>setSelected(id)).current;
   const hoverPerson = useRef((id:string|null)=>setHovered(id)).current;
-  useEffect(()=>{setSequence(-1);setPlaying(false);setSelected(null);},[runId]);
-  useEffect(()=>{let active=true; setError(''); fetch(`/api/runs/${encodeURIComponent(runId)}/playback/?sequence=${sequence}`).then(async response=>{if(!response.ok)throw new Error('Could not load recorded moment'); return response.json() as Promise<Frame>;}).then(data=>{if(active)setFrame(data);}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[runId,sequence]);
-  useEffect(()=>{if(!playing || lastMoment===null)return; const timer=window.setInterval(()=>setSequence(current=>{if(current>=lastMoment){setPlaying(false);return current;}return current+1;}),900);return()=>window.clearInterval(timer);},[playing,lastMoment]);
+  useEffect(()=>{setSequence(-1);setPlaying(false);setSelected(null);setNextTime(null);},[runId]);
+  useEffect(()=>{let active=true; setError(''); fetch(`/api/runs/${encodeURIComponent(runId)}/playback/?sequence=${sequence}`).then(async response=>{if(!response.ok)throw new Error('Could not load recorded moment'); return response.json() as Promise<Frame>;}).then(data=>{if(active){setFrame(data);setPlaybackTime(data.time);}}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[runId,sequence]);
+  useEffect(()=>{if(!playing || lastMoment===null || sequence>=lastMoment){setNextTime(null);return;} let active=true; fetch(`/api/runs/${encodeURIComponent(runId)}/playback/?sequence=${sequence+1}`).then(async response=>{if(!response.ok)throw new Error('Could not load next recorded moment');return response.json() as Promise<Frame>;}).then(data=>{if(active)setNextTime(data.time);}).catch(e=>{if(active)setError(e.message);}); return()=>{active=false;};},[playing,runId,sequence,lastMoment]);
+  useEffect(()=>{if(!playing || !frame)return; const timer=window.setInterval(()=>setPlaybackTime(current=>{
+    if(nextTime!==null && current>=nextTime){setSequence(value=>Math.min(lastMoment??value,value+1));return current;}
+    if(sequence===lastMoment && current>=frame.time){setPlaying(false);return current;}
+    return current+1;
+  }),33);return()=>window.clearInterval(timer);},[playing,nextTime,lastMoment,sequence,frame]);
   const person=frame?.people.find(p=>p.id===selected);
   const hover=frame?.people.find(p=>p.id===hovered);
-  return <section className="playback"><div className="playback-heading"><div><p className="eyebrow">RECORDED HOTEL · PHASER PROOF</p><h2>Watch the hotel</h2><p>Room positions are illustrative. The replay uses recorded checkpoints.</p></div><div className="replay-clock">{frame?clock(frame.time):'Loading…'}</div></div>
+  return <section className="playback"><div className="playback-heading"><div><p className="eyebrow">RECORDED HOTEL · PHASER PROOF</p><h2>Watch the hotel</h2><p>Room positions are illustrative. The replay uses recorded checkpoints.</p></div><div className="replay-clock">{frame?clock(playbackTime):'Loading…'}</div></div>
     <div className="map-toolbar"><div className="floor-tabs">{[['ground','Ground'],['one','Floor 1'],['two','Floor 2'],['outside','Outside']].map(([id,label])=><button key={id} className={floor===id?'active':''} onClick={()=>setFloor(id)}>{label}</button>)}</div><div className="legend"><span>● Uninfected</span><span className="bitten">● Bitten</span><span className="turned">● Turned</span></div></div>
-    {error&&<p role="alert">{error}</p>}{frame&&<div className="map-layout"><div><MapCanvas frame={frame} floor={floor} selected={selected} playing={playing} onSelect={selectPerson} onHover={hoverPerson}/><div className="hover-info" aria-live="polite">{hover?`${hover.name} · ${hover.role} · ${hover.infection} · ${hover.health} · ${hover.location.replaceAll('_',' ')}`:'Hover over a dot for details; click to select.'}</div></div><aside className="map-detail">{person?<><p className="eyebrow">SELECTED PERSON</p><h3>{person.name}</h3><p>{person.role} · {person.health}</p><p><strong>{person.infection}</strong><br/>{person.location.replaceAll('_',' ')}</p><h4>Relationships</h4>{person.relationships.length?person.relationships.map(rel=>{const other=frame.people.find(p=>p.id===rel.person_id);return <button className="relation" key={rel.person_id} onClick={()=>setSelected(rel.person_id)}>{other?.name ?? rel.person_id}<small>{rel.kind} · trust {rel.trust} · {other?.location.replaceAll('_',' ')}</small></button>}):<p>No recorded relationships</p>}</>:<><p className="eyebrow">EXPLORE THE HOTEL</p><h3>Select a dot</h3><p>See a person’s condition, location and relationships.</p><p>Dots are arranged for readability within each room.</p></>}</aside></div>}
-    <div className="playback-controls"><button disabled={lastMoment===null} onClick={()=>{if(sequence===lastMoment)setSequence(-1);setPlaying(!playing);}}>{playing?'Pause playback':'Play recording'}</button><label>Recorded moment <input aria-label="Recorded moment" type="range" min={-1} max={lastMoment??-1} value={sequence} onChange={e=>{setPlaying(false);setSequence(Number(e.target.value));}}/></label><span>{sequence<0?'Start':`${sequence+1} / ${(lastMoment??-1)+1}`}</span></div>
-    {frame && <p className="moment-summary">{frame.events.length} events at this boundary · {frame.events.filter(e=>e.kind==='moved').length} moves · {frame.events.filter(e=>e.kind==='message_shared').length} messages</p>}
+    {error&&<p role="alert">{error}</p>}{frame&&<div className="map-layout"><div><MapCanvas frame={frame} floor={floor} selected={selected} playing={playing} playbackTime={playbackTime} onSelect={selectPerson} onHover={hoverPerson}/><div className="hover-info" aria-live="polite">{hover?`${hover.name} · ${hover.role} · ${hover.infection} · ${hover.health} · ${hover.location.replaceAll('_',' ')}`:'Hover over a dot for details; click to select.'}</div></div><aside className="map-detail">{person?<><p className="eyebrow">SELECTED PERSON</p><h3>{person.name}</h3><p>{person.role} · {person.health}</p><p><strong>{person.infection}</strong><br/>{person.location.replaceAll('_',' ')}</p>{person.intention&&<><h4>Current intention</h4><p>{person.intention.kind.replaceAll('_',' ')} · {person.intention.status}<br/><small>{person.intention.reason}</small></p></>}{person.activity&&<><h4>Activity</h4><p>{person.activity.kind==='travel'?`Travelling from ${person.activity.origin.replaceAll('_',' ')} to ${person.activity.destination.replaceAll('_',' ')}`:person.activity.kind.replaceAll('_',' ')}<br/><small>{person.activity.status} · arrives at {clock(person.activity.ends_at)}</small></p></>}{(person.attempts?.length ?? 0)>0&&<><h4>Recent attempts</h4><ul>{person.attempts!.slice(-3).map((attempt,index)=><li key={`${attempt.approach}-${attempt.target}-${index}`}>{attempt.approach.replaceAll('_',' ')} at {attempt.target.replaceAll('_',' ')} · {attempt.outcome}</li>)}</ul></>}<h4>Relationships</h4>{person.relationships.length?person.relationships.map(rel=>{const other=frame.people.find(p=>p.id===rel.person_id);return <button className="relation" key={rel.person_id} onClick={()=>setSelected(rel.person_id)}>{other?.name ?? rel.person_id}<small>{rel.kind} · trust {rel.trust} · {other?.location.replaceAll('_',' ')}</small></button>}):<p>No recorded relationships</p>}</>:<><p className="eyebrow">EXPLORE THE HOTEL</p><h3>Select a dot</h3><p>See a person’s condition, location and relationships.</p><p>Dots are arranged for readability within each room.</p></>}</aside></div>}
+    <div className="playback-controls"><button disabled={lastMoment===null} onClick={()=>{if(sequence===lastMoment){setSequence(-1);setPlaybackTime(frame?.time??0);}setPlaying(!playing);}}>{playing?'Pause playback':'Play recording'}</button><label>Recorded moment <input aria-label="Recorded moment" type="range" min={-1} max={lastMoment??-1} value={sequence} onChange={e=>{setPlaying(false);setSequence(Number(e.target.value));}}/></label><span>{sequence<0?'Start':`${sequence+1} / ${(lastMoment??-1)+1}`} · {playing?'30×':'paused'}</span></div>
+    {frame && <p className="moment-summary">Version {frame.version} · {frame.events.length} events at this boundary · {frame.events.filter(e=>e.kind==='moved'||e.kind==='travel_arrived').length} moves · {frame.events.filter(e=>e.kind==='message_shared').length} messages</p>}
   </section>;
 }

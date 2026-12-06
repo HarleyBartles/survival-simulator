@@ -14,7 +14,7 @@ vi.mock('phaser', () => {
   }
   return {default: {Scene, Game, AUTO: 0, Scale: {FIT: 0, CENTER_BOTH: 0}}};
 });
-import HotelPlayback, {movementOrigin, routeBetween, stairTransition} from './components/HotelPlayback';
+import HotelPlayback, {movementOrigin, routeBetween, stairTransition, travelPosition} from './components/HotelPlayback';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -53,16 +53,27 @@ test('uses the previous room position only for consecutive playback movement', (
   expect(movementOrigin(previous, {...traveller, location: 'lobby'}, 'ground', 5, true)).toBeUndefined();
 });
 
+test('travel position follows the recorded interval along the route', () => {
+  const leg = {id:'leg-1',kind:'travel',origin:'bedroom_1',destination:'corridor_1',started_at:10,ends_at:30,status:'travelling',pace:'normal'} as const;
+  const path=[{x:0,y:0},{x:10,y:0},{x:10,y:10}];
+  expect(travelPosition(leg, 9, path)).toEqual({x:0,y:0});
+  expect(travelPosition(leg, 10, path)).toEqual({x:0,y:0});
+  expect(travelPosition(leg, 20, path)).toEqual({x:10,y:0});
+  expect(travelPosition(leg, 30, path)).toEqual({x:10,y:10});
+  expect(travelPosition(leg, 40, path)).toEqual({x:10,y:10});
+  expect(travelPosition({...leg,status:'interrupted'},20,path)).toEqual({x:0,y:0});
+});
+
 test('keeps one map canvas when the floor and recorded moment change', async () => {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify({
-    sequence: url.includes('sequence=0') ? 0 : -1, time: 0, people: [], events: []
+    sequence: url.includes('sequence=0') ? 0 : -1, time: 0, version:2, people: [], events: []
   }), {status: 200})));
   const user = userEvent.setup();
   const view = render(<HotelPlayback runId="run-1" lastMoment={0} />);
-  await screen.findByText('Start');
+  await screen.findByText(/Start · paused/);
   await user.click(screen.getByRole('button', {name: 'Floor 1'}));
   await user.click(screen.getByRole('button', {name: 'Play recording'}));
-  await waitFor(() => expect(screen.getByText('1 / 1')).toBeInTheDocument(), {timeout: 3000});
+  await waitFor(() => expect(screen.getByText(/1 \/ 1/)).toBeInTheDocument(), {timeout: 3000});
   expect(screen.getByLabelText('Hotel floor map').querySelectorAll('canvas')).toHaveLength(1);
   view.unmount();
 });

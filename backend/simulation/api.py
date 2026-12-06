@@ -79,8 +79,10 @@ def playback(request, run_id):
         state = checkpoint.snapshot
     people = [{'id': p['id'], 'name': p['name'], 'role': p['role'], 'location': p['location'],
                'health': p['health'], 'infection': p['infection']['status'], 'escaped': p.get('escaped', False),
-               'relationships': p['relationships']} for p in state['people'].values()]
-    return Response({'sequence': sequence, 'time': state['time'], 'people': people,
+               'relationships': p['relationships'], 'activity': p.get('activity'),
+               'intention': p.get('intention'), 'attempts': p.get('attempts', [])}
+              for p in state['people'].values()]
+    return Response({'sequence': sequence, 'time': state['time'], 'version': state['version'], 'people': people,
                      'events': list(run.events.filter(moment__sequence=sequence).values_list('payload', flat=True))
                      if sequence >= 0 else []})
 

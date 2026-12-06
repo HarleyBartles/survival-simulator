@@ -105,6 +105,32 @@ def test_playback_returns_saved_initial_and_committed_positions(client):
     assert client.get(f'/api/runs/{run_id}/playback/?sequence=99').status_code == 404
 
 
+def test_playback_exposes_version_and_only_recorded_travel_activity(client):
+    from simulation.domain.v2.travel import start_leg
+
+    run_id = services.create_run(17)
+    run = SimulationRun.objects.get(pk=run_id)
+    state, _ = start_leg(run.checkpoint, 'person_1', 'lobby')
+    run.initial_state = state
+    run.checkpoint = state
+    run.save(update_fields=['initial_state', 'checkpoint'])
+    v2 = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
+    traveler = next(person for person in v2['people'] if person['id'] == 'person_1')
+    assert v2['version'] == 2
+    assert traveler['activity']['kind'] == 'travel'
+    assert traveler['activity']['origin'] == 'bedroom_1'
+    assert traveler['activity']['destination'] == 'corridor_1'
+    assert traveler['activity']['started_at'] == 0
+    assert traveler['activity']['ends_at'] == 20
+    assert traveler['activity']['status'] == 'travelling'
+    assert 'jev_api_key' not in str(v2).lower()
+
+    v1_id = services.create_run(17, version=1)
+    v1 = client.get(f'/api/runs/{v1_id}/playback/?sequence=-1').json()
+    assert v1['version'] == 1
+    assert all(person['activity'] is None for person in v1['people'])
+
+
 def test_state_changing_api_rejects_requests_without_csrf_token():
     from django.test import Client
     client = Client(enforce_csrf_checks=True)
