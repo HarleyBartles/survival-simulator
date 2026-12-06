@@ -1,6 +1,6 @@
 import pytest
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Event
 
 from django.db import close_old_connections
 
@@ -78,23 +78,50 @@ def test_restart_can_resume_a_partially_answered_moment_with_pause_pending():
     assert Decision.objects.get(pk=first.pk).answer['option_id'] == 'stay'
 
 
-def test_concurrent_committers_apply_one_moment_once():
+def test_concurrent_committers_apply_one_moment_once(monkeypatch):
     run_id, moment = setup_two_person_moment()
     for decision in Decision.objects.filter(moment=moment):
         services.record_answer(run_id, answer(decision, 'observe'))
-    barrier = Barrier(2)
+    first_inside = Event()
+    second_started = Event()
+    second_inside = Event()
+    release_first = Event()
+    original_resolve = services.resolve_actions
+    calls = []
 
-    def commit():
+    def slow_resolve(*args):
+        calls.append(1)
+        if len(calls) > 1:
+            second_inside.set()
+        first_inside.set()
+        assert release_first.wait(timeout=10)
+        return original_resolve(*args)
+
+    monkeypatch.setattr(services, 'resolve_actions', slow_resolve)
+
+    def commit(started=None):
         close_old_connections()
         try:
-            barrier.wait(timeout=10)
+            if started:
+                started.set()
             return services.commit_moment(run_id)
         finally:
             close_old_connections()
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _: commit(), range(2)))
+        first = pool.submit(commit)
+        assert first_inside.wait(timeout=10)
+        second = pool.submit(commit, second_started)
+        assert second_started.wait(timeout=10)
+        # The first transaction still owns the row; the second cannot resolve it.
+        try:
+            assert not second_inside.wait(timeout=0.3)
+            assert not second.done()
+        finally:
+            release_first.set()
+        results = [first.result(timeout=10), second.result(timeout=10)]
     assert results[0] == results[1]
+    assert len(calls) == 1
     assert SimulationRun.objects.get(pk=run_id).next_moment == 1
     assert WorldEvent.objects.filter(run_id=run_id).count() == 2
     assert Moment.objects.get(pk=moment.pk).status == 'committed'
