@@ -1,0 +1,5 @@
+Django==5.2.11
+djangorestframework==3.16.1
+PyMySQL[rsa]==1.1.2
+pytest==8.4.2
+pytest-django==4.11.1

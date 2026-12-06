@@ -1,0 +1,11 @@
+import os
+
+SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', 'local-development-only')
+DEBUG = os.environ.get('DJANGO_DEBUG', '1') == '1'
+ALLOWED_HOSTS = ['localhost', '127.0.0.1', 'testserver']
+ROOT_URLCONF = 'config.urls'
+INSTALLED_APPS = ['django.contrib.contenttypes', 'django.contrib.auth', 'rest_framework', 'simulation']
+MIDDLEWARE = ['django.middleware.common.CommonMiddleware']
+DATABASES = {'default': {'ENGINE': 'django.db.backends.mysql', 'NAME': os.environ.get('MYSQL_DATABASE', 'survival'), 'USER': os.environ.get('MYSQL_USER', 'survival'), 'PASSWORD': os.environ.get('MYSQL_PASSWORD', 'local-survival'), 'HOST': os.environ.get('MYSQL_HOST', '127.0.0.1'), 'PORT': os.environ.get('MYSQL_PORT', '33316'), 'OPTIONS': {'charset': 'utf8mb4'}}}
+DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+USE_TZ = True
