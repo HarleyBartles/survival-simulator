@@ -1,0 +1,60 @@
+import uuid
+
+from django.db import models
+
+
+class SimulationRun(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    status = models.CharField(max_length=24, default='ready')
+    initial_state = models.JSONField()
+    checkpoint = models.JSONField()
+    next_moment = models.PositiveIntegerField(default=0)
+    pause_requested = models.BooleanField(default=False)
+    stop_requested = models.BooleanField(default=False)
+    error = models.JSONField(null=True, blank=True)
+    parent = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class Moment(models.Model):
+    run = models.ForeignKey(SimulationRun, on_delete=models.CASCADE, related_name='moments')
+    sequence = models.PositiveIntegerField()
+    time = models.PositiveIntegerField()
+    status = models.CharField(max_length=16, default='open')
+    snapshot = models.JSONField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['run', 'sequence'], name='unique_run_moment')]
+
+
+class Decision(models.Model):
+    moment = models.ForeignKey(Moment, on_delete=models.CASCADE, related_name='decisions')
+    request_id = models.CharField(max_length=100)
+    request = models.JSONField()
+    answer = models.JSONField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['moment', 'request_id'], name='unique_moment_request')]
+
+
+class WorldEvent(models.Model):
+    run = models.ForeignKey(SimulationRun, on_delete=models.CASCADE, related_name='events')
+    moment = models.ForeignKey(Moment, null=True, blank=True, on_delete=models.CASCADE)
+    sequence = models.PositiveBigIntegerField()
+    payload = models.JSONField()
+
+    class Meta:
+        ordering = ['sequence']
+        constraints = [models.UniqueConstraint(fields=['run', 'sequence'], name='unique_run_event_sequence')]
+
+
+class Checkpoint(models.Model):
+    run = models.ForeignKey(SimulationRun, on_delete=models.CASCADE, related_name='checkpoints')
+    moment = models.OneToOneField(Moment, on_delete=models.CASCADE)
+    snapshot = models.JSONField()
+
+
+class Intervention(models.Model):
+    run = models.ForeignKey(SimulationRun, on_delete=models.CASCADE, related_name='interventions')
+    time = models.PositiveIntegerField()
+    payload = models.JSONField()
