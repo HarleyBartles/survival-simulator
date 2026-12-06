@@ -14,9 +14,20 @@ vi.mock('phaser', () => {
   }
   return {default: {Scene, Game, AUTO: 0, Scale: {FIT: 0, CENTER_BOTH: 0}}};
 });
-import HotelPlayback from './components/HotelPlayback';
+import HotelPlayback, {movementOrigin} from './components/HotelPlayback';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+test('uses the previous room position only for consecutive playback movement', () => {
+  const origin = {x: 42, y: 73, location: 'lobby'};
+  const previous = {floor: 'ground', sequence: 4, positions: new Map([['person_1', origin]])};
+  const traveller = {id: 'person_1', location: 'reception'};
+  expect(movementOrigin(previous, traveller, 'ground', 5, true)).toEqual(origin);
+  expect(movementOrigin(previous, traveller, 'ground', 5, false)).toBeUndefined();
+  expect(movementOrigin(previous, traveller, 'ground', 8, true)).toBeUndefined();
+  expect(movementOrigin(previous, traveller, 'one', 5, true)).toBeUndefined();
+  expect(movementOrigin(previous, {...traveller, location: 'lobby'}, 'ground', 5, true)).toBeUndefined();
+});
 
 test('keeps one map canvas when the floor and recorded moment change', async () => {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify({
