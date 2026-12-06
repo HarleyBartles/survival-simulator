@@ -18,6 +18,9 @@ def make_event(state, kind, actors, location, data):
             observed = person['id'] in actors
         elif kind == 'message_shared':
             observed = involved
+        elif kind == 'power_lost':
+            observed = involved or (state['locations'][person['location']]['kind'] not in
+                                     ('car_park', 'road', 'boundary'))
         else:
             observed = involved or person['location'] == location
         if observed:

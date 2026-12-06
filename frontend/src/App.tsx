@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
-import type { Location, PersonDetails, Run, SimEvent } from './types';
+import type { Connection, Location, PersonDetails, Run, SimEvent } from './types';
 import HotelView from './components/HotelView';
 import PersonDetail from './components/PersonDetail';
 import RunControls from './components/RunControls';
@@ -18,6 +18,7 @@ export default function App() {
   const [runs, setRuns] = useState<Run[]>([]);
   const [run, setRun] = useState<Run | null>(null);
   const [locations, setLocations] = useState<Location[]>([]);
+  const [connections, setConnections] = useState<Connection[]>([]);
   const [events, setEvents] = useState<SimEvent[]>([]);
   const [cursor, setCursor] = useState<number | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -50,7 +51,7 @@ export default function App() {
       try {
         const [current, hotel, timeline] = await Promise.all([api.run(runId), api.locations(runId), api.events(runId, lastEventSequence.current || undefined)]);
         if (!active) return;
-        setRun(current); setLocations(hotel.locations); appendEvents(timeline);
+        setRun(current); setLocations(hotel.locations); setConnections(hotel.connections); appendEvents(timeline);
       } catch (reason) { if (active) setError(reason instanceof Error ? reason.message : 'Could not load run'); }
     };
     refresh();
@@ -70,7 +71,7 @@ export default function App() {
     try { await work(); } catch (reason) { setError(reason instanceof Error ? reason.message : 'Request failed'); }
     finally { setBusy(false); }
   }
-  function chooseRun(next: Run) { lastEventSequence.current = 0; setCursor(null); setSelected(null); setLocations([]); setEvents([]); setRun(next); setForkSequence(''); }
+  function chooseRun(next: Run) { lastEventSequence.current = 0; setCursor(null); setSelected(null); setLocations([]); setConnections([]); setEvents([]); setRun(next); setForkSequence(''); }
   async function create() {
     const value = Number(seed);
     if (!Number.isSafeInteger(value)) throw new Error('Enter a whole number seed');
@@ -116,7 +117,7 @@ export default function App() {
         <button disabled={busy || !message.trim()} onClick={() => perform(announce)}>Send announcement</button></section>}
       {run.last_moment !== null && <section className="fork"><label>Fork at moment <input type="number" min="0" max={run.last_moment} placeholder={String(run.last_moment)} value={forkSequence} onChange={event => setForkSequence(event.target.value)} /></label>
         <button disabled={busy} onClick={() => perform(fork)}>Fork run</button><small>Leave blank for the latest committed moment.</small></section>}
-      <div className="layout"><HotelView locations={locations} selectPerson={setSelected} />
+      <div className="layout"><HotelView locations={locations} connections={connections} selectPerson={setSelected} />
         {person ? <PersonDetail details={person} close={() => setSelected(null)} /> : <Timeline events={events} more={cursor === null ? undefined : () => perform(moreEvents)} />}</div>
     </>}
   </main>;

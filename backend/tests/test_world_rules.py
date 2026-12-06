@@ -27,6 +27,23 @@ def test_nearby_attacker_is_described_by_observable_behaviour_not_infection_stat
     assert 'turned' not in seen and 'infection' not in seen
 
 
+def test_person_perceives_local_power_loss_without_private_generator_details():
+    state = generate_scenario(17)
+    assert perceive(state, 'person_2')['location']['light'] > 0
+    state['resources']['power'] = False
+    context = perceive(state, 'person_2')
+    assert context['location']['light'] == 0
+    assert 'fuel_seconds' not in str(context)
+
+
+def test_power_loss_is_observed_in_guest_rooms_not_only_the_generator_room():
+    state = generate_scenario(17)
+    state['scheduled_events'] = [event for event in state['scheduled_events'] if event['kind'] == 'power_lost']
+    after, events = advance_world(state, 72 * 3600, Random(1))
+    power_event = next(event for event in events if event['kind'] == 'power_lost')
+    assert any(item['event_id'] == power_event['id'] for item in after['people']['person_2']['history'])
+
+
 def test_companion_can_open_locked_bedroom_door_from_inside_and_leave():
     state = generate_scenario(17)
     before = deepcopy(state)
@@ -373,14 +390,40 @@ def test_road_traveller_can_return_or_cross_the_boundary_and_escape():
     back, _ = resolve_actions(state, [{'person_id': 'person_3', 'option_id': 'move:car_park'}], Random(1))
     assert back['people']['person_3']['location'] == 'car_park'
     assert not back['people']['person_3'].get('escaped', False)
+    state['outside']['road_blocked'] = False
     out, events = resolve_actions(state, [{'person_id': 'person_3', 'option_id': 'move:boundary'}], Random(1))
     assert out['people']['person_3']['escaped'] is True
     assert events[-1]['kind'] == 'escaped'
     assert available_actions(out, 'person_3') == []
 
 
+def test_blocked_road_prevents_escape_until_outside_conditions_change():
+    state = generate_scenario(17)
+    state['people']['person_3']['location'] = 'road'
+    blocked, events = resolve_actions(state, [{'person_id': 'person_3', 'option_id': 'move:boundary'}], Random(1))
+    assert blocked['people']['person_3']['location'] == 'road'
+    assert blocked['people']['person_3'].get('escaped') is not True
+    assert events[-1]['kind'] == 'movement_blocked'
+    assert events[-1]['data']['reason'] == 'road_blocked'
+    state['outside']['road_blocked'] = False
+    escaped, events = resolve_actions(state, [{'person_id': 'person_3', 'option_id': 'move:boundary'}], Random(1))
+    assert escaped['people']['person_3']['escaped'] is True
+    assert events[-1]['kind'] == 'escaped'
+
+
+def test_severe_storm_can_injure_a_person_travelling_outside():
+    state = generate_scenario(17)
+    state['people']['person_3']['location'] = 'lobby'
+    state['configuration']['storm_travel_injury_percent'] = 100
+    after, events = resolve_actions(state, [{'person_id': 'person_3', 'option_id': 'move:car_park'}], Random(1))
+    assert after['people']['person_3']['location'] == 'car_park'
+    assert after['people']['person_3']['health'] == 'injured'
+    assert any(event['kind'] == 'storm_injury' and event['location'] == 'car_park' for event in events)
+
+
 def test_escaped_infected_person_is_no_longer_simulated():
     state = generate_scenario(17)
+    state['outside']['road_blocked'] = False
     state['people']['person_1']['location'] = 'road'
     turn_time = state['people']['person_1']['infection']['turn_at']
     out, _ = resolve_actions(state, [{'person_id': 'person_1', 'option_id': 'move:boundary'}], Random(1))

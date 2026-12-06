@@ -18,7 +18,7 @@ beforeEach(() => {
     if (url === '/api/runs/' && !init?.method) data = { runs: [] };
     else if (url === '/api/runs/' && init?.method === 'POST') { data = run; status = 201; }
     else if (url === '/api/runs/run-1/') data = run;
-    else if (url === '/api/runs/run-1/locations/') data = { locations: [{ id: 'lobby', kind: 'lobby', occupants: [{id: 'person_1', name: 'Alex', role: 'guest', health: 'healthy', infection: 'uninfected'}] }] };
+    else if (url === '/api/runs/run-1/locations/') data = { locations: [{ id: 'lobby', kind: 'lobby', occupants: [{id: 'person_1', name: 'Alex', role: 'guest', health: 'healthy', infection: 'uninfected'}] }], connections: [{from: 'lobby', to: 'reception', door: null}] };
     else if (url === '/api/runs/run-1/events/') data = { events: [], next_cursor: null };
     else if (url === '/api/runs/run-1/people/person_1/') data = { person: { id: 'person_1', name: 'Alex', role: 'guest', location: 'lobby', knowledge: [], history: [], relationships: [], needs: {}, traits: {} }, decisions: [] };
     else if (url === '/api/runs/run-1/announcements/') { status = 409; data = { error: 'The announcement system is unavailable' }; }
@@ -35,6 +35,7 @@ test('creates a run and inspects an individual', async () => {
   await user.click(await screen.findByRole('button', { name: /Alex/ }));
   expect(await screen.findByRole('heading', { name: 'Alex' })).toBeInTheDocument();
   expect(screen.getByText('guest')).toBeInTheDocument();
+  expect(screen.getByText('Connected to: reception')).toBeInTheDocument();
 });
 
 test('shows the reason an announcement was rejected', async () => {

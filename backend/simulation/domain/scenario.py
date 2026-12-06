@@ -88,6 +88,7 @@ def generate_scenario(seed: int) -> WorldState:
                               'turn_min_seconds': 14400, 'turn_max_seconds': 108000,
                               'zombie_active_seconds': 30 * 86400, 'defence_success_percent': 45,
                               'restraint_success_percent': 35, 'restraint_seconds': 3600,
+                              'storm_travel_injury_percent': 20,
                               'fatal_hunger': 2000, 'fatal_thirst': 1500},
             'scheduled_events': [{'time': infected['infection']['turn_at'], 'kind': 'turn', 'person_id': infected['id']},
                                  {'time': 2 * 86400, 'kind': 'outside_update', 'changes': {'communications': 'overwhelmed'}},

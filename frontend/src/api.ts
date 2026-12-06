@@ -1,4 +1,4 @@
-import type { Location, PersonDetails, Run, SimEvent } from './types';
+import type { Connection, Location, PersonDetails, Run, SimEvent } from './types';
 
 async function parse<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => ({}));
@@ -16,7 +16,7 @@ export const api = {
   list: () => get<{runs: Run[]}>('/api/runs/'),
   create: (seed: number) => post<Run>('/api/runs/', {seed}),
   run: (id: string) => get<Run>(root(id)),
-  locations: (id: string) => get<{locations: Location[]}>(`${root(id)}locations/`),
+  locations: (id: string) => get<{locations: Location[]; connections: Connection[]}>(`${root(id)}locations/`),
   person: (id: string, personId: string) => get<PersonDetails>(`${root(id)}people/${encodeURIComponent(personId)}/`),
   events: (id: string, cursor?: number) => get<{events: SimEvent[]; next_cursor: number | null}>(`${root(id)}events/${cursor ? `?cursor=${cursor}` : ''}`),
   control: (id: string, action: string) => post<Run>(`${root(id)}${action}/`),

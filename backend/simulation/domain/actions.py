@@ -301,8 +301,17 @@ def resolve_actions(state, answers, rng):
             door['open'] = True
             events.append(_event(result, len(events), 'door_opened', person_id, origin,
                                  {'door': edge['door']}))
+        if origin == 'road' and destination == 'boundary' and result['outside']['road_blocked']:
+            events.append(_event(result, len(events), 'movement_blocked', person_id, origin,
+                                 {'destination': destination, 'reason': 'road_blocked'}))
+            continue
+        storm_injury = (destination in ('car_park', 'road') and result['outside']['storm']
+                        and rng.randrange(100) < result['configuration']['storm_travel_injury_percent'])
         person['location'] = destination
         person['hidden'] = False
+        if storm_injury:
+            person['health'] = 'injured'
+            events.append(_event(result, len(events), 'storm_injury', person_id, destination, {}))
         if destination == 'boundary':
             person['escaped'] = True
             result['scheduled_events'] = [event for event in result['scheduled_events']

@@ -20,9 +20,12 @@ def perceive(state, person_id):
     for key in ('knowledge', 'history'):
         profile[key] = deepcopy(person[key][-30:])
     profile['omitted_context'] = {key: max(0, len(person[key]) - 30) for key in ('knowledge', 'history')}
+    local_conditions = deepcopy(state['locations'][location])
+    if not state['resources']['power']:
+        local_conditions['light'] = 0
     return {
         'person': profile,
-        'location': deepcopy(state['locations'][location]),
+        'location': local_conditions,
         'people_here': visible,
         'exits': [{'to': edge['to'], 'door': edge['door']} for edge in state['connections']
                   if edge['from'] == location],

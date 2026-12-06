@@ -1,5 +1,6 @@
 import pytest
 from datetime import timedelta
+from threading import Barrier, Event, Lock
 
 from django.utils import timezone
 
@@ -33,8 +34,9 @@ def test_worker_pauses_on_failure_and_reuses_successful_sibling_on_retry():
     assert failed.status == 'decision_failed'
     assert failed.checkpoint['time'] == 0
     assert failed.error['code'] == 'provider_unavailable'
-    assert Decision.objects.filter(moment__run_id=run_id, answer__isnull=False).count() == 1
-    first_id = failing.requests[0]
+    completed = set(Decision.objects.filter(moment__run_id=run_id, answer__isnull=False)
+                    .values_list('request_id', flat=True))
+    assert len(completed) == min(8, len(failing.requests) - 1)
 
     services.resume_run(run_id)
     succeeding = ScriptedJev()
@@ -43,7 +45,46 @@ def test_worker_pauses_on_failure_and_reuses_successful_sibling_on_retry():
     after = SimulationRun.objects.get(pk=run_id)
     assert after.status == 'running'
     assert after.checkpoint['time'] == 300
-    assert first_id not in succeeding.requests
+    assert completed.isdisjoint(succeeding.requests)
+
+
+def test_worker_calls_decisions_concurrently_from_the_same_frozen_snapshot():
+    run_id = services.create_run(17)
+    run = SimulationRun.objects.get(pk=run_id)
+    starting_locations = {person_id: person['location'] for person_id, person in run.checkpoint['people'].items()}
+    services.resume_run(run_id)
+    rendezvous = Barrier(2, timeout=3)
+    other_response_ready = Event()
+    lock = Lock()
+    active = 0
+    peak = 0
+    observed = []
+
+    class ConcurrentJev:
+        def decide(self, request):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                rendezvous.wait()
+                with lock:
+                    observed.append(request)
+                if request['person_id'] == 'person_1':
+                    assert other_response_ready.wait(timeout=3)
+                else:
+                    other_response_ready.set()
+                return {'request_id': request['id'], 'option_id': 'stay', 'evidence': {'model': 'scripted'}}
+            finally:
+                with lock:
+                    active -= 1
+
+    run_once(run_id, claim_run(run_id), ConcurrentJev())
+    assert peak >= 2
+    assert observed
+    assert all(request['context']['person']['id'] == request['person_id'] for request in observed)
+    assert all(request['context']['location']['id'] == starting_locations[request['person_id']]
+               for request in observed)
 
 
 def test_worker_does_not_allow_a_second_owner_while_lease_is_active():

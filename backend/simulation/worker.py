@@ -1,6 +1,7 @@
 """Lease and execute one durable decision boundary at a time."""
 
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import timedelta
 
 from django.db import transaction
@@ -10,7 +11,9 @@ from . import services
 from .jev import JevError
 from .models import Decision, SimulationRun
 
-LEASE_SECONDS = 180
+# Covers the bounded provider retry window for grouped, staged Jev choices.
+LEASE_SECONDS = 360
+MAX_PROVIDER_CONCURRENCY = 8
 
 
 @transaction.atomic
@@ -62,15 +65,26 @@ def run_once(run_id, token, client):
     renew_lease(run_id, token)
     try:
         moment = services.prepare_moment(run_id)
-        decisions = Decision.objects.filter(moment=moment, answer__isnull=True).order_by('request_id')
-        for decision in decisions:
-            renew_lease(run_id, token)
-            try:
-                answer = client.decide(decision.request)
-                services.record_answer(run_id, answer, lease_token=token)
-            except (JevError, services.InvalidAnswer) as error:
-                fail_decision(run_id, token, decision.request_id, error)
-                return
+        decisions = list(Decision.objects.filter(moment=moment, answer__isnull=True).order_by('request_id'))
+        failure = None
+        for offset in range(0, len(decisions), MAX_PROVIDER_CONCURRENCY):
+            batch = decisions[offset:offset + MAX_PROVIDER_CONCURRENCY]
+            with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+                futures = {pool.submit(client.decide, decision.request): decision for decision in batch}
+                for future in as_completed(futures):
+                    decision = futures[future]
+                    renew_lease(run_id, token)
+                    try:
+                        answer = future.result()
+                        services.record_answer(run_id, answer, lease_token=token)
+                    except (JevError, services.InvalidAnswer) as error:
+                        failure = failure or (decision.request_id, error)
+            if failure:
+                break
+        if failure:
+            request_id, error = failure
+            fail_decision(run_id, token, request_id, error)
+            return
         renew_lease(run_id, token)
         services.commit_moment(run_id, lease_token=token)
     finally:
