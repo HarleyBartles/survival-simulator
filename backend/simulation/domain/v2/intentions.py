@@ -112,6 +112,21 @@ def available_decisions_v2(state, person_id):
     elif kind == 'leave':
         if 'boundary' in known:
             _add_if_retryable(state, person, approaches, 'start_escape', 'boundary', 'Try to leave the hotel')
+    if not person.get('hidden'):
+        approaches.append({'id': 'hide', 'label': 'Hide quietly', 'kind': 'action'})
+    for other in state['people'].values():
+        if (other['id'] == person_id or other['location'] != location or other.get('escaped')
+                or other.get('hidden') or other['health'] == 'dead'):
+            continue
+        if other['infection']['status'] == 'turned':
+            approaches.append({'id': f"defend:{other['id']}",
+                               'label': f"Defend against {other['name']}", 'kind': 'action'})
+            if not other.get('restrained'):
+                approaches.append({'id': f"restrain:{other['id']}",
+                                   'label': f"Restrain {other['name']}", 'kind': 'action'})
+        elif other['health'] == 'injured' and 'first_aid_kit' in person['possessions']:
+            approaches.append({'id': f"treat:{other['id']}",
+                               'label': f"Treat {other['name']}", 'kind': 'action'})
     if kind is None:
         for new_kind in ('rest', 'food_water', 'companionship', 'road_information', 'safety', 'help', 'leave'):
             approaches.append({'id': f'new_intention:{new_kind}', 'label': f'Focus on {new_kind.replace("_", " ")}',

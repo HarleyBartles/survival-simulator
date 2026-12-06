@@ -6,6 +6,11 @@ from ..v1.events import make_event
 from .travel import start_leg
 
 
+def _shareable_claim(person):
+    return next((item['claim'] for item in reversed(person['knowledge'])
+                 if item.get('claim') and item.get('visibility') != 'private'), None)
+
+
 def start_approach(state, person_id, approach, target, rng):
     person = state['people'][person_id]
     kind = person['intention']['kind']
@@ -62,8 +67,7 @@ def complete_approach(state, person_id, rng=None):
             if not staff:
                 outcome = 'unattended'
             else:
-                claim = next((item['claim'] for item in reversed(staff['knowledge']) if item.get('claim')),
-                             'Staff have no confirmed update about the road.')
+                claim = _shareable_claim(staff) or 'Staff have no confirmed update about the road.'
                 person['knowledge'].append({'kind': 'reported', 'claim': claim,
                                             'source': staff['id'], 'time': state['time']})
                 outcome, detail = 'delivered', {'source': staff['id'], 'claim': claim}
@@ -72,7 +76,7 @@ def complete_approach(state, person_id, rng=None):
             if not other or other['location'] != person['location'] or other.get('escaped'):
                 outcome = 'unattended'
             else:
-                claim = next((item['claim'] for item in reversed(other['knowledge']) if item.get('claim')), None)
+                claim = _shareable_claim(other)
                 if claim:
                     person['knowledge'].append({'kind': 'reported', 'claim': claim,
                                                 'source': other['id'], 'time': state['time']})
@@ -87,7 +91,8 @@ def complete_approach(state, person_id, rng=None):
                 outcome = 'not_delivered'
             else:
                 other['knowledge'].append({'kind': 'reported', 'claim': claim,
-                                           'source': person_id, 'time': state['time']})
+                                           'source': person_id, 'time': state['time'],
+                                           'visibility': 'shared'})
                 detail = {'recipient': other['id'], 'claim': claim}
                 outcome = 'delivered'
         elif kind == 'observe_outside':

@@ -237,6 +237,124 @@ def test_simultaneous_answers_use_the_options_frozen_for_their_shared_moment():
     assert after['resources']['food'] == 0
 
 
+def test_asking_a_person_does_not_disclose_their_private_bite_claim():
+    generate, _, _, resolve, _, _, _, _ = _lifecycle_api()
+    state = generate(17)
+    infected, asker = state['people']['person_1'], state['people']['person_2']
+    infected['location'] = asker['location'] = 'lobby'
+    bite_claim = next(item for item in infected['knowledge'] if item['kind'] == 'bitten')
+    assert bite_claim['visibility'] == 'private'
+    asker['intention'] = {'id': 'intent-ask', 'kind': 'road_information', 'target': None,
+                          'status': 'active', 'started_at': 0, 'reason': 'Ask what they know'}
+
+    after, _ = resolve(state, [{'person_id': asker['id'],
+                                'option_id': f"approach:ask_person:{infected['id']}"}], Random(1))
+
+    assert not any(item.get('claim') == 'I was bitten' for item in after['people'][asker['id']]['knowledge'])
+    assert after['people'][asker['id']]['attempts'][-1]['outcome'] == 'unhelpful_answer'
+
+
+def test_blocked_travel_records_failed_attempt_and_waits_before_retry():
+    generate, available, _, resolve, _, _, advance, _ = _lifecycle_api()
+    state = generate(17)
+    person = state['people']['person_1']
+    person['intention'] = {'id': 'intent-road', 'kind': 'road_information', 'target': 'road',
+                           'status': 'active', 'started_at': 0, 'reason': 'Check the road'}
+    state['doors']['door_1']['barricaded'] = True
+    option = next(item for item in available(state, person['id'])
+                  if item['id'] == 'approach:ask_reception:reception')
+    travelling, _ = resolve(state, [{'person_id': person['id'], 'option_id': option['id']}], Random(1))
+
+    after, _ = advance(travelling, 20, Random(1))
+    person = after['people'][person['id']]
+
+    assert person['attempts'][-1]['outcome'] == 'blocked'
+    assert person['attempts'][-1]['observed_change'] == 'door_1'
+    assert not any(item.get('approach') == 'ask_reception'
+                   for item in available(after, person['id']))
+
+
+def test_version_two_offers_hiding_defense_restraint_and_treatment():
+    generate, available, _, _, _, _, _, _ = _lifecycle_api()
+    state = generate(17)
+    actor, turned, injured = (state['people'][person_id]
+                              for person_id in ('person_1', 'person_2', 'person_3'))
+    actor['location'] = turned['location'] = injured['location'] = 'lobby'
+    turned['infection'] = {'status': 'turned'}
+    injured['health'] = 'injured'
+    actor['possessions'].append('first_aid_kit')
+
+    option_ids = {option['id'] for option in available(state, actor['id'])}
+
+    assert 'hide' in option_ids
+    assert f"defend:{turned['id']}" in option_ids
+    assert f"restrain:{turned['id']}" in option_ids
+    assert f"treat:{injured['id']}" in option_ids
+
+
+def test_version_two_hide_choice_hides_the_person_from_attack_selection():
+    generate, _, _, resolve, *_ = _lifecycle_api()
+    state = generate(17)
+    actor = state['people']['person_1']
+    actor['location'] = 'lobby'
+    after, events = resolve(state, [{'person_id': actor['id'], 'option_id': 'hide'}], Random(1))
+
+    assert after['people'][actor['id']]['hidden'] is True
+    assert any(event['kind'] == 'hid' and event['actors'] == [actor['id']] for event in events)
+
+
+def test_version_two_defend_choice_stops_a_present_turned_attacker():
+    generate, _, _, resolve, *_ = _lifecycle_api()
+    state = generate(17)
+    actor, turned = state['people']['person_1'], state['people']['person_2']
+    actor['location'] = turned['location'] = 'lobby'
+    turned['infection'] = {'status': 'turned'}
+    state['configuration']['defence_success_percent'] = 100
+    state['scheduled_events'] = [{'time': 30, 'kind': 'zombie_attack', 'person_id': turned['id']}]
+
+    after, events = resolve(state, [{'person_id': actor['id'],
+                                     'option_id': f"defend:{turned['id']}"}], Random(1))
+
+    assert after['people'][turned['id']]['infection']['status'] == 'inactive'
+    assert not any(item['kind'] == 'zombie_attack' for item in after['scheduled_events'])
+    assert any(event['kind'] == 'attacker_stopped' for event in events)
+
+
+def test_version_two_restrain_choice_schedules_release_and_cancels_attack():
+    generate, _, _, resolve, *_ = _lifecycle_api()
+    state = generate(17)
+    actor, turned = state['people']['person_1'], state['people']['person_2']
+    actor['location'] = turned['location'] = 'lobby'
+    turned['infection'] = {'status': 'turned'}
+    state['configuration']['restraint_success_percent'] = 100
+    state['configuration']['restraint_seconds'] = 60
+    state['scheduled_events'] = [{'time': 30, 'kind': 'zombie_attack', 'person_id': turned['id']}]
+
+    after, events = resolve(state, [{'person_id': actor['id'],
+                                     'option_id': f"restrain:{turned['id']}"}], Random(1))
+
+    assert after['people'][turned['id']]['restrained'] is True
+    assert not any(item['kind'] == 'zombie_attack' for item in after['scheduled_events'])
+    assert {'time': 60, 'kind': 'restraint_released', 'person_id': turned['id']} in after['scheduled_events']
+    assert any(event['kind'] == 'attacker_restrained' for event in events)
+
+
+def test_version_two_treat_choice_uses_kit_and_restores_health():
+    generate, _, _, resolve, *_ = _lifecycle_api()
+    state = generate(17)
+    actor, injured = state['people']['person_1'], state['people']['person_2']
+    actor['location'] = injured['location'] = 'lobby'
+    actor['possessions'].append('first_aid_kit')
+    injured['health'] = 'injured'
+
+    after, events = resolve(state, [{'person_id': actor['id'],
+                                     'option_id': f"treat:{injured['id']}"}], Random(1))
+
+    assert after['people'][injured['id']]['health'] == 'healthy'
+    assert 'first_aid_kit' not in after['people'][actor['id']]['possessions']
+    assert any(event['kind'] == 'injury_treated' for event in events)
+
+
 def test_escape_arrival_completes_the_leave_approach_and_intention():
     generate, available, _, resolve, _, _, advance, _ = _lifecycle_api()
     state = generate(17)

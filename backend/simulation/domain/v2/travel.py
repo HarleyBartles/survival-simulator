@@ -175,6 +175,20 @@ def _resolve_arrival(state, person_id, rng):
         person['pending_observations'] = person.get('pending_observations', []) + [
             {'kind': 'route_blocked', 'time': state['time'], 'target': target,
              'obstacle': obstacle, 'activity_id': activity['id']}]
+        approach = person.get('approach')
+        if approach:
+            attempt = {'intention_id': approach['intention_id'], 'approach': approach['kind'],
+                       'target': approach['target'], 'time': state['time'], 'outcome': 'blocked',
+                       'observed_change': obstacle}
+            person['attempts'].append(attempt)
+            person['last_approach_result'] = deepcopy(attempt)
+            person['approach'] = None
+            person['next_decision_at'] = state['time']
+            failed = make_event(state, 'approach_failed', [person_id], origin,
+                                {'intention_id': attempt['intention_id'],
+                                 'approach': attempt['approach'], 'target': attempt['target'],
+                                 'outcome': 'blocked', 'observed_obstacle': obstacle})
+            return [event, failed]
         return [event]
     edge = _edge(state, origin, destination)
     door_id = edge.get('door') if edge else None

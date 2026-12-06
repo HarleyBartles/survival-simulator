@@ -39,6 +39,9 @@ def generate_scenario_v2(seed):
         person['pending_observations'] = []
         person['next_decision_at'] = 0
         person['last_approach_result'] = None
+        for item in person['knowledge']:
+            if item.get('kind') == 'bitten':
+                item['visibility'] = 'private'
         person['known_person_locations'] = {item['person_id']: state['people'][item['person_id']]['location']
                                             for item in person['relationships']}
     assign_initial_intentions(state, rng)

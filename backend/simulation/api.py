@@ -7,6 +7,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from . import services
+from .domain.versions import functions_for_version
 from .models import Checkpoint, Decision, SimulationRun
 from .replay import ReplayError, announce, fork_run
 
@@ -77,6 +78,10 @@ def playback(request, run_id):
     else:
         checkpoint = get_object_or_404(Checkpoint, run=run, moment__sequence=sequence, moment__status='committed')
         state = checkpoint.snapshot
+    try:
+        functions_for_version(state.get('version'))
+    except ValueError as error:
+        return Response({'error': str(error)}, status=409)
     people = [{'id': p['id'], 'name': p['name'], 'role': p['role'], 'location': p['location'],
                'health': p['health'], 'infection': p['infection']['status'], 'escaped': p.get('escaped', False),
                'relationships': p['relationships'], 'activity': p.get('activity'),

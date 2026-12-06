@@ -58,6 +58,51 @@ def _change_intention(state, person, kind, replace_paused=False):
 
 def _resolve_one(state, person_id, option_id, rng, offered_options):
     person = state['people'][person_id]
+    if option_id == 'hide':
+        person['hidden'] = True
+        person['next_decision_at'] = state['time'] + 1
+        return state, [make_event(state, 'hid', [person_id], person['location'], {})]
+    if option_id.startswith(('defend:', 'restrain:', 'treat:')):
+        action, target_id = option_id.split(':', 1)
+        target = state['people'].get(target_id)
+        reachable = bool(target and target['location'] == person['location'] and not target.get('escaped'))
+        if action == 'defend':
+            reachable = reachable and target['infection']['status'] == 'turned'
+            if reachable and rng.randrange(100) < state['configuration']['defence_success_percent']:
+                target['infection']['status'] = 'inactive'
+                state['scheduled_events'] = [event for event in state['scheduled_events']
+                                             if not (event.get('person_id') == target_id
+                                                     and event['kind'] in ('zombie_attack', 'zombie_inactive'))]
+                kind = 'attacker_stopped'
+            else:
+                kind = 'defence_failed'
+        elif action == 'restrain':
+            reachable = reachable and target['infection']['status'] == 'turned' and not target.get('restrained')
+            if reachable and rng.randrange(100) < state['configuration']['restraint_success_percent']:
+                target['restrained'] = True
+                state['scheduled_events'] = [event for event in state['scheduled_events']
+                                             if not (event.get('person_id') == target_id
+                                                     and event['kind'] == 'zombie_attack')]
+                state['scheduled_events'].append({'time': state['time'] + state['configuration']['restraint_seconds'],
+                                                  'kind': 'restraint_released', 'person_id': target_id})
+                kind = 'attacker_restrained'
+            else:
+                kind = 'restraint_failed'
+        else:
+            reachable = reachable and target['health'] == 'injured' and 'first_aid_kit' in person['possessions']
+            if reachable:
+                person['possessions'].remove('first_aid_kit')
+                target['health'] = 'healthy'
+                relation = next((item for item in target['relationships'] if item['person_id'] == person_id), None)
+                if relation is None:
+                    target['relationships'].append({'person_id': person_id, 'kind': 'acquaintance', 'trust': 2})
+                else:
+                    relation['trust'] = min(10, relation['trust'] + 1)
+                kind = 'injury_treated'
+            else:
+                kind = 'treatment_unavailable'
+        person['next_decision_at'] = state['time'] + 1
+        return state, [make_event(state, kind, [person_id], person['location'], {'target': target_id})]
     if option_id.startswith('approach:'):
         option = next(item for item in offered_options if item['id'] == option_id)
         events = _cancel_travel(state, person, 'approach_changed')

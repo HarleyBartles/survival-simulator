@@ -132,6 +132,18 @@ def test_playback_exposes_version_and_only_recorded_travel_activity(client):
     assert all(person['activity'] is None for person in v1['people'])
 
 
+def test_playback_rejects_unknown_snapshot_version_with_actionable_error(client):
+    run_id = services.create_run(17)
+    run = SimulationRun.objects.get(pk=run_id)
+    run.initial_state['version'] = 999
+    run.save(update_fields=['initial_state'])
+
+    response = client.get(f'/api/runs/{run_id}/playback/?sequence=-1')
+
+    assert response.status_code == 409
+    assert response.json() == {'error': 'Unsupported snapshot version: 999'}
+
+
 def test_state_changing_api_rejects_requests_without_csrf_token():
     from django.test import Client
     client = Client(enforce_csrf_checks=True)
