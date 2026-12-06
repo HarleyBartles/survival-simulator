@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import App from './App';
@@ -18,10 +18,11 @@ beforeEach(() => {
     if (url === '/api/runs/' && !init?.method) data = { runs: [] };
     else if (url === '/api/runs/' && init?.method === 'POST') { data = run; status = 201; }
     else if (url === '/api/runs/run-1/') data = run;
-    else if (url === '/api/runs/run-1/locations/') data = { locations: [{ id: 'lobby', kind: 'lobby', occupants: [{id: 'person_1', name: 'Alex', role: 'guest', health: 'healthy', infection: 'uninfected'}] }], connections: [{from: 'lobby', to: 'reception', door: null}] };
+    else if (url === '/api/runs/run-1/locations/') data = { locations: [{ id: 'lobby', kind: 'lobby', occupants: [{id: 'person_1', name: 'Alex', role: 'guest', health: 'healthy', infection: 'uninfected'}, {id: 'person_3', name: 'Morgan', role: 'guest', health: 'healthy', infection: 'uninfected'}] }], connections: [{from: 'lobby', to: 'reception', door: null}] };
     else if (url === '/api/runs/run-1/events/') data = { events: [], next_cursor: null };
     else if (url === '/api/runs/run-1/people/person_1/?before=2') data = { person: { id: 'person_1', name: 'Alex', role: 'guest', location: 'lobby', knowledge: [], history: [], relationships: [], needs: {}, traits: {} }, decisions: [{request_id: '1:person_1', moment_sequence: 1, request: {}, answer: {option_id: 'stay'}}], next_decision_cursor: null };
     else if (url === '/api/runs/run-1/people/person_1/') data = { person: { id: 'person_1', name: 'Alex', role: 'guest', location: 'lobby', knowledge: [], history: [], relationships: [], needs: {}, traits: {} }, decisions: [{request_id: '3:person_1', moment_sequence: 3, request: {}, answer: {option_id: 'stay'}}], next_decision_cursor: 2 };
+    else if (url === '/api/runs/run-1/people/person_3/') data = { person: { id: 'person_3', name: 'Morgan', role: 'guest', location: 'lobby', knowledge: [], history: [], relationships: [], needs: {}, traits: {} }, decisions: [], next_decision_cursor: null };
     else if (url === '/api/runs/run-1/announcements/') { status = 409; data = { error: 'The announcement system is unavailable' }; }
     return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
   }));
@@ -39,6 +40,29 @@ test('creates a run and inspects an individual', async () => {
   expect(screen.getByText('Connected to: reception')).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Load earlier decisions' }));
   expect(await screen.findByText(/1:person_1/)).toBeInTheDocument();
+});
+
+test('does not replace the selected person when an earlier-history request finishes late', async () => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  let release: ((response: Response) => void) | undefined;
+  vi.mocked(fetch).mockImplementation((input, init) => String(input) === '/api/runs/run-1/people/person_1/?before=2'
+    ? new Promise(resolve => { release = resolve; })
+    : original(input, init));
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole('button', { name: 'Create run' }));
+  await user.click(await screen.findByRole('button', { name: /Alex/ }));
+  await user.click(await screen.findByRole('button', { name: 'Load earlier decisions' }));
+  await user.click(screen.getByRole('button', { name: /Morgan/ }));
+  expect(await screen.findByRole('heading', { name: 'Morgan' })).toBeInTheDocument();
+  if (!release) throw new Error('Earlier-history request was not started');
+  release(new Response(JSON.stringify({
+    person: { id: 'person_1', name: 'Alex', role: 'guest', location: 'lobby' },
+    decisions: [{ request_id: '1:person_1', moment_sequence: 1, request: {}, answer: { option_id: 'stay' } }],
+    next_decision_cursor: null,
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  await waitFor(() => expect(screen.getByRole('heading', { name: 'Morgan' })).toBeInTheDocument());
+  expect(screen.queryByRole('heading', { name: 'Alex' })).not.toBeInTheDocument();
 });
 
 test('shows the reason an announcement was rejected', async () => {

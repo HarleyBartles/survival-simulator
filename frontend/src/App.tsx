@@ -31,6 +31,10 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const lastEventSequence = useRef(0);
   const runId = run?.id;
+  const runIdRef = useRef(runId);
+  const selectedRef = useRef(selected);
+  runIdRef.current = runId;
+  selectedRef.current = selected;
 
   function appendEvents(page: {events: SimEvent[]; next_cursor: number | null}) {
     setEvents(previous => {
@@ -107,9 +111,12 @@ export default function App() {
 
   async function loadEarlierDecisions() {
     if (!runId || !selected || !person || person.next_decision_cursor === null) return;
-    const older = await api.person(runId, selected, person.next_decision_cursor);
+    const requestedRunId = runId;
+    const requestedPersonId = selected;
+    const older = await api.person(requestedRunId, requestedPersonId, person.next_decision_cursor);
+    if (runIdRef.current !== requestedRunId || selectedRef.current !== requestedPersonId) return;
     setPerson(previous => {
-      if (!previous || previous.person.id !== older.person.id) return older;
+      if (!previous || previous.person.id !== requestedPersonId) return previous;
       const unique = new Map([...previous.decisions, ...older.decisions].map(decision => [decision.request_id, decision]));
       return {...previous, decisions: Array.from(unique.values()).sort((left, right) => right.moment_sequence - left.moment_sequence),
         next_decision_cursor: older.next_decision_cursor};
