@@ -20,6 +20,18 @@ The default route is OpenRouter. Set `OPENROUTER_API_KEY` in the worker terminal
 
 Create a run with a seed, start it, and leave the worker running. You can inspect a person or timeline while it advances. Pause takes effect at a completed decision boundary; once paused, send an announcement if the system has power. A failed decision pauses the run with a reason; Retry keeps already saved sibling answers. Fork from a committed moment to replay the saved history without new Jev calls and continue separately. A fork does not include interventions made after the chosen moment.
 
+## Intentions and travel
+
+New runs use simulation version 2. A seeded initial intention gives each person a broad goal, such as rest, food and water, companionship, road information, safety, help or leaving. Jev chooses from structured options based on that person's profile, known places, perceived events and prior attempts. The simulation applies access, infection, resource and travel rules deterministically. People can wait, change focus, abandon an intention, or retain and resume one interrupted goal.
+
+Travel follows the person-specific known hotel graph. A person stays in the origin room until the recorded arrival time; corridors and stairs are locations. The worker commits timed travel and activity boundaries without asking Jev at each doorway. Phaser playback uses recorded checkpoints and intervals to animate travel and show a person's current intention, activity, attempts and relationships. The map is an illustration of the modeled layout, not a source of simulation rules.
+
+Existing version-1 runs keep their stored state and continue using their version-1 transition rules. New runs use version 2. Replay, intervention and fork dispatch from the recorded version; an unknown version or inconsistent history is rejected without rewriting the run.
+
 ## Checks
 
-The MySQL test database is separate from the application database. A fresh Compose volume creates `test_survival` and grants the local application user access to it. From `backend`, run `..\.venv\Scripts\python -m pytest -q`; from `frontend`, run `npm test -- --run` and `npm run build`. Pytest reuses the test database. The end-to-end test uses a scripted provider and a shortened scenario; it does not make paid Jev calls.
+The MySQL test database is separate from the application database. A fresh Compose volume creates `test_survival` and grants the local application user access to it. From `backend`, run `..\.venv\Scripts\python -m pytest -q`; from `frontend`, run `npm test -- --run` and `npm run build`. Pytest reuses the test database. End-to-end tests use scripted providers and bounded scenarios; they do not make paid Jev calls.
+
+## Phaser reference
+
+The frontend's pinned Phaser package includes its own agent skills under `frontend/node_modules/phaser/skills/` after `npm ci`. For map changes, consult the relevant upstream skills such as `scenes`, `graphics-and-shapes`, `input-keyboard-mouse-touch`, and `tweens`; these are supplied by the installed Phaser version. The [upstream skill collection](https://github.com/phaserjs/phaser/tree/master/skills) documents the full set.

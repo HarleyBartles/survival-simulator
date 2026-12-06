@@ -41,6 +41,7 @@ def test_person_decision_history_paginates_to_its_first_record(client):
 def test_invalid_lifecycle_transitions_and_seed_are_rejected(client):
     assert client.post('/api/runs/', {'seed': 'bad'}, content_type='application/json').status_code == 400
     run_id = client.post('/api/runs/', {'seed': 17}, content_type='application/json').json()['id']
+    assert SimulationRun.objects.get(pk=run_id).checkpoint['version'] == 2
     assert client.post(f'/api/runs/{run_id}/pause/').status_code == 409
     assert client.post(f'/api/runs/{run_id}/start/').status_code == 200
     assert client.post(f'/api/runs/{run_id}/start/').status_code == 409
@@ -73,7 +74,10 @@ def test_events_page_and_fork_copy_a_committed_moment(client):
     client.post(f'/api/runs/{run_id}/start/')
     moment = services.prepare_moment(run_id, person_ids=['person_1', 'person_2'])
     for decision in moment.decisions.all():
-        services.record_answer(run_id, {'request_id': decision.request_id, 'option_id': 'observe', 'evidence': {}})
+        option = next(option['id'] for option in decision.request['options']
+                      if option.get('kind') == 'intention_change')
+        services.record_answer(run_id, {'request_id': decision.request_id,
+                                        'option_id': option, 'evidence': {}})
     services.commit_moment(run_id)
     page = client.get(f'/api/runs/{run_id}/events/?limit=1').json()
     assert len(page['events']) == 1
@@ -85,6 +89,59 @@ def test_events_page_and_fork_copy_a_committed_moment(client):
     assert fork.status_code == 201
     assert fork.json()['parent'] == run_id
     assert fork.json()['status'] == 'paused'
+
+
+def test_playback_returns_saved_initial_and_committed_positions(client):
+    run_id = services.create_run(17, version=1)
+    services.resume_run(run_id)
+    moment = services.prepare_moment(run_id, person_ids=['person_1'])
+    decision = moment.decisions.get()
+    services.record_answer(run_id, {'request_id': decision.request_id, 'option_id': 'move:corridor_1', 'evidence': {}})
+    services.commit_moment(run_id)
+    initial = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
+    after = client.get(f'/api/runs/{run_id}/playback/?sequence=0').json()
+    assert next(p for p in initial['people'] if p['id'] == 'person_1')['location'] == 'bedroom_1'
+    assert next(p for p in after['people'] if p['id'] == 'person_1')['location'] == 'corridor_1'
+    assert any(event['kind'] == 'moved' and event['actors'] == ['person_1'] for event in after['events'])
+    assert client.get(f'/api/runs/{run_id}/playback/?sequence=99').status_code == 404
+
+
+def test_playback_exposes_version_and_only_recorded_travel_activity(client):
+    from simulation.domain.v2.travel import start_leg
+
+    run_id = services.create_run(17)
+    run = SimulationRun.objects.get(pk=run_id)
+    state, _ = start_leg(run.checkpoint, 'person_1', 'lobby')
+    run.initial_state = state
+    run.checkpoint = state
+    run.save(update_fields=['initial_state', 'checkpoint'])
+    v2 = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
+    traveler = next(person for person in v2['people'] if person['id'] == 'person_1')
+    assert v2['version'] == 2
+    assert traveler['activity']['kind'] == 'travel'
+    assert traveler['activity']['origin'] == 'bedroom_1'
+    assert traveler['activity']['destination'] == 'corridor_1'
+    assert traveler['activity']['started_at'] == 0
+    assert traveler['activity']['ends_at'] == 20
+    assert traveler['activity']['status'] == 'travelling'
+    assert 'jev_api_key' not in str(v2).lower()
+
+    v1_id = services.create_run(17, version=1)
+    v1 = client.get(f'/api/runs/{v1_id}/playback/?sequence=-1').json()
+    assert v1['version'] == 1
+    assert all(person['activity'] is None for person in v1['people'])
+
+
+def test_playback_rejects_unknown_snapshot_version_with_actionable_error(client):
+    run_id = services.create_run(17)
+    run = SimulationRun.objects.get(pk=run_id)
+    run.initial_state['version'] = 999
+    run.save(update_fields=['initial_state'])
+
+    response = client.get(f'/api/runs/{run_id}/playback/?sequence=-1')
+
+    assert response.status_code == 409
+    assert response.json() == {'error': 'Unsupported snapshot version: 999'}
 
 
 def test_state_changing_api_rejects_requests_without_csrf_token():

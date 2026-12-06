@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import type { Connection, Location, PersonDetails, Run, SimEvent } from './types';
 import HotelView from './components/HotelView';
+import HotelPlayback from './components/HotelPlayback';
 import PersonDetail from './components/PersonDetail';
 import RunControls from './components/RunControls';
 import Timeline from './components/Timeline';
@@ -142,8 +143,12 @@ export default function App() {
         <button disabled={busy || !message.trim()} onClick={() => perform(announce)}>Send announcement</button></section>}
       {run.last_moment !== null && <section className="fork"><label>Fork at moment <input type="number" min="0" max={run.last_moment} placeholder={String(run.last_moment)} value={forkSequence} onChange={event => setForkSequence(event.target.value)} /></label>
         <button disabled={busy} onClick={() => perform(fork)}>Fork run</button><small>Leave blank for the latest committed moment.</small></section>}
+      <HotelPlayback runId={run.id} lastMoment={run.last_moment} />
       <div className="layout"><HotelView locations={locations} connections={connections} selectPerson={setSelected} />
-        {person ? <PersonDetail details={person} close={() => setSelected(null)} onLoadEarlier={() => perform(loadEarlierDecisions)} /> : <Timeline events={events} more={cursor === null ? undefined : () => perform(moreEvents)} />}</div>
+        {person ? <PersonDetail details={person} close={() => setSelected(null)} onLoadEarlier={() => perform(loadEarlierDecisions)} /> :
+          <Timeline events={events} more={cursor === null ? undefined : () => perform(moreEvents)}
+            people={new Map(locations.flatMap(location => location.occupants.map(occupant => [occupant.id, occupant.name] as const)))}
+            selectPerson={setSelected} />}</div>
     </>}
   </main>;
 }

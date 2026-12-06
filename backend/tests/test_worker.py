@@ -25,7 +25,7 @@ class ScriptedJev:
 
 
 def test_worker_pauses_on_failure_and_reuses_successful_sibling_on_retry():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=1)
     services.resume_run(run_id)
     failing = ScriptedJev(fail_on=2)
     token = claim_run(run_id)
@@ -49,7 +49,7 @@ def test_worker_pauses_on_failure_and_reuses_successful_sibling_on_retry():
 
 
 def test_worker_calls_decisions_concurrently_from_the_same_frozen_snapshot():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=1)
     run = SimulationRun.objects.get(pk=run_id)
     starting_locations = {person_id: person['location'] for person_id, person in run.checkpoint['people'].items()}
     services.resume_run(run_id)
@@ -88,7 +88,7 @@ def test_worker_calls_decisions_concurrently_from_the_same_frozen_snapshot():
 
 
 def test_worker_does_not_allow_a_second_owner_while_lease_is_active():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=1)
     services.resume_run(run_id)
     first = claim_run(run_id)
     assert first is not None
@@ -96,7 +96,7 @@ def test_worker_does_not_allow_a_second_owner_while_lease_is_active():
 
 
 def test_expired_worker_cannot_record_an_answer_after_another_worker_takes_over():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=1)
     services.resume_run(run_id)
     old_token = claim_run(run_id)
     moment = services.prepare_moment(run_id, person_ids=['person_1'])
@@ -115,7 +115,7 @@ def test_expired_worker_cannot_record_an_answer_after_another_worker_takes_over(
 
 
 def test_worker_completes_at_seven_day_boundary():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=1)
     run = SimulationRun.objects.get(pk=run_id)
     state = run.checkpoint
     state['time'] = state['configuration']['duration_seconds'] - 10
@@ -130,7 +130,7 @@ def test_worker_completes_at_seven_day_boundary():
 
 
 def test_received_message_triggers_a_new_decision_before_routine_tick():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=1)
     services.resume_run(run_id)
     moment = services.prepare_moment(run_id, person_ids=['person_1', 'person_2'])
     for decision in moment.decisions.all():
@@ -146,7 +146,7 @@ def test_received_message_triggers_a_new_decision_before_routine_tick():
 
 
 def test_stop_request_is_honoured_when_in_flight_decision_fails():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=1)
     services.resume_run(run_id)
     token = claim_run(run_id)
 
@@ -162,7 +162,7 @@ def test_stop_request_is_honoured_when_in_flight_decision_fails():
 
 
 def test_turning_interrupts_a_witness_before_their_routine_decision_time():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=1)
     run = SimulationRun.objects.get(pk=run_id)
     state = run.checkpoint
     turn_time = state['people']['person_1']['infection']['turn_at']

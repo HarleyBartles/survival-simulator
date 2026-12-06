@@ -5,6 +5,8 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import App from './App';
 
+vi.mock('./components/HotelPlayback', () => ({default: () => null}));
+
 const run = { id: 'run-1', status: 'paused', time: 300, duration: 604800, last_moment: 0,
   summary: { people: 1, uninfected: 1, bitten: 0, turned: 0, inactive: 0, dead: 0, escaped: 0 },
   resources: { food: 10, water_litres: 10, power: true }, error: null, parent: null,
@@ -40,6 +42,22 @@ test('creates a run and inspects an individual', async () => {
   expect(screen.getByText('Connected to: reception')).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Load earlier decisions' }));
   expect(await screen.findByText(/1:person_1/)).toBeInTheDocument();
+});
+
+test('timeline event links select its person and point to its hotel room', async () => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    if (String(input) === '/api/runs/run-1/events/') return new Response(JSON.stringify({events: [
+      {id:'event-1',moment:30,kind:'travel_arrived',actors:['person_1'],location:'lobby',data:{}}
+    ],next_cursor:null}), {status:200,headers:{'Content-Type':'application/json'}});
+    return original(input, init);
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole('button', {name:'Create run'}));
+  expect(await screen.findByRole('link', {name:'lobby'})).toHaveAttribute('href', '#hotel-location-lobby');
+  await user.click(await screen.findByRole('button', {name:'View Alex'}));
+  expect(await screen.findByRole('heading', {name:'Alex'})).toBeInTheDocument();
 });
 
 test('does not replace the selected person when an earlier-history request finishes late', async () => {

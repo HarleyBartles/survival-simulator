@@ -7,7 +7,8 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from . import services
-from .models import Decision, SimulationRun
+from .domain.versions import functions_for_version
+from .models import Checkpoint, Decision, SimulationRun
 from .replay import ReplayError, announce, fork_run
 
 
@@ -36,7 +37,8 @@ def run_data(run):
 @local_api(['GET', 'POST'])
 def runs(request):
     if request.method == 'GET':
-        return Response({'runs': [run_data(run) for run in SimulationRun.objects.order_by('-created_at')[:100]]})
+        ids = list(SimulationRun.objects.order_by('-created_at').values_list('id', flat=True)[:100])
+        return Response({'runs': [run_data(SimulationRun.objects.get(pk=run_id)) for run_id in ids]})
     seed = request.data.get('seed')
     if not isinstance(seed, int) or isinstance(seed, bool) or not -(2**63) <= seed < 2**63:
         return Response({'error': 'Seed must be a signed 64-bit integer'}, status=400)
@@ -60,6 +62,34 @@ def locations(request, run_id):
                      for p in state['people'].values() if p['location'] == location_id and not p.get('escaped')]
         places.append({**location, 'occupants': occupants})
     return Response({'locations': places, 'connections': state['connections'], 'doors': state['doors']})
+
+
+@local_api(['GET'])
+def playback(request, run_id):
+    run = get_object_or_404(SimulationRun, pk=run_id)
+    try:
+        sequence = int(request.query_params.get('sequence', '-1'))
+        if sequence < -1:
+            raise ValueError
+    except ValueError:
+        return Response({'error': 'Sequence must be -1 or a committed moment number'}, status=400)
+    if sequence == -1:
+        state = run.initial_state
+    else:
+        checkpoint = get_object_or_404(Checkpoint, run=run, moment__sequence=sequence, moment__status='committed')
+        state = checkpoint.snapshot
+    try:
+        functions_for_version(state.get('version'))
+    except ValueError as error:
+        return Response({'error': str(error)}, status=409)
+    people = [{'id': p['id'], 'name': p['name'], 'role': p['role'], 'location': p['location'],
+               'health': p['health'], 'infection': p['infection']['status'], 'escaped': p.get('escaped', False),
+               'relationships': p['relationships'], 'activity': p.get('activity'),
+               'intention': p.get('intention'), 'attempts': p.get('attempts', [])}
+              for p in state['people'].values()]
+    return Response({'sequence': sequence, 'time': state['time'], 'version': state['version'], 'people': people,
+                     'events': list(run.events.filter(moment__sequence=sequence).values_list('payload', flat=True))
+                     if sequence >= 0 else []})
 
 
 @local_api(['GET'])

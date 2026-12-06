@@ -5,6 +5,7 @@ from copy import deepcopy
 from django.db import transaction
 
 from . import services
+from .domain.versions import functions_for_version
 from .models import Checkpoint, Decision, Intervention, Moment, SimulationRun, WorldEvent
 
 
@@ -13,6 +14,17 @@ class ReplayError(ValueError):
 
 
 def apply_announcement(state, message):
+    version = state.get('version')
+    functions_for_version(version)
+    if version == 1:
+        return apply_announcement_v1(state, message)
+    if version == 2:
+        from .domain.v2.interruptions import apply_announcement_v2
+        return apply_announcement_v2(state, message)
+    raise ValueError(f"Unsupported snapshot version: {version}")
+
+
+def apply_announcement_v1(state, message):
     if not isinstance(message, dict) or message.get('kind') not in ('warning', 'observation', 'request', 'intention'):
         raise ValueError('Announcement requires a supported message kind')
     text = message.get('text')
@@ -59,14 +71,16 @@ def announce(run_id, message):
 @transaction.atomic
 def fork_run(run_id, sequence):
     source = SimulationRun.objects.select_for_update().get(pk=run_id)
+    try:
+        functions_for_version(source.initial_state.get('version'))
+    except ValueError as error:
+        raise ReplayError(str(error)) from error
     if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 0:
         raise ReplayError('A committed moment sequence is required')
     moments = list(source.moments.filter(status='committed', sequence__lte=sequence).order_by('sequence'))
     if [moment.sequence for moment in moments] != list(range(sequence + 1)):
         raise ReplayError('The requested committed history is incomplete')
     state = deepcopy(source.initial_state)
-    if state.get('version') != 1:
-        raise ReplayError('Unsupported snapshot version')
     child = SimulationRun.objects.create(status='paused', parent=source, initial_state=deepcopy(state), checkpoint=state)
     for moment in moments:
         for intervention in source.interventions.filter(boundary_sequence=moment.sequence).order_by('id'):
@@ -85,7 +99,9 @@ def fork_run(run_id, sequence):
             Intervention.objects.create(run=child, time=intervention.time, boundary_sequence=moment.sequence,
                                         before_state=intervention.before_state, after_state=state, payload=event)
             WorldEvent.objects.create(run=child, sequence=state['event_sequence'], payload=event)
-        if moment.snapshot.get('version') != 1 or moment.snapshot != state:
+        if moment.snapshot.get('version') != state.get('version'):
+            raise ReplayError(f"Unsupported or inconsistent snapshot version: {moment.snapshot.get('version')}")
+        if moment.snapshot != state:
             raise ReplayError('Moment snapshot does not match the preceding history')
         decisions = list(moment.decisions.order_by('request_id'))
         if sorted(moment.expected_requests) != sorted(decision.request_id for decision in decisions):

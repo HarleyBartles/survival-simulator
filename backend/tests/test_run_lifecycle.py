@@ -11,7 +11,7 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 
 def setup_two_person_moment():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=1)
     services.resume_run(run_id)
     moment = services.prepare_moment(run_id, person_ids=['person_1', 'person_2'])
     return run_id, moment
