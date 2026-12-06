@@ -174,6 +174,17 @@ def test_zombie_stops_acting_after_configured_lifetime():
                    for item in stopped['scheduled_events'])
 
 
+def test_inactivity_prevents_an_attack_scheduled_for_the_same_instant():
+    state = generate_scenario(17)
+    state['configuration']['zombie_active_seconds'] = 30
+    turn_time = state['people']['person_1']['infection']['turn_at']
+    turned, _ = advance_world(state, turn_time, Random(1))
+    after, events = advance_world(turned, turn_time + 30, Random(1))
+    assert after['people']['person_1']['infection']['status'] == 'inactive'
+    assert after['people']['person_2']['infection']['status'] == 'uninfected'
+    assert not any(event['kind'] == 'bitten' for event in events)
+
+
 def test_people_create_audible_noise_and_power_loss_removes_electric_light():
     state = generate_scenario(17)
     # The bedroom's two occupants create noise even without an explicit alarm.
@@ -444,6 +455,15 @@ def test_barricade_stops_zombie_passing_even_if_the_door_was_open():
     assert any(option['id'] == 'barricade:door_1' for option in available_actions(state, 'person_2'))
 
 
+def test_barricade_blocks_person_movement_even_if_open_flag_is_stale():
+    state = generate_scenario(17)
+    state['doors']['door_1']['open'] = True
+    state['doors']['door_1']['barricaded'] = True
+    after, events = resolve_actions(state, [{'person_id': 'person_2', 'option_id': 'move:corridor_1'}], Random(1))
+    assert after['people']['person_2']['location'] == 'bedroom_1'
+    assert events[-1]['kind'] == 'movement_blocked'
+
+
 def test_person_can_defend_against_visible_attacker_and_stop_future_attacks():
     state = generate_scenario(17)
     turn_time = state['people']['person_1']['infection']['turn_at']
@@ -465,6 +485,26 @@ def test_defence_cannot_reach_a_zombie_in_another_room():
     after, events = resolve_actions(turned, [{'person_id': 'person_2', 'option_id': 'defend:person_1'}], Random(1))
     assert after['people']['person_1']['infection']['status'] == 'turned'
     assert events[-1]['kind'] == 'defence_failed'
+
+
+def test_restrained_attacker_cannot_bite_until_released():
+    state = generate_scenario(17)
+    state['configuration']['restraint_success_percent'] = 100
+    state['configuration']['restraint_seconds'] = 600
+    turn_time = state['people']['person_1']['infection']['turn_at']
+    turned, _ = advance_world(state, turn_time, Random(1))
+    assert 'restrain:person_1' in [option['id'] for option in available_actions(turned, 'person_2')]
+    restrained, events = resolve_actions(turned, [{'person_id': 'person_2', 'option_id': 'restrain:person_1'}], Random(1))
+    assert restrained['people']['person_1']['restrained'] is True
+    assert events[-1]['kind'] == 'attacker_restrained'
+    before, events = advance_world(restrained, turn_time + 599, Random(1))
+    assert before['people']['person_2']['infection']['status'] == 'uninfected'
+    assert not any(event['kind'] == 'bitten' for event in events)
+    released, events = advance_world(before, turn_time + 600, Random(1))
+    assert released['people']['person_1']['restrained'] is False
+    assert events[-1]['kind'] == 'restraint_released'
+    after, events = advance_world(released, turn_time + 630, Random(1))
+    assert after['people']['person_2']['infection']['status'] == 'bitten'
 
 
 def test_external_conditions_change_without_instantly_informing_everyone():

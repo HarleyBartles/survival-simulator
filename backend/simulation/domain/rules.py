@@ -37,6 +37,7 @@ def advance_world(state, until, rng):
         result['resources']['fuel_hours'] = (result['resources']['fuel_seconds'] + 3599) // 3600
     result['time'] = boundary
     ready = [item for item in result['scheduled_events'] if item['time'] == boundary]
+    ready.sort(key=lambda item: 0 if item['kind'] == 'zombie_inactive' else 1)
     result['scheduled_events'] = [item for item in result['scheduled_events'] if item['time'] != boundary]
     events = []
     for person in result['people'].values():
@@ -49,6 +50,14 @@ def advance_world(state, until, rng):
             ready = [future for future in ready if future.get('person_id') != person['id']]
             events.append(make_event(result, 'died', [person['id']], person['location'], {'cause': cause}))
     for item in ready:
+        if item['kind'] == 'restraint_released':
+            person = result['people'][item['person_id']]
+            if person['infection']['status'] == 'turned' and person.get('restrained'):
+                person['restrained'] = False
+                result['scheduled_events'].append({'time': boundary + 30, 'kind': 'zombie_attack',
+                                                   'person_id': person['id']})
+                events.append(make_event(result, 'restraint_released', [person['id']], person['location'], {}))
+            continue
         if item['kind'] == 'outside_update':
             result['outside'].update(item['changes'])
             events.append(make_event(result, 'outside_conditions_changed', [], 'road', deepcopy(item['changes'])))
@@ -70,7 +79,7 @@ def advance_world(state, until, rng):
             continue
         if item['kind'] == 'zombie_attack':
             attacker = result['people'][item['person_id']]
-            if attacker['infection']['status'] != 'turned':
+            if attacker['infection']['status'] != 'turned' or attacker.get('restrained'):
                 continue
             targets = [p for p in result['people'].values()
                        if p['location'] == attacker['location'] and not p.get('escaped') and p['health'] != 'dead'

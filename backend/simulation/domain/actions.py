@@ -46,6 +46,8 @@ def available_actions(state, person_id):
             continue
         if other['infection']['status'] == 'turned':
             options.append({'id': f"defend:{other['id']}", 'label': f"Defend against {other['name']}"})
+            if not other.get('restrained'):
+                options.append({'id': f"restrain:{other['id']}", 'label': f"Restrain {other['name']}"})
             continue
         if other['health'] == 'injured' and 'first_aid_kit' in person['possessions']:
             options.append({'id': f"treat:{other['id']}", 'label': f"Treat {other['name']}"})
@@ -138,6 +140,23 @@ def resolve_actions(state, answers, rng):
             events.append(_event(result, len(events), 'help_contacted', person_id,
                                  person['location'], {'reply': claim}))
             continue
+        if action.startswith('restrain:'):
+            target_id = action.removeprefix('restrain:')
+            target = result['people'][target_id]
+            reachable = (target['location'] == person['location'] and target['infection']['status'] == 'turned'
+                         and not target.get('restrained'))
+            if reachable and rng.randrange(100) < result['configuration']['restraint_success_percent']:
+                target['restrained'] = True
+                result['scheduled_events'] = [event for event in result['scheduled_events']
+                                              if not (event.get('person_id') == target_id and event['kind'] == 'zombie_attack')]
+                result['scheduled_events'].append({'time': result['time'] + result['configuration']['restraint_seconds'],
+                                                   'kind': 'restraint_released', 'person_id': target_id})
+                events.append(_event(result, len(events), 'attacker_restrained', person_id,
+                                     person['location'], {'target': target_id}))
+            else:
+                events.append(_event(result, len(events), 'restraint_failed', person_id,
+                                     person['location'], {'target': target_id}))
+            continue
         if action.startswith('defend:'):
             target_id = action.removeprefix('defend:')
             target = result['people'][target_id]
@@ -217,6 +236,10 @@ def resolve_actions(state, answers, rng):
             raise ValueError(f'Not connected: {person["location"]} to {destination}')
         origin = person['location']
         door = result['doors'].get(edge['door'])
+        if door and door['barricaded']:
+            events.append(_event(result, len(events), 'movement_blocked', person_id, origin,
+                                 {'destination': destination, 'door': edge['door']}))
+            continue
         if door and not door.get('open', False):
             inside = result['locations'][origin]['kind'] == 'bedroom'
             can_open = not door['barricaded'] and (not door['locked'] or
