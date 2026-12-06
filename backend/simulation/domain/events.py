@@ -1,0 +1,27 @@
+"""Create stable, run-local event identifiers from checkpointed state."""
+
+
+def make_event(state, kind, actors, location, data):
+    sequence = state.get('event_sequence', 0) + 1
+    state['event_sequence'] = sequence
+    event = {'id': f'event-{sequence}', 'moment': state['time'], 'kind': kind,
+             'actors': actors, 'location': location, 'data': data}
+    descriptions = {'turned': 'A person suddenly became violent and unresponsive',
+                    'bitten': 'A person was bitten', 'died': 'A person died',
+                    'zombie_moved': 'A violent person moved into the area',
+                    'power_lost': 'The power went out'}
+    for person in state['people'].values():
+        if person.get('escaped') or person['health'] == 'dead':
+            continue
+        involved = person['id'] in actors or person['id'] == data.get('recipient')
+        if kind in ('belief_formed', 'observed', 'message_not_delivered', 'help_contacted'):
+            observed = person['id'] in actors
+        elif kind == 'message_shared':
+            observed = involved
+        else:
+            observed = involved or person['location'] == location
+        if observed:
+            person['history'].append({'event_id': event['id'], 'time': state['time'],
+                                      'description': descriptions.get(kind, kind.replace('_', ' ')),
+                                      'actors': list(actors)})
+    return event

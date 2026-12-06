@@ -15,6 +15,7 @@ def test_generated_hotel_population_and_relationships_are_coherent():
     bitten = [p for p in people.values() if p['infection']['status'] == 'bitten']
     assert len(bitten) == 1
     guest = bitten[0]
+    assert any(item['kind'] == 'bitten' and item['source'] == 'experienced' for item in guest['knowledge'])
     companion = people[guest['relationships'][0]['person_id']]
     assert guest['location'] == companion['location'] == guest['bedroom'] == companion['bedroom']
     assert any(r['person_id'] == guest['id'] for r in companion['relationships'])
@@ -30,3 +31,13 @@ def test_generated_hotel_population_and_relationships_are_coherent():
 def test_generation_is_repeatable_and_seed_changes_the_population():
     assert generate_scenario(17) == generate_scenario(17)
     assert generate_scenario(17) != generate_scenario(18)
+
+
+def test_guests_include_individuals_and_groups_in_multiple_evening_locations():
+    state = generate_scenario(17)
+    guests = [p for p in state['people'].values() if p['role'] == 'guest']
+    assert any(not person['relationships'] for person in guests)
+    assert any(len(person['relationships']) > 1 for person in guests)
+    assert len({person['location'] for person in guests}) > 3
+    assert any(person['skills'] for person in guests)
+    assert len({person['priorities'][0] for person in guests}) > 1
