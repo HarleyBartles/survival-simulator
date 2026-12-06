@@ -87,6 +87,21 @@ def test_events_page_and_fork_copy_a_committed_moment(client):
     assert fork.json()['status'] == 'paused'
 
 
+def test_playback_returns_saved_initial_and_committed_positions(client):
+    run_id = services.create_run(17)
+    services.resume_run(run_id)
+    moment = services.prepare_moment(run_id, person_ids=['person_1'])
+    decision = moment.decisions.get()
+    services.record_answer(run_id, {'request_id': decision.request_id, 'option_id': 'move:corridor_1', 'evidence': {}})
+    services.commit_moment(run_id)
+    initial = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
+    after = client.get(f'/api/runs/{run_id}/playback/?sequence=0').json()
+    assert next(p for p in initial['people'] if p['id'] == 'person_1')['location'] == 'bedroom_1'
+    assert next(p for p in after['people'] if p['id'] == 'person_1')['location'] == 'corridor_1'
+    assert any(event['kind'] == 'moved' and event['actors'] == ['person_1'] for event in after['events'])
+    assert client.get(f'/api/runs/{run_id}/playback/?sequence=99').status_code == 404
+
+
 def test_state_changing_api_rejects_requests_without_csrf_token():
     from django.test import Client
     client = Client(enforce_csrf_checks=True)

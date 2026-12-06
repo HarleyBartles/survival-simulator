@@ -5,6 +5,8 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import App from './App';
 
+vi.mock('./components/HotelPlayback', () => ({default: () => null}));
+
 const run = { id: 'run-1', status: 'paused', time: 300, duration: 604800, last_moment: 0,
   summary: { people: 1, uninfected: 1, bitten: 0, turned: 0, inactive: 0, dead: 0, escaped: 0 },
   resources: { food: 10, water_litres: 10, power: true }, error: null, parent: null,
