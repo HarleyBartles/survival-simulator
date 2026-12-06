@@ -23,9 +23,9 @@ function rooms(floor: string): Room[] {
   if (floor === 'ground') return ground;
   if (floor === 'outside') return [{id:'car_park',x:50,y:80,w:300,h:210,label:'CAR PARK'}, {id:'road',x:400,y:125,w:250,h:120,label:'ROAD'}, {id:'boundary',x:700,y:125,w:110,h:120,label:'BOUNDARY'}];
   const start = floor === 'one' ? 1 : 21;
-  return [...Array.from({length:20}, (_,i) => ({id:`bedroom_${start+i}`,x:25+(i%10)*81,y:i<10?40:265,w:74,h:105,label:`${start+i}`})),
-    {id:floor === 'one' ? 'corridor_1' : 'corridor_2',x:25,y:160,w:803,h:90,label:'CORRIDOR'},
-    {id:'stairs',x:25,y:390,w:150,h:55,label:'STAIRS'}];
+  return [...Array.from({length:20}, (_,i) => ({id:`bedroom_${start+i}`,x:25+(i%10)*75,y:i<10?40:265,w:69,h:105,label:`${start+i}`})),
+    {id:floor === 'one' ? 'corridor_1' : 'corridor_2',x:25,y:160,w:744,h:90,label:'CORRIDOR'},
+    {id:'stairs',x:790,y:160,w:55,h:90,label:'STAIRS'}];
 }
 export function passages(floor:string): Passage[] {
   if (floor === 'ground') return [
@@ -46,7 +46,13 @@ export function passages(floor:string): Passage[] {
     const x=room.x+room.w/2, upper=room.y<160;
     return {from:room.id,to:corridor,path:[{x,y:upper?room.y+room.h:room.y},{x,y:upper?160:250}]};
   });
-  return [...doors,{from:corridor,to:'stairs',path:[{x:25,y:205},{x:10,y:205},{x:10,y:417},{x:25,y:417}]}];
+  return [...doors,{from:corridor,to:'stairs',path:[{x:769,y:205},{x:790,y:205}]}];
+}
+export function stairTransition(from:string, to:string, visible:Set<string>): 'arrive' | 'depart' | null {
+  const stairLinks = new Set(['lobby', 'corridor_1', 'corridor_2']);
+  if (to === 'stairs' && stairLinks.has(from) && !visible.has(from) && visible.has('stairs')) return 'arrive';
+  if (from === 'stairs' && stairLinks.has(to) && visible.has('stairs') && !visible.has(to)) return 'depart';
+  return null;
 }
 export function routeBetween(floor:string, from:string, to:string): Point[] | null {
   const passage=passages(floor).find(item=>(item.from===from && item.to===to) || (item.from===to && item.to===from));
@@ -66,12 +72,14 @@ function MapCanvas({frame, floor, selected, playing, onSelect, onHover}: {frame:
     constructor() { super('hotel'); }
     create() {
       this.cameras.main.setBackgroundColor('#101b29');
-      let previous: {floor:string; sequence:number; positions: Map<string, {x:number; y:number; location:string}>} | null = null;
+      let previous: {floor:string; sequence:number; positions: Map<string, {x:number; y:number; location:string}>; people: Map<string, Person>} | null = null;
       const draw = () => {
       this.tweens.killAll();
       this.children.removeAll(true);
       const {frame, floor, selected, playing, onSelect, onHover} = stateRef.current;
       const mapRooms = rooms(floor);
+      const visible = new Set(mapRooms.map(room=>room.id));
+      const isNext = playing && previous?.floor === floor && previous.sequence + 1 === frame.sequence;
       const positions = new Map<string, {x:number; y:number; location:string}>();
       const links=passages(floor);
       const paths=this.add.graphics();
@@ -90,6 +98,11 @@ function MapCanvas({frame, floor, selected, playing, onSelect, onHover}: {frame:
           const origin = route ? candidate : undefined;
           const color=colors[person.health==='dead'?'dead':person.infection] ?? colors.uninfected;
           const dot=this.add.circle(origin?.x ?? x,origin?.y ?? y,6,color).setStrokeStyle(person.id===selected?3:1,person.id===selected?0xffffff:0x193042).setInteractive({useHandCursor:true});
+          const prior = previous?.people.get(person.id);
+          if (isNext && prior && stairTransition(prior.location,person.location,visible)==='arrive') {
+            dot.setAlpha(0);
+            this.tweens.add({targets:dot, alpha:1, duration:700});
+          }
           if (origin && route) {
             const points=[origin,...route,{x,y}];
             const lengths=points.slice(1).map((point,index)=>Math.hypot(point.x-points[index].x,point.y-points[index].y));
@@ -100,10 +113,19 @@ function MapCanvas({frame, floor, selected, playing, onSelect, onHover}: {frame:
           dot.on('pointerover',()=>{dot.setScale(1.5);onHover(person.id);}); dot.on('pointerout',()=>{dot.setScale(1);onHover(null);});
         });
       }
+      if (isNext && previous) {
+        for (const person of frame.people) {
+          const prior = previous.people.get(person.id), origin = previous.positions.get(person.id);
+          if (!prior || !origin || stairTransition(prior.location,person.location,visible)!=='depart') continue;
+          const color=colors[prior.health==='dead'?'dead':prior.infection] ?? colors.uninfected;
+          const dot=this.add.circle(origin.x,origin.y,6,color);
+          this.tweens.add({targets:dot,alpha:0,duration:700,onComplete:()=>dot.destroy()});
+        }
+      }
       const doors=this.add.graphics();
       doors.lineStyle(3,0x87b4bc);
       links.forEach(link=>{ for (const point of [link.path[0],link.path[link.path.length-1]]) {doors.strokeCircle(point.x,point.y,4);} });
-      previous = {floor, sequence:frame.sequence, positions};
+      previous = {floor, sequence:frame.sequence, positions, people:new Map(frame.people.map(person=>[person.id,person]))};
       };
       this.game.events.on('hotel:update', draw);
       this.events.once('shutdown', () => this.game.events.off('hotel:update', draw));

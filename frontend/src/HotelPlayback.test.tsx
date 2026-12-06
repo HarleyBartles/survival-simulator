@@ -14,16 +14,26 @@ vi.mock('phaser', () => {
   }
   return {default: {Scene, Game, AUTO: 0, Scale: {FIT: 0, CENTER_BOTH: 0}}};
 });
-import HotelPlayback, {movementOrigin, routeBetween} from './components/HotelPlayback';
+import HotelPlayback, {movementOrigin, routeBetween, stairTransition} from './components/HotelPlayback';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 test('bedroom movement passes through its doorway and into the corridor in either direction', () => {
   const outward = routeBetween('one', 'bedroom_1', 'corridor_1');
-  expect(outward).toEqual([{x:62, y:145}, {x:62, y:160}]);
+  expect(outward).toEqual([{x:59.5, y:145}, {x:59.5, y:160}]);
   expect(routeBetween('one', 'corridor_1', 'bedroom_1')).toEqual([...outward!].reverse());
   expect(routeBetween('one', 'bedroom_1', 'bedroom_2')).toBeNull();
   expect(routeBetween('two', 'bedroom_1', 'corridor_1')).toBeNull();
+});
+
+test('cross-floor stair transitions enter and leave through the visible stairwell', () => {
+  const floorOne = new Set(['stairs', 'corridor_1']);
+  expect(routeBetween('one', 'corridor_1', 'stairs')).toEqual([{x:769,y:205},{x:790,y:205}]);
+  expect(stairTransition('corridor_2', 'stairs', floorOne)).toBe('arrive');
+  expect(stairTransition('stairs', 'corridor_2', floorOne)).toBe('depart');
+  expect(stairTransition('stairs', 'corridor_1', floorOne)).toBeNull();
+  expect(stairTransition('bedroom_21', 'stairs', floorOne)).toBeNull();
+  expect(stairTransition('stairs', 'corridor_2', new Set(['car_park']))).toBeNull();
 });
 
 test('ground floor paths use actual linked rooms and stair passage', () => {
