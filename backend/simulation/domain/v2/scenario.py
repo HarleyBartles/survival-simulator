@@ -11,6 +11,16 @@ from ..v1.scenario import generate_scenario_v1
 def generate_scenario_v2(seed):
     state = generate_scenario_v1(seed)
     state['version'] = 2
+    state['configuration'].update({
+        'travel_base_seconds': {'bedroom_edge': 20, 'corridor_stairs_edge': 60,
+                                'lobby_stairs_edge': 45, 'public_edge': 20, 'outdoor_edge': 60},
+        'travel_pace_percent': {'normal': 100, 'hurry': 75, 'cautious': 150},
+        'travel_injured_percent': 150,
+        'travel_fatigue_threshold': 100,
+        'travel_fatigue_percent': 225,
+        'repeat_wait_seconds': 900,
+        'routine_step_seconds': 300,
+    })
     rng = restore(state['random_state'])
     for person in state['people'].values():
         person['known_locations'] = known_places_for(state, person)
