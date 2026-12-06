@@ -5,12 +5,12 @@ from copy import deepcopy
 from django.db import transaction
 from django.utils import timezone
 
-from .domain.actions import available_actions, resolve_actions
-from .domain.perception import perceive
+from .domain.v1.actions import available_actions, resolve_actions
+from .domain.v1.perception import perceive
 from .domain.randomness import restore
-from .domain.rules import advance_world
-from .domain.scheduler import action_duration, prepare_decisions
-from .domain.scenario import generate_scenario
+from .domain.v1.rules import advance_world
+from .domain.v1.scheduler import action_duration, prepare_decisions
+from .domain.v1.scenario import generate_scenario_v1
 from .models import Checkpoint, Decision, Moment, SimulationRun, WorldEvent
 
 
@@ -32,7 +32,7 @@ def _assert_lease(run, token):
 
 
 def create_run(seed):
-    state = generate_scenario(seed)
+    state = generate_scenario_v1(seed)
     return SimulationRun.objects.create(initial_state=state, checkpoint=deepcopy(state)).pk
 
 
@@ -80,6 +80,8 @@ def prepare_moment(run_id, person_ids=None):
     if run.status != 'running' or run.pause_requested or run.stop_requested:
         raise RunStateError('Run is not accepting a new moment')
     state = deepcopy(run.checkpoint)
+    if state.get('version') != 1:
+        raise RunStateError(f"Unsupported snapshot version: {state.get('version')}")
     ids = person_ids if person_ids is not None else [request['person_id'] for request in prepare_decisions(state)]
     if len(ids) != len(set(ids)):
         raise RunStateError('A person can have only one decision in a moment')
@@ -120,6 +122,13 @@ def record_answer(run_id, answer, lease_token=None):
 
 def evolve_moment(snapshot, decisions):
     """Reproduce a committed moment from its frozen state and recorded answers."""
+    if snapshot.get('version') != 1:
+        raise RunStateError(f"Unsupported snapshot version: {snapshot.get('version')}")
+    return evolve_moment_v1(snapshot, decisions)
+
+
+def evolve_moment_v1(snapshot, decisions):
+    """Apply one recorded decision barrier using the frozen version-1 rules."""
     actions = [{'person_id': decision.request['person_id'], 'option_id': decision.answer['option_id']}
                for decision in decisions]
     state, events = resolve_actions(snapshot, actions, restore(snapshot['random_state']))
@@ -147,6 +156,13 @@ def evolve_moment(snapshot, decisions):
     return state, events
 
 
+def has_eligible_actor(snapshot):
+    version = snapshot.get('version')
+    if version == 1:
+        return any(available_actions(snapshot, person_id) for person_id in snapshot['people'])
+    raise RunStateError(f'Unsupported snapshot version: {version}')
+
+
 @transaction.atomic
 def commit_moment(run_id, lease_token=None):
     run = SimulationRun.objects.select_for_update().get(pk=run_id)
@@ -168,7 +184,7 @@ def commit_moment(run_id, lease_token=None):
     moment.save(update_fields=['status'])
     run.checkpoint = state
     run.next_moment += 1
-    if state['time'] >= duration or not any(available_actions(state, person_id) for person_id in state['people']):
+    if state['time'] >= duration or not has_eligible_actor(state):
         run.status = 'completed'
     elif run.stop_requested:
         run.status = 'stopped'
