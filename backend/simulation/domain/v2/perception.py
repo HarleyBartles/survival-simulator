@@ -32,7 +32,8 @@ def perceive_v2(state, person_id):
     location = state['locations'][person['location']]
     people_here = []
     for other in state['people'].values():
-        if other['id'] == person_id or other['location'] != person['location'] or other.get('escaped'):
+        if (other['id'] == person_id or other['location'] != person['location']
+                or other.get('escaped') or other.get('hidden')):
             continue
         people_here.append({'id': other['id'], 'name': other['name'], 'role': other['role'],
                             'health': other['health']})

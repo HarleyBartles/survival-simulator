@@ -109,3 +109,21 @@ def test_first_aid_staff_can_follow_known_route_from_staff_room_to_reception():
         target = option.get('target')
         if target in state['locations']:
             assert _known_route(state, first_aid, target) is not None
+
+
+def test_hidden_people_are_not_visible_or_offered_as_conversation_targets():
+    generate_scenario_v2, perceive_v2, _ = _v2_api()
+    from simulation.domain.v2.intentions import available_decisions_v2
+
+    state = generate_scenario_v2(17)
+    observer, hidden = state['people']['person_1'], state['people']['person_2']
+    observer['location'] = hidden['location'] = 'lobby'
+    observer['intention'] = {'id': 'intent-road', 'kind': 'road_information', 'target': None,
+                             'status': 'active', 'started_at': 0, 'reason': 'Check the road'}
+    hidden['hidden'] = True
+
+    context = perceive_v2(state, observer['id'])
+    options = available_decisions_v2(state, observer['id'])
+
+    assert all(person['id'] != hidden['id'] for person in context['people_here'])
+    assert not any(option.get('target') == hidden['id'] for option in options)

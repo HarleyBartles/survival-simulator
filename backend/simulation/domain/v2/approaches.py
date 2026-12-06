@@ -63,7 +63,8 @@ def complete_approach(state, person_id, rng=None):
         if kind == 'ask_reception':
             staff = next((other for other in state['people'].values()
                           if other['location'] == 'reception' and other['role'] in ('manager', 'receptionist')
-                          and other['health'] != 'dead' and other['infection']['status'] not in ('turned', 'inactive')), None)
+                          and other['health'] != 'dead' and not other.get('hidden')
+                          and other['infection']['status'] not in ('turned', 'inactive')), None)
             if not staff:
                 outcome = 'unattended'
             else:
@@ -73,7 +74,8 @@ def complete_approach(state, person_id, rng=None):
                 outcome, detail = 'delivered', {'source': staff['id'], 'claim': claim}
         elif kind in ('ask_person', 'ask_companion', 'meet_companion'):
             other = state['people'].get(target)
-            if not other or other['location'] != person['location'] or other.get('escaped'):
+            if (not other or other['location'] != person['location'] or other.get('escaped')
+                    or other.get('hidden')):
                 outcome = 'unattended'
             else:
                 claim = _shareable_claim(other)
@@ -87,7 +89,8 @@ def complete_approach(state, person_id, rng=None):
         elif kind == 'tell_person':
             other = state['people'].get(target)
             claim = next((item['claim'] for item in reversed(person['knowledge']) if item.get('claim')), None)
-            if not other or other['location'] != person['location'] or other.get('escaped') or not claim:
+            if (not other or other['location'] != person['location'] or other.get('escaped')
+                    or other.get('hidden') or not claim):
                 outcome = 'not_delivered'
             else:
                 other['knowledge'].append({'kind': 'reported', 'claim': claim,

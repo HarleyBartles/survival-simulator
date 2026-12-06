@@ -79,7 +79,8 @@ def available_decisions_v2(state, person_id):
             _add_if_retryable(state, person, approaches, 'ask_reception', 'reception',
                               'Ask at reception about the road')
         for other in state['people'].values():
-            if other['id'] != person_id and other['location'] == location and other['health'] != 'dead':
+            if (other['id'] != person_id and other['location'] == location and other['health'] != 'dead'
+                    and not other.get('hidden') and not other.get('escaped')):
                 _add_if_retryable(state, person, approaches, 'ask_person', other['id'],
                                   f"Ask {other['name']} what they know")
         if 'car_park' in known:
@@ -96,7 +97,8 @@ def available_decisions_v2(state, person_id):
             add('find_room', person['bedroom'], 'Go to their room to rest')
     elif kind == 'companionship':
         target = intention.get('target')
-        if target in state['people'] and state['people'][target]['location'] == location:
+        if (target in state['people'] and state['people'][target]['location'] == location
+                and not state['people'][target].get('hidden') and not state['people'][target].get('escaped')):
             add('meet_companion', target, f"Find {state['people'][target]['name']}")
             add('ask_companion', target, 'Talk with someone they care about')
     elif kind in ('help', 'duty'):
@@ -166,7 +168,8 @@ def available_decisions_v2(state, person_id):
                             'kind': 'announcement_response'}])
     if person['knowledge']:
         for other in state['people'].values():
-            if other['id'] != person_id and other['location'] == location and not other.get('escaped'):
+            if (other['id'] != person_id and other['location'] == location
+                    and not other.get('escaped') and not other.get('hidden')):
                 approaches.append({'id': f"approach:tell_person:{other['id']}",
                                    'label': f"Tell {other['name']} what they know", 'kind': 'approach',
                                    'approach': 'tell_person', 'target': other['id']})
