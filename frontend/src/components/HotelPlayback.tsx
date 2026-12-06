@@ -24,13 +24,19 @@ function clock(seconds:number) { return `Day ${Math.floor(seconds/86400)+1} · $
 
 function MapCanvas({frame, floor, selected, onSelect, onHover}: {frame:Frame; floor:string; selected:string|null; onSelect:(id:string)=>void; onHover:(id:string|null)=>void}) {
   const container = useRef<HTMLDivElement>(null);
+  const gameRef = useRef<Phaser.Game | null>(null);
+  const stateRef = useRef({frame, floor, selected, onSelect, onHover});
+  stateRef.current = {frame, floor, selected, onSelect, onHover};
   useEffect(() => {
     if (!container.current) return;
-    const mapRooms = rooms(floor);
     class HotelScene extends Phaser.Scene {
     constructor() { super('hotel'); }
     create() {
       this.cameras.main.setBackgroundColor('#101b29');
+      const draw = () => {
+      this.children.removeAll(true);
+      const {frame, floor, selected, onSelect, onHover} = stateRef.current;
+      const mapRooms = rooms(floor);
       for (const room of mapRooms) {
         this.add.rectangle(room.x+room.w/2,room.y+room.h/2,room.w,room.h,0x1d3042).setStrokeStyle(2,0x4a6b7d);
         this.add.text(room.x+8,room.y+7,room.label,{fontFamily:'Arial',fontSize:'11px',color:'#9fb8c5'});
@@ -44,10 +50,16 @@ function MapCanvas({frame, floor, selected, onSelect, onHover}: {frame:Frame; fl
           dot.on('pointerover',()=>{dot.setScale(1.5);onHover(person.id);}); dot.on('pointerout',()=>{dot.setScale(1);onHover(null);});
         });
       }
+      };
+      this.game.events.on('hotel:update', draw);
+      this.events.once('shutdown', () => this.game.events.off('hotel:update', draw));
+      draw();
     }}
     const game = new Phaser.Game({type:Phaser.AUTO,parent:container.current,width:850,height:460,backgroundColor:'#101b29',scene:HotelScene,scale:{mode:Phaser.Scale.FIT,autoCenter:Phaser.Scale.CENTER_BOTH}});
-    return ()=>game.destroy(true);
-  },[frame,floor,selected,onSelect,onHover]);
+    gameRef.current = game;
+    return ()=>{gameRef.current = null; game.canvas?.remove(); game.destroy(true);};
+  },[]);
+  useEffect(() => { gameRef.current?.events.emit('hotel:update'); }, [frame, floor, selected, onSelect, onHover]);
   return <div ref={container} className="phaser-canvas" aria-label="Hotel floor map" />;
 }
 
