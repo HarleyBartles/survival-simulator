@@ -24,6 +24,7 @@ class Moment(models.Model):
     time = models.PositiveIntegerField()
     status = models.CharField(max_length=16, default='open')
     snapshot = models.JSONField()
+    expected_requests = models.JSONField(default=list)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['run', 'sequence'], name='unique_run_moment')]
@@ -60,3 +61,6 @@ class Intervention(models.Model):
     run = models.ForeignKey(SimulationRun, on_delete=models.CASCADE, related_name='interventions')
     time = models.PositiveIntegerField()
     payload = models.JSONField()
+    boundary_sequence = models.PositiveIntegerField(default=0)
+    before_state = models.JSONField(default=dict)
+    after_state = models.JSONField(default=dict)

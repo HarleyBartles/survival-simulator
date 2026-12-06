@@ -82,6 +82,8 @@ def generate_scenario(seed: int) -> WorldState:
             'resources': {'food': 2100, 'water_litres': 3000, 'fuel_hours': 72, 'fuel_seconds': 72 * 3600,
                           'first_aid_kits': 10, 'vehicles': 25, 'power': True},
             'outside': {'storm': True, 'road_blocked': True, 'communications': 'unreliable'},
+            'announcement': {'working': True, 'speaker_locations': [location for location in locations
+                                                                   if location not in ('car_park', 'road', 'boundary')]},
             'configuration': {'duration_seconds': 604800, 'routine_step_seconds': 300,
                               'turn_min_seconds': 14400, 'turn_max_seconds': 108000,
                               'zombie_active_seconds': 30 * 86400, 'defence_success_percent': 45,

@@ -84,6 +84,7 @@ def prepare_moment(run_id, person_ids=None):
     if len(ids) != len(set(ids)):
         raise RunStateError('A person can have only one decision in a moment')
     moment = Moment.objects.create(run=run, sequence=run.next_moment, time=state['time'], snapshot=state)
+    request_ids = []
     for person_id in ids:
         options = available_actions(state, person_id)
         if not options:
@@ -92,6 +93,9 @@ def prepare_moment(run_id, person_ids=None):
         request = {'id': request_id, 'person_id': person_id, 'moment': state['time'],
                    'context': perceive(state, person_id), 'options': options}
         Decision.objects.create(moment=moment, request_id=request_id, request=request)
+        request_ids.append(request_id)
+    moment.expected_requests = request_ids
+    moment.save(update_fields=['expected_requests'])
     return moment
 
 
@@ -114,21 +118,11 @@ def record_answer(run_id, answer, lease_token=None):
         decision.save(update_fields=['answer'])
 
 
-@transaction.atomic
-def commit_moment(run_id, lease_token=None):
-    run = SimulationRun.objects.select_for_update().get(pk=run_id)
-    _assert_lease(run, lease_token)
-    moment = run.moments.select_for_update().filter(status='open').first()
-    if moment is None:
-        return run.checkpoint
-    if run.status != 'running':
-        raise RunStateError('Run is not running')
-    decisions = list(moment.decisions.order_by('request_id'))
-    if any(decision.answer is None for decision in decisions):
-        raise IncompleteMoment('A required decision has no valid answer')
+def evolve_moment(snapshot, decisions):
+    """Reproduce a committed moment from its frozen state and recorded answers."""
     actions = [{'person_id': decision.request['person_id'], 'option_id': decision.answer['option_id']}
                for decision in decisions]
-    state, events = resolve_actions(moment.snapshot, actions, restore(moment.snapshot['random_state']))
+    state, events = resolve_actions(snapshot, actions, restore(snapshot['random_state']))
     for action in actions:
         person = state['people'][action['person_id']]
         person['next_decision_at'] = state['time'] + action_duration(action['option_id'])
@@ -150,6 +144,23 @@ def commit_moment(run_id, lease_token=None):
             recent = person['history'][history_lengths[person_id]:]
             if any(item['event_id'] in important for item in recent):
                 person['next_decision_at'] = state['time']
+    return state, events
+
+
+@transaction.atomic
+def commit_moment(run_id, lease_token=None):
+    run = SimulationRun.objects.select_for_update().get(pk=run_id)
+    _assert_lease(run, lease_token)
+    moment = run.moments.select_for_update().filter(status='open').first()
+    if moment is None:
+        return run.checkpoint
+    if run.status != 'running':
+        raise RunStateError('Run is not running')
+    decisions = list(moment.decisions.order_by('request_id'))
+    if sorted(moment.expected_requests) != sorted(decision.request_id for decision in decisions) or any(decision.answer is None for decision in decisions):
+        raise IncompleteMoment('A required decision has no valid answer')
+    state, events = evolve_moment(moment.snapshot, decisions)
+    duration = state['configuration']['duration_seconds']
     for event in events:
         WorldEvent.objects.create(run=run, moment=moment, sequence=int(event['id'].removeprefix('event-')), payload=event)
     Checkpoint.objects.create(run=run, moment=moment, snapshot=state)
