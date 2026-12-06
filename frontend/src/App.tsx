@@ -1,3 +1,123 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api } from './api';
+import type { Location, PersonDetails, Run, SimEvent } from './types';
+import HotelView from './components/HotelView';
+import PersonDetail from './components/PersonDetail';
+import RunControls from './components/RunControls';
+import Timeline from './components/Timeline';
+import './style.css';
+
+function displayTime(seconds: number) {
+  const day = Math.floor(seconds / 86400) + 1;
+  const hours = Math.floor(seconds % 86400 / 3600);
+  const minutes = Math.floor(seconds % 3600 / 60);
+  return `Day ${day}, ${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
 export default function App() {
-  return <main><h1>Survival simulator</h1><p>Simulation controls are being built.</p></main>;
+  const [runs, setRuns] = useState<Run[]>([]);
+  const [run, setRun] = useState<Run | null>(null);
+  const [locations, setLocations] = useState<Location[]>([]);
+  const [events, setEvents] = useState<SimEvent[]>([]);
+  const [cursor, setCursor] = useState<number | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [person, setPerson] = useState<PersonDetails | null>(null);
+  const [seed, setSeed] = useState('17');
+  const [message, setMessage] = useState('');
+  const [kind, setKind] = useState('warning');
+  const [forkSequence, setForkSequence] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const lastEventSequence = useRef(0);
+  const runId = run?.id;
+
+  function appendEvents(page: {events: SimEvent[]; next_cursor: number | null}) {
+    setEvents(previous => {
+      const byId = new Map(previous.map(event => [event.id, event]));
+      page.events.forEach(event => byId.set(event.id, event));
+      return Array.from(byId.values()).sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
+    });
+    for (const event of page.events) lastEventSequence.current = Math.max(lastEventSequence.current, Number(event.id.slice(6)));
+    setCursor(page.next_cursor);
+  }
+
+  const refreshRuns = useCallback(async () => setRuns((await api.list()).runs), []);
+  useEffect(() => { refreshRuns().catch(reason => setError(String(reason.message))); }, [refreshRuns]);
+  useEffect(() => {
+    if (!runId) return;
+    let active = true;
+    const refresh = async () => {
+      try {
+        const [current, hotel, timeline] = await Promise.all([api.run(runId), api.locations(runId), api.events(runId, lastEventSequence.current || undefined)]);
+        if (!active) return;
+        setRun(current); setLocations(hotel.locations); appendEvents(timeline);
+      } catch (reason) { if (active) setError(reason instanceof Error ? reason.message : 'Could not load run'); }
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 3000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [runId]);
+  useEffect(() => {
+    if (!runId || !selected) { setPerson(null); return; }
+    let active = true;
+    api.person(runId, selected).then(value => { if (active) setPerson(value); })
+      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : 'Could not load person'); });
+    return () => { active = false; };
+  }, [runId, selected, run?.time]);
+
+  async function perform(work: () => Promise<void>) {
+    setBusy(true); setError('');
+    try { await work(); } catch (reason) { setError(reason instanceof Error ? reason.message : 'Request failed'); }
+    finally { setBusy(false); }
+  }
+  function chooseRun(next: Run) { lastEventSequence.current = 0; setCursor(null); setSelected(null); setLocations([]); setEvents([]); setRun(next); setForkSequence(''); }
+  async function create() {
+    const value = Number(seed);
+    if (!Number.isSafeInteger(value)) throw new Error('Enter a whole number seed');
+    chooseRun(await api.create(value)); await refreshRuns();
+  }
+  async function control(action: string) { if (runId) { setRun(await api.control(runId, action)); await refreshRuns(); } }
+  async function announce() {
+    if (runId) {
+      await api.announce(runId, kind, message);
+      setMessage('');
+      setRun(await api.run(runId));
+      if (selected) setPerson(await api.person(runId, selected));
+    }
+  }
+  async function fork() {
+    if (!runId || !run || run.last_moment === null) return;
+    const sequence = forkSequence === '' ? run.last_moment : Number(forkSequence);
+    if (!Number.isInteger(sequence) || sequence < 0) throw new Error('Enter a committed moment number');
+    chooseRun(await api.fork(runId, sequence)); await refreshRuns();
+  }
+  async function moreEvents() {
+    if (!runId || cursor === null) return;
+    const page = await api.events(runId, cursor);
+    appendEvents(page);
+  }
+
+  return <main>
+    <header><h1>Survival simulator</h1><p>Hotel outbreak</p></header>
+    {error && <div role="alert" className="error">{error}</div>}
+    <section className="setup"><label>Seed <input type="number" value={seed} onChange={event => setSeed(event.target.value)} /></label>
+      <button disabled={busy} onClick={() => perform(create)}>Create run</button>
+      <label>Previous runs <select value={runId ?? ''} onChange={event => { const selectedRun = runs.find(item => item.id === event.target.value); if (selectedRun) chooseRun(selectedRun); }}>
+        <option value="">Select a run</option>{runs.map(item => <option key={item.id} value={item.id}>{item.id.slice(0, 8)} - {item.status}</option>)}
+      </select></label></section>
+    {!run ? <p>Create a run or select a previous one to begin.</p> : <>
+      <section className="overview"><div><h2>{displayTime(run.time)}</h2><p>Status: <strong>{run.status.replaceAll('_', ' ')}</strong></p></div>
+        <RunControls run={run} busy={busy} onAction={action => perform(() => control(action))} />
+        <dl>{Object.entries(run.summary).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
+        <p>Food: {run.resources.food} | Water: {run.resources.water_litres} L | Power: {run.resources.power ? 'on' : 'off'}</p></section>
+      {run.status === 'paused' && <section className="intervention"><h2>Intervene</h2>
+        <label>Message type <select value={kind} onChange={event => setKind(event.target.value)}><option value="warning">Warning</option><option value="observation">Observation</option><option value="request">Request</option><option value="intention">Intention</option></select></label>
+        <label>Announcement <textarea value={message} maxLength={1000} onChange={event => setMessage(event.target.value)} /></label>
+        <button disabled={busy || !message.trim()} onClick={() => perform(announce)}>Send announcement</button></section>}
+      {run.last_moment !== null && <section className="fork"><label>Fork at moment <input type="number" min="0" max={run.last_moment} placeholder={String(run.last_moment)} value={forkSequence} onChange={event => setForkSequence(event.target.value)} /></label>
+        <button disabled={busy} onClick={() => perform(fork)}>Fork run</button><small>Leave blank for the latest committed moment.</small></section>}
+      <div className="layout"><HotelView locations={locations} selectPerson={setSelected} />
+        {person ? <PersonDetail details={person} close={() => setSelected(null)} /> : <Timeline events={events} more={cursor === null ? undefined : () => perform(moreEvents)} />}</div>
+    </>}
+  </main>;
 }

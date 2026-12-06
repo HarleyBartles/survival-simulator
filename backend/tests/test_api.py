@@ -1,0 +1,80 @@
+import pytest
+
+from simulation.models import SimulationRun
+from simulation import services
+
+pytestmark = pytest.mark.django_db(transaction=True)
+
+
+def test_create_run_and_inspect_hotel_and_person(client):
+    created = client.post('/api/runs/', {'seed': 17}, content_type='application/json')
+    assert created.status_code == 201
+    run_id = created.json()['id']
+    run = client.get(f'/api/runs/{run_id}/').json()
+    assert run['status'] == 'ready'
+    assert run['summary']['people'] == 100
+    locations = client.get(f'/api/runs/{run_id}/locations/').json()['locations']
+    assert any(location['id'] == 'bedroom_1' and len(location['occupants']) == 2 for location in locations)
+    person = client.get(f'/api/runs/{run_id}/people/person_1/').json()
+    assert person['person']['role'] == 'guest'
+    assert person['person']['infection']['status'] == 'bitten'
+
+
+def test_invalid_lifecycle_transitions_and_seed_are_rejected(client):
+    assert client.post('/api/runs/', {'seed': 'bad'}, content_type='application/json').status_code == 400
+    run_id = client.post('/api/runs/', {'seed': 17}, content_type='application/json').json()['id']
+    assert client.post(f'/api/runs/{run_id}/pause/').status_code == 409
+    assert client.post(f'/api/runs/{run_id}/start/').status_code == 200
+    assert client.post(f'/api/runs/{run_id}/start/').status_code == 409
+    assert client.post(f'/api/runs/{run_id}/pause/').status_code == 200
+    assert client.post(f'/api/runs/{run_id}/resume/').status_code == 200
+
+
+def test_announcement_requires_pause_and_a_working_system(client):
+    run_id = client.post('/api/runs/', {'seed': 17}, content_type='application/json').json()['id']
+    message = {'kind': 'warning', 'text': 'Avoid the lobby'}
+    assert client.post(f'/api/runs/{run_id}/announcements/', message, content_type='application/json').status_code == 409
+    client.post(f'/api/runs/{run_id}/start/')
+    client.post(f'/api/runs/{run_id}/pause/')
+    run = SimulationRun.objects.get(pk=run_id)
+    run.checkpoint['resources']['power'] = False
+    run.save(update_fields=['checkpoint'])
+    result = client.post(f'/api/runs/{run_id}/announcements/', message, content_type='application/json')
+    assert result.status_code == 409
+    assert result.json()['error']
+
+
+def test_unknown_run_or_person_returns_not_found(client):
+    assert client.get('/api/runs/00000000-0000-0000-0000-000000000000/').status_code == 404
+    run_id = client.post('/api/runs/', {'seed': 17}, content_type='application/json').json()['id']
+    assert client.get(f'/api/runs/{run_id}/people/missing/').status_code == 404
+
+
+def test_events_page_and_fork_copy_a_committed_moment(client):
+    run_id = client.post('/api/runs/', {'seed': 17}, content_type='application/json').json()['id']
+    client.post(f'/api/runs/{run_id}/start/')
+    moment = services.prepare_moment(run_id, person_ids=['person_1', 'person_2'])
+    for decision in moment.decisions.all():
+        services.record_answer(run_id, {'request_id': decision.request_id, 'option_id': 'observe', 'evidence': {}})
+    services.commit_moment(run_id)
+    page = client.get(f'/api/runs/{run_id}/events/?limit=1').json()
+    assert len(page['events']) == 1
+    assert page['next_cursor'] is not None
+    next_page = client.get(f"/api/runs/{run_id}/events/?limit=1&cursor={page['next_cursor']}").json()
+    assert len(next_page['events']) == 1
+    assert page['events'][0]['id'] != next_page['events'][0]['id']
+    fork = client.post(f'/api/runs/{run_id}/fork/', {'sequence': moment.sequence}, content_type='application/json')
+    assert fork.status_code == 201
+    assert fork.json()['parent'] == run_id
+    assert fork.json()['status'] == 'paused'
+
+
+def test_state_changing_api_rejects_requests_without_csrf_token():
+    from django.test import Client
+    client = Client(enforce_csrf_checks=True)
+    denied = client.post('/api/runs/', {'seed': 17}, content_type='application/json')
+    assert denied.status_code == 403
+    client.get('/api/csrf/')
+    token = client.cookies['csrftoken'].value
+    accepted = client.post('/api/runs/', {'seed': 17}, content_type='application/json', HTTP_X_CSRFTOKEN=token)
+    assert accepted.status_code == 201
