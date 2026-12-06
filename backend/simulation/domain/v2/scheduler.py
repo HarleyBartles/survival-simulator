@@ -13,7 +13,8 @@ def prepare_decisions_v2(state):
         activity = person.get('activity') or {}
         if activity.get('status') == 'travelling' and not interrupted:
             continue
-        if activity.get('kind') in ('wait', 'rest') and activity.get('ends_at', 0) > state['time']:
+        if (activity.get('kind') in ('wait', 'rest') and activity.get('ends_at', 0) > state['time']
+                and not interrupted):
             continue
         options = available_decisions_v2(state, person_id)
         if options:

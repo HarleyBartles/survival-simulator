@@ -80,6 +80,22 @@ def test_wait_suppresses_identical_retry_until_configured_time_or_new_informatio
                for option in available(changed, person['id']))
 
 
+def test_pending_observation_interrupts_an_active_rest_for_a_decision():
+    generate, _, prepare, *_ = _lifecycle_api()
+    state = generate(17)
+    person = state['people']['person_1']
+    person['activity'] = {'id': 'rest-1', 'kind': 'rest', 'status': 'active',
+                          'started_at': 0, 'ends_at': 3600}
+    person['next_decision_at'] = 3600
+    person['pending_observations'] = [{'event_id': 'event-urgent', 'kind': 'turned',
+                                       'time': 1, 'location': person['location'],
+                                       'actors': ['person_2']}]
+
+    requests = prepare(state)
+
+    assert any(request['person_id'] == person['id'] for request in requests)
+
+
 def test_repeated_delivered_message_counts_deliveries_without_marking_them_failed():
     generate, _, _, resolve, _, _, _, summarize = _lifecycle_api()
     state = generate(17)
