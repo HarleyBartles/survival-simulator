@@ -105,4 +105,3 @@ def test_new_v4_decision_requests_explicitly_select_ranked_context_mode():
     assert moment.expected_requests
     requests = [row.request for row in Decision.objects.filter(moment=moment)]
     assert all(request['decision_context_mode'] == 'jev_score_v1' for request in requests)
-

@@ -230,4 +230,3 @@ def test_unidentified_attempt_records_remain_atomic_candidates_with_provenance()
     assert [(item['value'], item['source'], item['time']) for item in history] == [
         (history_record, 'history', 590)]
     assert attempts[0]['id'] != history[0]['id']
-
