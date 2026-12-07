@@ -25,12 +25,13 @@ This is a look-ahead roadmap, not authorization to implement every later stage. 
 | 4b | Compact context candidates | complete | `04b-compact-context-candidates.md` | `e7ff8ea` | #9 | merged | Merged after exact-head review; 317 backend tests passed, one integration test remained deselected. No-network preflight estimated an 11.3% matched payload reduction from repeated-history summaries and 5.4% from lossless compaction. The paid comparison was not sent; live context-candidate ranking was retired in PR #11. |
 | 4c | Evolving relationship weights and direct Jev choices | complete | `04c-jev-evolving-relationship-weights.md` | `15296c1` | #11 | clean | Replace live context-candidate Scores with direct compact Choice and cached directed relationship importance updated from observed outcomes. |
 | 4d | Paired full-run group behavior | deferred | Refresh if grouping is reconsidered | - | future | draft | Live grouped decisions remain disabled; revisit only after the relationship-weight direction is implemented and reviewed. |
-| 5a | Family identities and background | in progress | `05a-family-identities-and-background.md` | - | #12 planned | draft | Pin Faker, generate the 100-person family graph and owner-specific pre-start history, and expose the schema through current v7 direct Choice. |
-| 5b | Child agency and guardian-led travel | pending | To write JIT after 5a | - | future | draft | Children respond by age and circumstance; guardians reconsider after refusal or hesitation; willing family members travel together. |
+| 5a | Family identities and background | complete | `05a-family-identities-and-background.md` | `66f085e` | #12 | merged | Faker-backed identities, assigned family rooms, directed family/care relationships and owner-specific pre-start background are implemented in v7. |
+| 5b | Child agency and guardian-led travel | in progress | `05b-child-agency-and-guardian-travel.md` | - | #13 planned | draft | Age-specific child responses, guardian reconsideration, shared-route group travel and deterministic interruption/replay. |
 | 5c | Separation, temporary care and reunification | pending | To write JIT after 5b | - | future | draft | Track sourced last-known locations, temporary care and reunion attempts; immediate danger takes priority. |
 | 5d | Guest room invitations and emergency shelter | pending | To write JIT after 5c | - | future | draft | Separate room-location knowledge from entry permission; model guest consent at the door, role-based staff access (housekeeping, manager, security), no routine kitchen access, and temporary emergency refuge. |
 | 6 | Hotel duties and everyday routines | pending | To write JIT after 5d | - | future | draft | Give staff jobs, shifts, breaks and tasks, with reporting lines and separate internal communications; staff still make individual decisions under pressure. |
-| 7 | Simulated hotel lead-up | pending | To write JIT after 6 | - | future | draft | Explore a bounded pre-18:00 simulation after ordinary routines exist; compare usefulness and cost. |
+| 7 | Progressive infection, traumatic death and reanimation | pending | To write JIT after 6 | - | future | draft | Replace the abrupt bitten-to-turned event with worsening observable illness, a distinct infection death path, rapid traumatic death from attacks, and separate reanimation timing. |
+| 8 | Simulated hotel lead-up | pending | To write JIT after 7 | - | future | draft | Explore a bounded pre-18:00 simulation after ordinary routines and infection progression exist; compare usefulness and cost. |
 
 ## Stage 1: Purposeful waiting and personal pressure
 
@@ -93,7 +94,13 @@ Represent staff internal communications separately from guest-to-guest informati
 
 Define what food preparation, service, breaks and staffing actually change before offering their choices. Public expectations of service must be based on what a person can reasonably know, not the hidden staff schedule.
 
-## Stage 7: Simulated hotel lead-up
+## Stage 7: Progressive infection, traumatic death and reanimation
+
+Refresh the infection design JIT against current death, bite, attack and scheduled-event mechanics. Replace the current abrupt `bitten` to `turned` transition with a deterministic, persisted course in which infection can cause progressively worse observable symptoms, then death, then reanimation after a separately defined interval. Keep bite trauma independent: repeated or severe attacks can cause rapid physical death, followed by its own return/reanimation timing. Do not equate a bite, infection, injury, death and reanimation as one state.
+
+Jev receives the person's symptoms, known injury and beliefs, not a hidden pathogen diagnosis or fatal prognosis. Someone who does not know a bite is fatal may choose to rest or go to bed because they feel ill. Engine rules determine symptom progression, injury, death and reanimation; Jev chooses only among feasible responses. Record the evidence source for diagnoses or warnings, and make each person's observations respect visibility and information boundaries.
+
+## Stage 8: Simulated hotel lead-up
 
 Explore running a bounded ordinary hotel period before 18:00 to produce recent shared experiences and initial conditions. Longer-term personal history can remain generated. Compare the resulting coherence, decision volume, runtime and cost against direct background generation; do not assume a full life simulation is necessary. Preserve provenance and the 18:00 scenario boundary, and avoid introducing foreknowledge of the outbreak.
 
