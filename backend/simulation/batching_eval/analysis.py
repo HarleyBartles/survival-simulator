@@ -3,6 +3,7 @@
 import random
 import statistics
 import math
+from collections import defaultdict
 
 
 COMPARE_MODES = ('ranked_context', 'grouped_control', 'ranked_grouped_control',
@@ -17,6 +18,115 @@ BASELINE_MODE = {'ranked_context': 'individual', 'grouped_control': 'individual'
                  'individual_score_grouped_choice': 'ranked_context'}
 FACTORIAL_MODES = ('ranked_context', 'grouped_score_individual_choice',
                    'individual_score_grouped_choice', 'ranked_grouped_control')
+
+
+def analyze_boundary_efficiency(trials):
+    """Summarize complete-boundary throughput and paired choice divergence."""
+    rows = list(trials)
+    complete = [item for item in rows if item.get('status') == 'complete']
+    paired = defaultdict(dict)
+    for item in complete:
+        key = (item.get('boundary_key'), item.get('repeat', 0))
+        paired[key][item.get('policy')] = item
+    policies = sorted({item.get('policy') for item in rows if item.get('policy')})
+
+    def model_set(trial):
+        return {payload.get('model') for response in trial.get('responses', [])
+                if isinstance((payload := response.get('payload')), dict) and payload.get('model')}
+
+    def grouping(trial):
+        groups = tuple(sorted((item.get('event_id'), tuple(item.get('request_ids', [])))
+                              for item in trial.get('group_members', [])))
+        unmatched = tuple(sorted(trial.get('unmatched_request_ids', [])))
+        return groups, unmatched
+
+    paired_count = 0
+    report = {}
+    for policy in policies:
+        selected = [item for item in rows if item.get('policy') == policy]
+        finished = [item for item in selected if item.get('status') == 'complete']
+        incomplete = [item for item in selected if item.get('status') == 'incomplete']
+        failed = [item for item in selected if item.get('status') == 'failed']
+        times = sorted(item['elapsed_seconds'] for item in finished
+                       if isinstance(item.get('elapsed_seconds'), (int, float)))
+        divergences = []
+        for arms in paired.values():
+            if policy == 'individual':
+                continue
+            trial = arms.get(policy)
+            baseline = arms.get('individual')
+            if not trial or not baseline:
+                continue
+            baseline_models, trial_models = model_set(baseline), model_set(trial)
+            if (len(baseline_models) != 1 or baseline_models != trial_models
+                    or grouping(baseline) != grouping(trial)):
+                continue
+            paired_count += 1
+            answers = trial.get('answers') or {}
+            base_answers = baseline.get('answers') or {}
+            ids = set(answers) & set(base_answers)
+            if ids:
+                divergences.append(sum(answers[item].get('option_id') !=
+                                       base_answers[item].get('option_id') for item in ids) / len(ids))
+        def percentile(values, fraction):
+            if not values:
+                return None
+            position = (len(values) - 1) * fraction
+            lower, upper = math.floor(position), math.ceil(position)
+            return values[lower] + (values[upper] - values[lower]) * (position - lower)
+        report[policy] = {
+            'boundaries': len(selected), 'complete_boundaries': len(finished),
+            'completion_rate': len(finished) / len(selected) if selected else None,
+            'failure_rate': (len(incomplete) + len(failed)) / len(selected) if selected else None,
+            'failed_boundaries': len(failed), 'incomplete_boundaries': len(incomplete),
+            'elapsed_p50_seconds': percentile(times, 0.50),
+            'elapsed_p95_seconds': percentile(times, 0.95),
+            'provider_calls': sum(item.get('provider_calls', 0) for item in selected),
+            'provider_attempts': sum(len(item.get('attempts', [])) for item in selected),
+            'usage_incomplete_trials': sum(item.get('usage_complete') is not True
+                                            for item in selected),
+            'reported_input_tokens': sum((item.get('usage') or {}).get('input_tokens', 0)
+                                         for item in selected),
+            'reported_output_tokens': sum((item.get('usage') or {}).get('output_tokens', 0)
+                                          for item in selected),
+            'estimated_cost_usd': (sum(item['estimated_cost_usd'] for item in selected)
+                                    if all(isinstance(item.get('estimated_cost_usd'), (int, float))
+                                           for item in selected) else None),
+            'fallback_groups': sum(len(item.get('fallbacks', [])) for item in selected),
+            'fallback_boundary_rate': (sum(bool(item.get('fallbacks')) for item in selected) / len(selected)
+                                       if selected else None),
+            'game_timestamps': sorted({item.get('time') for item in selected if item.get('time') is not None}),
+            'paired_boundary_repeats': len(divergences),
+            'mean_choice_divergence_from_individual': (sum(divergences) / len(divergences)
+                                                       if divergences else None),
+        }
+    return {'schema_version': 1, 'policies': report,
+            'paired_boundary_policy_comparisons': paired_count,
+            'incomplete_trials': sum(item.get('status') != 'complete' for item in rows)}
+
+
+def render_boundary_efficiency_report(report):
+    lines = ['# Complete-boundary Jev efficiency evaluation', '',
+             f"Paired boundary-policy comparisons: {report['paired_boundary_policy_comparisons']}; "
+             f"incomplete trials: {report['incomplete_trials']}", '',
+             '| Policy | Complete | Failure rate | p50 seconds | p95 seconds | Calls | Attempts | Usage incomplete | Input tokens | Output tokens | Est. cost USD | Fallback groups | Choice divergence vs individual |',
+             '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |']
+    for policy, item in report['policies'].items():
+        fmt = lambda value: 'unknown' if value is None else f'{value:.3f}'
+        lines.append(f"| {policy} | {item['complete_boundaries']}/{item['boundaries']} | "
+                     f"{fmt(item['failure_rate'])} | "
+                     f"{fmt(item['elapsed_p50_seconds'])} | {fmt(item['elapsed_p95_seconds'])} | "
+                     f"{item['provider_calls']} | {item['provider_attempts']} | "
+                     f"{item['usage_incomplete_trials']} | "
+                     f"{item['reported_input_tokens']} | {item['reported_output_tokens']} | "
+                     f"{fmt(item['estimated_cost_usd'])} | "
+                     f"{item['fallback_groups']} | "
+                     f"{fmt(item['mean_choice_divergence_from_individual'])} |")
+    lines.extend(['', 'Token totals may be partial when Usage incomplete is nonzero. '
+                  'Elapsed time covers packet preparation, scheduling, provider attempts, validation and fallback. '
+                  'Game timestamps are reported per trial and are not wall-clock durations. '
+                  'Choice divergence is descriptive and is not a quality score.', ''])
+    return '\n'.join(lines)
 
 
 def _models(trial):

@@ -73,8 +73,8 @@ The descriptor explains meanings and consequences once in the fixed decision env
 - [x] Document simulation v5, normalized person-state scales and their mechanical meanings. Keep the runtime descriptor as the actual source used to construct Jev packets.
 - [x] Confirm the live individual decision path uses v5 semantics and no batching behavior changed.
 - [x] Record any provider serialization limitation or added token overhead that changes how the later grouping benchmark must be measured.
-- [ ] Keep raw provider packets, response logs and evaluation outputs in scratch storage, not Git.
-- [ ] Update roadmap status and refresh the grouped evaluation plan after this stage is implemented and reviewed. Do not execute grouped paid calls as part of this plan.
+- [x] Keep raw provider packets, response logs and evaluation outputs in scratch storage, not Git. No paid calls were made in this stage.
+- [x] After clean fresh subagent review and merge of PR #7, update the roadmap and refresh the grouped evaluation plan as `.agents/plans/people-routines-history/04-grouped-boundary-evaluation.md`. Grouped paid calls remain outside this plan.
 
 ## Plan-readiness gate
 
