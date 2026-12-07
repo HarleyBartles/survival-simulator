@@ -19,7 +19,8 @@ def _confirmed_road_report(claim):
                                      'no confirmed update', "don't know", 'do not know')):
         return False
     return any(term in text for term in ('road is open', 'road is blocked', 'road is closed',
-                                         'road is impassable'))
+                                         'road is impassable', 'road is not open',
+                                         "road isn't open", 'road isn’t open'))
 
 
 def _start_activity(state, person_id, kind, duration, rng=None):

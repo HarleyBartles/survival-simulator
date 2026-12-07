@@ -17,7 +17,7 @@ The simulation can complete a useful intention and schedule a short generic down
 
 ## Decision
 
-After a concrete road-open or road-blocked report from a named source, mark a guest's active road-information intention complete and record the source and report. A no-update response does not complete the goal. The existing engine starts bounded downtime after intention completion. When downtime expires, the engine offers only supported leisure actions: reading where books are modeled, and watching television where a television and power are available. Jev chooses the activity; the engine records its start/end and advances time mechanically without additional Jev calls.
+After a concrete road-open or road-blocked report from a named source, mark a guest's active road-information intention complete and record the source and report. A no-update response does not complete the goal. The existing engine starts bounded downtime after intention completion. When downtime expires, the engine offers supported leisure actions where available: reading where books are modeled, and watching television where a television and power are available. If the person is elsewhere, the engine may offer a route to a known leisure location; the person chooses whether to travel before choosing an activity. Jev chooses the activity; the engine records its start/end and advances time mechanically without additional Jev calls. Known-route travel and active timed activities also advance without repeat decisions unless a new observation interrupts them.
 
 ## Consequences
 

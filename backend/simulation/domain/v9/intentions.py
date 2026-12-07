@@ -17,10 +17,11 @@ def _add_separation_options(state, person, options):
         if not target or separation.get('last_seen_location') not in person.get('known_locations', []):
             continue
         if person.get('age', 18) <= 12:
-            options.append({'id': f'care:call_help:{target_id}',
-                            'label': 'Call for an adult to help find my family',
-                            'kind': 'care_call_help', 'target_person_id': target_id,
-                            'source_id': separation['source_id']})
+            if 'help_requested_at' not in separation:
+                options.append({'id': f'care:call_help:{target_id}',
+                                'label': 'Call for an adult to help find my family',
+                                'kind': 'care_call_help', 'target_person_id': target_id,
+                                'source_id': separation['source_id']})
             options.append({'id': f'care:wait_for:{target_id}',
                             'label': f"Wait here in case {target['name']} comes back",
                             'kind': 'care_wait', 'target_person_id': target_id,
@@ -41,6 +42,9 @@ def _add_separation_options(state, person, options):
 
 def available_decisions_v9(state, person_id):
     person = state['people'][person_id]
+    if (person.get('escaped') or person.get('health') == 'dead'
+            or person.get('infection', {}).get('status') in ('turned', 'inactive')):
+        return []
     pending = next((offer for offer in person.get('care_offers', [])
                     if offer.get('status') == 'pending'), None)
     if pending:
@@ -60,8 +64,11 @@ def available_decisions_v9(state, person_id):
             return []
 
     options = available_decisions_v8(state, person_id)
-    if ('downtime_expired' in person.get('decision_reasons', [])
-            or 'recreation_completed' in person.get('decision_reasons', [])):
+    leisure_due = bool({'downtime_expired', 'recreation_completed', 'leisure_arrived'}
+                       .intersection(person.get('decision_reasons', [])))
+    care = person.get('temporary_care')
+    active_care = bool(care and care.get('status') == 'active')
+    if leisure_due and not active_care:
         amenities = state['locations'][person['location']].get('amenities', [])
         if 'books' in amenities:
             options.append({'id': 'recreation:read', 'label': 'Read quietly for a while',
@@ -70,11 +77,20 @@ def available_decisions_v9(state, person_id):
             options.append({'id': 'recreation:watch_tv', 'label': 'Watch television for a while',
                             'kind': 'recreation', 'activity': 'watching_television',
                             'duration_seconds': 1800})
+        if not amenities:
+            for destination, location in sorted(state['locations'].items()):
+                destination_amenities = location.get('amenities', [])
+                if not ('books' in destination_amenities
+                        or ('television' in destination_amenities and state['resources'].get('power'))):
+                    continue
+                if destination in person.get('known_locations', []) and _known_route(state, person, destination) is not None:
+                    options.append({'id': f'recreation:travel:{destination}',
+                                    'label': f"Go to {destination.replace('_', ' ')} for some leisure time",
+                                    'kind': 'recreation_travel', 'destination': destination})
     _add_separation_options(state, person, options)
-    if person.get('role') != 'guest' or person.get('age', 18) < 18:
+    if person.get('age', 18) < 18:
         return options
 
-    care = person.get('temporary_care')
     if care and care.get('status') == 'active':
         options = [option for option in options
                    if option.get('kind') != 'family_travel_proposal'
@@ -108,10 +124,17 @@ def available_decisions_v9(state, person_id):
 
     active_care = bool(care and care.get('status') == 'active')
     for child in state['people'].values():
+        existing_caregiver = state['people'].get(child.get('temporary_caregiver_id'))
+        active_care = (existing_caregiver or {}).get('temporary_care') or {}
+        has_active_care = active_care.get('status') == 'active' and active_care.get('child_id') == child['id']
+        has_pending_offer = any(offer.get('status') == 'pending'
+                                for offer in child.get('care_offers', []))
         if (child['id'] == person_id or child.get('age', 18) >= 18
                 or child['location'] != person['location'] or child.get('escaped')
                 or child.get('hidden') or child.get('health') == 'dead'
-                or active_care
+                or child.get('infection', {}).get('status') in ('turned', 'inactive')
+                or has_active_care or has_pending_offer
+                or child.get('temporary_caregiver_id')
                 or any(state['people'].get(gid, {}).get('location') == child['location']
                        and not state['people'].get(gid, {}).get('escaped')
                        for gid in child.get('guardians', []))):

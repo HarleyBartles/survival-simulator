@@ -12,7 +12,7 @@
 
 **Dependencies:** Version 8 family agency and timed route travel are merged in PR #13 (`7e457d6`). Guest room invitations/consent remain stage 5d; this iteration must stop at inaccessible doors.
 
-**Run observation included in this iteration:** A confirmed road report should resolve a road-information intention and lead to a meaningful downtime choice. The engine currently has only a generic short downtime timer and no leisure actions. Add a bounded first pass for reading or watching television when the hotel location/equipment supports it; do not expand into staff shifts or a full needs model.
+**Run observation included in this iteration:** A confirmed road report should resolve a road-information intention and lead to a meaningful downtime choice. The engine currently has only a generic short downtime timer and no leisure actions. Add a bounded first pass for reading or watching television when the hotel location/equipment supports it, including a feasible route to a known leisure location when the person is elsewhere; do not expand into staff shifts or a full needs model.
 
 **Execution Strategy:** Inline execution. Keep state transitions in the versioned domain, update API/provider/UI contracts together, and preserve replay determinism.
 
@@ -63,8 +63,8 @@
 ### 4. Resolve completed information intentions into purposeful downtime
 
 - [x] A receptionist shares only a concrete road report they know; a confirmed open/blocked report completes a guest's road-information intention and records the source. Unknown/no-update answers do not complete it.
-- [x] After scheduled downtime expires, offer a small set of engine-valid leisure activities. Offer reading only where reading material is modeled and television only where a television and power are available.
-- [x] Persist the leisure activity and duration, then return the person to ordinary intention selection at completion. No Jev call is needed merely to advance the activity clock.
+- [x] After scheduled downtime expires, offer a small set of engine-valid leisure activities. Offer reading only where reading material is modeled and television only where a television and power are available; offer feasible travel to a known leisure location when needed.
+- [x] Persist leisure travel/activity and duration, then return the person to ordinary intention selection at arrival/completion. Active travel and timed activities advance without repeat Jev calls unless a new observation interrupts them.
 - [x] Do not turn this into a generalized job, room-amenity or personal-interest system.
 
 ### 5. Resolve search and reunification mechanically

@@ -27,11 +27,10 @@ def capture_observations(state, events):
                     continue
                 relation = any(item.get('person_id') == traveler and item.get('kind') == 'companion'
                                for item in person.get('relationships', []))
-                traveler_state = state['people'].get(traveler, {})
                 family_relation = (
                     isinstance(person.get('known_person_locations', {}).get(traveler), dict)
                     and (traveler in person.get('guardians', [])
-                         or person['id'] in traveler_state.get('dependents', [])))
+                         or traveler in person.get('dependents', [])))
                 if relation:
                     known = person.setdefault('known_person_locations', {})
                     if isinstance(known.get(traveler), dict):
@@ -41,6 +40,10 @@ def capture_observations(state, events):
                     else:
                         known[traveler] = event['location']
                 if family_relation and isinstance(person.get('known_person_locations', {}).get(traveler), dict):
+                    person['known_person_locations'][traveler] = {
+                        'person_id': traveler, 'location': event['location'],
+                        'observed_at': event['moment'], 'source_id': event['id'],
+                        'source_kind': 'observed_family_departure'}
                     person.setdefault('family_separations', {})[traveler] = {
                         'person_id': traveler, 'last_seen_at': event['moment'],
                         'last_seen_location': event['location'], 'source_id': event['id'],

@@ -33,6 +33,8 @@ function familySummary(event: SimEvent, people: Map<string, string>) {
   if (event.kind === 'family_member_separated') return `${actorNames} became separated at ${event.location.replaceAll('_', ' ')}.`;
   if (event.kind === 'family_sighting_reported') return `${names(event.actors.slice(0, 1))} heard from ${names(event.actors.slice(1))} that ${names([value('target_person_id')])} was last seen at ${value('location').replaceAll('_', ' ')}.`;
   if (event.kind === 'family_help_refused') return `${names(event.actors.slice(0, 1))} declined an offer of help from ${names(event.actors.slice(1))}.`;
+  if (event.kind === 'family_help_offer_expired') return `A help offer for ${names(event.actors.slice(1))} expired before it could be accepted.`;
+  if (event.kind === 'family_help_offer_unavailable') return `A help offer for ${names(event.actors.slice(1))} was no longer available.`;
   if (event.kind === 'family_temporary_care_started') return `${names(event.actors.slice(0, 1))} took temporary care of ${names(event.actors.slice(1))}.`;
   if (event.kind === 'family_temporary_care_ended') return `Temporary care ended: ${value('end_reason').replaceAll('_', ' ')}.`;
   if (event.kind === 'family_reunion_search_started') return `${actorNames} started a reunion search toward ${destination}.`;
