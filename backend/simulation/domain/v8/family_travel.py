@@ -112,6 +112,7 @@ def _start_group_journey(state, request, member_ids, rng):
             continue
         state, started = start_leg(state, person_id, destination, guardian_activity['pace'], rng,
                                    route=route, trust_group_route=True)
+        request = state['family_travel_requests'][request['id']]
         activity = state['people'][person_id]['activity']
         activity['group_journey_id'] = journey_id
         for event in started:

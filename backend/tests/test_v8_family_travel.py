@@ -171,6 +171,28 @@ def test_teen_refusal_preserves_an_independent_decision_after_guardian_departure
     assert any(option['kind'] == 'approach' for option in independent_options)
 
 
+def test_dead_invited_child_releases_guardian_and_sibling_to_normal_decisions():
+    state = generate_scenario_v8(812)
+    guardian = next(person for person in state['people'].values()
+                    if len(person['dependents']) == 2)
+    child_ids = guardian['dependents']
+    children = [state['people'][child_id] for child_id in child_ids]
+    guardian['location'] = 'lobby'
+    for child in children:
+        child.update({'location': 'lobby', 'age': 10, 'hidden': False})
+    family = _family_travel_api()
+    state, request = family.begin_family_travel_request(
+        state, guardian['id'], 'restaurant', 'seek_food')
+    state['people'][child_ids[0]]['health'] = 'dead'
+
+    guardian_options = _v8_intentions_api().available_decisions_v8(state, guardian['id'])
+    sibling_options = _v8_intentions_api().available_decisions_v8(state, child_ids[1])
+
+    assert any(option.get('kind') == 'approach' for option in guardian_options)
+    assert any(option.get('kind') == 'approach' for option in sibling_options)
+    assert all(option.get('kind') != 'family_travel_response' for option in sibling_options)
+
+
 def test_family_members_share_the_route_and_slowest_first_leg_duration():
     state = generate_scenario_v8(812)
     guardian = next(person for person in state['people'].values() if person['dependents'])
@@ -198,6 +220,9 @@ def test_family_members_share_the_route_and_slowest_first_leg_duration():
     assert guardian_activity['destination'] == child_activity['destination']
     assert guardian_activity['ends_at'] == child_activity['ends_at']
     journey = state['family_journeys'][guardian_activity['group_journey_id']]
+    request = state['family_travel_requests'][request['id']]
+    assert request['status'] == 'travelling'
+    assert request['journey_id'] == journey['id']
     assert len(journey['route']) > 1
     json.dumps(state)
     from simulation.domain.v4.travel import _travel_duration

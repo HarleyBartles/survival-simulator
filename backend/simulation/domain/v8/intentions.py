@@ -12,10 +12,12 @@ REQUEST_INVALIDATING_EVENTS = MATERIAL_EVENTS | {'zombie_attack'}
 
 
 def _request_for(state, person_id):
-    return next((request for request in state.get('family_travel_requests', {}).values()
+    return next((request for request in reversed(list(
+                    state.get('family_travel_requests', {}).values()))
                  if request.get('status') in ACTIVE_REQUEST_STATES
                  and (request.get('guardian_id') == person_id
-                      or person_id in request.get('response_ids', []))), None)
+                      or person_id in request.get('response_ids', []))
+                 and _family_request_is_current(state, request)), None)
 
 
 def _response_options(person, request):
@@ -112,12 +114,19 @@ def _guardian_request_is_current(state, request):
     for participant_id in request.get('participant_ids', []):
         participant = state['people'].get(participant_id)
         if (not participant or participant.get('location') != origin or participant.get('escaped')
-                or participant.get('health') == 'dead'
+                or participant.get('health') == 'dead' or participant.get('hidden')
                 or participant.get('infection', {}).get('status') in ('turned', 'inactive')
                 or any(observation.get('kind') in REQUEST_INVALIDATING_EVENTS
                        for observation in participant.get('pending_observations', []))):
             return False
     return True
+
+
+def _family_request_is_current(state, request):
+    if not _guardian_request_is_current(state, request):
+        return False
+    return all(_request_is_current(state, child_id, request)
+               for child_id in request.get('response_ids', []))
 
 
 def available_decisions_v8(state, person_id):
