@@ -18,15 +18,15 @@ This is a look-ahead roadmap, not authorization to implement every later stage. 
 
 | # | Title | Status | Plan File | Commit | PR | Rating | Notes |
 |---|---|---|---|---|---|---|---|
-| 1 | Purposeful waiting and personal pressure | in progress | `01-purposeful-waiting.md` | - | #5 | - | Implementation in progress on the existing wait-loop PR. |
-| 2 | Jev context ranking and batching | planned | `02-jev-batching-prototype.md` | - | - | - | Implement Score-based context ranking after stage 1 merges; evaluate grouped ranking and decisions offline. Live batching remains off until the evaluation supports it. |
+| 1 | Purposeful waiting and personal pressure | complete | `01-purposeful-waiting.md` | `7e209d6` | #5 | merged | Merged to main; review and validation closed out. |
+| 2 | Jev context ranking and batching | in progress | `02-jev-batching-prototype.md` | - | #6 | - | Implement broad candidate rating for new individual decisions and evaluate grouped ranking and decisions offline. Live batching stays off pending evidence. |
 | 3 | Families, identities and background | pending | To write | - | - | - | Build on the saved family design and the history contract from stage 1. |
 | 4 | Hotel duties and everyday routines | pending | To write | - | - | - | Give staff jobs, shifts, breaks and tasks, with individual decisions under pressure. |
 | 5 | Simulated hotel lead-up | pending | To write | - | - | - | Explore a bounded pre-18:00 simulation after ordinary routines exist; compare usefulness and cost. |
 
 ## Stage 1: Purposeful waiting and personal pressure
 
-The one-second wait loop has an immediate fix in PR #5. Extend that PR with the agreed design and implementation, rather than treating a fixed duration as the final behaviour.
+The one-second wait loop was corrected and the purposeful waiting and pressure design merged in PR #5.
 
 - Display Day 1, 18:00 at elapsed time zero, consistently in run views, timelines, playback and decision context. Preserve elapsed seconds for mechanics, durations and replay.
 - Replace generic waiting with engine-generated, context-specific choices: wait for a person at a place when there is reason to expect them, wait for information from a plausible source, and stay somewhere for a safety reason. Do not infer a person's whereabouts or an expected return from hidden world state. Each activity records purpose, subject/place where applicable, start, review time, observable condition and outcome.
@@ -65,6 +65,6 @@ Explore running a bounded ordinary hotel period before 18:00 to produce recent s
 
 ## Handoff notes
 
-- PR #5 currently contains the immediate wait-loop fix; this roadmap records the user's direction to do purposeful waiting work in that PR. Its existing title and description should be updated when scope and implementation change.
+- PR #5 merged the purposeful waiting and pressure implementation on 2026-12-07.
 - The family design was originally committed on `design/families-and-children` and incorporated into this branch. Keep it and this roadmap in Git; do not lose either when switching branches.
 - The user approved a small baseline background for everyone and shared events for people who know each other. Exact generation and history-selection rules remain to be designed.
