@@ -142,6 +142,31 @@ def test_invalid_grouped_choice_retries_only_that_groups_members():
     assert len(result['usage_records']) == result['provider_calls']
 
 
+def test_multiple_failed_packets_retry_each_group_member_once():
+    rows = [record('p1', 'event-a'), record('p2', 'event-a')]
+    boundary_with_split_group = {'run_id': 'run-a', 'moment_sequence': 4, 'time': 60,
+                                 'requests': rows}
+    grouped_failures = []
+
+    def transport(endpoint, body, headers, timeout):
+        state = json.loads(body['state']) if isinstance(body['state'], str) else body['state']
+        if state.get('event_id') == 'event-a':
+            grouped_failures.append(tuple(body['questions']))
+            return 200, {'model': 'jev-test', 'answers': {}, 'usage': {}}
+        return response_for(body)
+
+    client = JevClient(route='typesafe', api_key='test', transport=transport)
+    client.request_byte_limit = 2400
+    result = run_boundary_trial(boundary_with_split_group,
+        'individual_score_grouped_choice', client, group_size=5, concurrency=2)
+
+    assert len(grouped_failures) == 2
+    assert result['status'] == 'complete'
+    assert result['fallbacks'] == [{'event_id': 'event-a', 'request_ids': ['4:p1', '4:p2']}]
+    assert result['provider_calls'] == 6
+    assert set(result['answers']) == {'4:p1', '4:p2'}
+
+
 def test_failed_individual_fallback_marks_boundary_incomplete():
     def transport(endpoint, body, headers, timeout):
         state = json.loads(body['state']) if isinstance(body['state'], str) else body['state']

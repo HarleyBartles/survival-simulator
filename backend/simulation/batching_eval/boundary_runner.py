@@ -234,11 +234,14 @@ def run_boundary_trial(boundary, policy, client, *, group_size=5, concurrency=8,
                     if job[0] != 'group':
                         raise
                     failed_groups.append((job[1], exc))
-            fallback_ids = []
+            fallback_groups = {}
             for group, _error in failed_groups:
                 ids = [row['request_id'] for row in group['requests']]
-                fallbacks.append({'event_id': group['event_id'], 'request_ids': ids})
-                fallback_ids.extend(ids)
+                fallback_groups[(group['event_id'], tuple(ids))] = {
+                    'event_id': group['event_id'], 'request_ids': ids}
+            fallbacks.extend(fallback_groups.values())
+            fallback_ids = sorted({request_id for group in fallback_groups.values()
+                                   for request_id in group['request_ids']})
             if fallback_ids:
                 with ThreadPoolExecutor(max_workers=min(concurrency, len(fallback_ids))) as pool:
                     futures = {pool.submit(client._decide_choice, ranked_rows[request_id]): request_id

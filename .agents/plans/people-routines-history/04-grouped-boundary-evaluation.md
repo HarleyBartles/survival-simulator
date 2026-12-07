@@ -21,7 +21,7 @@
 - Use the worker's shared maximum of eight concurrent provider operations. Each person maps to at most one group at a boundary; unmatched people remain individual.
 - Grouping may change choices. Do not treat agreement with individual answers as a quality gate or ground truth.
 - Preserve person-specific information in named sections and never infer observation from relationship, location, or hidden state.
-- Default to offline tests and dry-run preflight. Paid calls require a current provider/model preflight, explicit attempt and spend ceilings, and user approval of the displayed estimate. Never print or persist credentials.
+- Default to offline tests and dry-run preflight. Paid calls require a current provider/model preflight, an explicit attempt cap and estimated-cost guard, and user approval of the displayed estimate. The estimate guard is not a hard provider-side spend cap. Never print or persist credentials.
 - Keep datasets, provider requests/responses, trial output and reports outside Git, under a new directory in `Z:\_agent-scratch\survival-simulator\`.
 - Follow the repository's negative-testing guidance. Demonstrate each new behavior test can fail for the intended reason; avoid change-detector and test-result receipt files.
 
@@ -116,7 +116,7 @@ Build disjoint groups only from same-boundary shared observed event IDs using th
 
 - [x] **Step 5: Add a dry-run command and boundary-paired report**
 
-The command selects complete boundaries deterministically across runs, constructs each policy plan twice, randomizes execution order for paid mode, and writes an immutable plan before any transport. Refuse an existing output path. On `--paid`, require route/model, provider-call cap, cost ceiling and explicit current prices; enforce caps against the entire plan before the first provider request. A missing cost price makes the run ineligible for paid mode. Include retries/fallback in call totals. Analysis pairs by boundary, group membership, policy and repeat; report p50/p95 complete-boundary time, game timestamp, provider calls, attempts, token usage/cost, completion/fallback/failure rates and choice divergence against the individual repeat baseline. Do not label offline elapsed time as real game time.
+The command selects complete boundaries deterministically across runs, constructs each policy plan twice, randomizes execution order for paid mode, and writes an immutable plan before any transport. Refuse an existing output path. On `--paid`, require route/model, provider-call cap, estimated-cost guard and explicit current prices; check the whole-plan estimate before the first provider request. A missing cost price makes the run ineligible for paid mode. Include retries/fallback in call totals. During execution, reconcile provider-reported usage after each complete boundary and use request-byte estimates when usage is incomplete; this stops later requests when tracked cost reaches the guard, but cannot prevent one boundary or already in-flight requests from exceeding an estimate. Name the CLI option `--estimated-cost-ceiling-usd` and describe the limit accordingly. Analysis pairs by boundary, group membership, policy and repeat; report p50/p95 complete-boundary time, game timestamp, provider calls, attempts, token usage/cost, completion/fallback/failure rates and choice divergence against the individual repeat baseline. Do not label offline elapsed time as real game time.
 
 - [x] **Step 6: Run boundary tests and prove a negative case**
 
@@ -149,7 +149,7 @@ Used the existing local MySQL database in a read-only transaction. Exported 1,78
 
 - [x] **Step 2: Run current-provider preflight without sending requests**
 
-Refreshed the [System One API](https://docs.typesafe.ai/api/system-one), [model list](https://docs.typesafe.ai/api/list-models) and [pricing](https://typesafe.ai/pricing). The configured account lists `jev-latest` (release date 2026-10-22) and `jev-preview`; no paid call was made, so the actual returned model version is unknown. Current list price is $0.042 per million input tokens and output tokens are free. For group size 5 and two repeats, the 24 plannable boundaries require 22,916 logical calls, up to 68,748 attempts at three tries each, and a conservative $53.25 ceiling. The no-retry estimate is $17.75. This assumes request bytes / 3 for billable input tokens and includes grouped-Choice fallback requests. The selected plan does not meet the 30-plannable-boundary paid-study minimum; no paid call was made or approved.
+Refreshed the [System One API](https://docs.typesafe.ai/api/system-one), [model list](https://docs.typesafe.ai/api/list-models) and [pricing](https://typesafe.ai/pricing). The configured account lists `jev-latest` (release date 2026-10-22) and `jev-preview`; no paid call was made, so the actual returned model version is unknown. Current list price is $0.042 per million input tokens and output tokens are free. For group size 5 and two repeats, the 24 plannable boundaries require 22,916 logical calls, up to 68,748 attempts at three tries each, with a $53.25 conservative estimated-cost guard. The no-retry estimate is $17.75. This assumes request bytes / 3 for billable input tokens and includes grouped-Choice fallback requests. It is not a hard spend cap; the runtime reconciles reported usage after each complete boundary, but an in-flight boundary can exceed its estimate. The selected plan does not meet the 30-plannable-boundary paid-study minimum; no paid call was made or approved.
 
 - [x] **Step 3: Update stage status and the next JIT handoff**
 
@@ -164,6 +164,8 @@ Z:\survival-simulator\.venv\Scripts\pytest.exe -q
 ```
 
 The long population integration test remains deselected from the regular suite. No paid provider calls are made by pytest. Inspect the full diff, run `git diff --check`, commit coherent docs, push, create/update the PR, and obtain a fresh whole-PR subagent review at the exact final head.
+
+The first exact-head review found duplicate individual fallbacks when multiple packets from one group failed, plus ambiguous wording that presented the byte-based estimate guard as a hard spend cap. Added a negative test that failed with duplicate fallback records and calls, then fixed retries to deduplicate group members. The paid runner now reconciles complete provider usage after each boundary, uses request-byte estimates when usage is incomplete, and labels its budget as an estimate guard with in-flight and boundary overshoot limitations. Review again at the updated final head.
 
 ## Closeout gates
 

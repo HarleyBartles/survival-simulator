@@ -18,6 +18,18 @@ from simulation.management.commands.evaluate_jev_batching import _has_current_de
 from simulation.worker import MAX_PROVIDER_CONCURRENCY
 
 
+def tracked_trial_cost(trial, input_price, output_price):
+    """Prefer complete provider usage; otherwise retain the request-byte estimate."""
+    estimated, _, _ = estimate_cost(
+        [len(json.dumps(body, ensure_ascii=False).encode('utf-8'))
+         for body in trial['payloads']], input_price, output_price)
+    if trial['usage_complete'] and len(trial['usage_records']) == len(trial['attempts']):
+        actual = ((trial['usage']['input_tokens'] * input_price
+                   + trial['usage']['output_tokens'] * output_price) / 1_000_000)
+        return actual, 'provider_reported_token_usage', estimated
+    return estimated, 'serialized_request_bytes', estimated
+
+
 class Command(BaseCommand):
     help = 'Dry-run by default; compare complete frozen boundaries without modifying simulation runs.'
 
@@ -34,7 +46,9 @@ class Command(BaseCommand):
         parser.add_argument('--group-size', type=int, default=5)
         parser.add_argument('--repeats', type=int, default=2)
         parser.add_argument('--provider-call-cap', type=int)
-        parser.add_argument('--cost-ceiling-usd', type=float)
+        parser.add_argument('--estimated-cost-ceiling-usd', type=float,
+                            help='Stop starting attempts when tracked/estimated cost reaches this value; '
+                                 'provider-side spend is not a hard cap.')
         parser.add_argument('--input-price-per-million', type=float)
         parser.add_argument('--output-price-per-million', type=float)
         parser.add_argument('--paid', action='store_true', help='Contact Jev; requires explicit caps and prices.')
@@ -122,6 +136,7 @@ class Command(BaseCommand):
             'policies': list(POLICIES), 'provider_call_upper_bound_including_retries_and_fallback': cap,
             'estimated_input_tokens': estimated_tokens * 3,
             'estimated_cost_usd': cost,
+            'estimated_cost_ceiling_usd': options['estimated_cost_ceiling_usd'],
             'input_price_per_million_tokens': price_input,
             'output_price_per_million_tokens': price_output,
             'pricing_source': ('https://typesafe.ai/pricing' if options['route'] == 'typesafe'
@@ -129,6 +144,9 @@ class Command(BaseCommand):
             'model_release_date': options['model_release_date'],
             'provider_max_attempts_per_request': 3,
             'cost_estimate_basis': 'UTF-8 request bytes divided by three; output tokens assumed equal to input tokens.',
+            'spend_guard_semantics': ('Estimate-based guard, not a hard provider-side spend cap. '
+                'Reported usage replaces the estimate after each complete boundary; concurrent calls '
+                'already in flight and one boundary may exceed the estimate.'),
             'execution_concurrency': MAX_PROVIDER_CONCURRENCY,
             'deterministic_plan_check': True, 'trials': plan}
         summary['sample_meets_minimum'] = (summary['boundaries'] >= 30 and len(summary['run_ids']) >= 3)
@@ -136,7 +154,7 @@ class Command(BaseCommand):
         if options['paid']:
             if not summary['sample_meets_minimum']:
                 raise CommandError('Paid mode requires at least 30 plannable boundaries across three runs.')
-            missing = [name for name in ('provider_call_cap', 'cost_ceiling_usd',
+            missing = [name for name in ('provider_call_cap', 'estimated_cost_ceiling_usd',
                 'input_price_per_million', 'output_price_per_million') if options[name] is None]
             if options['route'] == 'typesafe' and not options['model_release_date']:
                 missing.append('current model-list release date')
@@ -144,13 +162,13 @@ class Command(BaseCommand):
                 missing.append('pricing source')
             if missing:
                 raise CommandError('Paid mode requires call cap, cost ceiling and explicit input/output prices.')
-            if (options['provider_call_cap'] < 1 or not math.isfinite(options['cost_ceiling_usd'])
-                    or options['cost_ceiling_usd'] <= 0
+            if (options['provider_call_cap'] < 1 or not math.isfinite(options['estimated_cost_ceiling_usd'])
+                    or options['estimated_cost_ceiling_usd'] <= 0
                     or any(not math.isfinite(value) or value < 0 for value in (price_input, price_output))):
                 raise CommandError('Paid caps and prices must be finite and nonnegative.')
             if cap > options['provider_call_cap']:
                 raise CommandError(f'Worst case requires {cap} provider attempts, above the call cap; no requests sent.')
-            if cost is None or cost > options['cost_ceiling_usd']:
+            if cost is None or cost > options['estimated_cost_ceiling_usd']:
                 raise CommandError(f'Worst-case estimate ${cost} exceeds the ceiling or has no price; no requests sent.')
             rng = random.Random(options['seed'])
             rng.shuffle(plan)
@@ -184,8 +202,8 @@ class Command(BaseCommand):
                 with lock:
                     if attempts >= options['provider_call_cap']:
                         raise RuntimeError('Provider attempt cap reached.')
-                    if spend + per_call > options['cost_ceiling_usd']:
-                        raise RuntimeError('Provider spend ceiling reached.')
+                    if spend + per_call > options['estimated_cost_ceiling_usd']:
+                        raise RuntimeError('Estimated spend guard reached.')
                     attempts += 1
                     spend += per_call
             # The traced transport enforces the cap at each actual retry, not only per logical call.
@@ -198,16 +216,10 @@ class Command(BaseCommand):
                 group_size=options['group_size'], concurrency=MAX_PROVIDER_CONCURRENCY)
             client.transport = original_transport
             trial.update({'repeat': item['repeat'], 'group_size': options['group_size']})
-            if trial['usage_complete']:
-                trial['estimated_cost_usd'] = (
-                    (trial['usage']['input_tokens'] * price_input
-                     + trial['usage']['output_tokens'] * price_output) / 1_000_000)
-                trial['estimated_cost_source'] = 'provider_reported_token_usage'
-            else:
-                trial['estimated_cost_usd'], _, _ = estimate_cost(
-                    [len(json.dumps(body, ensure_ascii=False).encode('utf-8'))
-                     for body in trial['payloads']], price_input, price_output)
-                trial['estimated_cost_source'] = 'serialized_request_bytes'
+            (trial['estimated_cost_usd'], trial['estimated_cost_source'],
+             trial_estimate) = tracked_trial_cost(trial, price_input, price_output)
+            with lock:
+                spend += trial['estimated_cost_usd'] - trial_estimate
             trials.append(trial)
             with trial_path.open('a', encoding='utf-8') as stream:
                 stream.write(json.dumps(trial, ensure_ascii=False) + '\n')
@@ -218,4 +230,4 @@ class Command(BaseCommand):
         (output / 'report.md').write_text(render_boundary_efficiency_report(report), encoding='utf-8')
         self.stdout.write(self.style.SUCCESS(
             f'Boundary evaluation stopped after {attempts} provider attempts; '
-            f'preflight spend estimate ${spend:.6f}. Results: {output}'))
+            f'tracked spend estimate ${spend:.6f}. Results: {output}'))
