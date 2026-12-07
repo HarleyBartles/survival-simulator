@@ -50,7 +50,7 @@ The candidate edges come from generic graph incidence: an observed event identif
 
 ## State semantics and versioning
 
-- The family identity iteration raises the registered simulation snapshot to version 7. Version 7 is the only supported version for new operation; old disposable runs may be cleared. No conversion or compatibility path is required.
+- When accepted, the family identity iteration raised the registered snapshot to version 7. ADR-0006 subsequently advanced the current snapshot and decision contract to version 8 for age-aware child agency and guardian-led travel. The active rules version is the one registered in `backend/simulation/domain/versions.py`; no old-snapshot conversion or compatibility path is required.
 - Set a new context-semantics identifier and direct-Choice mode. The contract describes `relationships[].importance`, its normalized range, direction and non-mechanical effect.
 - Compact history deterministically and retain the original provenance and source event references in the stored state. The compact decision projection is not itself authoritative state.
 - Record the scenario's run-local importance initialization (`0.5`) in generated state so replay does not reinitialize it.
@@ -67,13 +67,13 @@ The candidate edges come from generic graph incidence: an observed event identif
 - Grouped Choice or shared private context.
 - A generic graph of locations, objects, institutions or concepts.
 - Mechanical behavior driven directly by relationship importance.
-- Care, reliance, guardian responsibility, family trust/reunion changes, or age-dependent child agency.
+- Care, reliance, family trust/reunion changes, or mechanically changing behavior from relationship importance. Age-dependent child agency and guardian-led travel are defined separately in ADR-0006.
 - Replaying old snapshot versions, preserving test runs, paid evaluation calls, or new Jev provider routes.
 - Treating Jev's confidence or Noul probability as objective truth.
 
 ## Acceptance criteria
 
-- New runs use snapshot version 7 and versioned direct Choice semantics; a version mismatch fails before provider transport.
+- At acceptance, new runs used snapshot version 7 and versioned direct Choice semantics. ADR-0006 advances new runs to version 8; the version registry, API, worker, playback and Jev contract must stay aligned, and a version mismatch fails before provider transport.
 - Live Choice sends no candidate-ranking Score packets and keeps all engine-generated options.
 - Compact direct Choice packets fit the current local request-byte guard on representative stored boundaries, or fail clearly before transport without dropping legal options.
 - Jev receives the current directed trust and importance weights with an unambiguous key describing each scale.

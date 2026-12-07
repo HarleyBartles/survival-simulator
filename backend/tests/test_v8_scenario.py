@@ -5,8 +5,8 @@ from simulation.domain.versions import functions_for_version, scenario_for_versi
 from simulation.domain.v4.scenario import generate_scenario_v4
 
 
-def test_version_7_builds_the_declared_guest_parties_and_age_bands():
-    state = scenario_for_version(7, 812)
+def test_version_8_builds_the_declared_guest_parties_and_age_bands():
+    state = scenario_for_version(8, 812)
     people = state['people']
     guests = [person for person in people.values() if person['role'] == 'guest']
     staff = [person for person in people.values() if person['role'] != 'guest']
@@ -36,7 +36,7 @@ def test_version_7_builds_the_declared_guest_parties_and_age_bands():
         other_guest_rooms = guest_rooms - {person['bedroom']}
         assert person['bedroom'] in person['known_locations']
         assert not other_guest_rooms.intersection(person['known_locations'])
-    guest_requests = [request for request in functions_for_version(7)['prepare_decisions'](state)
+    guest_requests = [request for request in functions_for_version(8)['prepare_decisions'](state)
                       if people[request['person_id']]['role'] == 'guest']
     for request in guest_requests:
         other_guest_rooms = guest_rooms - {people[request['person_id']]['bedroom']}
@@ -59,8 +59,8 @@ def test_version_7_builds_the_declared_guest_parties_and_age_bands():
             assert child['id'] in guardian['dependents']
 
 
-def test_version_7_keeps_infection_pair_together_and_limits_shared_surnames_to_relatives():
-    state = scenario_for_version(7, 812)
+def test_version_8_keeps_infection_pair_together_and_limits_shared_surnames_to_relatives():
+    state = scenario_for_version(8, 812)
     people = state['people']
     infected, companion = people['person_1'], people['person_2']
 
@@ -94,22 +94,22 @@ def test_version_7_keeps_infection_pair_together_and_limits_shared_surnames_to_r
             assert relation['description']
 
 
-def test_version_7_seed_replays_population_and_background_without_advancing_world_randomness():
-    first = scenario_for_version(7, 812)
-    second = scenario_for_version(7, 812)
-    another_seed = scenario_for_version(7, 813)
+def test_version_8_seed_replays_population_and_background_without_advancing_world_randomness():
+    first = scenario_for_version(8, 812)
+    second = scenario_for_version(8, 812)
+    another_seed = scenario_for_version(8, 813)
     legacy = generate_scenario_v4(812)
 
     assert first == second
     assert [(person['name'], person['age'], person['gender']) for person in first['people'].values()] != [
         (person['name'], person['age'], person['gender']) for person in another_seed['people'].values()]
     assert first['configuration']['population_generator'] == {
-        'id': 'survival-simulator-v7-population', 'faker_version': '40.69.0'}
+        'id': 'survival-simulator-v8-population', 'faker_version': '40.69.0'}
     assert restore(first['random_state']).random() == restore(legacy['random_state']).random()
 
 
-def test_version_7_stores_owner_scoped_background_with_shared_ids_and_prestart_times():
-    state = scenario_for_version(7, 812)
+def test_version_8_stores_owner_scoped_background_with_shared_ids_and_prestart_times():
+    state = scenario_for_version(8, 812)
     people = state['people']
     shared = defaultdict(list)
 

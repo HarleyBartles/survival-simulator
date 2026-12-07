@@ -56,6 +56,41 @@ def test_legacy_frozen_request_with_clock_stays_on_choice_path():
     assert calls[0]['questions'][request['id']]['type'] == 'choice'
 
 
+def test_v7_decision_contract_is_rejected_before_provider_transport():
+    called = False
+
+    def transport(*args):
+        nonlocal called
+        called = True
+        raise AssertionError('A stale v7 request must fail before provider transport')
+
+    request = {'id': 'stale-v7', 'person_id': 'person_1', 'moment': 0,
+               'simulation_version': 7, 'context_semantics_version': 'hotel-person-state-v4',
+               'decision_context_mode': 'jev_choice_v2',
+               'context': {'decision_contract': {'id': 'hotel-person-state-v4',
+                                                  'simulation_version': 7}},
+               'options': [{'id': 'stay', 'label': 'Stay here'}]}
+
+    with pytest.raises(JevError) as error:
+        JevClient(route='typesafe', api_key='test', transport=transport).decide(request)
+
+    assert error.value.code == 'context_version_mismatch'
+    assert called is False
+
+
+def test_v8_scheduler_packet_matches_the_registered_jev_contract():
+    from simulation.domain.v8.scenario import generate_scenario_v8
+    from simulation.domain.v8.scheduler import prepare_decisions_v8
+
+    request = prepare_decisions_v8(generate_scenario_v8(17))[0]
+    client = JevClient(route='typesafe', api_key='test')
+
+    client._validate_context_contract(request)
+
+    assert request['simulation_version'] == 8
+    assert request['context_semantics_version'] == 'hotel-person-state-v5'
+
+
 def test_choice_plan_includes_existing_stages_for_over_limit_option_lists():
     assert JevClient.choice_request_count([{'id': f'leave:{index}', 'label': str(index)}
                                            for index in range(256)]) == 2

@@ -296,8 +296,9 @@ def _resolve_one(state, person_id, option_id, rng, offered_options):
     raise ValueError(f'Unsupported version-4 decision: {option_id}')
 
 
-def resolve_decisions_v4(snapshot, answers, rng):
-    offered = {person_id: available_decisions_v4(snapshot, person_id)
+def resolve_decisions_v4(snapshot, answers, rng, *, options_for=available_decisions_v4,
+                         resolve_one=_resolve_one):
+    offered = {person_id: options_for(snapshot, person_id)
                for person_id in snapshot['people']}
     for answer in answers:
         if not any(item['id'] == answer['option_id']
@@ -307,7 +308,7 @@ def resolve_decisions_v4(snapshot, answers, rng):
     events = []
     for answer in sorted(answers, key=lambda item: item['person_id']):
         person_id, option_id = answer['person_id'], answer['option_id']
-        state, emitted = _resolve_one(state, person_id, option_id, rng, offered[person_id])
+        state, emitted = resolve_one(state, person_id, option_id, rng, offered[person_id])
         state['people'][person_id]['decision_reasons'] = []
         events.extend(emitted)
     capture_observations(state, events)
@@ -315,17 +316,18 @@ def resolve_decisions_v4(snapshot, answers, rng):
     return state, events
 
 
-def evolve_moment_v4(snapshot, decisions):
+def evolve_moment_v4(snapshot, decisions, *, options_for=available_decisions_v4,
+                     resolve_one=_resolve_one, advance=advance_v4):
     rng = restore(snapshot['random_state'])
     state, events = resolve_decisions_v4(snapshot, [
         {'person_id': decision.request['person_id'], 'option_id': decision.answer['option_id']}
-        for decision in decisions], rng)
+        for decision in decisions], rng, options_for=options_for, resolve_one=resolve_one)
     immediate_follow_up = any(
         (person.get('next_decision_at', 0) <= state['time'] or person.get('pending_observations'))
-        and available_decisions_v4(state, person_id)
+        and options_for(state, person_id)
         for person_id, person in state['people'].items())
     boundary = state['time'] if immediate_follow_up else next_boundary(state)
-    state, world_events = advance_v4(state, boundary, rng)
+    state, world_events = advance(state, boundary, rng)
     events.extend(world_events)
     if state['time'] == snapshot['time']:
         count = snapshot.get('same_time_boundary_count', 0) + 1

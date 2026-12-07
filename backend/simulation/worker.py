@@ -8,7 +8,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from . import services
-from .domain.v7.relationships import build_relationship_update_requests
+from .domain.v8.relationships import build_relationship_update_requests
 from .jev import JevError
 from .models import Decision, Moment, SimulationRun
 

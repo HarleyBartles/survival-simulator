@@ -57,9 +57,10 @@ Do not mark the family stage complete until all three increments are merged. Hot
 
 - Children ages 0-6 cannot navigate independently. When their present guardian requests a journey and no immediate danger blocks it, the engine normally includes them with the guardian without a separate Jev call. An immediate threat can interrupt the group and separate them.
 - Children ages 7-12 can follow, hesitate or refuse through their own typed Jev choice. The request, the guardian's identity, destination, relationship and current situation are visible to the child. Do not hard-code a follow percentage; Jev uses the child's own profile and circumstances.
-- Teenagers ages 13-17 can agree, negotiate, hesitate, refuse or travel independently. Their choice does not require the guardian's permission to be valid.
+- Teenagers ages 13-17 can agree, negotiate, hesitate, refuse or travel independently. Negotiation means proposing an alternate destination from the teen's own engine-generated feasible locations; a guardian may accept or decline that proposal. If a teen refuses or the guardian declines, the teen remains eligible for their own feasible decision. Their choice does not require the guardian's permission to be valid.
 - A guardian asks before leaving with dependent children who are present and able to perceive the request. Children respond independently when they have agency. After a refusal or hesitation, the guardian receives a new decision that includes those responses and can reconsider. The engine never silently removes a refusing child from care.
-- Once the group is ready, the engine moves willing participants along the same known route at a shared pace, recording the group, members, route, interruptions and arrival. A blocked route or immediate threat may interrupt and separate people; bystanders learn only what they can perceive.
+- If a participant's death, turning, separation, concealment or material observed danger invalidates an open request, the engine durably cancels it before resolving the ordinary decision. Clearing the triggering observation later never revives the old request.
+- Once the group is ready, the engine moves willing participants along the guardian's known route at the slowest member's pace, recording the group, members, route, interruptions and arrival. Young children can follow without independently knowing every route edge. A blocked route or immediate threat may interrupt and separate people; bystanders learn only what they can perceive.
 
 ## Separation and temporary care (increment 3)
 

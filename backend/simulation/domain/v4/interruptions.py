@@ -21,6 +21,10 @@ def capture_observations(state, events):
                         or person['health'] == 'dead' or person.get('hidden')
                         or not any(item.get('event_id') == event['id'] for item in person.get('history', []))):
                     continue
+                journey_id = (event.get('data') or {}).get('group_journey_id')
+                if (journey_id and
+                        (person.get('activity') or {}).get('group_journey_id') == journey_id):
+                    continue
                 relation = any(item.get('person_id') == traveler and item.get('kind') == 'companion'
                                for item in person.get('relationships', []))
                 if relation:
@@ -42,6 +46,11 @@ def capture_observations(state, events):
                 person['next_decision_at'] = event['moment']
                 activity = person.get('activity')
                 if activity and activity.get('status') in ('travelling', 'active'):
+                    if activity.get('group_journey_id'):
+                        from .travel import _interrupt_group_journey
+                        events.extend(_interrupt_group_journey(
+                            state, activity['group_journey_id'], 'member_observed_departure'))
+                        continue
                     activity['status'] = 'interrupted'
                     activity['interrupted_at'] = event['moment']
                     activity['interruption_event_id'] = event['id']
@@ -54,6 +63,10 @@ def capture_observations(state, events):
             if event['kind'] == 'travel_arrived':
                 if (person['id'] in event.get('actors', []) or person['location'] != event['location']
                         or person['health'] == 'dead' or person.get('escaped') or person.get('hidden')):
+                    continue
+                journey_id = (event.get('data') or {}).get('group_journey_id')
+                if (journey_id and
+                        (person.get('activity') or {}).get('group_journey_id') == journey_id):
                     continue
                 if not any(item.get('event_id') == event['id'] for item in person.get('history', [])):
                     continue
@@ -86,6 +99,11 @@ def capture_observations(state, events):
                         activity['condition_observed_at'] = event['moment']
                         activity['end_reason'] = 'condition_observed'
                 elif activity and activity.get('status') in ('travelling', 'active'):
+                    if activity.get('group_journey_id'):
+                        from .travel import _interrupt_group_journey
+                        events.extend(_interrupt_group_journey(
+                            state, activity['group_journey_id'], 'member_observed_arrival'))
+                        continue
                     activity['status'] = 'interrupted'
                     activity['interrupted_at'] = event['moment']
                     activity['interruption_event_id'] = event['id']
@@ -106,6 +124,11 @@ def capture_observations(state, events):
                 person.setdefault('pending_observations', []).append(observation)
                 activity = person.get('activity')
                 if activity and activity.get('status') in ('travelling', 'active'):
+                    if activity.get('group_journey_id'):
+                        from .travel import _interrupt_group_journey
+                        events.extend(_interrupt_group_journey(
+                            state, activity['group_journey_id'], 'member_observed_event'))
+                        continue
                     activity['status'] = 'interrupted'
                     activity['interrupted_at'] = event['moment']
                     activity['interruption_event_id'] = event['id']
