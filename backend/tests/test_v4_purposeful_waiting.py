@@ -136,6 +136,28 @@ def test_arrival_is_only_observed_by_someone_present_at_the_destination():
     assert observer['activity']['condition_observed_at'] == 303
 
 
+def test_observed_wait_condition_no_longer_offers_to_continue_waiting_for_it():
+    state, waiter = _road_wait_state()
+    waiter['location'] = 'reception'
+    waiter['intention'] = {'id': 'road-goal', 'kind': 'road_information', 'status': 'active',
+                           'started_at': 0, 'reason': 'Ask about the road'}
+    waiter['activity'] = {'id': 'wait-for-reception', 'kind': 'wait', 'wait_kind': 'person',
+                          'target': 'receptionist', 'place': 'reception', 'started_at': 0,
+                          'ends_at': 1200, 'review_at': 1200, 'status': 'active'}
+    receptionist = next(person for person in state['people'].values() if person['role'] == 'receptionist')
+    receptionist['location'] = 'reception'
+    state['time'] = 300
+    event = make_event(state, 'travel_arrived', [receptionist['id']], 'reception',
+                       {'destination': 'reception'})
+
+    capture_observations(state, [event])
+    options = available_decisions_v4(state, waiter['id'])
+
+    assert waiter['activity']['condition_observed_at'] == 300
+    assert not any(option['id'] == 'wait_continue' for option in options)
+    assert any(option['id'] == 'approach:ask_reception:reception' for option in options)
+
+
 def test_simultaneous_reception_arrival_and_review_make_one_combined_decision():
     state, waiter = _road_wait_state()
     for person in state['people'].values():

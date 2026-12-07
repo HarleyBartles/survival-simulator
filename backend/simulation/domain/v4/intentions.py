@@ -190,7 +190,7 @@ def available_decisions_v4(state, person_id):
             approaches.append({'id': f'new_intention:{new_kind}', 'label': f'Focus on {new_kind.replace("_", " ")}',
                                'kind': 'intention_change', 'intention_kind': new_kind})
     else:
-        if activity.get('kind') == 'wait':
+        if activity.get('kind') == 'wait' and not activity.get('condition_observed_at'):
             approaches.append({'id': 'wait_continue', 'label': 'Continue waiting for the expected change',
                                'kind': 'wait_continue'})
         elif activity.get('kind') not in ('travel', 'rest'):

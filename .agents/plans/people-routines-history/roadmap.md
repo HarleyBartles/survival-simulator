@@ -19,7 +19,7 @@ This is a look-ahead roadmap, not authorization to implement every later stage. 
 | # | Title | Status | Plan File | Commit | PR | Rating | Notes |
 |---|---|---|---|---|---|---|---|
 | 1 | Purposeful waiting and personal pressure | in progress | `01-purposeful-waiting.md` | - | #5 | - | Implementation in progress on the existing wait-loop PR. |
-| 2 | Jev batching prototype evaluation | planned | `02-jev-batching-prototype.md` | - | - | - | Offline experiment only. Refresh against merged stage 1 and available recorded data before execution; no live worker or simulation behavior changes. |
+| 2 | Jev context ranking and batching | planned | `02-jev-batching-prototype.md` | - | - | - | Implement Score-based context ranking after stage 1 merges; evaluate grouped ranking and decisions offline. Live batching remains off until the evaluation supports it. |
 | 3 | Families, identities and background | pending | To write | - | - | - | Build on the saved family design and the history contract from stage 1. |
 | 4 | Hotel duties and everyday routines | pending | To write | - | - | - | Give staff jobs, shifts, breaks and tasks, with individual decisions under pressure. |
 | 5 | Simulated hotel lead-up | pending | To write | - | - | - | Explore a bounded pre-18:00 simulation after ordinary routines exist; compare usefulness and cost. |
@@ -37,11 +37,13 @@ The one-second wait loop has an immediate fix in PR #5. Extend that PR with the 
 
 Design and planning must settle how waits are grounded in a person's knowledge, observable completion conditions, interruption and resumption, review timing, concern resolution, panic accrual and recovery, and bounded history selection. Confirm the existing retry cooldown does not silently suppress distinct, feasible choices.
 
-## Stage 2: Jev batching prototype evaluation
+## Stage 2: Jev context ranking and batching
 
-Evaluate grouped Jev choices offline against the existing concurrent individual-call worker. Use only recorded frozen requests and evidence that each person perceived the same event; sharing a room alone is insufficient. Compare individual calls, grouped requests with complete separate contexts, and grouped requests that factor only equivalent facts. Keep every person's options, concerns, reasons, knowledge and history intact, and check whether private context changes another person's answer.
+After stage 1 merges, implement a typed Jev `Score` phase that rates a broad set of addressable, person-specific context candidates before the action `Choice`. Keep a small fixed decision envelope and all legal options; make all optional facts eligible for rating rather than maintaining a large relevance-specific code switch. Use stable IDs, provenance and time, rank by Jev's score, and use deterministic tie-breaking. Jev's Score answers are independent; the later Choice call receives the selected context, so this takes two phases. Size-based chunking must still rate every candidate.
 
-This is a provisional evaluation plan, not approval to batch live decisions. Before execution, refresh `.agents/specs/jev-batching-prototype.md` and `.agents/plans/people-routines-history/02-jev-batching-prototype.md` against the merged purposeful-waiting implementation, current provider contract, and available recorded boundaries. If records cannot establish shared observations or the sample cannot support the comparison, report the gap and an inconclusive result. Do not enable batching automatically.
+In the same iteration, evaluate individual versus grouped Score and Choice phases offline against the concurrent individual-call baseline. Group only requests with evidence of the same personally perceived event; a shared room alone is insufficient. Compare grouped requests with complete separate contexts and grouped requests that factor only exactly equivalent facts. Keep every person's options, concerns, reasons, knowledge and candidate context, and test whether private context changes another person's ranking or answer. Do not enable live batching until evidence supports it.
+
+The implementation plan remains provisional. Before execution, refresh `.agents/specs/jev-batching-prototype.md` and `.agents/plans/people-routines-history/02-jev-batching-prototype.md` against the merged purposeful-waiting implementation, current provider contract, limits and available recorded boundaries. If records cannot establish personal facts or shared observations, report the gap and an inconclusive result.
 
 ## Stage 3: Families, identities and background
 
