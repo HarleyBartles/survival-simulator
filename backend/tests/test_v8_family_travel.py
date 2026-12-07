@@ -171,6 +171,31 @@ def test_teen_refusal_preserves_an_independent_decision_after_guardian_departure
     assert any(option['kind'] == 'approach' for option in independent_options)
 
 
+def test_invalidated_request_stays_cancelled_after_temporary_observation_clears():
+    state = generate_scenario_v8(812)
+    guardian = next(person for person in state['people'].values() if person['dependents'])
+    child_id = guardian['dependents'][0]
+    child = state['people'][child_id]
+    guardian['location'] = child['location'] = 'lobby'
+    child['age'] = 10
+    family = _family_travel_api()
+    state, request = family.begin_family_travel_request(
+        state, guardian['id'], 'restaurant', 'seek_food')
+    child = state['people'][child_id]
+    child['pending_observations'] = [{'kind': 'turned', 'time': state['time']}]
+    offered = _v8_intentions_api().available_decisions_v8(state, child_id)
+    normal_choice = next(option for option in offered if option.get('kind') == 'approach')
+
+    from simulation.domain.v8.simulation import evolve_moment_v8
+    decision = SimpleNamespace(request={'person_id': child_id}, request_id='clear-observation',
+                               answer={'option_id': normal_choice['id']})
+    after, _ = evolve_moment_v8(state, [decision])
+
+    assert after['family_travel_requests'][request['id']]['status'] == 'cancelled'
+    assert not any(option.get('kind') == 'family_travel_response'
+                   for option in _v8_intentions_api().available_decisions_v8(after, child_id))
+
+
 def test_dead_invited_child_releases_guardian_and_sibling_to_normal_decisions():
     state = generate_scenario_v8(812)
     guardian = next(person for person in state['people'].values()

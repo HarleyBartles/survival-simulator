@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 
+from ..v1.events import make_event
 from ..v4.interruptions import MATERIAL_EVENTS
 from ..v4.intentions import available_decisions_v4
 from .family_travel import child_travel_options, present_dependents
@@ -127,6 +128,23 @@ def _family_request_is_current(state, request):
         return False
     return all(_request_is_current(state, child_id, request)
                for child_id in request.get('response_ids', []))
+
+
+def cancel_invalid_family_travel_requests(state):
+    """Persist invalidation before ordinary decisions can clear its evidence."""
+    result = deepcopy(state)
+    events = []
+    for request in result.get('family_travel_requests', {}).values():
+        if (request.get('status') not in ACTIVE_REQUEST_STATES
+                or _family_request_is_current(result, request)):
+            continue
+        request['status'] = 'cancelled'
+        request['cancelled_at'] = result['time']
+        request['cancellation_reason'] = 'request_invalidated'
+        events.append(make_event(result, 'family_travel_cancelled',
+                                 request.get('participant_ids', []), request.get('origin'),
+                                 {'request_id': request['id'], 'reason': 'request_invalidated'}))
+    return result, events
 
 
 def available_decisions_v8(state, person_id):
