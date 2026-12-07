@@ -482,7 +482,7 @@ def test_jev_context_contains_personal_wait_pressure_and_excludes_world_truth():
     assert 'resources' not in context
 
 
-def test_jev_context_keeps_recent_relevant_history_and_omits_newer_unrelated_records():
+def test_jev_context_keeps_full_personal_history_and_attempt_records_for_rating():
     state, person = _road_wait_state()
     person['intention']['id'] = 'road-goal'
     relevant = [{'id': f'relevant-{index}', 'intention_id': 'road-goal', 'time': index,
@@ -500,12 +500,9 @@ def test_jev_context_keeps_recent_relevant_history_and_omits_newer_unrelated_rec
 
     context = perceive_v4(state, person['id'])
 
-    assert context['selected_history_ids'] == [f'relevant-{index}' for index in range(5, 25)]
-    assert context['history_truncated'] is True
-    assert len(context['activity_history']) == 20
-    assert context['selected_attempt_ids'] == [f'attempt-{index}' for index in range(2, 22)]
-    assert len(context['attempts']) == 1
+    assert len(context['history']) == 30
+    assert context['history'][0]['id'] == 'relevant-0'
+    assert context['history'][-1]['id'] == 'unrelated-4'
+    assert len(context['attempts']) == 27
     assert context['attempts'][0]['intention_id'] == 'road-goal'
-    assert context['attempts'][0]['attempt_count'] == 22
-    assert context['attempts'][0]['outcomes_truncated'] is True
-    assert len(context['attempts'][0]['outcomes']) == 20
+    assert context['attempts'][-1]['approach'] == 'rest_here'
