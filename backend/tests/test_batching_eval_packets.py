@@ -8,6 +8,7 @@ from simulation.batching_eval.packets import (
     PacketTooLarge, build_group_score_packets, build_packets, build_score_packets,
 )
 from simulation.batching_eval.perspective_cases import controlled_perspective_cases
+from simulation.context_candidates import build_rankable_context
 
 
 def record(person_id, private_fact, source='radio', time=600):
@@ -124,6 +125,17 @@ def test_score_candidate_that_cannot_fit_is_rejected_without_silent_pruning():
         build_score_packets({'person_id': 'p1'}, [candidate], byte_limit=400)
 
 
+def test_grouped_choice_excludes_requests_above_provider_option_limit_but_individual_keeps_them():
+    row = record('p1', {'claim': 'The road is open'})
+    row['request']['options'] = [{'id': f'leave:{index}', 'label': f'Leave via route {index}'}
+                                 for index in range(256)]
+    group = {'event_id': 'event-9', 'requests': [row]}
+
+    with pytest.raises(PacketTooLarge, match='255-option provider limit'):
+        build_packets(group, 'grouped_control')
+    assert len(build_packets(group, 'individual')[0]['questions']) == 1
+
+
 def test_grouped_score_packets_keep_person_and_candidate_mapping_across_chunks():
     left = record('p1', 'Private report one')
     right = record('p2', 'Private report two')
@@ -141,6 +153,20 @@ def test_grouped_score_packets_keep_person_and_candidate_mapping_across_chunks()
     assert len(mapped) == len({(item['person_id'], item['candidate_id']) for item in mapped})
     assert all(packet['serialized_bytes'] <= 12_000 for packet in packets)
     assert all(set(packet['state']['people']) == {'p1', 'p2'} for packet in packets)
+
+
+def test_grouped_score_does_not_duplicate_scored_facts_in_a_shared_pool():
+    left = record('p1', 'Both people witnessed the door being secured')
+    right = record('p2', 'Both people witnessed the door being secured')
+
+    packets = build_group_score_packets({'event_id': 'event-9', 'requests': [left, right]},
+                                        mode='grouped_shared')
+
+    assert all('shared_candidates' not in packet['state'] for packet in packets)
+    owners = {person_id for packet in packets for person_id in packet['state']['people']}
+    assert owners == {'p1', 'p2'}
+    assert all(target['person_id'] in packet['state']['people']
+               for packet in packets for target in packet['candidate_to_question'].values())
 
 
 def test_grouped_score_packet_falls_back_to_smaller_person_groups_when_envelope_is_too_wide():
@@ -184,4 +210,24 @@ def test_controlled_perspective_case_keeps_road_reports_personal_in_individual_a
                if person_id != expected_owner)
     assert all(row['criteria'] == {'stay': 'Stay', 'leave:north': 'Try the north route'}
                for row in grouped['questions'].values())
+
+
+def test_unidentified_attempt_records_remain_atomic_candidates_with_provenance():
+    attempt = {'approach': 'ask_reception', 'target': 'road_conditions',
+               'outcome': 'reception unattended', 'time': 600}
+    history_record = {'description': 'Saw the front doors blocked', 'time': 590}
+    context = {'person': {'id': 'p1', 'name': 'A', 'role': 'guest'},
+               'location': {'id': 'lobby'}, 'clock': {'elapsed_seconds': 600},
+               'decision_reasons': ['approach_outcome'], 'concerns': [],
+               'attempts': [attempt], 'history': [history_record]}
+
+    _, candidates = build_rankable_context(context, [{'id': 'stay', 'label': 'Stay'}])
+
+    attempts = [item for item in candidates if item['path'].startswith('attempts[')]
+    history = [item for item in candidates if item['path'].startswith('history[')]
+    assert [(item['value'], item['source'], item['time']) for item in attempts] == [
+        (attempt, 'attempts', 600)]
+    assert [(item['value'], item['source'], item['time']) for item in history] == [
+        (history_record, 'history', 590)]
+    assert attempts[0]['id'] != history[0]['id']
 

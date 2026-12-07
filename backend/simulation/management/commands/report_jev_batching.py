@@ -25,6 +25,10 @@ class Command(BaseCommand):
         try:
             trials = [json.loads(line) for line in trials_path.read_text(encoding='utf-8').splitlines() if line.strip()]
             dataset = json.loads(dataset_path.read_text(encoding='utf-8'))
+            plan_path = trials_path.parent / 'plan.json'
+            if plan_path.is_file():
+                dataset['evaluation_plan'] = json.loads(plan_path.read_text(encoding='utf-8')).get(
+                    'condition_order', [])
         except (OSError, json.JSONDecodeError) as error:
             raise CommandError(f'Could not read evaluation inputs: {error}') from error
         report = analyze(trials, dataset, seed=options['seed'])

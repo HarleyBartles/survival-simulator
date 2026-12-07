@@ -42,6 +42,7 @@ def prepare_decisions_v4(state):
         if options:
             person['decision_reasons'] = _reasons_for(person, state)
             requests.append({'person_id': person_id, 'moment': state['time'],
+                             'decision_context_mode': 'jev_score_v1',
                              'context': perceive_v4(state, person_id), 'options': options})
     return requests
 

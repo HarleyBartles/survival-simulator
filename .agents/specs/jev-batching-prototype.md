@@ -42,19 +42,18 @@ For each group, retain the exact frozen input packets, constructed request, ques
 
 ## Comparison conditions
 
-Use the same recorded decisions in these conditions:
+Use the same refreshed, snapshot-derived person contexts and options in a four-condition Score/Choice factorial:
 
-1. **Current baseline:** existing individual `Choice` calls with the currently recorded context projection.
-2. **Ranked context:** score each person's full frozen candidate inventory, then send the top 20 plus the decision envelope in an individual `Choice` call.
-3. **Grouped decisions:** multiple named `Choice` questions in one request, each with the current full individual context and no cross-person context factoring.
-4. **Ranked plus grouped decisions:** use grouped `Score` questions to rank each person's candidates, then issue grouped `Choice` questions with each person's retained top 20.
-5. **Shared grouped variants:** repeat grouped and ranked-plus-grouped conditions with only exactly equivalent, source- and time-matched facts moved into a shared section.
+1. **Individual Score + individual Choice:** the current ranked individual path and primary baseline.
+2. **Grouped Score + individual Choice:** batch only candidate ratings; retain separate person-specific action calls.
+3. **Individual Score + grouped Choice:** rank each person's candidates in separate calls, then batch only the action choices.
+4. **Grouped Score + grouped Choice:** batch both phases.
 
-All modes retain the same choices and labels. Ranking conditions preserve the fixed decision envelope and score the same frozen candidate inventory; grouped conditions map every question to one original person. These conditions separate the effects of ranking, batching and shared-fact extraction. The request structure and any unavoidable wording differences must be documented. Do not infer equivalent quality merely because the API accepts multiple questions.
+All modes retain the same candidate inventory, choices and labels. Grouped calls keep each full person-specific context separate and map every question back to its original person. Do not factor shared facts in this spike; it is a later independent treatment. These conditions isolate grouped Score, grouped Choice and their interaction. The request structure and wording differences must be documented. Do not infer equivalent quality merely because the API accepts multiple questions.
 
 ## Dataset and experimental procedure
 
-Collect an initial target of 30 to 50 recorded boundaries from purposeful waiting runs, with varied group sizes and situations where available: ordinary hotel activity, a shared announcement, a perceived threat and wait review. Include people with different relationships, needs and knowledge, and report missing categories. Use each decision's frozen request and same-boundary person snapshot to build its candidate inventory; never reconstruct a person's perspective from later world state. If saved data cannot establish a personal fact or a shared event, exclude it and report the gap rather than invent facts.
+Collect 30 to 50 groupable, committed boundaries across at least three independent runs. For this bounded spike, select one seeded, eligible two-person group per boundary with evidence that both people personally observed the same recorded event; unmatched people and other groups in that boundary are excluded and counted. Repeat each of the four conditions twice to estimate provider variation. Use the saved request for the prior-packet diagnostic baseline, but reconstruct ranking candidates only from that person's same-boundary v4 snapshot via the current perception function. Never treat the prior stored context as current full context, or reconstruct a person's perspective from later world state. If data cannot establish the full person snapshot or shared event, exclude it and report the gap rather than invent facts.
 
 Use paired comparisons on the same people and options. Repeat individual and grouped calls for a subset to estimate within-mode variation. Alternate or randomize condition order with a recorded seed to reduce temporal provider effects, and record concurrency, timing, route and returned model version. Separate results when the provider reports different model versions; do not mix them as equivalent. Paid calls are explicit evaluation activity, never part of automated tests.
 
@@ -68,7 +67,7 @@ Measure the proportion of matched person decisions choosing different options be
 
 Use total variation distance over the same offered option IDs to compare probability distributions; compare grouped-versus-individual distances with the distribution of repeated individual distances. Report the distribution and inspect large shifts, including when the selected option stays the same. Inspect every discrepancy in sensitive scenarios and each suspected perspective leak. Reproducible evidence of private information influencing another person's choice blocks adoption pending investigation; absence of observed leaks is not proof of isolation.
 
-Only after the quality gate passes, consider an approach worthwhile if it provides at least 20% lower end-to-end boundary wall time than concurrent individual calls, or at least 20% lower actual provider cost without materially increasing wall time. Report elapsed time including both phases, request scheduling, validation and retries, along with input tokens, provider-reported usage and cost, call counts, errors and retries. Report separate effects for ranking, grouping, shared fact extraction and each group size; include boundaries that could not be grouped. If cost or timing data are unavailable or too noisy to support the claim, mark the result inconclusive. Do not generalize from one run.
+Only after the quality gate passes, consider an approach worthwhile if it provides at least 20% lower end-to-end boundary wall time than concurrent individual calls, or at least 20% lower actual provider cost without materially increasing wall time. This offline evaluator does not run the production scheduler's complete boundary concurrently, so its per-unit timings cannot establish a batching benefit. Report the benefit as inconclusive unless a separate full-boundary scheduler measurement exists. Report input tokens, provider-reported usage and cost, call counts, errors and retries. Report the separate Score effect, Choice effect and their interaction, with boundary-clustered uncertainty. Do not generalize from one run.
 
 ## Failures and a possible future worker
 

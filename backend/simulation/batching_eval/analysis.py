@@ -6,18 +6,23 @@ import math
 
 
 COMPARE_MODES = ('ranked_context', 'grouped_control', 'ranked_grouped_control',
-                 'grouped_shared', 'ranked_grouped_shared')
-QUALITY_MODES = ('grouped_control', 'ranked_grouped_control', 'grouped_shared',
-                 'ranked_grouped_shared')
+                 'grouped_shared', 'ranked_grouped_shared',
+                 'grouped_score_individual_choice', 'individual_score_grouped_choice')
+QUALITY_MODES = ('grouped_score_individual_choice', 'individual_score_grouped_choice',
+                 'ranked_grouped_control')
 BASELINE_MODE = {'ranked_context': 'individual', 'grouped_control': 'individual',
                  'ranked_grouped_control': 'ranked_context', 'grouped_shared': 'individual',
-                 'ranked_grouped_shared': 'ranked_context'}
+                 'ranked_grouped_shared': 'ranked_context',
+                 'grouped_score_individual_choice': 'ranked_context',
+                 'individual_score_grouped_choice': 'ranked_context'}
+FACTORIAL_MODES = ('ranked_context', 'grouped_score_individual_choice',
+                   'individual_score_grouped_choice', 'ranked_grouped_control')
 
 
 def _models(trial):
     values = {item.get('model') for item in trial.get('usage', []) if item.get('model')}
-    values.update(response.get('payload', {}).get('model') for response in trial.get('responses', [])
-                  if response.get('payload', {}).get('model'))
+    values.update(payload.get('model') for response in trial.get('responses', [])
+                  if isinstance((payload := response.get('payload')), dict) and payload.get('model'))
     return tuple(sorted(values))
 
 
@@ -78,19 +83,21 @@ def analyze(trials, dataset, seed=1):
             answers[key] = {'option_id': answer['option_id'], 'probabilities': distribution,
                             'trial': trial, 'rating': rating, 'selected_candidate_ids': selected}
 
-    failures = [item for item in trial_rows if item.get('status') != 'complete']
+    failures = [item for item in trial_rows if item.get('status') in ('failed', 'incomplete')]
     report_modes = {}
     unmatched_option_pairs = unmatched_model_pairs = 0
-    baseline_repeat_by_unit = {}
     baseline_repeat_by_boundary = {}
     baseline_repeat_by_mode = {}
     for baseline_mode in ('individual', 'ranked_context'):
+        mode_values = []
         baseline_keys = sorted(key for key in answers if key[3] == baseline_mode)
         by_request_repeats = {}
         for unit_id, request_id, repeat, _ in baseline_keys:
-            by_request_repeats.setdefault((unit_id, request_id), []).append(answers[
-                (unit_id, request_id, repeat, baseline_mode)])
-        for (unit_id, request_id), values in by_request_repeats.items():
+            answer = answers[(unit_id, request_id, repeat, baseline_mode)]
+            models = _models(answer['trial'])
+            if len(models) == 1:
+                by_request_repeats.setdefault((unit_id, request_id, models), []).append(answer)
+        for (unit_id, request_id, models), values in by_request_repeats.items():
             differences = []
             for left_index in range(len(values)):
                 for right_index in range(left_index + 1, len(values)):
@@ -101,13 +108,12 @@ def analyze(trials, dataset, seed=1):
                     differences.append(float(left['option_id'] != right['option_id']))
             if differences:
                 unit_rate = sum(differences) / len(differences)
+                mode_values.append(unit_rate)
                 unit_trial = values[0]['trial']
                 boundary = unit_trial.get('boundary_key', unit_id)
-                baseline_repeat_by_unit[(baseline_mode, unit_id, request_id)] = unit_rate
-                baseline_repeat_by_boundary.setdefault((baseline_mode, boundary), []).append(unit_rate)
-        values = [rate for (mode_key, _, _), rate in baseline_repeat_by_unit.items()
-                  if mode_key == baseline_mode]
-        baseline_repeat_by_mode[baseline_mode] = sum(values) / len(values) if values else None
+                baseline_repeat_by_boundary.setdefault((baseline_mode, boundary, models), []).append(unit_rate)
+        baseline_repeat_by_mode[baseline_mode] = (sum(mode_values) / len(mode_values)
+                                                  if mode_values else None)
     baseline_repeat = baseline_repeat_by_mode['individual']
 
     for mode in COMPARE_MODES:
@@ -124,7 +130,8 @@ def analyze(trials, dataset, seed=1):
                 unmatched_option_pairs += 1
                 continue
             baseline_models, candidate_models = _models(baseline['trial']), _models(candidate['trial'])
-            if not baseline_models or not candidate_models or baseline_models != candidate_models:
+            if (len(baseline_models) != 1 or len(candidate_models) != 1
+                    or baseline_models != candidate_models):
                 unmatched_model_pairs += 1
                 continue
             option_ids = sorted(baseline['probabilities'])
@@ -138,11 +145,12 @@ def analyze(trials, dataset, seed=1):
 
         by_boundary = {}
         for pair in pairs:
-            by_boundary.setdefault(pair['boundary_key'], []).append(pair['disagreement'])
+            models = _models(pair['baseline_trial'])
+            by_boundary.setdefault((pair['boundary_key'], models), []).append(pair['disagreement'])
         condition_by_boundary = {key: sum(values) / len(values) for key, values in by_boundary.items()}
         deltas = []
-        for boundary, value in condition_by_boundary.items():
-            baseline_values = baseline_repeat_by_boundary.get((baseline_mode, boundary), [])
+        for (boundary, models), value in condition_by_boundary.items():
+            baseline_values = baseline_repeat_by_boundary.get((baseline_mode, boundary, models), [])
             if baseline_values:
                 deltas.append(value - sum(baseline_values) / len(baseline_values))
         interval = _bootstrap_interval(deltas, seed + COMPARE_MODES.index(mode))
@@ -198,7 +206,7 @@ def analyze(trials, dataset, seed=1):
         }
 
     score_context_diagnostics = {}
-    for mode in ('ranked_grouped_control', 'ranked_grouped_shared'):
+    for mode in ('grouped_score_individual_choice', 'ranked_grouped_control', 'ranked_grouped_shared'):
         score_differences, top_overlaps, correlations, candidate_counts = [], [], [], []
         for key, grouped in answers.items():
             unit_id, request_id, repeat, candidate_mode = key
@@ -238,7 +246,59 @@ def analyze(trials, dataset, seed=1):
             'selected_top20_jaccard_mean': statistics.mean(top_overlaps) if top_overlaps else None,
         }
 
-    perspective_reviewed = any(item.get('perspective_cases_reviewed') for item in trial_rows)
+    factorial_by_boundary = {}
+    complete_factorial_decisions = 0
+    for key, baseline in answers.items():
+        unit_id, request_id, repeat, mode = key
+        if mode != 'ranked_context':
+            continue
+        factor_modes = ('grouped_score_individual_choice', 'individual_score_grouped_choice',
+                        'ranked_grouped_control')
+        factor_answers = [answers.get((unit_id, request_id, repeat, factor_mode))
+                          for factor_mode in factor_modes]
+        if any(item is None for item in factor_answers):
+            continue
+        models = _models(baseline['trial'])
+        if (len(models) != 1 or any(_models(item['trial']) != models for item in factor_answers)
+                or any(set(item['probabilities']) != set(baseline['probabilities'])
+                       for item in factor_answers)):
+            continue
+        grouped_score, grouped_choice, both = [float(item['option_id'] != baseline['option_id'])
+                                               for item in factor_answers]
+        boundary = baseline['trial'].get('boundary_key', unit_id)
+        factorial_by_boundary.setdefault(boundary, []).append({
+            'score_effect': (grouped_score + both - grouped_choice) / 2,
+            'choice_effect': (grouped_choice + both - grouped_score) / 2,
+            'interaction': both - grouped_score - grouped_choice,
+        })
+        complete_factorial_decisions += 1
+    factorial_effects = {}
+    for name in ('score_effect', 'choice_effect', 'interaction'):
+        boundary_values = [sum(item[name] for item in values) / len(values)
+                           for values in factorial_by_boundary.values()]
+        factorial_effects[name] = {
+            'complete_paired_decisions': complete_factorial_decisions,
+            'mean_boundary_effect': statistics.mean(boundary_values) if boundary_values else None,
+            'boundary_bootstrap_95_interval': _bootstrap_interval(boundary_values, seed + 19),
+        }
+    factorial_boundary_count = len(factorial_by_boundary)
+    factorial_run_ids = {
+        trial.get('run_id') for trial in trial_rows
+        if trial.get('mode') in FACTORIAL_MODES and trial.get('status') == 'complete'
+        and trial.get('boundary_key') in factorial_by_boundary}
+    factorial_run_ids.discard(None)
+    factorial_sample_gate = factorial_boundary_count >= 30 and len(factorial_run_ids) >= 3
+
+    expected_perspective_cases = {'owner-knows-closure', 'knowledge-swapped', 'third-person-conflict'}
+    reviewed_perspective_cases = {case_id for item in trial_rows
+                                  for case_id in item.get('perspective_case_ids_reviewed', [])}
+    perspective_reviewed = expected_perspective_cases.issubset(reviewed_perspective_cases)
+    planned = [item for item in (dataset.get('evaluation_plan') or [])
+               if item.get('status') != 'excluded' and not item.get('preflight_error')]
+    planned_keys = {(item.get('unit_id'), item.get('mode'), item.get('repeat')) for item in planned}
+    observed_keys = {(item.get('unit_id'), item.get('mode'), item.get('repeat')) for item in trial_rows
+                     if item.get('status') == 'complete'}
+    coverage_complete = bool(planned_keys) and planned_keys.issubset(observed_keys)
     if failures or invalid_answers:
         quality_status = 'fail'
     elif not any(report_modes[mode]['matched_decisions'] for mode in QUALITY_MODES):
@@ -247,7 +307,9 @@ def analyze(trials, dataset, seed=1):
              and report_modes[mode]['boundary_bootstrap_95_difference_interval'][0] > 0.05
              for mode in QUALITY_MODES):
         quality_status = 'fail'
-    elif not perspective_reviewed:
+    elif not factorial_sample_gate:
+        quality_status = 'inconclusive'
+    elif not coverage_complete or not perspective_reviewed:
         quality_status = 'inconclusive'
     elif any(report_modes[mode]['matched_decisions'] == 0 for mode in QUALITY_MODES):
         quality_status = 'inconclusive'
@@ -259,13 +321,9 @@ def analyze(trials, dataset, seed=1):
     else:
         quality_status = 'inconclusive'
 
-    if quality_status != 'pass':
-        benefit_status = 'inconclusive'
-    else:
-        time_wins = any(item['wall_time_reduction_boundary_bootstrap_95_interval']
-                        and item['wall_time_reduction_boundary_bootstrap_95_interval'][0] >= 0.2
-                        for item in report_modes.values())
-        benefit_status = 'pass' if time_wins else 'inconclusive'
+    # The CLI serializes matched units, not the production concurrent scheduler's
+    # complete boundary, so its timing cannot establish a batching benefit.
+    benefit_status = 'inconclusive'
 
     if quality_status == 'fail':
         recommendation = 'Keep individual calls; the quality gate failed.'
@@ -278,16 +336,22 @@ def analyze(trials, dataset, seed=1):
     return {'schema_version': 1, 'seed': seed,
             'dataset_coverage': dataset.get('source_counts', {}),
             'trial_coverage': {'boundaries': len(sampled_boundaries), 'decisions': len(sampled_decisions)},
+            'evaluation_coverage_complete': coverage_complete,
             'trial_count': len(trial_rows), 'failed_trials': len(failures),
             'invalid_answers': invalid_answers,
             'exclusions': {'unmatched_option_pairs': unmatched_option_pairs,
                            'unmatched_model_pairs': unmatched_model_pairs},
             'baseline_repeat_disagreement': baseline_repeat,
             'score_context_diagnostics': score_context_diagnostics,
+            'factorial_effects': factorial_effects,
+            'factorial_coverage': {'complete_boundaries': factorial_boundary_count,
+                                   'independent_runs': len(factorial_run_ids),
+                                   'minimum_boundaries': 30, 'minimum_runs': 3,
+                                   'meets_minimum': factorial_sample_gate},
             'perspective_cases_reviewed': perspective_reviewed,
             'quality_gate': {'status': quality_status,
                              'choice_disagreement_limit_above_baseline': 0.05,
-                             'perspective_review_required': True,
+                             'perspective_review_required': sorted(expected_perspective_cases),
                              'compared_modes': list(QUALITY_MODES)},
             'benefit_gate': {'status': benefit_status,
                              'time_reduction_target': 0.2,
@@ -325,12 +389,28 @@ def render_report(report):
                   f"Mismatched offered-option pairs: {report['exclusions']['unmatched_option_pairs']}",
                   f"Mismatched or unknown model pairs: {report['exclusions']['unmatched_model_pairs']}",
                   f"Perspective cases reviewed: {report['perspective_cases_reviewed']}", '',
+                  f"Factorial coverage: {report['factorial_coverage']['complete_boundaries']} complete boundaries "
+                  f"across {report['factorial_coverage']['independent_runs']} runs "
+                  f"(minimum: {report['factorial_coverage']['minimum_boundaries']} boundaries and "
+                  f"{report['factorial_coverage']['minimum_runs']} runs).", '',
+                  '## Four-condition Score/Choice ablation', '',
+                  '| Effect | Mean boundary effect | 95% boundary bootstrap interval | Fully paired decisions |',
+                  '| --- | ---: | ---: | ---: |'])
+    for name, values in report.get('factorial_effects', {}).items():
+        effect = values['mean_boundary_effect']
+        interval = values['boundary_bootstrap_95_interval']
+        fmt = lambda value: 'unknown' if value is None else f'{value:.3f}'
+        interval_text = 'unknown' if interval is None else f'[{fmt(interval[0])}, {fmt(interval[1])}]'
+        lines.append(f"| {name} | {fmt(effect)} | {interval_text} | "
+                     f"{values['complete_paired_decisions']} |")
+    lines.extend(['',
                   'The ranked individual condition measures context-funnel drift against the prior full-context call. '
-                  'The batching quality gate compares each grouped condition with its matching individual baseline '
-                  '(ranked to ranked, unranked to unranked).', '',
+                  'The four factorial arms hold the full person-specific input fixed and compare grouped Score, '
+                  'grouped Choice and their interaction. Every paired result must use one identical provider model '
+                  'version and the same offered options.', '',
                   "Grouped score diagnostics compare score levels and selected top-20 facts with the same person's "
                   'ranked individual condition. They describe score-context drift but cannot identify whether a '
-                  'choice change came from grouped scoring or grouped choice without a further ablation.', '',
+                  'choice change; the factorial effects above attribute those changes to each phase and their interaction.', '',
                   '## Recommendation', '', report['recommendation'], '',
                   'Provider-cost values are estimates from reported token usage and supplied prices. '
                   'They are not invoice totals. Grouped input is shared with Jev and does not provide technical '

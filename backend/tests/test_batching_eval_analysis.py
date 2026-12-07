@@ -6,7 +6,8 @@ from simulation.batching_eval.analysis import analyze, render_report
 
 
 MODES = ('ranked_context', 'grouped_control', 'ranked_grouped_control',
-         'grouped_shared', 'ranked_grouped_shared')
+         'grouped_shared', 'ranked_grouped_shared',
+         'grouped_score_individual_choice', 'individual_score_grouped_choice')
 
 
 def trial(boundary, mode, repeat, choice, model='jev-1.13', options=('stay', 'leave'),
@@ -16,7 +17,9 @@ def trial(boundary, mode, repeat, choice, model='jev-1.13', options=('stay', 'le
             'moment_sequence': int(boundary), 'boundary_key': boundary,
             'unit_id': f'{boundary}:2:event:0', 'group_size': 2, 'repeat': repeat,
             'mode': mode, 'status': 'complete', 'elapsed_seconds': duration,
-            'estimated_cost_usd': cost, 'perspective_cases_reviewed': True,
+            'estimated_cost_usd': cost,
+            'perspective_case_ids_reviewed': ['owner-knows-closure', 'knowledge-swapped',
+                                              'third-person-conflict'],
             'usage': [{'model': model, 'usage': {'input_tokens': 200, 'output_tokens': 5}}],
             'responses': [{'status': 200, 'payload': {'model': model}}],
             'answers': [{'request_id': '1:p1', 'option_id': choice,
@@ -53,8 +56,16 @@ def paired_trials():
     return rows
 
 
+def dataset_for(rows, include_plan=True):
+    result = {'source_counts': {'boundaries': len({row['boundary_key'] for row in rows})}}
+    if include_plan:
+        result['evaluation_plan'] = [{'unit_id': row['unit_id'], 'mode': row['mode'],
+                                      'repeat': row['repeat']} for row in rows]
+    return result
+
+
 def test_analysis_pairs_same_decisions_and_clusters_interval_by_boundary():
-    report = analyze(paired_trials(), {'source_counts': {'boundaries': 2}}, seed=3)
+    report = analyze(paired_trials(), dataset_for(paired_trials()), seed=3)
 
     grouped = report['conditions']['grouped_control']
     assert report['baseline_repeat_disagreement'] == 1.0
@@ -65,10 +76,11 @@ def test_analysis_pairs_same_decisions_and_clusters_interval_by_boundary():
     assert grouped['total_variation_median'] == 0.0
     assert grouped['estimated_cost_usd'] == 0.004
     assert grouped['estimated_cost_reduction_vs_individual'] == 0.5
-    assert report['quality_gate']['status'] == 'pass'
-    assert report['benefit_gate']['status'] == 'pass'
+    assert report['quality_gate']['status'] == 'inconclusive'
+    assert report['benefit_gate']['status'] == 'inconclusive'
     assert report['trial_coverage'] == {'boundaries': 2, 'decisions': 4}
-    assert 'consider a bounded' in report['recommendation'].lower()
+    assert 'evidence is inconclusive' in report['recommendation'].lower()
+    assert report['factorial_coverage']['meets_minimum'] is False
     assert '| grouped_control |' in render_report(report)
 
 
@@ -78,7 +90,7 @@ def test_analysis_excludes_model_and_option_mismatches_and_keeps_cost_unknown():
             trial('10', 'grouped_control', 0, 'stay', model='jev-1.14', cost=None),
             trial('10', 'grouped_control', 1, 'leave', model='jev-1.13',
                   options=('stay', 'leave', 'wait'), cost=None)]
-    report = analyze(rows, {'source_counts': {'boundaries': 1}}, seed=4)
+    report = analyze(rows, dataset_for(rows), seed=4)
 
     assert report['conditions']['grouped_control']['matched_decisions'] == 0
     assert report['exclusions']['unmatched_model_pairs'] > 0
@@ -98,11 +110,32 @@ def test_ranked_group_conditions_compare_against_ranked_individual_baseline():
             trial('10', 'ranked_grouped_shared', repeat, 'leave'),
         ])
 
-    report = analyze(rows, {'source_counts': {'boundaries': 1}}, seed=9)
+    report = analyze(rows, dataset_for(rows), seed=9)
 
     assert report['conditions']['ranked_grouped_control']['baseline_mode'] == 'ranked_context'
     assert report['conditions']['ranked_grouped_control']['selected_choice_disagreement'] == 0
     assert report['conditions']['ranked_grouped_shared']['selected_choice_disagreement'] == 0
+
+
+def test_factorial_effects_separate_score_and_choice_changes_and_interaction():
+    rows = []
+    outcomes = {
+        'ranked_context': ('stay', 'stay'),
+        'grouped_score_individual_choice': ('stay', 'stay'),
+        'individual_score_grouped_choice': ('stay', 'stay'),
+        'ranked_grouped_control': ('leave', 'leave'),
+    }
+    for mode, choices in outcomes.items():
+        row = trial('30', mode, 0, choices[0], duration=4)
+        row['answers'][1]['option_id'] = choices[1]
+        rows.append(row)
+
+    report = analyze(rows, dataset_for(rows))
+
+    assert report['factorial_effects']['score_effect']['mean_boundary_effect'] == 0.5
+    assert report['factorial_effects']['choice_effect']['mean_boundary_effect'] == 0.5
+    assert report['factorial_effects']['interaction']['mean_boundary_effect'] == 1
+    assert report['factorial_effects']['interaction']['complete_paired_decisions'] == 2
 
 
 def test_quality_failure_uses_matching_ranked_baseline_without_claiming_context_drift_is_batching():
@@ -118,11 +151,12 @@ def test_quality_failure_uses_matching_ranked_baseline_without_claiming_context_
                 trial(boundary, 'ranked_grouped_shared', repeat, 'leave'),
             ])
 
-    report = analyze(rows, {'source_counts': {'boundaries': 2}}, seed=9)
+    report = analyze(rows, dataset_for(rows), seed=9)
 
     assert report['quality_gate']['status'] == 'fail'
     assert report['quality_gate']['compared_modes'] == [
-        'grouped_control', 'ranked_grouped_control', 'grouped_shared', 'ranked_grouped_shared']
+        'grouped_score_individual_choice', 'individual_score_grouped_choice',
+        'ranked_grouped_control']
     assert report['conditions']['ranked_context']['selected_choice_disagreement'] == 0
     assert report['conditions']['ranked_grouped_control']['difference_from_baseline_repeat'] == 1
 
@@ -136,7 +170,7 @@ def test_analysis_reports_grouped_score_and_top_twenty_drift_separately():
     rows = [rated_trial('ranked_context', individual_scores, set(candidates[:20])),
             rated_trial('ranked_grouped_control', grouped_scores, set(candidates[5:]))]
 
-    report = analyze(rows, {'source_counts': {'boundaries': 1}}, seed=3)
+    report = analyze(rows, dataset_for(rows), seed=3)
 
     grouped = report['score_context_diagnostics']['ranked_grouped_control']
     assert grouped['paired_person_decisions'] == 1
@@ -151,7 +185,7 @@ def test_one_boundary_has_no_bootstrap_interval_and_failure_is_visible():
             trial('10', 'grouped_control', 0, 'stay')]
     rows[-1]['status'] = 'failed'
     rows[-1]['error'] = {'code': 'invalid_answer'}
-    report = analyze(rows, {'source_counts': {'boundaries': 1}})
+    report = analyze(rows, dataset_for(rows))
 
     assert report['failed_trials'] == 1
     assert report['conditions']['grouped_control']['boundary_bootstrap_95_difference_interval'] is None

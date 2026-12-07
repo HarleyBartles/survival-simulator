@@ -1,4 +1,5 @@
 import json
+import math
 import random
 import threading
 import time
@@ -7,6 +8,7 @@ from pathlib import Path
 from django.core.management.base import BaseCommand, CommandError
 
 from simulation.batching_eval.packets import PacketTooLarge, build_packets
+from simulation.batching_eval.dataset import group_boundary
 from simulation.batching_eval.runner import (
     MODES, EvaluationBudgetExceeded, estimate_cost, evaluation_units, plan_trial, run_trial, unit_modes,
 )
@@ -26,6 +28,8 @@ class Command(BaseCommand):
         parser.add_argument('--max-boundaries', type=int,
                             help='Seeded sample of complete boundaries to plan or evaluate.')
         parser.add_argument('--group-size', action='append', type=int, default=[])
+        parser.add_argument('--factorial-ablation', action='store_true',
+                            help='Use one seeded matched event group per groupable boundary; omit unmatched singles.')
         parser.add_argument('--repeats', type=int, default=2)
         parser.add_argument('--provider-call-cap', type=int)
         parser.add_argument('--cost-ceiling-usd', type=float)
@@ -51,16 +55,43 @@ class Command(BaseCommand):
             dataset = json.loads(dataset_path.read_text(encoding='utf-8'))
         except (OSError, json.JSONDecodeError) as error:
             raise CommandError(f'Could not read frozen dataset: {error}') from error
-        if dataset.get('schema_version') != 1 or not isinstance(dataset.get('boundaries'), list):
+        if (dataset.get('schema_version') != 2
+                or dataset.get('context_schema') != 'v4-full-person-perception'
+                or not isinstance(dataset.get('boundaries'), list)
+                or any('ranked_request' not in row for boundary in dataset['boundaries']
+                       for row in boundary.get('requests', []))):
             raise CommandError('Unsupported frozen dataset schema')
 
         rng = random.Random(options['seed'])
         original_boundaries = dataset['boundaries']
-        if options['max_boundaries'] is not None and len(original_boundaries) > options['max_boundaries']:
-            selected_indexes = sorted(rng.sample(range(len(original_boundaries)), options['max_boundaries']))
-            dataset = {**dataset, 'boundaries': [original_boundaries[index] for index in selected_indexes]}
-        units, grouping_exclusions = evaluation_units(dataset, group_sizes)
+        factorial_boundaries = [boundary for boundary in original_boundaries
+                                if group_boundary(boundary['requests'], max_size=max(group_sizes))[0]]
+        sampling_pool = factorial_boundaries if options['factorial_ablation'] else original_boundaries
+        if options['max_boundaries'] is not None and len(sampling_pool) > options['max_boundaries']:
+            by_run = {}
+            for index, boundary in enumerate(sampling_pool):
+                by_run.setdefault(boundary['run_id'], []).append((index, boundary))
+            for rows in by_run.values():
+                rng.shuffle(rows)
+            selected = []
+            while len(selected) < options['max_boundaries']:
+                added = False
+                for run_id in sorted(by_run):
+                    if by_run[run_id] and len(selected) < options['max_boundaries']:
+                        selected.append(by_run[run_id].pop())
+                        added = True
+                if not added:
+                    break
+            selected_indexes = sorted(index for index, _ in selected)
+            dataset = {**dataset, 'boundaries': [sampling_pool[index] for index in selected_indexes]}
+        elif options['factorial_ablation']:
+            dataset = {**dataset, 'boundaries': sampling_pool}
+        units, grouping_exclusions = evaluation_units(
+            dataset, group_sizes, include_unmatched=not options['factorial_ablation'],
+            max_groups_per_boundary=1 if options['factorial_ablation'] else None,
+            seed=options['seed'])
         plan = []
+        packet_plan_cache = {}
         for unit in units:
             for repeat in range(options['repeats']):
                 modes = list(unit_modes(unit))
@@ -72,7 +103,10 @@ class Command(BaseCommand):
                                  row['request_id'] for row in unit['requests']],
                              'repeat': repeat, 'condition_order': order, 'mode': mode}
                     try:
-                        estimate = plan_trial(unit, mode, model=options['model'])
+                        cache_key = (unit['unit_id'], mode, options['model'])
+                        if cache_key not in packet_plan_cache:
+                            packet_plan_cache[cache_key] = plan_trial(unit, mode, model=options['model'])
+                        estimate = packet_plan_cache[cache_key]
                         entry.update(estimate)
                         entry['estimated_input_tokens'] = sum((size + 2) // 3
                                                               for size in estimate['request_bytes'])
@@ -94,7 +128,10 @@ class Command(BaseCommand):
                    'repeats': options['repeats'], 'dataset_sha256': dataset.get('content_sha256'),
                    'dataset_source_counts': dataset.get('source_counts'),
                    'available_boundaries': len(original_boundaries),
+                   'available_factorial_boundaries': len(factorial_boundaries),
                    'sampled_boundaries': len(dataset['boundaries']),
+                   'sampled_run_ids': sorted({item['run_id'] for item in dataset['boundaries']}),
+                   'factorial_ablation': options['factorial_ablation'],
                    'sampling_seed': options['seed'],
                    'grouping_exclusions': grouping_exclusions,
                    'planned_trials': len(plan), 'planned_provider_calls': sum(
@@ -112,7 +149,10 @@ class Command(BaseCommand):
             missing = [name for name in required if options[name] is None]
             if missing:
                 raise CommandError('Paid mode requires explicit call cap, cost ceiling, and input/output prices.')
-            if (options['provider_call_cap'] < 1 or options['cost_ceiling_usd'] <= 0
+            if (options['provider_call_cap'] < 1 or not math.isfinite(options['cost_ceiling_usd'])
+                    or options['cost_ceiling_usd'] <= 0
+                    or not math.isfinite(options['input_price_per_million'])
+                    or not math.isfinite(options['output_price_per_million'])
                     or options['input_price_per_million'] < 0 or options['output_price_per_million'] < 0):
                 raise CommandError('Paid-mode call cap must be positive and prices/cost ceiling nonnegative.')
             if summary['planned_provider_calls'] > options['provider_call_cap']:
@@ -139,9 +179,21 @@ class Command(BaseCommand):
         with trials_path.open('x', encoding='utf-8') as trial_file:
             for entry in plan:
                 if stop:
-                    break
+                    trial_file.write(json.dumps({'trial_id': None, 'unit_id': entry['unit_id'],
+                        'run_id': entry['run_id'], 'moment_sequence': entry['moment_sequence'],
+                        'mode': entry['mode'], 'repeat': entry['repeat'], 'status': 'not_run',
+                        'error': 'Budget guard stopped the study before this scheduled trial.',
+                        'provider_calls': 0, 'answers': []}, ensure_ascii=False) + '\n')
+                    trial_file.flush()
+                    continue
                 unit = next((item for item in units if item['unit_id'] == entry['unit_id']), None)
                 if entry.get('status') == 'excluded' or unit is None:
+                    trial_file.write(json.dumps({'trial_id': None, 'unit_id': entry['unit_id'],
+                        'run_id': entry['run_id'], 'moment_sequence': entry['moment_sequence'],
+                        'mode': entry['mode'], 'repeat': entry['repeat'], 'status': 'excluded',
+                        'error': entry.get('preflight_error', 'No matching scheduled unit.'),
+                        'provider_calls': 0, 'answers': []}, ensure_ascii=False) + '\n')
+                    trial_file.flush()
                     continue
                 def guard(body):
                     size = len(json.dumps(body, ensure_ascii=False).encode('utf-8'))

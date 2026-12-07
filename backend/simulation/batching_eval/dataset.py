@@ -4,6 +4,7 @@ import hashlib
 import json
 
 from simulation.models import Decision, Moment
+from simulation.domain.v4.perception import perceive_v4
 
 
 def _observed_event_ids(request):
@@ -76,6 +77,9 @@ def export_dataset(run_ids):
                 or any(item.answer is None for item in decisions)):
             exclusions['incomplete_moments'] += 1
             continue
+        if (moment.snapshot or {}).get('version') != 4:
+            exclusions['invalid_requests'] += len(decisions)
+            continue
         requests = []
         for decision in decisions:
             request = decision.request
@@ -86,14 +90,23 @@ def export_dataset(run_ids):
                     or not isinstance(request.get('options'), list) or not request['options']):
                 exclusions['invalid_requests'] += 1
                 continue
+            try:
+                ranked_context = perceive_v4(moment.snapshot, person_id)
+            except (KeyError, TypeError, ValueError):
+                exclusions['invalid_requests'] += 1
+                continue
+            ranked_request = {**request, 'decision_context_mode': 'jev_score_v1',
+                              'context': ranked_context}
             requests.append({'request_id': decision.request_id, 'run_id': str(moment.run_id),
                              'moment_sequence': moment.sequence, 'time': moment.time,
                              'person_id': person_id, 'observed_event_ids': _observed_event_ids(request),
-                             'request': request, 'answer': decision.answer})
+                             'request': request, 'ranked_request': ranked_request,
+                             'answer': decision.answer})
         if requests:
             boundaries.append({'run_id': str(moment.run_id), 'moment_sequence': moment.sequence,
                                'time': moment.time, 'requests': requests})
-    dataset = {'schema_version': 1, 'boundaries': boundaries, 'exclusions': exclusions,
+    dataset = {'schema_version': 2, 'context_schema': 'v4-full-person-perception',
+               'boundaries': boundaries, 'exclusions': exclusions,
                'source_counts': {'runs': len(set(str(value) for value in run_ids)),
                                  'boundaries': len(boundaries),
                                  'requests': sum(len(item['requests']) for item in boundaries)}}

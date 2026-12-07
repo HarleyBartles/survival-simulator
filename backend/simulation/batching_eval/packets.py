@@ -64,7 +64,7 @@ def _shared_value(item):
 
 
 def _shared_candidates(requests):
-    lists = [_candidate_values(item['request']['context']) for item in requests]
+    lists = [_candidate_values(item.get('ranked_request', item['request'])['context']) for item in requests]
     if not lists:
         return [], {}
     shared = {}
@@ -79,7 +79,7 @@ def _shared_candidates(requests):
     by_request = {}
     common_keys = set(shared)
     for row in requests:
-        context = row['request']['context']
+        context = row.get('ranked_request', row['request'])['context']
         values = _candidate_values(context)
         private = [item for item in values if not _shareable(item) or _fact_key(item) not in common_keys]
         if 'selected_context' in context:
@@ -109,6 +109,8 @@ def _choice_packet(requests, mode, shared, byte_limit, model='typesafe/jev-1.13'
         criteria = {option['id']: option['label'] for option in options}
         if not criteria or len(criteria) != len(options):
             raise ValueError(f'Decision {request_id} has empty or duplicate options')
+        if mode != 'individual' and len(criteria) > 255:
+            raise PacketTooLarge(f'Grouped choice for {request_id} exceeds the 255-option provider limit')
         if mode == 'individual':
             instructions = 'Given this person, their knowledge and circumstances, which action do they choose now?'
         else:
@@ -183,12 +185,9 @@ def _build_group_score_packets(group, requests, mode, byte_limit, model):
         raise ValueError('A grouped boundary can contain only one request per person')
     projected = {}
     for row in requests:
-        envelope, candidates = build_rankable_context(row['request']['context'], row['request']['options'])
+        source_request = row.get('ranked_request', row['request'])
+        envelope, candidates = build_rankable_context(source_request['context'], source_request['options'])
         projected[row['request_id']] = {'row': row, 'envelope': envelope, 'candidates': candidates}
-    shared_candidates = []
-    if mode == 'grouped_shared':
-        shared_candidates, _ = _shared_candidates(requests)
-
     packets, chunk = [], []
 
     def make(entries):
@@ -206,8 +205,10 @@ def _build_group_score_packets(group, requests, mode, byte_limit, model):
                 'criteria': SCORE_LEVELS}
             mapping[question_id] = {'request_id': request_id, 'person_id': person_id,
                                     'candidate_id': candidate['id']}
-        state = {'event_id': group.get('event_id'), 'shared_candidates': shared_candidates,
-                 'people': people}
+        # Each person's copy is rated against that person's envelope. Choice
+        # phase factoring is separate; duplicating a scored fact in both a
+        # shared pool and the owner's inventory obscures this mapping.
+        state = {'event_id': group.get('event_id'), 'people': people}
         body = {'model': model, 'state': _json(state), 'questions': questions}
         size = _wire_size(body)
         if size > byte_limit:

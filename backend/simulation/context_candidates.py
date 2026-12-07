@@ -68,7 +68,18 @@ def build_rankable_context(context, options):
             for index, item in enumerate(value):
                 item_path = f'{path}[{index}]'
                 if isinstance(item, dict):
-                    add(item_path, item, observed_time)
+                    if _record(item):
+                        add(item_path, item, observed_time)
+                    else:
+                        section = path.split('.', 1)[0].split('[', 1)[0]
+                        candidates.append({'id': _candidate_id(item_path, item),
+                                           'path': item_path,
+                                           'kind': item.get('kind') or section.rstrip('s') or 'record',
+                                           'source': item.get('source', item.get('provenance', section)),
+                                           'source_kind': ('recorded' if item.get('source')
+                                                           or item.get('provenance') else 'section'),
+                                           'time': _record_time(item, observed_time),
+                                           'value': deepcopy(item)})
                 else:
                     add(item_path, item, observed_time)
             return

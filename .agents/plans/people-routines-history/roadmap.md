@@ -19,7 +19,7 @@ This is a look-ahead roadmap, not authorization to implement every later stage. 
 | # | Title | Status | Plan File | Commit | PR | Rating | Notes |
 |---|---|---|---|---|---|---|---|
 | 1 | Purposeful waiting and personal pressure | complete | `01-purposeful-waiting.md` | `7e209d6` | #5 | merged | Merged to main; review and validation closed out. |
-| 2 | Jev context ranking and batching | in progress | `02-jev-batching-prototype.md` | - | #6 | - | Implement broad candidate rating for new individual decisions and evaluate grouped ranking and decisions offline. The first 30-boundary report rejects grouped Jev ranking; live batching stays off. |
+| 2 | Jev context ranking and batching | in progress | `02-jev-batching-prototype.md` | - | #6 | - | Implement broad candidate rating for new individual decisions and evaluate grouped ranking and decisions offline. Historical-packet evaluation rejected grouped Jev ranking; current full-context factorial evaluation is in progress. Live batching stays off. |
 | 3 | Families, identities and background | pending | To write | - | - | - | Build on the saved family design and the history contract from stage 1. |
 | 4 | Hotel duties and everyday routines | pending | To write | - | - | - | Give staff jobs, shifts, breaks and tasks, with individual decisions under pressure. |
 | 5 | Simulated hotel lead-up | pending | To write | - | - | - | Explore a bounded pre-18:00 simulation after ordinary routines exist; compare usefulness and cost. |
@@ -49,7 +49,7 @@ Stage 2 spike outcome (2026-12-07): the stopped sample supplied 137 committed bo
 
 ### Next spike: isolate grouped-score and grouped-choice effects
 
-The 30-boundary trial grouped Jev's Score and Choice phases together, so it cannot identify which phase drives the disagreement. Grouped Score levels remain fairly correlated with individual levels (median 0.860-0.866), but only 57-58% of the individually selected top-20 facts overlap with grouped ranking. The next spike should compare a four-way ablation on identical boundaries: individual Score + individual Choice; grouped Score + individual Choice; individual Score + grouped Choice; grouped Score + grouped Choice. Preserve exact candidate and option mapping, include complete-person and shared-fact variants, vary group size and request order, and report per-person score correlation, top-20 overlap, selected-choice disagreement and boundary timing. Keep batching disabled until grouped conditions pass the same quality gate.
+The historical-packet 30-boundary trial grouped Jev's Score and Choice phases together, so it cannot identify which phase drove disagreement under current full-context requests. Its ranking and choice results are historical diagnostics only. The approved next spike compares a four-way ablation on identical refreshed, snapshot-derived contexts: individual Score + individual Choice; grouped Score + individual Choice; individual Score + grouped Choice; grouped Score + grouped Choice. It selects one seeded two-person group per boundary across at least three runs, repeats each condition twice, and keeps full person context separate. Shared-fact factoring is excluded to isolate Score and Choice. Report boundary-clustered effects, call/cost coverage, model versions and exclusions. Keep batching disabled unless grouped conditions pass the quality gate and production boundary timing supports a benefit.
 
 ## Stage 3: Families, identities and background
 

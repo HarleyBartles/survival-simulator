@@ -2,18 +2,23 @@
 
 import hashlib
 import json
+import random
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from simulation.context_candidates import build_rankable_context
-from simulation.jev import JevError
+from simulation.jev import JevClient, JevError
 
 from .packets import build_group_score_packets, build_packets, build_score_packets
 from .dataset import group_boundary
 
 
 MODES = ('individual', 'ranked_context', 'grouped_control', 'ranked_grouped_control',
-         'grouped_shared', 'ranked_grouped_shared')
+         'grouped_shared', 'ranked_grouped_shared', 'grouped_score_individual_choice',
+         'individual_score_grouped_choice')
+FACTORIAL_MODES = ('ranked_context', 'grouped_score_individual_choice',
+                   'individual_score_grouped_choice', 'ranked_grouped_control')
 INDIVIDUAL_CONCURRENCY = 8
 
 
@@ -43,7 +48,8 @@ def _rank_group(boundary, mode, client):
                          'response': result['response']})
     projected = {}
     for row in boundary['requests']:
-        envelope, candidates = build_rankable_context(row['request']['context'], row['request']['options'])
+        source_request = row.get('ranked_request', row['request'])
+        envelope, candidates = build_rankable_context(source_request['context'], source_request['options'])
         projected[row['request_id']] = (envelope, {item['id']: item for item in candidates})
     ranked, updated_rows = {}, []
     for row in boundary['requests']:
@@ -68,6 +74,8 @@ def run_trial(boundary, mode, packets, client, clock=time.perf_counter, call_gua
     if mode not in MODES:
         raise ValueError(f'Unsupported evaluation mode: {mode}')
     attempts = []
+    attempt_records = []
+    attempt_lock = threading.Lock()
     payloads, responses = [], []
     usage_records, answers, question_mappings = [], {}, []
     original_transport = client.transport
@@ -77,14 +85,29 @@ def run_trial(boundary, mode, packets, client, clock=time.perf_counter, call_gua
             call_guard(body)
         started = clock()
         payloads.append(body)
+        record = {'attempt_number': len(attempt_records) + 1,
+                  'request_sha256': hashlib.sha256(json.dumps(
+                      body, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')).hexdigest(),
+                  'outcome': None, 'http_status': None}
+        with attempt_lock:
+            record['attempt_number'] = len(attempt_records) + 1
+            attempt_records.append(record)
         try:
             status, response = original_transport(endpoint, body, headers, timeout)
+            record['http_status'] = status
+            record['outcome'] = 'response_received'
             responses.append({'status': status, 'payload': response})
             if isinstance(response, dict) and isinstance(response.get('usage'), dict):
                 usage_records.append({'model': response.get('model'), 'usage': response['usage']})
             return status, response
+        except Exception as exc:
+            record['outcome'] = 'transport_exception'
+            record['error_type'] = type(exc).__name__
+            raise
         finally:
-            attempts.append(max(0, clock() - started))
+            elapsed = max(0, clock() - started)
+            attempts.append(elapsed)
+            record['elapsed_seconds'] = elapsed
 
     client.transport = traced_transport
     trial_started = clock()
@@ -95,7 +118,7 @@ def run_trial(boundary, mode, packets, client, clock=time.perf_counter, call_gua
         if mode in ('individual', 'ranked_context'):
             def decide_one(row):
                 result = (client._decide_choice(row['request']) if mode == 'individual'
-                          else client.decide(row['request']))
+                          else client.decide_ranked_context(row.get('ranked_request', row['request'])))
                 if mode == 'ranked_context':
                     mappings = [{'phase': 'score', 'question_to_candidate': chunk['question_to_candidate']}
                                 for chunk in result['evidence']['context_rating']['chunks']]
@@ -121,13 +144,40 @@ def run_trial(boundary, mode, packets, client, clock=time.perf_counter, call_gua
                         failures.append(exc)
             if failures:
                 raise failures[0]
-        elif mode.startswith('ranked_grouped'):
+        elif mode in ('ranked_grouped_control', 'ranked_grouped_shared',
+                      'grouped_score_individual_choice'):
             ranked_boundary, rating_by_request, rating_evidence = _rank_group(boundary, mode, client)
             question_mappings.extend({'phase': 'score',
                                       'question_to_candidate': chunk['question_to_candidate']}
                                      for chunk in rating_evidence)
-            choice_mode = 'grouped_shared' if mode.endswith('shared') else 'grouped_control'
-            choice_packets = build_packets(ranked_boundary, choice_mode, client.request_byte_limit, client.model)
+            if mode == 'grouped_score_individual_choice':
+                for row in ranked_boundary['requests']:
+                    result = client._decide_choice(row['request'])
+                    answers[row['request_id']] = {
+                        'option_id': result['option_id'],
+                        'probabilities': result['evidence']['response']['answers'][
+                            row['request']['id']]['probabilities']}
+            else:
+                choice_mode = 'grouped_shared' if mode.endswith('shared') else 'grouped_control'
+                choice_packets = build_packets(ranked_boundary, choice_mode, client.request_byte_limit, client.model)
+                for packet in choice_packets:
+                    result = client.decide_many(packet)
+                    question_mappings.append({'phase': 'choice',
+                                              'question_to_request': packet['question_to_request']})
+                    answers.update(result['answers'])
+        elif mode == 'individual_score_grouped_choice':
+            ranked_rows, rating_evidence = [], []
+            for row in sorted(boundary['requests'], key=lambda item: item['request_id']):
+                ranked_request, rating = client.rate_ranked_context(row.get('ranked_request', row['request']))
+                ranked_rows.append({**row, 'request': ranked_request})
+                rating_by_request[row['request_id']] = rating
+                rating_evidence.extend(rating['chunks'])
+            ranked_boundary = {**boundary, 'requests': ranked_rows}
+            question_mappings.extend({'phase': 'score',
+                                      'question_to_candidate': chunk['question_to_candidate']}
+                                     for chunk in rating_evidence)
+            choice_packets = build_packets(ranked_boundary, 'grouped_control',
+                                           client.request_byte_limit, client.model)
             for packet in choice_packets:
                 result = client.decide_many(packet)
                 question_mappings.append({'phase': 'choice',
@@ -167,6 +217,7 @@ def run_trial(boundary, mode, packets, client, clock=time.perf_counter, call_gua
               'mode': mode, 'status': status, 'error': error, 'answers': [
                   {'request_id': request_id, **answer} for request_id, answer in sorted(answers.items())],
               'payloads': payloads, 'responses': responses, 'usage': usage_records,
+              'attempt_records': attempt_records,
               'rating_chunks': rating_evidence, 'question_mappings': question_mappings,
               'request_concurrency': (min(INDIVIDUAL_CONCURRENCY, len(boundary['requests']))
                                       if mode in ('individual', 'ranked_context') else 1),
@@ -185,14 +236,48 @@ def plan_trial(boundary, mode, request_byte_limit=76_800, model='typesafe/jev-1.
     if mode == 'ranked_context':
         total, sizes = 0, []
         for row in requests:
-            envelope, candidates = build_rankable_context(row['request']['context'], row['request']['options'])
+            source_request = row.get('ranked_request', row['request'])
+            envelope, candidates = build_rankable_context(source_request['context'], source_request['options'])
             scored = build_score_packets(envelope, candidates, request_byte_limit, model)
             updated = _rank_group_shape_only({'requests': [row]})[0]
             choice = build_packets(updated, 'individual', request_byte_limit, model)
             bodies = [item['body'] for item in scored + choice]
-            total += len(bodies)
-            sizes.extend(len(json.dumps(body, ensure_ascii=False).encode()) for body in bodies)
+            stage_count = JevClient.choice_request_count(row['request']['options'])
+            total += len(scored) + stage_count
+            sizes.extend(len(json.dumps(item['body'], ensure_ascii=False).encode()) for item in scored)
+            choice_size = len(json.dumps(choice[0]['body'], ensure_ascii=False).encode())
+            sizes.extend([choice_size] * stage_count)
         return {'calls': total, 'request_bytes': sizes}
+    if mode in ('grouped_score_individual_choice', 'individual_score_grouped_choice'):
+        score_packets = []
+        if mode == 'grouped_score_individual_choice':
+            score_packets = build_group_score_packets(boundary, 'grouped_control',
+                                                       request_byte_limit, model)
+        else:
+            for row in requests:
+                source = row.get('ranked_request', row['request'])
+                envelope, candidates = build_rankable_context(source['context'], source['options'])
+                score_packets.extend(build_score_packets(envelope, candidates, request_byte_limit, model))
+        ranked_boundary, _, _ = _rank_group_shape_only(boundary)
+        if mode == 'grouped_score_individual_choice':
+            choice_packets = build_packets(ranked_boundary, 'individual', request_byte_limit, model)
+        else:
+            choice_packets = build_packets(ranked_boundary, 'grouped_control', request_byte_limit, model)
+        bodies = [item['body'] for item in score_packets + choice_packets]
+        planned_choice_calls = (sum(JevClient.choice_request_count(row['request']['options'])
+                                    for row in ranked_boundary['requests'])
+                                if mode == 'grouped_score_individual_choice'
+                                else len(choice_packets))
+        score_sizes = [len(json.dumps(item['body'], ensure_ascii=False).encode()) for item in score_packets]
+        choice_sizes = ([len(json.dumps(packet['body'], ensure_ascii=False).encode())
+                         for packet in choice_packets] if mode != 'grouped_score_individual_choice'
+                        else [len(json.dumps(packet['body'], ensure_ascii=False).encode())
+                              for row in ranked_boundary['requests']
+                              for packet in build_packets({'requests': [row]}, 'individual',
+                                                          request_byte_limit, model)
+                              for _ in range(JevClient.choice_request_count(row['request']['options']))])
+        return {'calls': len(score_packets) + planned_choice_calls,
+                'request_bytes': score_sizes + choice_sizes}
     grouped_mode = 'grouped_shared' if mode.endswith('shared') else 'grouped_control'
     score_packets = build_group_score_packets(boundary, grouped_mode, request_byte_limit, model)
     ranked_boundary, _, _ = _rank_group_shape_only(boundary)
@@ -205,7 +290,8 @@ def plan_trial(boundary, mode, request_byte_limit=76_800, model='typesafe/jev-1.
 def _rank_group_shape_only(boundary):
     requests = []
     for row in boundary['requests']:
-        envelope, candidates = build_rankable_context(row['request']['context'], row['request']['options'])
+        source_request = row.get('ranked_request', row['request'])
+        envelope, candidates = build_rankable_context(source_request['context'], source_request['options'])
         selected = sorted(candidates, key=lambda item: len(json.dumps(item, ensure_ascii=False)),
                           reverse=True)[:20]
         context = {'decision_envelope': envelope, 'selected_context': selected}
@@ -213,7 +299,8 @@ def _rank_group_shape_only(boundary):
     return {**boundary, 'requests': requests}, None, None
 
 
-def evaluation_units(dataset, group_sizes):
+def evaluation_units(dataset, group_sizes, *, include_unmatched=True,
+                     max_groups_per_boundary=None, seed=1):
     """Expand recorded boundaries into reproducible matched groups and unmatched singles."""
     units = []
     exclusions = {'boundaries_without_group': 0, 'unmatched_requests': 0}
@@ -222,6 +309,9 @@ def evaluation_units(dataset, group_sizes):
             groups, unmatched = group_boundary(boundary['requests'], max_size=group_size)
             if not groups:
                 exclusions['boundaries_without_group'] += 1
+            if max_groups_per_boundary is not None and len(groups) > max_groups_per_boundary:
+                chooser = random.Random(f'{seed}:{boundary["run_id"]}:{boundary["moment_sequence"]}:{group_size}')
+                groups = chooser.sample(groups, max_groups_per_boundary)
             for group_index, group in enumerate(groups):
                 requests = group['requests']
                 units.append({'unit_id': f"{boundary['run_id']}:{boundary['moment_sequence']}:{group_size}:"
@@ -229,21 +319,22 @@ def evaluation_units(dataset, group_sizes):
                               'group_size': group_size, 'event_id': group['event_id'],
                               'run_id': boundary['run_id'], 'moment_sequence': boundary['moment_sequence'],
                               'time': boundary['time'], 'requests': requests})
-            by_id = {item['request_id']: item for item in boundary['requests']}
-            for item in unmatched:
-                exclusions['unmatched_requests'] += 1
-                row = by_id[item['request_id']]
-                units.append({'unit_id': f"{boundary['run_id']}:{boundary['moment_sequence']}:{group_size}:"
-                                       f"single:{item['request_id']}",
-                              'group_size': group_size, 'event_id': None,
-                              'run_id': boundary['run_id'], 'moment_sequence': boundary['moment_sequence'],
-                              'time': boundary['time'], 'requests': [row],
-                              'unmatched_reason': item['reason']})
+            exclusions['unmatched_requests'] += len(unmatched)
+            if include_unmatched:
+                by_id = {item['request_id']: item for item in boundary['requests']}
+                for item in unmatched:
+                    row = by_id[item['request_id']]
+                    units.append({'unit_id': f"{boundary['run_id']}:{boundary['moment_sequence']}:{group_size}:"
+                                           f"single:{item['request_id']}",
+                                  'group_size': group_size, 'event_id': None,
+                                  'run_id': boundary['run_id'], 'moment_sequence': boundary['moment_sequence'],
+                                  'time': boundary['time'], 'requests': [row],
+                                  'unmatched_reason': item['reason']})
     return sorted(units, key=lambda item: item['unit_id']), exclusions
 
 
 def unit_modes(unit):
-    return MODES if len(unit['requests']) > 1 else ('individual', 'ranked_context')
+    return FACTORIAL_MODES if len(unit['requests']) > 1 else ('ranked_context',)
 
 
 def estimate_cost(request_bytes, input_price_per_million, output_price_per_million):

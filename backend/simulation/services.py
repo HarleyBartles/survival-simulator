@@ -108,6 +108,8 @@ def prepare_moment(run_id, person_ids=None):
         request_id = f'{moment.sequence}:{person_id}'
         request = {'id': request_id, 'person_id': person_id, 'moment': state['time'],
                    'context': domain['perceive'](state, person_id), 'options': options}
+        if state.get('version') == 4:
+            request['decision_context_mode'] = 'jev_score_v1'
         Decision.objects.create(moment=moment, request_id=request_id, request=request)
         request_ids.append(request_id)
     moment.expected_requests = request_ids

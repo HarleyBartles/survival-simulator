@@ -68,11 +68,28 @@ class JevClient:
         self.transport, self.sleep = transport, sleep
 
     def decide(self, request):
-        if 'clock' in request.get('context', {}):
+        if request.get('decision_context_mode') == 'jev_score_v1':
             return self._decide_with_ranked_context(request)
         return self._decide_choice(request)
 
+    def decide_ranked_context(self, request):
+        """Explicitly evaluate a full-context ranking request offline."""
+        return self._decide_with_ranked_context(request)
+
     def _decide_with_ranked_context(self, request):
+        ranked_request, rating = self.rate_ranked_context(request)
+        answer = self._decide_choice(ranked_request)
+        if rating['model'] and answer['evidence']['model'] != rating['model']:
+            raise JevError('invalid_answer', 'Jev changed model between context rating and action choice',
+                           answer['evidence']['attempts'])
+        answer['evidence']['attempts'] += rating['attempts']
+        answer['evidence']['choice_context'] = ranked_request['context']
+        answer['evidence']['selected_candidate_ids'] = rating['selected_candidate_ids']
+        answer['evidence']['context_rating'] = rating
+        return answer
+
+    def rate_ranked_context(self, request):
+        """Score every context candidate and return the mapped top-20 Choice context."""
         envelope, candidates = build_rankable_context(request['context'], request['options'])
         packets = build_score_packets(envelope, candidates, self.request_byte_limit, self.model)
         all_scores, chunks, attempts = [], [], 0
@@ -98,20 +115,12 @@ class JevClient:
             item['candidate_id']))
         selected = [candidate_by_id[item['candidate_id']] for item in ranked[:20]]
         choice_context = {'decision_envelope': envelope, 'selected_context': selected}
-        choice_request = {**request, 'context': choice_context}
-        answer = self._decide_choice(choice_request)
-        if returned_model and answer['evidence']['model'] != returned_model:
-            raise JevError('invalid_answer', 'Jev changed model between context rating and action choice',
-                           answer['evidence']['attempts'])
-        answer['evidence']['attempts'] += attempts
-        answer['evidence']['choice_context'] = choice_context
-        answer['evidence']['selected_candidate_ids'] = [item['id'] for item in selected]
-        answer['evidence']['context_rating'] = {
+        rating = {
             'provider': 'jev', 'model': returned_model or self.model,
             'candidate_count': len(candidates), 'scores': ranked, 'chunks': chunks,
-            'attempts': attempts,
+            'attempts': attempts, 'selected_candidate_ids': [item['id'] for item in selected],
         }
-        return answer
+        return {**request, 'context': choice_context}, rating
 
     def _validate_scores(self, packet, payload, attempts):
         question_ids = set(packet['candidate_to_question'])
@@ -239,6 +248,23 @@ class JevClient:
             final['evidence'] = {**final['evidence'], 'attempts': sum(stage['attempts'] for stage in stages),
                                  'stages': stages}
             return final
+
+    @staticmethod
+    def choice_request_count(options):
+        """Worst-case Choice calls, including the existing staged path above 255 options."""
+        if len(options) <= 255:
+            return 1
+        groups = {}
+        for option in options:
+            parts = option['id'].split(':')
+            key = ':'.join(parts[:2]) if parts[0] == 'share' and len(parts) > 1 else parts[0]
+            groups.setdefault(key, []).append(option)
+        nodes = sum((len(members) + 199) // 200 for members in groups.values())
+        extra_levels = 0
+        while nodes > 255:
+            nodes = (nodes + 199) // 200
+            extra_levels += 1
+        return 2 + extra_levels
 
     def _decide_single(self, request):
         options = request['options']

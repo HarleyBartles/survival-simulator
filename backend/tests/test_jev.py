@@ -40,6 +40,27 @@ def test_decision_posts_typed_choice_and_preserves_model_evidence():
     assert timeout > 0
 
 
+def test_legacy_frozen_request_with_clock_stays_on_choice_path():
+    request = request_for(generate_scenario(17))
+    request['context']['clock'] = {'elapsed_seconds': 600}
+    calls = []
+
+    def transport(endpoint, body, headers, timeout):
+        calls.append(body)
+        return 200, response(request)
+
+    answer = JevClient(route='typesafe', api_key='test-key', transport=transport).decide(request)
+
+    assert answer['option_id'] == 'stay'
+    assert len(calls) == 1
+    assert calls[0]['questions'][request['id']]['type'] == 'choice'
+
+
+def test_choice_plan_includes_existing_stages_for_over_limit_option_lists():
+    assert JevClient.choice_request_count([{'id': f'leave:{index}', 'label': str(index)}
+                                           for index in range(256)]) == 2
+
+
 @pytest.mark.parametrize('bad_choice', ['not-offered', 'move:unknown'])
 def test_unknown_choice_is_rejected_without_retry(bad_choice):
     request = request_for(generate_scenario(17))
