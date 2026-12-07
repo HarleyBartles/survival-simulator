@@ -167,6 +167,8 @@ The long population integration test remains deselected from the regular suite. 
 
 The first exact-head review found duplicate individual fallbacks when multiple packets from one group failed, plus ambiguous wording that presented the byte-based estimate guard as a hard spend cap. Added a negative test that failed with duplicate fallback records and calls, then fixed retries to deduplicate group members. The paid runner now reconciles complete provider usage after each boundary, uses request-byte estimates when usage is incomplete, and labels its budget as an estimate guard with in-flight and boundary overshoot limitations. Review again at the updated final head.
 
+The second exact-head review confirmed both fixes and found that negative integers or booleans were accepted as token counts. Added a negative-usage test that failed before the validation change. Usage counts now require nonnegative integers excluding booleans; invalid counts are excluded from totals and make usage incomplete, so cost falls back to the request estimate. Re-ran the regular backend suite serially: 305 passed, one long population integration test deselected.
+
 ## Closeout gates
 
 - The current v5 dataset is accepted by the offline evaluator; stale contracts and unsupported versions fail before transport.

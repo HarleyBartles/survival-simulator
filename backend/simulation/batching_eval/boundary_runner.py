@@ -19,6 +19,10 @@ POLICIES = ('individual', 'grouped_score_individual_choice',
             'individual_score_grouped_choice', 'grouped_score_grouped_choice')
 
 
+def _valid_usage_count(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def plan_boundary_trial(boundary, policy, group_size=5, request_byte_limit=76_800,
                         model='typesafe/jev-1.13'):
     """Estimate complete-boundary call count and serialized bytes without provider access."""
@@ -279,10 +283,12 @@ def run_boundary_trial(boundary, policy, client, *, group_size=5, concurrency=8,
                               for group in groups],
             'unmatched_request_ids': [item['request_id'] for item in unmatched],
             'fallbacks': fallbacks, 'payloads': payloads, 'responses': responses, 'usage': {
-                key: sum(value.get(key, 0) for value in usage) for key in ('input_tokens', 'output_tokens')},
+                key: sum(value.get(key, 0) for value in usage
+                         if _valid_usage_count(value.get(key)))
+                for key in ('input_tokens', 'output_tokens')},
             'usage_records': usage_records,
-            'usage_complete': (len(usage_records) == len(responses) and all(
-                isinstance(item.get('usage', {}).get(key), int)
+            'usage_complete': (len(usage_records) == len(attempts) and all(
+                _valid_usage_count(item.get('usage', {}).get(key))
                 for item in usage_records for key in ('input_tokens', 'output_tokens'))),
             'attempts': attempts, 'provider_calls': len(payloads),
             'elapsed_seconds': max(0, clock() - started)}

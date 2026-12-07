@@ -183,3 +183,18 @@ def test_failed_individual_fallback_marks_boundary_incomplete():
     assert result['status'] == 'incomplete'
     assert result['error']['code'] == 'boundary_decision_incomplete'
     assert result['answers'] == {}
+
+
+def test_negative_and_boolean_token_usage_is_not_marked_complete():
+    def transport(endpoint, body, headers, timeout):
+        result = response_for(body)
+        result[1]['usage'] = {'input_tokens': -1, 'output_tokens': True}
+        return result
+
+    result = run_boundary_trial(boundary(), 'individual',
+        JevClient(route='typesafe', api_key='test', transport=transport),
+        group_size=2, concurrency=2)
+
+    assert result['status'] == 'complete'
+    assert result['usage_complete'] is False
+    assert result['usage'] == {'input_tokens': 0, 'output_tokens': 0}
