@@ -29,6 +29,18 @@ def analyze_boundary_efficiency(trials):
         key = (item.get('boundary_key'), item.get('repeat', 0))
         paired[key][item.get('policy')] = item
     policies = sorted({item.get('policy') for item in rows if item.get('policy')})
+
+    def model_set(trial):
+        return {payload.get('model') for response in trial.get('responses', [])
+                if isinstance((payload := response.get('payload')), dict) and payload.get('model')}
+
+    def grouping(trial):
+        groups = tuple(sorted((item.get('event_id'), tuple(item.get('request_ids', [])))
+                              for item in trial.get('group_members', [])))
+        unmatched = tuple(sorted(trial.get('unmatched_request_ids', [])))
+        return groups, unmatched
+
+    paired_count = 0
     report = {}
     for policy in policies:
         selected = [item for item in rows if item.get('policy') == policy]
@@ -39,10 +51,17 @@ def analyze_boundary_efficiency(trials):
                        if isinstance(item.get('elapsed_seconds'), (int, float)))
         divergences = []
         for arms in paired.values():
+            if policy == 'individual':
+                continue
             trial = arms.get(policy)
             baseline = arms.get('individual')
             if not trial or not baseline:
                 continue
+            baseline_models, trial_models = model_set(baseline), model_set(trial)
+            if (len(baseline_models) != 1 or baseline_models != trial_models
+                    or grouping(baseline) != grouping(trial)):
+                continue
+            paired_count += 1
             answers = trial.get('answers') or {}
             base_answers = baseline.get('answers') or {}
             ids = set(answers) & set(base_answers)
@@ -75,17 +94,18 @@ def analyze_boundary_efficiency(trials):
             'fallback_boundary_rate': (sum(bool(item.get('fallbacks')) for item in selected) / len(selected)
                                        if selected else None),
             'game_timestamps': sorted({item.get('time') for item in selected if item.get('time') is not None}),
+            'paired_boundary_repeats': len(divergences),
             'mean_choice_divergence_from_individual': (sum(divergences) / len(divergences)
                                                        if divergences else None),
         }
     return {'schema_version': 1, 'policies': report,
-            'paired_boundary_repeats': len(paired),
+            'paired_boundary_policy_comparisons': paired_count,
             'incomplete_trials': sum(item.get('status') != 'complete' for item in rows)}
 
 
 def render_boundary_efficiency_report(report):
     lines = ['# Complete-boundary Jev efficiency evaluation', '',
-             f"Paired boundary repeats: {report['paired_boundary_repeats']}; "
+             f"Paired boundary-policy comparisons: {report['paired_boundary_policy_comparisons']}; "
              f"incomplete trials: {report['incomplete_trials']}", '',
              '| Policy | Complete | Failure rate | p50 seconds | p95 seconds | Calls | Attempts | Input tokens | Output tokens | Est. cost USD | Fallback groups | Choice divergence vs individual |',
              '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |']

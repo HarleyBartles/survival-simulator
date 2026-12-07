@@ -104,8 +104,11 @@ def test_boundary_report_pairs_per_person_and_excludes_incomplete_trials():
     def boundary_trial(policy, key, repeat, choice, elapsed, tokens, *, status='complete'):
         return {'policy': policy, 'boundary_key': key, 'repeat': repeat, 'status': status,
             'elapsed_seconds': elapsed, 'time': 3600, 'provider_calls': 3,
+            'group_members': [{'event_id': 'evt', 'request_ids': ['req-1']}],
+            'unmatched_request_ids': [],
             'attempts': [{}, {}, {}], 'usage': {'input_tokens': tokens, 'output_tokens': 4},
             'estimated_cost_usd': 0.01, 'fallbacks': [],
+            'responses': [{'payload': {'model': 'jev-test'}}],
             'answers': {'req-1': {'option_id': choice}}}
 
     trials = [
@@ -130,9 +133,32 @@ def test_boundary_report_pairs_per_person_and_excludes_incomplete_trials():
     assert grouped['provider_attempts'] == 9
     assert grouped['reported_input_tokens'] == 24
     assert grouped['estimated_cost_usd'] == 0.03
+    assert grouped['paired_boundary_repeats'] == 2
     assert grouped['mean_choice_divergence_from_individual'] == 0.5
     assert report['incomplete_trials'] == 1
     assert '| grouped_score_grouped_choice |' in render_boundary_efficiency_report(report)
+
+
+def test_boundary_report_does_not_pair_different_models_or_memberships():
+    baseline_model = {'policy': 'individual', 'boundary_key': 'run:1', 'repeat': 0,
+        'status': 'complete', 'elapsed_seconds': 1, 'time': 60, 'answers': {'r1': {'option_id': 'stay'}},
+        'group_members': [{'event_id': 'evt', 'request_ids': ['r1', 'r2']}],
+        'unmatched_request_ids': [], 'responses': [{'payload': {'model': 'jev-a'}}]}
+    different_model = {**baseline_model, 'policy': 'grouped_score_grouped_choice',
+        'answers': {'r1': {'option_id': 'leave'}},
+        'responses': [{'payload': {'model': 'jev-b'}}]}
+    baseline_membership = {**baseline_model, 'boundary_key': 'run:2'}
+    different_membership = {**different_model, 'boundary_key': 'run:2',
+        'responses': [{'payload': {'model': 'jev-a'}}],
+        'group_members': [{'event_id': 'evt', 'request_ids': ['r1', 'r3']}]}
+
+    report = analyze_boundary_efficiency([
+        baseline_model, different_model, baseline_membership, different_membership])
+
+    grouped = report['policies']['grouped_score_grouped_choice']
+    assert report['paired_boundary_policy_comparisons'] == 0
+    assert grouped['paired_boundary_repeats'] == 0
+    assert grouped['mean_choice_divergence_from_individual'] is None
 
 
 def test_ranked_group_conditions_compare_against_ranked_individual_baseline():
