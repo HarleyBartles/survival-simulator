@@ -8,7 +8,7 @@ Deliver this design in three dependent increments so each one has a useful, revi
 
 1. **Identity, family graph and background:** generate reproducible identities, family and companion relationships, guardian responsibility and a small shared pre-start history. Expose the information in Jev context and person details. This is the next iteration.
 2. **Child agency and guardian-led travel:** model age-appropriate responses to a guardian's travel request, give the guardian a chance to reconsider, and move willing participants together.
-3. **Separation and reunification:** model temporary care, last-known-location searches and reunion attempts, with immediate danger taking priority.
+3. **Separation and reunification:** model temporary care, last-known-location searches and reunion attempts, with immediate danger taking priority. This is the current increment.
 
 Do not mark the family stage complete until all three increments are merged. Hotel duties and a simulated pre-start hotel period remain later roadmap work.
 
@@ -64,11 +64,13 @@ Do not mark the family stage complete until all three increments are merged. Hot
 
 ## Separation and temporary care (increment 3)
 
-- Store last observed locations for each person with time and source. Do not reveal a missing person's actual location to a relative without a new observation or sourced report.
-- Separation creates age-appropriate choices using last-known locations and feasible known routes. A young child cannot independently plan a multi-space search. A child may wait, call for help or accept help in a way appropriate to age and immediate danger.
-- An adult who encounters an unaccompanied child can offer help. Children old enough to decide can accept or refuse. A very young child can be placed under temporary care by the engine after the adult's offer; this does not replace the original guardian relationship.
-- A temporary caregiver with reason to believe the original guardian may be found should attempt reunion unless immediate danger makes safety more urgent. The person chooses whether and how to pursue reunion; the engine resolves travel, sightings and reunion from recorded state.
-- Record care offers, responses, transfers, reunification attempts and outcomes with actor IDs, time and observed basis. Trust changes only after supported observed events; do not treat an unverified claim as fact.
+- Store each person's most recent observed location for each observer as a record containing target person ID, location, observed time, source event or report ID, and source kind. A new sighting replaces that observer's previous record. Do not reveal a missing person's actual location to a relative without a new observation or sourced report.
+- Update these records only when the observer can perceive the person's arrival/departure or receives a report from a named source. A source-less engine fact is never a report. Keep generated starting placements distinct from later sightings; party members may know the initial shared placement only where the scenario explicitly gives them that knowledge.
+- Separation creates age-appropriate choices using last-known locations and feasible routes known to the searching person. A young child cannot independently plan a multi-space search. Children can call for help or accept/reject an offer according to age and danger. Never expose a true location merely to make the search resolve.
+- An adult who encounters a visibly unaccompanied child can offer help. Older children can accept or refuse. For children ages 0-6, an accepted/appropriate offer may establish a temporary caregiver through a deterministic engine rule after recording the offer; this does not replace or erase the original guardian. Do not transfer care based on an unobserved or unaccepted adult claim.
+- A temporary caregiver with a sourced reason to believe the original guardian may be found should be offered a reunion intention unless immediate danger makes shelter the urgent choice. The caregiver chooses whether to search, where to search from their observed knowledge, and whether to stop. The engine resolves travel, sightings, safe co-location, and reunion from recorded state.
+- Search attempts visit only known, feasible destinations and never enter private rooms without an existing permission. A closed door blocks reunion; it can create a new visible ask-for-entry interaction, but guest invitation/consent and staff access remain in stage 5d. Never silently bypass a locked door.
+- Record care offers, responses, transfers, reunion intentions, attempts and outcomes with actor IDs, time, source/basis, and event IDs. Preserve the original guardian relation while temporary care is active. End temporary care only after a recorded reunion, an explicit safe handoff, or a documented terminal outcome. Trust changes only after supported observed events; do not treat an unverified claim as fact.
 
 ## Boundaries
 
