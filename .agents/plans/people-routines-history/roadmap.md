@@ -20,9 +20,11 @@ This is a look-ahead roadmap, not authorization to implement every later stage. 
 |---|---|---|---|---|---|---|---|
 | 1 | Purposeful waiting and personal pressure | complete | `01-purposeful-waiting.md` | `7e209d6` | #5 | merged | Merged to main; review and validation closed out. |
 | 2 | Jev context ranking and batching | in review | `02-jev-batching-prototype.md` | `7273d4b` | #6 | reviewed | Individual Score ranking is implemented. Full-context four-way ablation finds grouped Choice is the largest divergence source; keep grouped batching disabled. PR #6 is open. |
-| 3 | Families, identities and background | pending | To write | - | - | - | Build on the saved family design and the history contract from stage 1. |
-| 4 | Hotel duties and everyday routines | pending | To write | - | - | - | Give staff jobs, shifts, breaks and tasks, with individual decisions under pressure. |
-| 5 | Simulated hotel lead-up | pending | To write | - | - | - | Explore a bounded pre-18:00 simulation after ordinary routines exist; compare usefulness and cost. |
+| 3 | Jev person-state semantics | planned | `03-jev-context-semantics.md` | - | #6 follow-up | draft | Normalize dimensionless person state for Jev and define each scale, direction and engine effect. Keep natural units for age, time and counts. |
+| 4 | Grouped decision efficiency and behavior | planned | `04-grouped-decision-evaluation.md` | - | future | draft | Evaluate real boundary efficiency and full-run behavior using the same versioned semantics; no answer-agreement quality gate and no default batching. |
+| 5 | Families, identities and background | pending | To write | - | - | - | Build on the saved family design and the history contract from stage 1. |
+| 6 | Hotel duties and everyday routines | pending | To write | - | - | - | Give staff jobs, shifts, breaks and tasks, with individual decisions under pressure. |
+| 7 | Simulated hotel lead-up | pending | To write | - | - | - | Explore a bounded pre-18:00 simulation after ordinary routines exist; compare usefulness and cost. |
 
 ## Stage 1: Purposeful waiting and personal pressure
 
@@ -51,7 +53,17 @@ Stage 2 spike outcome (2026-12-07): the stopped sample supplied 137 committed bo
 
 The historical-packet 30-boundary trial grouped Jev's Score and Choice phases together, so it could not identify which phase drove disagreement under current full-context requests. The refreshed four-way ablation compared individual Score + individual Choice; grouped Score + individual Choice; individual Score + grouped Choice; and both grouped. It selected one seeded two-person group per boundary, repeated each arm twice, kept full person context separate, and excluded shared-fact factoring. Across 30 complete boundary clusters from four runs, grouped Choice added 36.5 percentage points of choice divergence (95% boundary-bootstrap interval 26.3-47.7); the grouped-Score factorial effect was 10.2 points (5.0-15.8), though its standalone comparison was inconclusive against repeat variability. The Score/Choice interaction was -22.1 points (-30.8 to -13.8). The quality gate failed for grouped Choice, so live batching remains disabled. The complete methodology, exclusions, estimated cost and limits are in the iteration plan. The offline evaluator cannot establish production boundary timing benefit.
 
-## Stage 3: Families, identities and background
+## Stage 3: Jev person-state semantics
+
+Before testing whether grouped decisions are useful, make the person-state vocabulary consistent so a change in behavior is not caused by ambiguous scales. Keep engine mechanics in their existing units; normalize only the serialized Jev context. Use a versioned semantics descriptor with field definitions, direction, range and relevant deterministic consequences. Keep numeric ages in years, durations/timestamps in seconds, counts integral and categories named. Do not turn engine calculations over to Jev.
+
+The detailed design and implementation checklist are in `03-jev-context-semantics.md`. This stage establishes only the decision packet semantics and version alignment; it does not change the simulation's mechanical rates or enable batching.
+
+## Stage 4: Grouped decision efficiency and behavior
+
+Use the accepted grouped-decision design in `.agents/specs/jev-grouped-decision-efficiency.md`, refreshed after stage 3 against the current provider contract, available recorded data and actual boundary implementation. Keep individual decisions as the baseline. Separately report whether grouping improves production-like boundary throughput/cost and how paired full runs differ. Treat changed choices as behavioral evidence, not as correctness failures. The detailed implementation plan is `04-grouped-decision-evaluation.md` and remains to be written just before execution.
+
+## Stage 5: Families, identities and background
 
 Use the family design as the detailed starting point, refreshed against stage 1. Generate varied names, ages and genders, adult staff, family groups and explicit directional relationships. Shared surnames indicate related people only; related people may have different surnames. Include close, strained and asymmetric relationships, separate care responsibilities from trust, and assign every child a guardian.
 
@@ -59,13 +71,13 @@ Generate a small baseline of pre-start background for each person and shared eve
 
 Decide exact age capabilities, population distribution, family and room sizes, trust-changing events, and the mechanics of group travel before implementation. Keep multi-adult group coordination and a general social system outside this stage unless explicitly redesigned.
 
-## Stage 4: Hotel duties and everyday routines
+## Stage 6: Hotel duties and everyday routines
 
 The hotel begins during an ordinary early-evening shift, with staff on duty and some on breaks. Give roles a small set of schedules and tasks: staffed reception, meal preparation and service, security posts or patrols, and appropriate work for other roles. Record shift starts, duties, breaks and activity history; seed coherent pre-start background where needed. Jev weighs duty against needs, relationships and danger; the engine carries out travel, task durations and physical results. Staff can leave a duty or respond to events rather than being forced to follow a schedule.
 
 Define what food preparation, service, breaks and staffing actually change before offering their choices. Public expectations of service must be based on what a person can reasonably know, not the hidden staff schedule.
 
-## Stage 5: Simulated hotel lead-up
+## Stage 7: Simulated hotel lead-up
 
 Explore running a bounded ordinary hotel period before 18:00 to produce recent shared experiences and initial conditions. Longer-term personal history can remain generated. Compare the resulting coherence, decision volume, runtime and cost against direct background generation; do not assume a full life simulation is necessary. Preserve provenance and the 18:00 scenario boundary, and avoid introducing foreknowledge of the outbreak.
 
