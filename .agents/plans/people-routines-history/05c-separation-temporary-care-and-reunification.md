@@ -74,6 +74,7 @@
 - [x] Let Jev decide whether/where to pursue reunion from engine-supplied accessible choices; record attempts, stale sightings and outcomes.
 - [x] Require actual co-location and legal access for reunion. Stop at a closed/inaccessible bedroom door and retain the care relationship; stage 5d owns invitation and role permission.
 - [x] End temporary care on reunion or a recorded terminal outcome (child or caregiver dies, turns, or escapes); retain actor IDs, timestamps, source/basis and event references. Adult-to-adult handoff remains unavailable until its authority and acceptance flow are designed.
+- [x] When a temporary caregiver also has present dependents, include the cared-for child in the same family travel request and keep the caregiver's dependents in the age-appropriate response/group route. Use purposeful travel so leisure or care arrival never implies rest; verify arrival behavior and the grouped dependent edge case.
 
 ### 6. Surface the model and complete iteration closeout
 

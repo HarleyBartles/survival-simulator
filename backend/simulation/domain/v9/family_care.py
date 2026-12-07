@@ -208,7 +208,7 @@ def resolve_care_option(state, person_id, option, rng):
         request_id = f"care-search-{care['id']}-{state['time']}"
         request = {'id': request_id, 'guardian_id': person_id, 'destination': option['destination'],
                    'origin': person['location'],
-                   'selected_approach': 'meet_companion' if kind == 'care_search' else 'find_room',
+                   'selected_approach': 'meet_companion' if kind == 'care_search' else 'travel_to',
                    'selected_target': guardian_id if kind == 'care_search' else option['destination'],
                    'participant_ids': [person_id, child['id']],
                    'automatically_included_ids': [child['id']], 'response_ids': [], 'responses': {},

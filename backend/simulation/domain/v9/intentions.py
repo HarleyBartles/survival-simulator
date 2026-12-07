@@ -91,7 +91,7 @@ def available_decisions_v9(state, person_id):
                 if destination in person.get('known_locations', []) and _known_route(state, person, destination) is not None:
                     base = {'id': f'recreation_travel:{destination}',
                             'label': f"Go to {destination.replace('_', ' ')} for some leisure time",
-                            'kind': 'approach', 'approach': 'find_room', 'target': destination}
+                            'kind': 'approach', 'approach': 'travel_to', 'target': destination}
                     dependents = (present_dependents(state, person_id)
                                   if person.get('role') == 'guest' else [])
                     if dependents:
@@ -109,7 +109,8 @@ def available_decisions_v9(state, person_id):
 
     if care and care.get('status') == 'active':
         options = [option for option in options
-                   if option.get('kind') != 'family_travel_proposal'
+                   if (option.get('kind') != 'family_travel_proposal'
+                       or option.get('purpose') == 'temporary_care')
                    and not (option.get('kind') == 'approach'
                             and ((option.get('target') in state.get('locations', {})
                                   and option.get('target') != person['location'])
@@ -123,20 +124,42 @@ def available_decisions_v9(state, person_id):
         immediate_danger = immediate_danger or any(
             observation.get('kind') in {'bitten', 'turned', 'zombie_attack', 'defence_failed'}
             for observation in person.get('pending_observations', []))
+        own_dependents = present_dependents(state, person_id)
         if not travelling and child and guardian_id and guardian_id in state['people']:
             sighting = _sighting(child, guardian_id)
             if (not immediate_danger and sighting and sighting != person['location']
                     and _known_route(state, person, sighting) is not None):
-                options.append({'id': f"care:search:{child['id']}:{sighting}",
-                                'label': f"Take {child['name']} to their guardian's last known location",
-                                'kind': 'care_search', 'child_id': child['id'],
-                                'guardian_id': guardian_id, 'destination': sighting})
+                if own_dependents:
+                    base = {'id': f"care:search:{child['id']}:{sighting}",
+                            'label': f"Take {child['name']} to their guardian's last known location",
+                            'kind': 'approach', 'approach': 'travel_to', 'target': sighting}
+                    proposal = _proposal(state, person, base, sighting)
+                    proposal.update({'purpose': 'temporary_care', 'care_id': care['id'],
+                                     'care_child_id': child['id'],
+                                     'additional_participant_ids': [child['id']],
+                                     'care_search_destination': sighting})
+                    options.append(proposal)
+                else:
+                    options.append({'id': f"care:search:{child['id']}:{sighting}",
+                                    'label': f"Take {child['name']} to their guardian's last known location",
+                                    'kind': 'care_search', 'child_id': child['id'],
+                                    'guardian_id': guardian_id, 'destination': sighting})
         for destination in sorted(set(person.get('known_locations', [])) - {person['location']}):
             if not travelling and _known_route(state, person, destination) is not None:
-                options.append({'id': f"care:move:{child['id']}:{destination}",
-                                'label': f"Take {child['name']} to {destination.replace('_', ' ')}",
-                                'kind': 'care_move', 'child_id': child['id'],
-                                'destination': destination})
+                if own_dependents:
+                    base = {'id': f'care:move:{child["id"]}:{destination}',
+                            'label': f"Take {child['name']} to {destination.replace('_', ' ')}",
+                            'kind': 'approach', 'approach': 'travel_to', 'target': destination}
+                    proposal = _proposal(state, person, base, destination)
+                    proposal.update({'purpose': 'temporary_care', 'care_id': care['id'],
+                                     'care_child_id': child['id'],
+                                     'additional_participant_ids': [child['id']]})
+                    options.append(proposal)
+                else:
+                    options.append({'id': f"care:move:{child['id']}:{destination}",
+                                    'label': f"Take {child['name']} to {destination.replace('_', ' ')}",
+                                    'kind': 'care_move', 'child_id': child['id'],
+                                    'destination': destination})
 
     has_active_care = bool(active_care)
     for child in state['people'].values():
