@@ -1,0 +1,153 @@
+"""Record perceived, local interruptions and version-2 public announcements."""
+
+from copy import deepcopy
+
+MATERIAL_EVENTS = {'turned', 'bitten', 'zombie_moved', 'died', 'power_lost', 'restraint_released',
+                   'attacker_stopped', 'attacker_restrained', 'defence_failed', 'restraint_failed'}
+
+
+def capture_observations(state, events):
+    for event in events:
+        if event['kind'] == 'bitten' and event.get('actors'):
+            bitten_id = event['actors'][-1]
+            bitten_person = state['people'][bitten_id]
+            for item in bitten_person['knowledge']:
+                if item.get('kind') == 'bitten' and item.get('time') == event['moment']:
+                    item['visibility'] = 'private'
+        if event['kind'] == 'travel_started':
+            traveler = next(iter(event.get('actors', [])), None)
+            for person in state['people'].values():
+                if (not traveler or person['id'] == traveler or person.get('escaped')
+                        or person['health'] == 'dead' or person.get('hidden')
+                        or not any(item.get('event_id') == event['id'] for item in person.get('history', []))):
+                    continue
+                relation = any(item.get('person_id') == traveler and item.get('kind') == 'companion'
+                               for item in person.get('relationships', []))
+                if relation:
+                    person.setdefault('known_person_locations', {})[traveler] = event['location']
+                expected = any(item.get('kind') == 'companion_expectation'
+                               and item.get('person_id') == traveler
+                               and item.get('place') == person['location']
+                               for item in person.get('knowledge', []))
+                if not (expected and relation):
+                    continue
+                from .history import record_person_history
+                record_person_history(person, event, 'companion_departed')
+                observation = {'event_id': event['id'], 'kind': 'travel_started',
+                               'time': event['moment'], 'location': event['location'],
+                               'actors': list(event.get('actors', [])),
+                               'destination': event.get('data', {}).get('destination'),
+                               'description': 'A companion was observed leaving'}
+                person.setdefault('pending_observations', []).append(observation)
+                person['next_decision_at'] = event['moment']
+                activity = person.get('activity')
+                if activity and activity.get('status') in ('travelling', 'active'):
+                    activity['status'] = 'interrupted'
+                    activity['interrupted_at'] = event['moment']
+                    activity['interruption_event_id'] = event['id']
+                    if activity.get('kind') == 'wait':
+                        activity['end_reason'] = 'interruption'
+            continue
+        if event['kind'] not in MATERIAL_EVENTS and event['kind'] != 'travel_arrived':
+            continue
+        for person in state['people'].values():
+            if event['kind'] == 'travel_arrived':
+                if (person['id'] in event.get('actors', []) or person['location'] != event['location']
+                        or person['health'] == 'dead' or person.get('escaped') or person.get('hidden')):
+                    continue
+                if not any(item.get('event_id') == event['id'] for item in person.get('history', [])):
+                    continue
+                arriving_id = event.get('actors', [None])[0]
+                if any(item.get('person_id') == arriving_id and item.get('kind') == 'companion'
+                       for item in person.get('relationships', [])):
+                    person.setdefault('known_person_locations', {})[arriving_id] = event['location']
+                wait = person.get('activity') or {}
+                arriving_person = state['people'].get(event.get('actors', [None])[0])
+                expected = wait.get('target')
+                eligible = (expected == arriving_person.get('id') if arriving_person and expected not in
+                            ('receptionist', None) else bool(arriving_person and
+                            (expected is None or (expected == 'receptionist'
+                             and arriving_person.get('role') in ('manager', 'receptionist')))))
+                if wait.get('kind') == 'wait' and wait.get('wait_kind') == 'person' and not eligible:
+                    # An unrelated arrival remains observable, but does not fulfil this wait condition.
+                    pass
+                observation = {'event_id': event['id'], 'kind': 'person_arrived',
+                               'time': event['moment'], 'location': event['location'],
+                               'actors': list(event.get('actors', [])),
+                               'description': 'Someone arrived here'}
+                from .history import record_person_history
+                record_person_history(person, event, 'person_arrived')
+                person.setdefault('pending_observations', []).append(observation)
+                person['next_decision_at'] = event['moment']
+                activity = person.get('activity')
+                if (activity and activity.get('kind') == 'wait' and activity.get('wait_kind') == 'person'
+                        and eligible):
+                    if activity.get('place') == event['location']:
+                        activity['condition_observed_at'] = event['moment']
+                        activity['end_reason'] = 'condition_observed'
+                elif activity and activity.get('status') in ('travelling', 'active'):
+                    activity['status'] = 'interrupted'
+                    activity['interrupted_at'] = event['moment']
+                    activity['interruption_event_id'] = event['id']
+                continue
+            is_bitten_person = event['kind'] == 'bitten' and event['actors'][-1:] == [person['id']]
+            if (person['id'] in event['actors'] and not is_bitten_person) or person['health'] == 'dead' or person.get('escaped'):
+                continue
+            if any(item.get('event_id') == event['id'] for item in person['history']):
+                from .history import record_person_history
+                record_person_history(person, event, event['kind'], event.get('data', {}).get('outcome'))
+                observation = {
+                    'event_id': event['id'], 'kind': event['kind'], 'time': event['moment'],
+                    'location': event['location'], 'actors': list(event['actors']),
+                    'description': event['kind'].replace('_', ' '),
+                    **({'target': event['data']['target']} if event.get('data', {}).get('target') else {}),
+                    **({'destination': event['data']['destination']} if event.get('data', {}).get('destination') else {}),
+                }
+                person.setdefault('pending_observations', []).append(observation)
+                activity = person.get('activity')
+                if activity and activity.get('status') in ('travelling', 'active'):
+                    activity['status'] = 'interrupted'
+                    activity['interrupted_at'] = event['moment']
+                    activity['interruption_event_id'] = event['id']
+                    if activity.get('kind') == 'wait':
+                        activity['end_reason'] = 'interruption'
+                    if activity.get('kind') == 'travel':
+                        activity['progress_seconds'] = min(
+                            activity['ends_at'] - activity['started_at'],
+                            max(0, event['moment'] - activity['started_at']))
+    return state
+
+
+def apply_announcement_v4(state, message):
+    if not isinstance(message, dict) or message.get('kind') not in ('warning', 'observation', 'request', 'intention'):
+        raise ValueError('Announcement requires a supported message kind')
+    text = message.get('text')
+    if not isinstance(text, str) or not text.strip() or len(text) > 1000:
+        raise ValueError('Announcement text must contain 1 to 1000 characters')
+    if not state['resources']['power'] or not state['announcement']['working']:
+        from ...services import RunStateError
+        raise RunStateError('The announcement system is unavailable')
+    result = deepcopy(state)
+    speaker_locations = set(result['announcement']['speaker_locations'])
+    recipients = []
+    for person in result['people'].values():
+        if (person['location'] not in speaker_locations or person.get('escaped') or person['health'] == 'dead'
+                or person['infection']['status'] in ('turned', 'inactive')):
+            continue
+        recipients.append(person['id'])
+        person['knowledge'].append({'kind': message['kind'], 'claim': text,
+                                    'source': 'public_announcement', 'time': result['time']})
+    result['event_sequence'] += 1
+    event = {'id': f"event-{result['event_sequence']}", 'moment': result['time'],
+             'kind': 'announcement', 'actors': [], 'location': 'reception',
+             'data': {'message': deepcopy(message), 'recipients': recipients}}
+    for person_id in recipients:
+        person = result['people'][person_id]
+        person['history'].append({'event_id': event['id'], 'time': result['time'],
+                                  'description': 'Heard a public announcement', 'actors': []})
+        person.setdefault('pending_observations', []).append({
+            'event_id': event['id'], 'kind': 'announcement', 'time': result['time'],
+            'location': person['location'], 'actors': [], 'claim': text,
+        })
+        person['next_decision_at'] = result['time']
+    return result, event

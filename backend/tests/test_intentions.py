@@ -26,9 +26,14 @@ def test_seeded_scenario_assigns_deterministic_initial_intentions_without_provid
     assert len({person['intention']['kind'] for person in first['people'].values()
                 if person['role'] == 'guest'}) > 1
 
-    from simulation.domain.versions import scenario_for_version
-    assert scenario_for_version(2, 17) == first
-    assert scenario_for_version(1, 17)['version'] == 1
+    from simulation.domain.versions import CURRENT_SIMULATION_VERSION, scenario_for_version
+    current = scenario_for_version(CURRENT_SIMULATION_VERSION, 17)
+    assert current['version'] == CURRENT_SIMULATION_VERSION == 4
+    assert current != scenario_for_version(CURRENT_SIMULATION_VERSION, 18)
+    assert current['configuration']['start_time_seconds'] == 18 * 60 * 60
+    import pytest
+    with pytest.raises(ValueError, match='Unsupported snapshot version'):
+        scenario_for_version(2, 17)
 
 
 def test_guest_and_staff_context_expose_only_their_known_hotel_spaces():

@@ -5,11 +5,6 @@ from copy import deepcopy
 from django.db import transaction
 from django.utils import timezone
 
-from .domain.v1.actions import available_actions, resolve_actions
-from .domain.v1.perception import perceive
-from .domain.randomness import restore
-from .domain.v1.rules import advance_world
-from .domain.v1.scheduler import action_duration, prepare_decisions
 from .domain.versions import CURRENT_SIMULATION_VERSION, functions_for_version, scenario_for_version
 from .models import Checkpoint, Decision, Moment, SimulationRun, WorldEvent
 
@@ -100,7 +95,8 @@ def prepare_moment(run_id, person_ids=None):
         domain = functions_for_version(state.get('version'))
     except ValueError as error:
         raise RunStateError(str(error)) from error
-    ids = person_ids if person_ids is not None else [request['person_id'] for request in domain['prepare_decisions'](state)]
+    eligible = [request['person_id'] for request in domain['prepare_decisions'](state)]
+    ids = person_ids if person_ids is not None else eligible
     if len(ids) != len(set(ids)):
         raise RunStateError('A person can have only one decision in a moment')
     moment = Moment.objects.create(run=run, sequence=run.next_moment, time=state['time'], snapshot=state)
@@ -145,38 +141,7 @@ def evolve_moment(snapshot, decisions):
         domain = functions_for_version(version)
     except ValueError as error:
         raise RunStateError(str(error)) from error
-    if version == 1:
-        return evolve_moment_v1(snapshot, decisions)
     return domain['evolve_moment'](snapshot, decisions)
-
-
-def evolve_moment_v1(snapshot, decisions):
-    """Apply one recorded decision barrier using the frozen version-1 rules."""
-    actions = [{'person_id': decision.request['person_id'], 'option_id': decision.answer['option_id']}
-               for decision in decisions]
-    state, events = resolve_actions(snapshot, actions, restore(snapshot['random_state']))
-    for action in actions:
-        person = state['people'][action['person_id']]
-        person['next_decision_at'] = state['time'] + action_duration(action['option_id'])
-    history_lengths = {person_id: len(person['history']) for person_id, person in state['people'].items()}
-    duration = state['configuration']['duration_seconds']
-    boundary = min(state['time'] + state['configuration']['routine_step_seconds'], duration)
-    recipients = {event['data']['recipient'] for event in events
-                  if event['kind'] == 'message_shared' and 'recipient' in event['data']}
-    if recipients:
-        boundary = min(boundary, state['time'] + 1)
-        for recipient in recipients:
-            state['people'][recipient]['next_decision_at'] = boundary
-    if any(available_actions(state, person_id) for person_id in state['people']) and state['time'] < duration:
-        state, world_events = advance_world(state, boundary, restore(state['random_state']))
-        events.extend(world_events)
-        important = {event['id'] for event in world_events if event['kind'] in
-                     ('turned', 'bitten', 'zombie_moved', 'died', 'power_lost', 'restraint_released')}
-        for person_id, person in state['people'].items():
-            recent = person['history'][history_lengths[person_id]:]
-            if any(item['event_id'] in important for item in recent):
-                person['next_decision_at'] = state['time']
-    return state, events
 
 
 def has_eligible_actor(snapshot):
@@ -185,8 +150,6 @@ def has_eligible_actor(snapshot):
         domain = functions_for_version(version)
     except ValueError as error:
         raise RunStateError(str(error)) from error
-    if version == 1:
-        return any(available_actions(snapshot, person_id) for person_id in snapshot['people'])
     return domain['has_eligible_actor'](snapshot)
 
 
@@ -208,7 +171,8 @@ def commit_moment(run_id, lease_token=None):
         WorldEvent.objects.create(run=run, moment=moment, sequence=int(event['id'].removeprefix('event-')), payload=event)
     Checkpoint.objects.create(run=run, moment=moment, snapshot=state)
     moment.status = 'committed'
-    moment.save(update_fields=['status'])
+    moment.committed_at = timezone.now()
+    moment.save(update_fields=['status', 'committed_at'])
     run.checkpoint = state
     run.next_moment += 1
     if state['time'] >= duration or not has_eligible_actor(state):

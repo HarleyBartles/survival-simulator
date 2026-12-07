@@ -215,14 +215,9 @@ def _resolve_one(state, person_id, option_id, rng, offered_options):
         return state, [make_event(state, 'intention_abandoned', [person_id], person['location'],
                                   {'paused': True})]
     if option_id == 'wait':
-        recent = [item['time'] for item in person['attempts']
-                  if item['intention_id'] == (person.get('intention') or {}).get('id')]
-        remaining_wait = state['configuration']['repeat_wait_seconds']
-        if recent:
-            remaining_wait = max(1, remaining_wait - (state['time'] - max(recent)))
         person['activity'] = {'id': f"activity-{person_id}-{state['event_sequence'] + 1}", 'kind': 'wait',
                               'started_at': state['time'],
-                              'ends_at': state['time'] + remaining_wait,
+                              'ends_at': state['time'] + state['configuration']['repeat_wait_seconds'],
                               'status': 'active'}
         person['pending_observations'] = []
         person['next_decision_at'] = person['activity']['ends_at']

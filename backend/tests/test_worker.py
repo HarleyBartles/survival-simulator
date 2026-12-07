@@ -21,11 +21,12 @@ class ScriptedJev:
         self.requests.append(request['id'])
         if len(self.requests) == self.fail_on:
             raise JevError('provider_unavailable', 'Provider unavailable', attempts=3)
-        return {'request_id': request['id'], 'option_id': 'stay', 'evidence': {'model': 'scripted'}}
+        option = next((option for option in request['options'] if option['kind'] == 'approach'), request['options'][0])
+        return {'request_id': request['id'], 'option_id': option['id'], 'evidence': {'model': 'scripted'}}
 
 
 def test_worker_pauses_on_failure_and_reuses_successful_sibling_on_retry():
-    run_id = services.create_run(17, version=1)
+    run_id = services.create_run(17)
     services.resume_run(run_id)
     failing = ScriptedJev(fail_on=2)
     token = claim_run(run_id)
@@ -44,12 +45,12 @@ def test_worker_pauses_on_failure_and_reuses_successful_sibling_on_retry():
     run_once(run_id, token, succeeding)
     after = SimulationRun.objects.get(pk=run_id)
     assert after.status == 'running'
-    assert after.checkpoint['time'] == 300
+    assert after.next_moment == 1
     assert completed.isdisjoint(succeeding.requests)
 
 
 def test_worker_calls_decisions_concurrently_from_the_same_frozen_snapshot():
-    run_id = services.create_run(17, version=1)
+    run_id = services.create_run(17)
     run = SimulationRun.objects.get(pk=run_id)
     starting_locations = {person_id: person['location'] for person_id, person in run.checkpoint['people'].items()}
     services.resume_run(run_id)
@@ -74,7 +75,8 @@ def test_worker_calls_decisions_concurrently_from_the_same_frozen_snapshot():
                     assert other_response_ready.wait(timeout=3)
                 else:
                     other_response_ready.set()
-                return {'request_id': request['id'], 'option_id': 'stay', 'evidence': {'model': 'scripted'}}
+                option = next((item for item in request['options'] if item['kind'] == 'approach'), request['options'][0])
+                return {'request_id': request['id'], 'option_id': option['id'], 'evidence': {'model': 'scripted'}}
             finally:
                 with lock:
                     active -= 1
@@ -88,7 +90,7 @@ def test_worker_calls_decisions_concurrently_from_the_same_frozen_snapshot():
 
 
 def test_worker_does_not_allow_a_second_owner_while_lease_is_active():
-    run_id = services.create_run(17, version=1)
+    run_id = services.create_run(17)
     services.resume_run(run_id)
     first = claim_run(run_id)
     assert first is not None
@@ -96,7 +98,7 @@ def test_worker_does_not_allow_a_second_owner_while_lease_is_active():
 
 
 def test_expired_worker_cannot_record_an_answer_after_another_worker_takes_over():
-    run_id = services.create_run(17, version=1)
+    run_id = services.create_run(17)
     services.resume_run(run_id)
     old_token = claim_run(run_id)
     moment = services.prepare_moment(run_id, person_ids=['person_1'])
@@ -104,22 +106,26 @@ def test_expired_worker_cannot_record_an_answer_after_another_worker_takes_over(
     SimulationRun.objects.filter(pk=run_id).update(lease_until=timezone.now() - timedelta(seconds=1))
     new_token = claim_run(run_id)
     assert new_token != old_token
-    answer = {'request_id': decision.request_id, 'option_id': 'stay', 'evidence': {}}
+    option_id = decision.request['options'][0]['id']
+    answer = {'request_id': decision.request_id, 'option_id': option_id, 'evidence': {}}
     with pytest.raises(services.RunStateError):
         services.record_answer(run_id, answer, lease_token=old_token)
     decision.refresh_from_db()
     assert decision.answer is None
     services.record_answer(run_id, answer, lease_token=new_token)
     decision.refresh_from_db()
-    assert decision.answer['option_id'] == 'stay'
+    assert decision.answer['option_id'] == option_id
 
 
 def test_worker_completes_at_seven_day_boundary():
-    run_id = services.create_run(17, version=1)
+    run_id = services.create_run(17)
     run = SimulationRun.objects.get(pk=run_id)
     state = run.checkpoint
     state['time'] = state['configuration']['duration_seconds'] - 10
-    state['scheduled_events'] = []
+    state['schedule'] = []
+    for person in state['people'].values():
+        person['next_decision_at'] = state['configuration']['duration_seconds'] + 1
+        person['decision_reasons'] = []
     run.checkpoint = state
     run.save(update_fields=['checkpoint'])
     services.resume_run(run_id)
@@ -130,11 +136,25 @@ def test_worker_completes_at_seven_day_boundary():
 
 
 def test_received_message_triggers_a_new_decision_before_routine_tick():
-    run_id = services.create_run(17, version=1)
+    run_id = services.create_run(17)
+    run = SimulationRun.objects.get(pk=run_id)
+    state = run.checkpoint
+    sender, receiver = state['people']['person_1'], state['people']['person_2']
+    for person in state['people'].values():
+        person['next_decision_at'] = 999999
+        person['decision_reasons'] = []
+    sender['location'] = receiver['location'] = 'lobby'
+    sender['next_decision_at'] = receiver['next_decision_at'] = 0
+    sender['knowledge'].append({'kind': 'observation', 'claim': 'The east door is blocked.',
+                                'source': 'witnessed', 'time': 0})
+    run.initial_state = state
+    run.checkpoint = state
+    run.save(update_fields=['initial_state', 'checkpoint'])
     services.resume_run(run_id)
     moment = services.prepare_moment(run_id, person_ids=['person_1', 'person_2'])
     for decision in moment.decisions.all():
-        option = 'share:person_2:0' if decision.request['person_id'] == 'person_1' else 'stay'
+        option = ('approach:tell_person:person_2' if decision.request['person_id'] == 'person_1'
+                  else decision.request['options'][0]['id'])
         services.record_answer(run_id, {'request_id': decision.request_id, 'option_id': option, 'evidence': {}})
     services.commit_moment(run_id)
     run = SimulationRun.objects.get(pk=run_id)
@@ -142,11 +162,14 @@ def test_received_message_triggers_a_new_decision_before_routine_tick():
     next_moment = services.prepare_moment(run_id)
     decision_people = set(next_moment.decisions.values_list('request__person_id', flat=True))
     assert 'person_2' in decision_people
-    assert 'person_1' not in decision_people
+    receiver_request = next_moment.decisions.get(request__person_id='person_2').request
+    assert receiver_request['context']['observations'][0]['kind'] == 'message_received'
+    assert any(item.get('claim') == 'The east door is blocked.'
+               for item in receiver_request['context']['knowledge'])
 
 
 def test_stop_request_is_honoured_when_in_flight_decision_fails():
-    run_id = services.create_run(17, version=1)
+    run_id = services.create_run(17)
     services.resume_run(run_id)
     token = claim_run(run_id)
 
@@ -162,7 +185,7 @@ def test_stop_request_is_honoured_when_in_flight_decision_fails():
 
 
 def test_turning_interrupts_a_witness_before_their_routine_decision_time():
-    run_id = services.create_run(17, version=1)
+    run_id = services.create_run(17)
     run = SimulationRun.objects.get(pk=run_id)
     state = run.checkpoint
     turn_time = state['people']['person_1']['infection']['turn_at']

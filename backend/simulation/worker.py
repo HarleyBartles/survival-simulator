@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from . import services
 from .jev import JevError
-from .models import Decision, SimulationRun
+from .models import Decision, Moment, SimulationRun
 
 # Covers the bounded provider retry window for grouped, staged Jev choices.
 LEASE_SECONDS = 360
@@ -91,7 +91,9 @@ def run_once(run_id, token, client):
         renew_lease(run_id, token)
         services.commit_moment(run_id, lease_token=token)
     except Exception as error:
-        open_moment = SimulationRun.objects.get(pk=run_id).moments.filter(status='open').first()
+        open_moment_id = (SimulationRun.objects.get(pk=run_id).moments.filter(status='open')
+                          .values_list('id', flat=True).first())
+        open_moment = Moment.objects.only('expected_requests').filter(pk=open_moment_id).first()
         request_id = (open_moment.expected_requests[0]
                       if open_moment and open_moment.expected_requests else 'simulation')
         fail_decision(run_id, token, request_id, error)

@@ -30,19 +30,36 @@ def test_v3_worker_barrier_advances_to_activity_end_and_fork_replays_saved_resul
     monkeypatch.setattr(JevClient, 'decide', forbidden)
     run_id = services.create_run(41)
     _defer_unselected_actors(run_id, {'person_1'})
+    run = SimulationRun.objects.get(pk=run_id)
+    state = deepcopy(run.checkpoint)
+    person = state['people']['person_1']
+    person['role'] = 'guest'
+    person['location'] = 'reception'
+    for member in state['people'].values():
+        if member['role'] in ('manager', 'receptionist'):
+            member['location'] = 'kitchen'
+    person['intention'] = {'id': 'intent-road', 'kind': 'road_information', 'target': 'road',
+                           'status': 'active', 'started_at': 0, 'reason': 'Check the road'}
+    person['next_decision_at'] = state['time']
+    run.checkpoint = state
+    run.initial_state = deepcopy(state)
+    run.save(update_fields=['checkpoint', 'initial_state'])
     services.resume_run(run_id)
     moment = services.prepare_moment(run_id, person_ids=['person_1'])
     decision = Decision.objects.get(moment=moment)
+    wait_id = next(option['id'] for option in decision.request['options']
+                   if option['id'] == 'wait:person:receptionist')
     services.record_answer(run_id, {'request_id': decision.request_id,
-                                    'option_id': 'wait', 'evidence': {}})
+                                    'option_id': wait_id, 'evidence': {}})
 
     checkpoint = services.commit_moment(run_id)
     child_id = fork_run(run_id, moment.sequence)
     child = SimulationRun.objects.get(pk=child_id)
 
-    assert moment.snapshot['version'] == 3
-    assert checkpoint['time'] == 900
-    assert checkpoint['people']['person_1']['activity'] is None
+    assert moment.snapshot['version'] == 4
+    assert checkpoint['time'] == checkpoint['people']['person_1']['activity']['review_at']
+    assert checkpoint['time'] >= 360
+    assert checkpoint['people']['person_1']['activity']['status'] == 'review_due'
     assert child.checkpoint == checkpoint
     assert child.checkpoint['schedule'] == checkpoint['schedule']
 
@@ -68,7 +85,7 @@ def test_worker_restart_reuses_a_saved_answer_in_the_open_v3_batch():
     run_once(run_id, new_token, Jev())
 
     assert saved.request_id not in requested
-    assert SimulationRun.objects.get(pk=run_id).checkpoint['time'] > 0
+    assert SimulationRun.objects.get(pk=run_id).next_moment == 1
 
 
 def test_unexpected_worker_error_is_not_misreported_as_invalid_answer(monkeypatch):

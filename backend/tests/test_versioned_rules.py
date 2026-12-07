@@ -24,55 +24,58 @@ def _commit(run_id, choices):
     return moment
 
 
-def test_version_one_reconstructs_movement_announcement_rng_and_saved_answers(monkeypatch):
+def test_current_version_reconstructs_announcement_rng_and_saved_answers(monkeypatch):
     from simulation.jev import JevClient
 
     def forbidden(*args, **kwargs):
         raise AssertionError('Fork replay must use recorded decisions without calling Jev')
 
     monkeypatch.setattr(JevClient, 'decide', forbidden)
-    run_id = services.create_run(17, version=1)
+    run_id = services.create_run(17)
     services.resume_run(run_id)
-    first = _commit(run_id, {'person_1': 'move:corridor_1', 'person_2': 'stay'})
+    first_moment = services.prepare_moment(run_id, person_ids=['person_1', 'person_2'])
+    first = _commit(run_id, {item.request['person_id']: item.request['options'][0]['id']
+                             for item in first_moment.decisions.all()})
     services.pause_run(run_id)
     announce(run_id, {'kind': 'observation', 'text': 'The road is still blocked.'})
     services.resume_run(run_id)
-    second = _commit(run_id, {'person_1': 'stay', 'person_2': 'stay'})
+    second_moment = services.prepare_moment(run_id, person_ids=['person_1', 'person_2'])
+    second = _commit(run_id, {item.request['person_id']: item.request['options'][0]['id']
+                              for item in second_moment.decisions.all()})
 
     parent = SimulationRun.objects.get(pk=run_id)
     child_id = fork_run(run_id, second.sequence)
     child = SimulationRun.objects.get(pk=child_id)
 
     assert child.checkpoint == parent.checkpoint
-    assert child.checkpoint['people']['person_1']['location'] == 'corridor_1'
     assert child.checkpoint['random_state'] == parent.checkpoint['random_state']
     assert list(child.events.values_list('payload', flat=True)) == list(parent.events.values_list('payload', flat=True))
     assert list(Decision.objects.filter(moment__run_id=child_id).order_by('request_id').values_list('answer', flat=True)) == list(
         Decision.objects.filter(moment__run_id=run_id).order_by('request_id').values_list('answer', flat=True))
 
 
-def test_open_version_one_barrier_resumes_without_replacing_saved_sibling_answers():
-    run_id = services.create_run(17, version=1)
+def test_open_current_barrier_resumes_without_replacing_saved_sibling_answers():
+    run_id = services.create_run(17)
     services.resume_run(run_id)
     moment = services.prepare_moment(run_id, person_ids=['person_1', 'person_2'])
     decision = moment.decisions.get(request__person_id='person_1')
     services.record_answer(run_id, {
         'request_id': decision.request_id,
-        'option_id': 'stay',
+        'option_id': decision.request['options'][0]['id'],
         'evidence': {},
     })
 
     resumed = services.prepare_moment(run_id)
 
     assert resumed.pk == moment.pk
-    assert resumed.snapshot['version'] == 1
-    assert Decision.objects.get(pk=decision.pk).answer['option_id'] == 'stay'
+    assert resumed.snapshot['version'] == 4
+    assert Decision.objects.get(pk=decision.pk).answer['option_id'] == decision.request['options'][0]['id']
     assert resumed.decisions.count() == 2
 
 
 @pytest.mark.parametrize('version', [999, True])
 def test_unknown_snapshot_version_is_rejected_before_open_moment_is_created(version):
-    run_id = services.create_run(17, version=1)
+    run_id = services.create_run(17)
     run = SimulationRun.objects.get(pk=run_id)
     run.checkpoint['version'] = version
     run.save(update_fields=['checkpoint'])
@@ -90,7 +93,7 @@ def test_unknown_snapshot_version_is_rejected_before_open_moment_is_created(vers
 
 
 def test_fork_rejects_unknown_version_without_creating_a_child():
-    run_id = services.create_run(17, version=1)
+    run_id = services.create_run(17)
     run = SimulationRun.objects.get(pk=run_id)
     run.initial_state['version'] = 999
     run.save(update_fields=['initial_state'])

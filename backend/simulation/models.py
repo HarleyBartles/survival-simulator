@@ -34,6 +34,8 @@ class Moment(models.Model):
     status = models.CharField(max_length=16, default='open')
     snapshot = models.JSONField()
     expected_requests = models.JSONField(default=list)
+    created_at = models.DateTimeField(auto_now_add=True)
+    committed_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['run', 'sequence'], name='unique_run_moment')]

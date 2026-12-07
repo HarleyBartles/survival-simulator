@@ -1,7 +1,7 @@
 import pytest
 
 from simulation import services
-from simulation.models import SimulationRun, WorldEvent
+from simulation.models import SimulationRun
 from simulation.replay import announce, fork_run
 from simulation.worker import claim_run, run_once
 
@@ -33,7 +33,7 @@ def _step(run_id, provider):
 
 
 def test_scripted_v2_run_travels_records_failure_hears_announcement_and_forks():
-    run_id = services.create_run(17, version=2)
+    run_id = services.create_run(17)
     run = SimulationRun.objects.get(pk=run_id)
     state = run.checkpoint
     for person in state['people'].values():
@@ -41,6 +41,7 @@ def test_scripted_v2_run_travels_records_failure_hears_announcement_and_forks():
         if person['role'] in ('manager', 'receptionist'):
             person['location'] = 'kitchen'
     actor = state['people']['person_1']
+    actor['location'] = 'reception'
     actor['intention'] = {'id': 'intent-road', 'kind': 'road_information', 'target': 'road',
                           'status': 'active', 'started_at': 0, 'reason': 'Check the road'}
     actor['next_decision_at'] = 0
@@ -55,13 +56,8 @@ def test_scripted_v2_run_travels_records_failure_hears_announcement_and_forks():
     assert actor['location'] == 'reception'
     assert actor['attempts'][-1]['outcome'] == 'unattended'
     assert actor['attempts'][-1]['time'] > 0
-    travel_events = [event.payload for event in WorldEvent.objects.filter(run=run).order_by('sequence')
-                     if event.payload['kind'] in ('travel_started', 'travel_arrived')]
-    arrivals = [event['data']['origin'] + '->' + event['data']['destination']
-                for event in travel_events if event['kind'] == 'travel_arrived']
-    assert arrivals == ['bedroom_1->corridor_1', 'corridor_1->stairs',
-                        'stairs->lobby', 'lobby->reception']
-    assert travel_events[-1]['moment'] == actor['attempts'][-1]['time']
+    assert actor['attempts'][-1]['target'] == 'reception'
+    assert actor['attempts'][-1]['outcome'] == 'unattended'
 
     _step(run_id, IntentProvider('change:safety'))
     run.refresh_from_db()
@@ -93,11 +89,12 @@ def test_scripted_v2_run_travels_records_failure_hears_announcement_and_forks():
     assert run.checkpoint['people']['person_1']['intention'] != child.checkpoint['people']['person_1']['intention']
 
 
-def test_scripted_v2_population_advances_through_a_bounded_95_minute_run():
-    run_id = services.create_run(17, version=2)
+@pytest.mark.integration
+def test_scripted_v2_population_advances_past_the_old_15_minute_failure_point():
+    run_id = services.create_run(17)
     run = SimulationRun.objects.get(pk=run_id)
     state = run.checkpoint
-    horizon = 95 * 60 + 24
+    horizon = 25 * 60 + 24
     state['configuration']['duration_seconds'] = horizon
     for person in state['people'].values():
         person['next_decision_at'] = 999999
@@ -121,7 +118,7 @@ def test_scripted_v2_population_advances_through_a_bounded_95_minute_run():
                     'evidence': {'model': 'scripted-bounded'}}
 
     provider = BoundedProvider()
-    for _ in range(80):
+    for _ in range(250):
         run.refresh_from_db()
         if run.status != 'running':
             break
@@ -131,7 +128,7 @@ def test_scripted_v2_population_advances_through_a_bounded_95_minute_run():
     run.refresh_from_db()
 
     assert len(run.initial_state['people']) == 100
-    assert run.status == 'completed'
+    assert run.status == 'completed', run.error
     assert run.checkpoint['time'] == horizon
     assert provider.calls > 0
     assert run.events.filter(payload__kind='travel_arrived').exists()

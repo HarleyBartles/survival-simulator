@@ -68,7 +68,7 @@ test('travel position follows the recorded interval along the route', () => {
 test('next recorded boundary supplies a travel interval and freezes its saved interruption progress', () => {
   const activity = {id:'leg-1',kind:'travel',origin:'bedroom_1',destination:'corridor_1',
     started_at:10,ends_at:30,status:'travelling',pace:'normal'};
-  const next = {sequence:0,time:20,version:3,people:[],events:[
+  const next = {sequence:0,time:20,start_time_seconds:64800,version:4,people:[],events:[
     {id:'event-1',moment:10,kind:'travel_started',actors:['person_1'],location:'bedroom_1',data:activity},
     {id:'event-2',moment:20,kind:'travel_interrupted',actors:['person_1'],location:'bedroom_1',
       data:{activity_id:'leg-1',activity:{...activity,status:'interrupted',progress_seconds:10}}},
@@ -85,7 +85,7 @@ test('sparse recorded playback selects each current travel leg and its intermedi
     {id:'leg-2',kind:'travel',origin:'corridor_1',destination:'stairs',started_at:20,ends_at:95,status:'travelling',pace:'normal'},
     {id:'leg-3',kind:'travel',origin:'stairs',destination:'corridor_2',started_at:95,ends_at:125,status:'travelling',pace:'normal'},
   ];
-  const next = {sequence:1,time:125,version:3,people:[],events:legs.map((leg,index)=>({
+  const next = {sequence:1,time:125,start_time_seconds:64800,version:4,people:[],events:legs.map((leg,index)=>({
     id:`event-${index+1}`,moment:leg.started_at,kind:'travel_started',actors:['person_1'],
     location:leg.origin,data:leg,
   }))};
@@ -102,7 +102,7 @@ test('sparse recorded playback selects each current travel leg and its intermedi
 
 test('keeps one map canvas when the floor and recorded moment change', async () => {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify({
-    sequence: url.includes('sequence=0') ? 0 : -1, time: 0, version:2, people: [], events: []
+    sequence: url.includes('sequence=0') ? 0 : -1, time: 0, start_time_seconds:64800, version:4, people: [], events: []
   }), {status: 200})));
   const user = userEvent.setup();
   const view = render(<HotelPlayback runId="run-1" lastMoment={0} />);
@@ -119,15 +119,15 @@ test('playback clock advances between recorded timestamps and pause freezes trav
   vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify({
     sequence: url.includes('sequence=0') ? 0 : -1,
     time: url.includes('sequence=0') ? 30 : 0,
-    version: 2, people: [], events: []
+    start_time_seconds:64800, version: 4, people: [], events: []
   }), {status: 200})));
   render(<HotelPlayback runId="run-clock" lastMoment={0} />);
   await act(async () => { await Promise.resolve(); });
   fireEvent.click(screen.getByRole('button', {name:'Play recording'}));
   await act(async () => { await Promise.resolve(); });
   act(() => { vi.advanceTimersByTime(330); });
-  expect(screen.getByText('Day 1 · 00:00:10')).toBeInTheDocument();
+  expect(screen.getByText('Day 1 · 18:00:10')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', {name:'Pause playback'}));
   act(() => { vi.advanceTimersByTime(660); });
-  expect(screen.getByText('Day 1 · 00:00:10')).toBeInTheDocument();
+  expect(screen.getByText('Day 1 · 18:00:10')).toBeInTheDocument();
 });
