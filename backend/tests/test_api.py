@@ -240,7 +240,7 @@ def test_playback_exposes_version_and_only_recorded_travel_activity(client):
     run.save(update_fields=['initial_state', 'checkpoint'])
     current = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
     traveler = next(person for person in current['people'] if person['id'] == 'person_1')
-    assert current['version'] == 5
+    assert current['version'] == 6
     assert current['start_time_seconds'] == 18 * 60 * 60
     assert traveler['activity']['kind'] == 'travel'
     assert traveler['activity']['origin'] == 'bedroom_1'

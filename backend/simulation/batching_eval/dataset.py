@@ -9,7 +9,7 @@ from simulation.domain.v4.intentions import available_decisions_v4
 from simulation.domain.v4.scheduler import prepare_decisions_v4
 from simulation.domain.v5.perception import perceive_v5
 from simulation.domain.v5.person_state import CONTEXT_SEMANTICS_VERSION, DECISION_CONTEXT_MODE
-from simulation.domain.versions import CURRENT_SIMULATION_VERSION
+EVALUATION_SIMULATION_VERSION = 5
 
 
 def _observed_event_ids(request):
@@ -76,9 +76,9 @@ def _evaluation_snapshot(snapshot):
         configuration = state.get('configuration')
         if not isinstance(configuration, dict):
             raise ValueError('v4 evaluation snapshot has no configuration')
-        state['version'] = CURRENT_SIMULATION_VERSION
+        state['version'] = EVALUATION_SIMULATION_VERSION
         configuration['context_semantics_version'] = CONTEXT_SEMANTICS_VERSION
-    elif version != CURRENT_SIMULATION_VERSION:
+    elif version != EVALUATION_SIMULATION_VERSION:
         raise ValueError(f'Unsupported evaluation snapshot version: {version}')
     return state, version
 
@@ -142,7 +142,7 @@ def export_dataset(run_ids):
                 if actual is None or actual != recorded:
                     exclusions['non_equivalent_options'] += 1
                     continue
-            elif (request.get('simulation_version') != CURRENT_SIMULATION_VERSION
+            elif (request.get('simulation_version') != EVALUATION_SIMULATION_VERSION
                     or request.get('context_semantics_version') != CONTEXT_SEMANTICS_VERSION
                     or request.get('decision_context_mode') != DECISION_CONTEXT_MODE
                     or not isinstance(request['context'].get('decision_contract'), dict)
@@ -151,7 +151,7 @@ def export_dataset(run_ids):
                     or _option_signature(actual_options) != _option_signature(request['options'])):
                 exclusions['invalid_requests'] += 1
                 continue
-            evaluated_request = {**request, 'simulation_version': CURRENT_SIMULATION_VERSION,
+            evaluated_request = {**request, 'simulation_version': EVALUATION_SIMULATION_VERSION,
                 'context_semantics_version': CONTEXT_SEMANTICS_VERSION,
                 'decision_context_mode': DECISION_CONTEXT_MODE,
                 'context': ranked_context}
@@ -168,7 +168,7 @@ def export_dataset(run_ids):
             boundaries.append({'run_id': str(moment.run_id), 'moment_sequence': moment.sequence,
                                'time': moment.time, 'requests': requests})
     dataset = {'schema_version': 2, 'context_schema': 'v5-normalized-person-state',
-               'projection': {'target_simulation_version': CURRENT_SIMULATION_VERSION,
+               'projection': {'target_simulation_version': EVALUATION_SIMULATION_VERSION,
                               'context_semantics_version': CONTEXT_SEMANTICS_VERSION,
                               'source_snapshot_versions': projected_versions},
                'boundaries': boundaries, 'exclusions': exclusions,

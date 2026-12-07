@@ -13,7 +13,7 @@ def test_new_run_uses_the_current_version_with_seeded_intentions():
     run_id = services.create_run(17)
     run = SimulationRun.objects.get(pk=run_id)
 
-    assert run.initial_state['version'] == 5
+    assert run.initial_state['version'] == 6
     assert run.checkpoint == run.initial_state
     assert len(run.initial_state['people']) == 100
     assert all(person['intention']['status'] == 'active'
@@ -40,8 +40,8 @@ def test_current_barrier_is_frozen_and_keeps_answered_sibling_after_retry():
 
     checkpoint = services.commit_moment(run_id)
 
-    assert moment.snapshot['version'] == 5
-    assert checkpoint['version'] == 5
+    assert moment.snapshot['version'] == 6
+    assert checkpoint['version'] == 6
     assert Moment.objects.get(pk=moment.pk).status == 'committed'
     assert Decision.objects.filter(moment=moment, answer__isnull=False).count() == 2
     assert WorldEvent.objects.filter(run_id=run_id, moment=moment,
@@ -94,7 +94,7 @@ def test_v2_fork_replays_announcement_and_decisions_without_provider_calls(monke
     child = SimulationRun.objects.get(pk=child_id)
 
     assert child.checkpoint == parent.checkpoint
-    assert child.checkpoint['version'] == 5
+    assert child.checkpoint['version'] == 6
     assert child.checkpoint['people']['person_1']['paused_intention']['id'] == 'intent-road'
     assert child.checkpoint['people']['person_1']['attempts'][0]['outcome'] == 'unattended'
     assert list(child.events.values_list('payload', flat=True)) == list(parent.events.values_list('payload', flat=True))

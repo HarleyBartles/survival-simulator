@@ -167,7 +167,7 @@ def test_v4_boundary_with_non_equivalent_saved_options_is_excluded():
 
 
 @pytest.mark.django_db
-def test_new_v5_decision_requests_explicitly_select_ranked_context_mode():
+def test_new_decision_requests_use_direct_choice_mode():
     run_id = services.create_run(231)
     services.resume_run(run_id)
 
@@ -175,4 +175,4 @@ def test_new_v5_decision_requests_explicitly_select_ranked_context_mode():
 
     assert moment.expected_requests
     requests = [row.request for row in Decision.objects.filter(moment=moment)]
-    assert all(request['decision_context_mode'] == 'jev_score_v1' for request in requests)
+    assert all(request['decision_context_mode'] == 'jev_choice_v2' for request in requests)

@@ -8,6 +8,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from . import services
+from .domain.v6.relationships import build_relationship_update_requests
 from .jev import JevError
 from .models import Decision, Moment, SimulationRun
 
@@ -88,6 +89,40 @@ def run_once(run_id, token, client):
             request_id, error = failure
             fail_decision(run_id, token, request_id, error)
             return
+        renew_lease(run_id, token)
+        all_decisions = list(Decision.objects.filter(moment=moment).order_by('request_id'))
+        provisional_state, event_delta = services.evolve_moment(moment.snapshot, all_decisions)
+        update_requests = build_relationship_update_requests(
+            moment.snapshot, provisional_state, all_decisions, event_delta)
+        for offset in range(0, len(update_requests), MAX_PROVIDER_CONCURRENCY):
+            batch = update_requests[offset:offset + MAX_PROVIDER_CONCURRENCY]
+            with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+                futures = {}
+                updater = getattr(client, 'update_relationship_importance', None)
+                for request in batch:
+                    if callable(updater):
+                        futures[pool.submit(updater, request)] = request
+                    else:
+                        services.record_relationship_importance_update(run_id,
+                            request['decision_request_id'],
+                            {'status': 'failed', 'request_id': request['id'],
+                             'code': 'auxiliary_update_unsupported',
+                             'message': 'Jev client does not support relationship updates',
+                             'attempts': 0, 'requested_edges': request['edges'],
+                             'source_event_ids': request['source_event_ids']}, lease_token=token)
+                for future in as_completed(futures):
+                    request = futures[future]
+                    renew_lease(run_id, token)
+                    try:
+                        evidence = future.result()
+                    except Exception as error:
+                        evidence = {'status': 'failed', 'request_id': request['id'],
+                                    'code': getattr(error, 'code', 'auxiliary_update_error'),
+                                    'message': str(error), 'attempts': getattr(error, 'attempts', 0),
+                                    'requested_edges': request['edges'],
+                                    'source_event_ids': request['source_event_ids']}
+                    services.record_relationship_importance_update(
+                        run_id, request['decision_request_id'], evidence, lease_token=token)
         renew_lease(run_id, token)
         services.commit_moment(run_id, lease_token=token)
     except Exception as error:
