@@ -12,7 +12,11 @@ from simulation.batching_eval.runner import evaluation_units, run_trial
 
 def record(person_id, observed=('event-1',)):
     request = {'id': f'1:{person_id}', 'person_id': person_id,
-               'context': {'person': {'id': person_id, 'name': person_id, 'role': 'guest'},
+               'simulation_version': 5,
+               'context_semantics_version': 'hotel-person-state-v2',
+               'decision_context_mode': 'jev_score_v1',
+               'context': {'decision_contract': {'id': 'hotel-person-state-v2', 'simulation_version': 5},
+                           'person': {'id': person_id, 'name': person_id, 'role': 'guest'},
                            'location': {'id': 'lobby'}, 'clock': {'elapsed_seconds': 60},
                            'decision_reasons': ['announcement'], 'concerns': [],
                            'history': [{'id': f'h-{person_id}', 'kind': 'history',
@@ -21,7 +25,7 @@ def record(person_id, observed=('event-1',)):
     return {'request_id': f'1:{person_id}', 'run_id': 'run-a', 'moment_sequence': 1,
             'person_id': person_id, 'observed_event_ids': list(observed),
             'request': request,
-            'ranked_request': {**request, 'decision_context_mode': 'jev_score_v1'}}
+            'ranked_request': request.copy()}
 
 
 def test_grouped_score_response_order_maps_back_to_person_and_candidate():

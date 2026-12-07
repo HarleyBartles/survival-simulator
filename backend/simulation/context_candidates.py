@@ -4,7 +4,7 @@ from copy import deepcopy
 
 
 MANDATORY_PERSON_FIELDS = ('id', 'name', 'role', 'age', 'gender')
-MANDATORY_CONTEXT_FIELDS = {'person', 'location', 'clock', 'decision_reasons', 'concerns'}
+MANDATORY_CONTEXT_FIELDS = {'person', 'location', 'clock', 'decision_reasons', 'concerns', 'decision_contract'}
 
 
 def _record(value):
@@ -47,6 +47,8 @@ def build_rankable_context(context, options):
         'concerns': deepcopy(context.get('concerns', [])),
         'options': deepcopy(options),
     }
+    if 'decision_contract' in context:
+        envelope['decision_contract'] = deepcopy(context['decision_contract'])
     candidates = []
 
     def add(path, value, inherited_time=None):

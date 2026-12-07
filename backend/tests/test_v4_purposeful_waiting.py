@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from simulation.domain.randomness import restore
 from simulation.domain.v1.events import make_event
-from simulation.domain.versions import scenario_for_version
+from simulation.domain.v4.scenario import generate_scenario_v4
 from simulation.domain.v4.intentions import available_decisions_v4
 from simulation.domain.v4.scheduler import prepare_decisions_v4
 from simulation.domain.v4.pressure import advance_pressure, sync_concerns
@@ -18,7 +18,7 @@ from simulation.domain.v4.approaches import complete_approach, start_approach
 
 
 def _road_wait_state():
-    state = scenario_for_version(4, 32)
+    state = generate_scenario_v4(32)
     for member in state['people'].values():
         if member['role'] in ('manager', 'receptionist'):
             member['location'] = 'kitchen'
@@ -209,7 +209,7 @@ def test_perceived_danger_interrupts_a_wait_and_is_retained_for_jev():
 
 
 def test_panic_is_partition_invariant_and_does_not_create_a_decision():
-    state = scenario_for_version(4, 33)
+    state = generate_scenario_v4(33)
     person = state['people']['person_1']
     person['traits']['composure'] = 3
     person['concerns'] = [{'id': 'threat-1', 'kind': 'local_threat', 'status': 'active',
@@ -225,7 +225,7 @@ def test_panic_is_partition_invariant_and_does_not_create_a_decision():
 
 
 def test_panic_uses_composure_cap_and_recovers_when_concerns_end():
-    state = scenario_for_version(4, 34)
+    state = generate_scenario_v4(34)
     low = state['people']['person_1']
     high = state['people']['person_2']
     for person in (low, high):
@@ -247,7 +247,7 @@ def test_panic_uses_composure_cap_and_recovers_when_concerns_end():
 
 
 def test_information_concern_needs_a_matching_personal_answer_and_deduplicates():
-    state = scenario_for_version(4, 35)
+    state = generate_scenario_v4(35)
     person = state['people']['person_1']
     person['intention'] = {'id': 'road-goal', 'kind': 'road_information', 'status': 'active'}
     sync_concerns(state)
@@ -265,7 +265,7 @@ def test_information_concern_needs_a_matching_personal_answer_and_deduplicates()
 
 
 def test_companion_concern_requires_observed_departure_and_expectation_then_reunion_resolves_it():
-    state = scenario_for_version(4, 36)
+    state = generate_scenario_v4(36)
     person = state['people']['person_1']
     companion = state['people']['person_2']
     person['location'] = 'reception'
@@ -301,7 +301,7 @@ def test_unrelated_departure_does_not_interrupt_or_create_a_missing_companion_co
 
 
 def test_new_companionship_intention_targets_and_travels_to_a_personally_known_companion():
-    state = scenario_for_version(4, 41)
+    state = generate_scenario_v4(41)
     person = state['people']['person_1']
     companion_id = person['relationships'][0]['person_id']
     companion = state['people'][companion_id]
@@ -330,7 +330,7 @@ def test_new_companionship_intention_targets_and_travels_to_a_personally_known_c
 
 
 def test_searching_a_companions_last_known_current_place_records_the_absence():
-    state = scenario_for_version(4, 41)
+    state = generate_scenario_v4(41)
     person = state['people']['person_1']
     companion_id = person['relationships'][0]['person_id']
     companion = state['people'][companion_id]
@@ -418,7 +418,7 @@ def test_abandoning_an_intention_enters_downtime_before_another_goal_decision():
 
 
 def test_observed_companion_arrival_updates_only_the_observers_last_known_location():
-    state = scenario_for_version(4, 41)
+    state = generate_scenario_v4(41)
     observer = state['people']['person_1']
     companion_id = observer['relationships'][0]['person_id']
     observer['relationships'] = [{'person_id': companion_id, 'kind': 'companion', 'trust': 8}]

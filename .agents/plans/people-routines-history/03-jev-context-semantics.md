@@ -4,7 +4,7 @@
 
 **Goal:** Give Jev a consistent, versioned account of dimensionless person-state values and what they mean, without changing deterministic simulation mechanics.
 
-**Architecture:** Keep simulation mechanics in the v4 engine and register v5 as its current snapshot/request contract. The v5 scenario wrapper delegates to v4 generation and mechanics, stamps snapshot version 5, and records `hotel-person-state-v2` in configuration. A v5 person-state projection wraps v4 perception, normalizes only the decision copy, and adds a versioned descriptor under a fixed `decision_contract` field. The generic context ranker must carry that descriptor in every Score and Choice decision envelope, not score it as an optional candidate. Store simulation and semantics versions on each frozen Decision request; validate them before the first provider call. Keep natural units and named categories intact. Individual Score-then-Choice remains the only live path; no batching or deterministic mechanics change.
+**Architecture:** Keep simulation mechanics in the v4 engine and register v5 as its current snapshot/request contract. The v5 scenario wrapper delegates to v4 generation and mechanics, stamps snapshot version 5, and records `hotel-person-state-v2` in configuration. A v5 person-state projection wraps v4 perception, normalizes only the decision copy, and adds a versioned descriptor under a fixed `decision_contract` field. The generic context ranker must carry that descriptor in every Score and Choice decision envelope, not score it as an optional candidate. Store simulation and semantics versions on each frozen Decision request; validate them before the first provider call. Keep natural units and named categories intact. Individual Score-then-Choice remains the only live path; no batching or deterministic mechanics change. Keep the offline dataset exporter on the same current v5 projection so evaluation tooling can consume new frozen runs.
 
 **Tech Stack:** Python, Django, MySQL, existing typed Jev Choice client and frozen request/history records.
 
@@ -45,36 +45,36 @@ The descriptor explains meanings and consequences once in the fixed decision env
 
 ## Task 2: Add the v5 semantics projection and version registration
 
-**Files:** Add `backend/simulation/domain/v5/person_state.py`, `scenario.py`, `perception.py`, and `scheduler.py`; update `backend/simulation/domain/versions.py`, `backend/simulation/context_candidates.py`, `backend/simulation/services.py`, `backend/simulation/jev.py`, `README.md`, and focused tests under `backend/tests/`.
+**Files:** Add `backend/simulation/domain/v5/person_state.py`, `scenario.py`, `perception.py`, and `scheduler.py`; update `backend/simulation/domain/versions.py`, `backend/simulation/context_candidates.py`, `backend/simulation/services.py`, `backend/simulation/jev.py`, `backend/simulation/batching_eval/dataset.py`, `README.md`, and focused tests under `backend/tests/`.
 
-- [ ] Register v5 as sole current version. Reuse v4 actions, evolve, eligibility, interruption and deterministic mechanics; add a v5 scenario wrapper that delegates seeded v4 generation and changes only snapshot/config versions.
-- [ ] Implement pure normalization for five 1–10 traits, panic, hunger, thirst and fatigue using the run's actual need thresholds. Reject booleans, unsupported types, non-finite and out-of-range values; preserve engine state and normalize only the Jev-facing projection. Omit inert `stress` from Jev context.
-- [ ] Implement the semantics descriptor with meaning, direction, source conversion, stable/dynamic classification, deterministic effects and urgent/fatal need thresholds. Include `assertiveness` and distinguish general trust disposition from relationship trust.
-- [ ] Make v5 perception preserve natural units, relationship owner/target, history provenance, personal knowledge and named categories while normalizing modeled scalars and adding one descriptor.
-- [ ] Keep `decision_contract` mandatory in the generic ranker envelope so both Score and Choice receive it outside candidate ranking.
-- [ ] Stamp simulation/context versions from the registry on run configuration and frozen requests. Validate versions and decision mode before any Jev call; expose a clear error without network access.
-- [ ] Route v5 through the v5 serializer and scheduler. Keep v4 mechanics intact for reuse and direct tests; do not rewrite or clear old run data.
+- [x] Register v5 as sole current version. Reuse v4 actions, evolve, eligibility, interruption and deterministic mechanics; add a v5 scenario wrapper that delegates seeded v4 generation and changes only snapshot/config versions.
+- [x] Implement pure normalization for five 1–10 traits, panic, hunger, thirst and fatigue using the run's actual need thresholds. Reject booleans, unsupported types, non-finite and out-of-range values; preserve engine state and normalize only the Jev-facing projection. Omit inert `stress` from Jev context.
+- [x] Implement the semantics descriptor with meaning, direction, source conversion, stable/dynamic classification, deterministic effects and urgent/fatal need thresholds. Include `assertiveness` and distinguish general trust disposition from relationship trust.
+- [x] Make v5 perception preserve natural units, relationship owner/target, history provenance, personal knowledge and named categories while normalizing modeled scalars and adding one descriptor.
+- [x] Keep `decision_contract` mandatory in the generic ranker envelope so both Score and Choice receive it outside candidate ranking.
+- [x] Stamp simulation/context versions from the registry on run configuration and frozen requests. Validate versions and decision mode before any Jev call; expose a clear error without network access.
+- [x] Route v5 through the v5 serializer and scheduler. Keep v4 mechanics intact for reuse and direct tests; do not rewrite or clear old run data. Update the offline batching exporter to emit current v5 semantics.
 
 ## Task 3: Prove wire semantics and runtime-path coverage
 
 **Files:** Add or update focused tests in `backend/tests/` for conversion, descriptor validation, live request preparation, Jev request validation, run version registration and frozen request replay.
 
-- [ ] Test lower bound, midpoint and upper bound conversion for traits and panic, urgent/fatal thresholds for hunger/thirst, and fatigue saturation. Include a non-round source value to prove rounding occurs only at the decision boundary.
-- [ ] Test out-of-range, unsupported, boolean and non-finite values with a transport spy that proves Jev is not called. Demonstrate the test fails when normalization or version validation is bypassed, then restore.
-- [ ] Test `create_run` and `services.prepare_moment` produce a v5 frozen request with consistent metadata and descriptor. Assert the Jev Score and Choice bodies both receive exactly one fixed descriptor, normalized fields, legal person-specific options, and preserved owner/target/source/time fields.
-- [ ] Test natural units and named categories remain unchanged, and v4 or stale descriptor requests fail before provider invocation. Replay saved answers without provider access.
-- [ ] Test frozen request replay retains the same versioned context and does not regenerate values from subsequently changed person state.
-- [ ] Use existing tests as the primary coverage when they already prove these behaviors; add no shape-only test and no broad unrelated suite. Run focused tests during implementation and the repository's required checks at the handoff gate.
+- [x] Test lower bound, midpoint and upper bound conversion for traits and panic, urgent/fatal thresholds for hunger/thirst, and fatigue saturation. Include a non-round source value to prove rounding occurs only at the decision boundary.
+- [x] Test out-of-range, unsupported, boolean and non-finite values with a transport spy that proves Jev is not called. Demonstrate the test fails when normalization or version validation is bypassed, then restore.
+- [x] Test `create_run` and `services.prepare_moment` produce a v5 frozen request with consistent metadata and descriptor. Assert the Jev Score and Choice bodies both receive exactly one fixed descriptor, normalized fields, legal person-specific options, and preserved owner/target/source/time fields.
+- [x] Test natural units and named categories remain unchanged, and stale version/descriptor requests fail before provider invocation. Replay saved answers without provider access.
+- [x] Test frozen request replay retains the same versioned context and does not regenerate values from subsequently changed person state.
+- [x] Keep the offline dataset exporter on current v5 requests and prove its output contains the v5 contract. Run focused tests and the regular backend suite at the handoff gate.
 
 ## Task 4: Refresh docs and close the semantics handoff
 
 **Files:** Update `README.md`, `.agents/specs/jev-grouped-decision-efficiency.md`, `.agents/plans/people-routines-history/roadmap.md`, and this plan.
 
-- [ ] Document simulation v5, normalized person-state scales and their mechanical meanings. Keep the runtime descriptor as the actual source used to construct Jev packets.
-- [ ] Confirm the live individual decision path uses v5 semantics and no batching behavior changed.
-- [ ] Record any provider serialization limitation or added token overhead that changes how the later grouping benchmark must be measured.
+- [x] Document simulation v5, normalized person-state scales and their mechanical meanings. Keep the runtime descriptor as the actual source used to construct Jev packets.
+- [x] Confirm the live individual decision path uses v5 semantics and no batching behavior changed.
+- [x] Record any provider serialization limitation or added token overhead that changes how the later grouping benchmark must be measured.
 - [ ] Keep raw provider packets, response logs and evaluation outputs in scratch storage, not Git.
-- [ ] Update roadmap status and write the just-in-time grouped evaluation plan only after this stage is implemented and reviewed. Do not execute grouped paid calls as part of this plan.
+- [ ] Update roadmap status and refresh the grouped evaluation plan after this stage is implemented and reviewed. Do not execute grouped paid calls as part of this plan.
 
 ## Plan-readiness gate
 
