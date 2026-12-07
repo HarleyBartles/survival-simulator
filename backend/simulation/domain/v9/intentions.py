@@ -1,6 +1,6 @@
 """Version-nine search, help and temporary-care choices."""
 
-from ..v8.intentions import _proposal, available_decisions_v8
+from ..v8.intentions import _proposal, _request_for, available_decisions_v8
 from ..v8.family_travel import present_dependents
 from ..v4.travel import _known_route
 
@@ -69,6 +69,8 @@ def available_decisions_v9(state, person_id):
             return []
 
     options = available_decisions_v8(state, person_id)
+    if _request_for(state, person_id):
+        return options
     leisure_due = bool({'downtime_expired', 'recreation_completed', 'leisure_arrived'}
                        .intersection(person.get('decision_reasons', [])))
     care = person.get('temporary_care')

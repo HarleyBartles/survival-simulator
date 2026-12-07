@@ -664,3 +664,37 @@ def test_temporary_care_trip_keeps_caregivers_own_dependent_in_family_response()
                    'care_id': current_request.get('care_id'),
                    'guardian_id': current_request.get('guardian_id'),
                    'care': state['people'][caregiver['id']].get('temporary_care')}
+
+
+def test_pending_family_travel_request_suppresses_new_temporary_care_proposals():
+    state = scenario_for_version(9, 1008)
+    dependent = next(person for person in state['people'].values()
+                     if person['role'] == 'guest' and 7 <= person.get('age', 18) <= 12)
+    caregiver = state['people'][dependent['guardians'][0]]
+    cared_child = next(person for person in state['people'].values()
+                       if person['role'] == 'guest' and 7 <= person.get('age', 18) <= 12
+                       and person['family_id'] != dependent['family_id'])
+    caregiver['location'] = dependent['location'] = cared_child['location'] = 'lobby'
+    caregiver['temporary_care'] = {'id': 'care-1008', 'child_id': cared_child['id'],
+                                   'caregiver_id': caregiver['id'], 'status': 'active',
+                                   'original_guardian_id': cared_child['guardians'][0]}
+    cared_child['temporary_caregiver_id'] = caregiver['id']
+    caregiver['next_decision_at'] = state['time']
+    for other in state['people'].values():
+        if other['id'] not in (caregiver['id'], dependent['id'], cared_child['id']):
+            other['next_decision_at'] = 100000
+            other['pending_observations'] = []
+            other['hidden'] = True
+
+    first_proposal = next(option for option in available_decisions_v9(state, caregiver['id'])
+                          if option.get('kind') == 'family_travel_proposal'
+                          and option.get('purpose') == 'temporary_care'
+                          and option.get('destination') == 'lounge')
+    decision = SimpleNamespace(request={'person_id': caregiver['id']},
+                               answer={'option_id': first_proposal['id']}, request_id='pending-care-trip')
+    state, _ = evolve_moment_v9(state, [decision])
+
+    request = next(item for item in state['family_travel_requests'].values()
+                   if item.get('purpose') == 'temporary_care')
+    assert request['status'] == 'awaiting_child_responses'
+    assert available_decisions_v9(state, caregiver['id']) == []

@@ -76,6 +76,7 @@
 - [x] End temporary care on reunion or a recorded terminal outcome (child or caregiver dies, turns, or escapes); retain actor IDs, timestamps, source/basis and event references. Adult-to-adult handoff remains unavailable until its authority and acceptance flow are designed.
 - [x] When a temporary caregiver also has present dependents, include the cared-for child in the same family travel request and keep the caregiver's dependents in the age-appropriate response/group route. Use purposeful travel so leisure or care arrival never implies rest; verify arrival behavior and the grouped dependent edge case.
 - [x] When a dependent accepts an alternate destination, retarget the guardian's actual route before starting the shared journey. A care search travels to its sourced sighting without inspecting the hidden guardian's current coordinates.
+- [x] Suppress additional v9 care or leisure proposals while a current family travel request awaits responses or guardian review; the existing request remains the only active travel choice until resolution or cancellation.
 
 ### 6. Surface the model and complete iteration closeout
 
