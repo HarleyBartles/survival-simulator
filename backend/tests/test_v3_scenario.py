@@ -11,8 +11,8 @@ def test_new_runs_start_with_registered_clocked_event_schedule():
 
     assert state['version'] == CURRENT_SIMULATION_VERSION
     assert CURRENT_SIMULATION_VERSION == max(SUPPORTED_SIMULATION_VERSIONS)
-    assert CURRENT_SIMULATION_VERSION == 6
-    assert SUPPORTED_SIMULATION_VERSIONS == (6,)
+    assert CURRENT_SIMULATION_VERSION == 7
+    assert SUPPORTED_SIMULATION_VERSIONS == (7,)
     assert state['schedule']
     assert state['configuration']['repeat_wait_seconds'] == 900
     assert state['configuration']['rest_seconds'] == 3600
@@ -28,7 +28,7 @@ def test_new_runs_start_with_registered_clocked_event_schedule():
 def test_obsolete_snapshot_versions_are_not_dispatchable():
     from simulation.domain.versions import functions_for_version
 
-    for version in (1, 2, 3):
+    for version in (1, 2, 3, 4, 5, 6):
         with pytest.raises(ValueError, match='Unsupported snapshot version'):
             functions_for_version(version)
 

@@ -1,4 +1,4 @@
-"""Version-6 person context with bounded, deterministic history compaction."""
+"""Version-7 person context with bounded, deterministic history compaction."""
 
 from copy import deepcopy
 import hashlib
@@ -49,7 +49,15 @@ def _compact_history(history):
     return compacted + deepcopy(recent)
 
 
-def perceive_v6(state, person_id):
+def perceive_v7(state, person_id):
     context = perceive_v4(state, person_id)
+    person = state['people'][person_id]
+    context['person'].update({
+        'given_name': person.get('given_name'),
+        'surname': person.get('surname'),
+        'family_role': person.get('family_role'),
+        'guardians': deepcopy(person.get('guardians', [])),
+        'dependents': deepcopy(person.get('dependents', [])),
+    })
     context['history'] = _compact_history(context.get('history', []))
     return normalize_person_context(context, state)

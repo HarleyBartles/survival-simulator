@@ -1,10 +1,10 @@
-"""Version-6 deterministic wrapper for recorded relationship weight updates."""
+"""Version-7 deterministic wrapper for recorded relationship weight updates."""
 
 from ..v4.rules import evolve_moment_v4
 from .relationships import apply_recorded_updates
 
 
-def evolve_moment_v6(snapshot, decisions):
+def evolve_moment_v7(snapshot, decisions):
     state, events = evolve_moment_v4(snapshot, decisions)
     for person in state['people'].values():
         for relationship in person.get('relationships', []):

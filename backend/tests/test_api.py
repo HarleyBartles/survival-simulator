@@ -31,8 +31,32 @@ def test_create_run_and_inspect_hotel_and_person(client):
     person = client.get(f'/api/runs/{run_id}/people/person_1/').json()
     assert person['person']['role'] == 'guest'
     assert person['person']['infection']['status'] == 'bitten'
+    assert person['person']['age'] >= 18
+    assert person['person']['gender'] in {'female', 'male', 'nonbinary'}
+    assert person['related_people'][0]['person_id'] == 'person_2'
+    assert person['related_people'][0]['relationship_role'] == 'partner'
+    assert person['related_people'][0]['care_role'] is None
     assert person['clock'] == {'start_time_seconds': 18 * 60 * 60, 'elapsed_seconds': 0}
 
+
+def test_person_detail_resolves_each_owner_directed_relationship_from_its_checkpoint(client):
+    run_id = services.create_run(18)
+    run = SimulationRun.objects.get(pk=run_id)
+    run.checkpoint['people']['person_1']['relationships'][0]['trust'] = 2
+    run.checkpoint['people']['person_2']['relationships'][0]['trust'] = 9
+    run.checkpoint['people']['person_1']['relationships'].append({
+        'person_id': 'person_not_in_checkpoint', 'kind': 'companion', 'trust': 10,
+        'importance': 1.0, 'relationship_role': 'friend', 'care_role': None,
+        'description': 'must not resolve outside this snapshot',
+    })
+    run.save(update_fields=['checkpoint'])
+
+    first = client.get(f'/api/runs/{run_id}/people/person_1/').json()
+    second = client.get(f'/api/runs/{run_id}/people/person_2/').json()
+
+    assert [(item['person_id'], item['trust']) for item in first['related_people']] == [('person_2', 2)]
+    assert [(item['person_id'], item['trust']) for item in second['related_people']] == [('person_1', 9)]
+    assert first['related_people'][0]['name'] == run.checkpoint['people']['person_2']['name']
 
 def test_person_decision_history_paginates_to_its_first_record(client):
     run_id = services.create_run(17)
@@ -240,7 +264,7 @@ def test_playback_exposes_version_and_only_recorded_travel_activity(client):
     run.save(update_fields=['initial_state', 'checkpoint'])
     current = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
     traveler = next(person for person in current['people'] if person['id'] == 'person_1')
-    assert current['version'] == 6
+    assert current['version'] == 7
     assert current['start_time_seconds'] == 18 * 60 * 60
     assert traveler['activity']['kind'] == 'travel'
     assert traveler['activity']['origin'] == 'bedroom_1'
@@ -266,13 +290,13 @@ def test_playback_rejects_unknown_snapshot_version_with_actionable_error(client)
 def test_playback_rejects_previous_snapshot_version(client):
     run_id = services.create_run(17)
     run = SimulationRun.objects.get(pk=run_id)
-    run.initial_state['version'] = 3
+    run.initial_state['version'] = 6
     run.save(update_fields=['initial_state'])
 
     response = client.get(f'/api/runs/{run_id}/playback/?sequence=-1')
 
     assert response.status_code == 409
-    assert response.json() == {'error': 'Unsupported snapshot version: 3'}
+    assert response.json() == {'error': 'Unsupported snapshot version: 6'}
 
 
 def test_state_changing_api_rejects_requests_without_csrf_token():

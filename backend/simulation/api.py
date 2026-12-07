@@ -160,6 +160,20 @@ def person_detail(request, run_id, person_id):
     person = run.checkpoint['people'].get(person_id)
     if person is None:
         return Response({'error': 'Person not found'}, status=404)
+    checkpoint_people = run.checkpoint['people']
+    related_people = []
+    for relationship in person.get('relationships', []):
+        target_id = relationship.get('person_id')
+        target = checkpoint_people.get(target_id)
+        if target is None:
+            continue
+        related_people.append({
+            'person_id': target_id, 'name': target['name'], 'role': target['role'],
+            'relationship_role': relationship.get('relationship_role'),
+            'care_role': relationship.get('care_role'), 'trust': relationship.get('trust'),
+            'importance': relationship.get('importance'),
+            'description': relationship.get('description'),
+        })
     try:
         before = request.query_params.get('before')
         before = int(before) if before is not None else None
@@ -178,7 +192,7 @@ def person_detail(request, run_id, person_id):
     for decision in decisions:
         decision['moment_sequence'] = decision.pop('moment__sequence')
     next_cursor = decisions[-1]['moment_sequence'] if has_more else None
-    return Response({'person': person, 'clock': {
+    return Response({'person': person, 'related_people': related_people, 'clock': {
         'start_time_seconds': run.checkpoint['configuration']['start_time_seconds'],
         'elapsed_seconds': run.checkpoint['time']},
         'decisions': decisions, 'next_decision_cursor': next_cursor})

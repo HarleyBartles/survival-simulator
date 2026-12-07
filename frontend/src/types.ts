@@ -22,6 +22,7 @@ export type SimEvent = { id: string; moment: number; kind: string; actors: strin
 export type PersonDecision = { request_id: string; moment_sequence: number; request: unknown; answer: unknown };
 export type PersonDetails = {
   person: { id: string; name: string; role: string; location: string; [key: string]: unknown };
+  related_people: { person_id: string; name: string; role: string; relationship_role: string | null; care_role: string | null; trust: number | null; importance: number | null; description: string | null }[];
   clock: { start_time_seconds: number; elapsed_seconds: number };
   decisions: PersonDecision[];
   next_decision_cursor: number | null;
