@@ -283,8 +283,22 @@ def resolve_family_option(state, person_id, option, rng):
         return _record_child_response(state, request, person_id, option_id, rng)
     if option_id == 'family_travel:stay_with_dependents':
         request['status'] = 'cancelled'
+        guardian = state['people'][person_id]
+        responses = [{'person_id': child_id, 'choice': response['option_id']}
+                     for child_id, response in sorted(request.get('responses', {}).items())]
+        attempt = {
+            'intention_id': (guardian.get('intention') or {}).get('id'),
+            'approach': request['selected_approach'],
+            'target': request.get('selected_target') or request['destination'],
+            'time': state['time'], 'outcome': 'family_disagreement',
+            'observed_change': {'child_responses': responses,
+                                'guardian_choice': 'stay_with_dependents'},
+        }
+        guardian.setdefault('attempts', []).append(attempt)
+        guardian['last_approach_result'] = deepcopy(attempt)
         return state, [make_event(state, 'family_travel_cancelled', [person_id], request['origin'],
-                                  {'request_id': request['id'], 'reason': 'guardian_stayed'})]
+                                  {'request_id': request['id'], 'reason': 'guardian_stayed',
+                                   'attempt': deepcopy(attempt)})]
     if option_id.startswith('family_travel:accept_alternate_destination:'):
         destination = option_id.rsplit(':', 1)[-1]
         request['destination'] = destination

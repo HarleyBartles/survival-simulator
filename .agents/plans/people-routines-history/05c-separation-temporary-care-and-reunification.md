@@ -79,6 +79,7 @@
 - [x] Suppress additional v9 care or leisure proposals while a current family travel request awaits responses or guardian review; the existing request remains the only active travel choice until resolution or cancellation.
 - [x] Keep same-time follow-up eligibility identical to decision preparation. Record guardian travel proposals as child observations so a required response can interrupt timed rest or waiting; otherwise let that activity finish without empty clock boundaries.
 - [x] Prevent two guardians resolving at the same boundary from starting the same dependent in overlapping family journeys; still-valid unresolved requests reserve their participants, while active journeys reserve only their actual members.
+- [x] Record a guardian's trip attempt when they stay after child disagreement; suppress the same approach until the configured retry delay while leaving alternate approaches available.
 
 ### 6. Surface the model and complete iteration closeout
 
