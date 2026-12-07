@@ -24,26 +24,38 @@ def _reasons_for(person, state):
     return list(dict.fromkeys(reasons))
 
 
+def eligible_options_v4(state, person_id, *, options_for=available_decisions_v4):
+    person = state['people'][person_id]
+    interrupted = bool(person.get('pending_observations'))
+    if person.get('next_decision_at', 0) > state['time'] and not interrupted:
+        return None
+    activity = person.get('activity') or {}
+    if activity.get('status') == 'travelling' and not interrupted:
+        return None
+    if (activity.get('kind') in ('wait', 'rest') and activity.get('ends_at', 0) > state['time']
+            and not interrupted):
+        return None
+    options = options_for(state, person_id)
+    return options if options else None
+
+
+def has_due_decision_v4(state, *, options_for=available_decisions_v4):
+    return any(eligible_options_v4(state, person_id, options_for=options_for) is not None
+               for person_id in state['people'])
+
+
 def prepare_decisions_v4(state, *, options_for=available_decisions_v4):
     from .pressure import sync_concerns
     sync_concerns(state)
     requests = []
     for person_id, person in state['people'].items():
-        interrupted = bool(person.get('pending_observations'))
-        if person.get('next_decision_at', 0) > state['time'] and not interrupted:
+        options = eligible_options_v4(state, person_id, options_for=options_for)
+        if options is None:
             continue
-        activity = person.get('activity') or {}
-        if activity.get('status') == 'travelling' and not interrupted:
-            continue
-        if (activity.get('kind') in ('wait', 'rest') and activity.get('ends_at', 0) > state['time']
-                and not interrupted):
-            continue
-        options = options_for(state, person_id)
-        if options:
-            person['decision_reasons'] = _reasons_for(person, state)
-            requests.append({'person_id': person_id, 'moment': state['time'],
-                             'decision_context_mode': 'jev_score_v1',
-                             'context': perceive_v4(state, person_id), 'options': options})
+        person['decision_reasons'] = _reasons_for(person, state)
+        requests.append({'person_id': person_id, 'moment': state['time'],
+                         'decision_context_mode': 'jev_score_v1',
+                         'context': perceive_v4(state, person_id), 'options': options})
     return requests
 
 

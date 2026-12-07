@@ -190,14 +190,23 @@ def resolve_family_option(state, person_id, option, rng):
         for key in ('purpose', 'care_id', 'care_child_id', 'care_search_destination'):
             if key in option:
                 request[key] = option[key]
-        for child_id in request['response_ids']:
-            child = state['people'][child_id]
-            child['next_decision_at'] = state['time']
-            child['pending_observations'] = []
         events = [make_event(state, 'family_travel_proposed', [person_id], request['origin'],
                              {'request_id': request['id'], 'destination': request['destination'],
                               'participants': request['participant_ids'],
                               **({'purpose': request['purpose']} if request.get('purpose') else {})})]
+        for child_id in request['response_ids']:
+            child = state['people'][child_id]
+            child['next_decision_at'] = state['time']
+            observations = child.setdefault('pending_observations', [])
+            if not any(item.get('kind') == 'family_travel_request'
+                       and item.get('request_id') == request['id'] for item in observations):
+                observations.append({
+                    'event_id': events[0]['id'], 'kind': 'family_travel_request',
+                    'request_id': request['id'], 'time': state['time'],
+                    'location': request['origin'], 'guardian_id': person_id,
+                    'destination': request['destination'],
+                    'description': 'A guardian asked whether to travel together',
+                })
         if request['status'] == 'ready_to_travel':
             state, started = _start_group_journey(state, request, request['participant_ids'], rng)
             events.extend(started)
