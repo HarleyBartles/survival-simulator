@@ -100,6 +100,10 @@ def fork_run(run_id, sequence):
             WorldEvent.objects.create(run=child, sequence=state['event_sequence'], payload=event)
         if moment.snapshot.get('version') != state.get('version'):
             raise ReplayError(f"Unsupported or inconsistent snapshot version: {moment.snapshot.get('version')}")
+        try:
+            functions_for_version(state.get('version'))['prepare_decisions'](state)
+        except (ValueError, KeyError, TypeError) as error:
+            raise ReplayError('Cannot reconstruct decision boundary') from error
         if moment.snapshot != state:
             raise ReplayError('Moment snapshot does not match the preceding history')
         decisions = list(moment.decisions.order_by('request_id'))

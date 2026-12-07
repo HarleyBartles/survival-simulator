@@ -18,10 +18,11 @@ This is a look-ahead roadmap, not authorization to implement every later stage. 
 
 | # | Title | Status | Plan File | Commit | PR | Rating | Notes |
 |---|---|---|---|---|---|---|---|
-| 1 | Purposeful waiting and personal pressure | ready | `01-purposeful-waiting.md` | - | #5 | - | Implementation plan prepared for review; expand the open wait-loop PR. |
-| 2 | Families, identities and background | pending | To write | - | - | - | Build on the saved family design and the history contract from stage 1. |
-| 3 | Hotel duties and everyday routines | pending | To write | - | - | - | Give staff jobs, shifts, breaks and tasks, with individual decisions under pressure. |
-| 4 | Simulated hotel lead-up | pending | To write | - | - | - | Explore a bounded pre-18:00 simulation after ordinary routines exist; compare usefulness and cost. |
+| 1 | Purposeful waiting and personal pressure | in progress | `01-purposeful-waiting.md` | - | #5 | - | Implementation in progress on the existing wait-loop PR. |
+| 2 | Jev batching prototype evaluation | planned | `02-jev-batching-prototype.md` | - | - | - | Offline experiment only. Refresh against merged stage 1 and available recorded data before execution; no live worker or simulation behavior changes. |
+| 3 | Families, identities and background | pending | To write | - | - | - | Build on the saved family design and the history contract from stage 1. |
+| 4 | Hotel duties and everyday routines | pending | To write | - | - | - | Give staff jobs, shifts, breaks and tasks, with individual decisions under pressure. |
+| 5 | Simulated hotel lead-up | pending | To write | - | - | - | Explore a bounded pre-18:00 simulation after ordinary routines exist; compare usefulness and cost. |
 
 ## Stage 1: Purposeful waiting and personal pressure
 
@@ -36,7 +37,13 @@ The one-second wait loop has an immediate fix in PR #5. Extend that PR with the 
 
 Design and planning must settle how waits are grounded in a person's knowledge, observable completion conditions, interruption and resumption, review timing, concern resolution, panic accrual and recovery, and bounded history selection. Confirm the existing retry cooldown does not silently suppress distinct, feasible choices.
 
-## Stage 2: Families, identities and background
+## Stage 2: Jev batching prototype evaluation
+
+Evaluate grouped Jev choices offline against the existing concurrent individual-call worker. Use only recorded frozen requests and evidence that each person perceived the same event; sharing a room alone is insufficient. Compare individual calls, grouped requests with complete separate contexts, and grouped requests that factor only equivalent facts. Keep every person's options, concerns, reasons, knowledge and history intact, and check whether private context changes another person's answer.
+
+This is a provisional evaluation plan, not approval to batch live decisions. Before execution, refresh `.agents/specs/jev-batching-prototype.md` and `.agents/plans/people-routines-history/02-jev-batching-prototype.md` against the merged purposeful-waiting implementation, current provider contract, and available recorded boundaries. If records cannot establish shared observations or the sample cannot support the comparison, report the gap and an inconclusive result. Do not enable batching automatically.
+
+## Stage 3: Families, identities and background
 
 Use the family design as the detailed starting point, refreshed against stage 1. Generate varied names, ages and genders, adult staff, family groups and explicit directional relationships. Shared surnames indicate related people only; related people may have different surnames. Include close, strained and asymmetric relationships, separate care responsibilities from trust, and assign every child a guardian.
 
@@ -44,13 +51,13 @@ Generate a small baseline of pre-start background for each person and shared eve
 
 Decide exact age capabilities, population distribution, family and room sizes, trust-changing events, and the mechanics of group travel before implementation. Keep multi-adult group coordination and a general social system outside this stage unless explicitly redesigned.
 
-## Stage 3: Hotel duties and everyday routines
+## Stage 4: Hotel duties and everyday routines
 
 The hotel begins during an ordinary early-evening shift, with staff on duty and some on breaks. Give roles a small set of schedules and tasks: staffed reception, meal preparation and service, security posts or patrols, and appropriate work for other roles. Record shift starts, duties, breaks and activity history; seed coherent pre-start background where needed. Jev weighs duty against needs, relationships and danger; the engine carries out travel, task durations and physical results. Staff can leave a duty or respond to events rather than being forced to follow a schedule.
 
 Define what food preparation, service, breaks and staffing actually change before offering their choices. Public expectations of service must be based on what a person can reasonably know, not the hidden staff schedule.
 
-## Stage 4: Simulated hotel lead-up
+## Stage 5: Simulated hotel lead-up
 
 Explore running a bounded ordinary hotel period before 18:00 to produce recent shared experiences and initial conditions. Longer-term personal history can remain generated. Compare the resulting coherence, decision volume, runtime and cost against direct background generation; do not assume a full life simulation is necessary. Preserve provenance and the 18:00 scenario boundary, and avoid introducing foreknowledge of the outbreak.
 

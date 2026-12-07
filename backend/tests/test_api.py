@@ -24,11 +24,14 @@ def test_create_run_and_inspect_hotel_and_person(client):
     run = client.get(f'/api/runs/{run_id}/').json()
     assert run['status'] == 'ready'
     assert run['summary']['people'] == 100
+    assert run['start_time_seconds'] == 18 * 60 * 60
+    assert run['time'] == 0
     locations = client.get(f'/api/runs/{run_id}/locations/').json()['locations']
     assert any(location['id'] == 'bedroom_1' and len(location['occupants']) == 2 for location in locations)
     person = client.get(f'/api/runs/{run_id}/people/person_1/').json()
     assert person['person']['role'] == 'guest'
     assert person['person']['infection']['status'] == 'bitten'
+    assert person['clock'] == {'start_time_seconds': 18 * 60 * 60, 'elapsed_seconds': 0}
 
 
 def test_person_decision_history_paginates_to_its_first_record(client):
@@ -126,6 +129,42 @@ def test_run_detail_reads_decision_reasons_from_open_moment_snapshot(client):
     assert {'person_id': 'person_1', 'reasons': ['current_open_batch_reason']} in detail['decision_reasons']
 
 
+def test_run_detail_reports_bounded_committed_progress_and_wait_review(client):
+    run_id = services.create_run(32)
+    run = SimulationRun.objects.get(pk=run_id)
+    state = run.checkpoint
+    for person in state['people'].values():
+        person['next_decision_at'] = 99999
+        if person['role'] in ('manager', 'receptionist'):
+            person['location'] = 'kitchen'
+    actor = state['people']['person_1']
+    actor['role'] = 'guest'
+    actor['location'] = 'reception'
+    actor['intention'] = {'id': 'road', 'kind': 'road_information', 'status': 'active',
+                          'started_at': 0, 'reason': 'Check the road'}
+    actor['next_decision_at'] = state['time']
+    run.initial_state = state
+    run.checkpoint = state
+    run.save(update_fields=['initial_state', 'checkpoint'])
+    services.resume_run(run_id)
+    moment = services.prepare_moment(run_id, person_ids=['person_1'])
+    decision = moment.decisions.get()
+    selected = next(option['id'] for option in decision.request['options']
+                    if option['id'] == 'wait:person:receptionist')
+    services.record_answer(run_id, {'request_id': decision.request_id, 'option_id': selected, 'evidence': {}})
+    services.commit_moment(run_id)
+
+    detail = client.get(f'/api/runs/{run_id}/').json()
+    assert len(detail['recent_boundaries']) == 1
+    boundary = detail['recent_boundaries'][0]
+    assert boundary['sequence'] == 0
+    assert boundary['game_seconds'] > 0
+    assert boundary['wall_seconds'] >= 0
+    assert boundary['decision_count'] == 1
+    assert detail['recent_wait_reviews'][0]['reason'] == 'scheduled review'
+    assert detail['recent_wait_reviews'][0]['person_id'] == 'person_1'
+
+
 def test_announcement_requires_pause_and_a_working_system(client):
     run_id = client.post('/api/runs/', {'seed': 17}, content_type='application/json').json()['id']
     message = {'kind': 'warning', 'text': 'Avoid the lobby'}
@@ -151,8 +190,7 @@ def test_events_page_and_fork_copy_a_committed_moment(client):
     client.post(f'/api/runs/{run_id}/start/')
     moment = services.prepare_moment(run_id, person_ids=['person_1', 'person_2'])
     for decision in moment.decisions.all():
-        option = next(option['id'] for option in decision.request['options']
-                      if option.get('kind') == 'intention_change')
+        option = next(option['id'] for option in decision.request['options'] if option['id'] == 'hide')
         services.record_answer(run_id, {'request_id': decision.request_id,
                                         'option_id': option, 'evidence': {}})
     services.commit_moment(run_id)
@@ -169,17 +207,25 @@ def test_events_page_and_fork_copy_a_committed_moment(client):
 
 
 def test_playback_returns_saved_initial_and_committed_positions(client):
-    run_id = services.create_run(17, version=1)
+    run_id = services.create_run(17)
+    run = SimulationRun.objects.get(pk=run_id)
+    run.checkpoint['people']['person_1']['intention']['kind'] = 'road_information'
+    run.initial_state = run.checkpoint
+    run.save(update_fields=['initial_state', 'checkpoint'])
     services.resume_run(run_id)
     moment = services.prepare_moment(run_id, person_ids=['person_1'])
     decision = moment.decisions.get()
-    services.record_answer(run_id, {'request_id': decision.request_id, 'option_id': 'move:corridor_1', 'evidence': {}})
+    services.record_answer(run_id, {'request_id': decision.request_id,
+                                    'option_id': 'approach:ask_reception:reception', 'evidence': {}})
     services.commit_moment(run_id)
     initial = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
     after = client.get(f'/api/runs/{run_id}/playback/?sequence=0').json()
     assert next(p for p in initial['people'] if p['id'] == 'person_1')['location'] == 'bedroom_1'
-    assert next(p for p in after['people'] if p['id'] == 'person_1')['location'] == 'corridor_1'
-    assert any(event['kind'] == 'moved' and event['actors'] == ['person_1'] for event in after['events'])
+    traveler = next(p for p in after['people'] if p['id'] == 'person_1')
+    assert traveler['location'] == 'bedroom_1'
+    assert traveler['activity']['kind'] == 'travel'
+    assert traveler['activity']['destination'] == 'corridor_1'
+    assert traveler['activity']['status'] == 'travelling'
     assert client.get(f'/api/runs/{run_id}/playback/?sequence=99').status_code == 404
 
 
@@ -192,21 +238,17 @@ def test_playback_exposes_version_and_only_recorded_travel_activity(client):
     run.initial_state = state
     run.checkpoint = state
     run.save(update_fields=['initial_state', 'checkpoint'])
-    v3 = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
-    traveler = next(person for person in v3['people'] if person['id'] == 'person_1')
-    assert v3['version'] == 3
+    current = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
+    traveler = next(person for person in current['people'] if person['id'] == 'person_1')
+    assert current['version'] == 4
+    assert current['start_time_seconds'] == 18 * 60 * 60
     assert traveler['activity']['kind'] == 'travel'
     assert traveler['activity']['origin'] == 'bedroom_1'
     assert traveler['activity']['destination'] == 'corridor_1'
     assert traveler['activity']['started_at'] == 0
     assert traveler['activity']['ends_at'] == 20
     assert traveler['activity']['status'] == 'travelling'
-    assert 'jev_api_key' not in str(v3).lower()
-
-    v1_id = services.create_run(17, version=1)
-    v1 = client.get(f'/api/runs/{v1_id}/playback/?sequence=-1').json()
-    assert v1['version'] == 1
-    assert all(person['activity'] is None for person in v1['people'])
+    assert 'jev_api_key' not in str(current).lower()
 
 
 def test_playback_rejects_unknown_snapshot_version_with_actionable_error(client):
@@ -219,6 +261,18 @@ def test_playback_rejects_unknown_snapshot_version_with_actionable_error(client)
 
     assert response.status_code == 409
     assert response.json() == {'error': 'Unsupported snapshot version: 999'}
+
+
+def test_playback_rejects_previous_snapshot_version(client):
+    run_id = services.create_run(17)
+    run = SimulationRun.objects.get(pk=run_id)
+    run.initial_state['version'] = 3
+    run.save(update_fields=['initial_state'])
+
+    response = client.get(f'/api/runs/{run_id}/playback/?sequence=-1')
+
+    assert response.status_code == 409
+    assert response.json() == {'error': 'Unsupported snapshot version: 3'}
 
 
 def test_state_changing_api_rejects_requests_without_csrf_token():

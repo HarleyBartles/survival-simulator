@@ -9,7 +9,7 @@ from rest_framework.response import Response
 from . import services
 from config.csrf import LocalPortCsrfViewMiddleware
 from .domain.versions import CURRENT_SIMULATION_VERSION, functions_for_version
-from .models import Checkpoint, Decision, SimulationRun
+from .models import Checkpoint, Decision, Moment, SimulationRun
 from .replay import ReplayError, announce, fork_run
 from .worker_status import current_worker_status
 
@@ -30,6 +30,7 @@ def run_data(run):
                else person['infection']['status'])
         counts[key] += 1
     return {'id': str(run.id), 'status': run.status, 'time': run.checkpoint['time'],
+            'start_time_seconds': run.checkpoint['configuration']['start_time_seconds'],
             'duration': run.checkpoint['configuration']['duration_seconds'],
             'summary': counts, 'resources': run.checkpoint['resources'], 'error': run.error,
             'version': run.checkpoint['version'],
@@ -56,7 +57,10 @@ def runs(request):
 @local_api(['GET'])
 def run_detail(request, run_id):
     run = get_object_or_404(SimulationRun, pk=run_id)
-    moment = run.moments.filter(status='open').order_by('id').first()
+    open_moment_id = run.moments.filter(status='open').order_by('id').values_list('id', flat=True).first()
+    moment = None
+    if open_moment_id is not None:
+        moment = Moment.objects.only('id', 'snapshot').get(pk=open_moment_id)
     worker = current_worker_status(run.checkpoint['version'])
     pending = moment.decisions.filter(answer__isnull=True).count() if moment else 0
     answered = moment.decisions.count() - pending if moment else 0
@@ -65,9 +69,42 @@ def run_detail(request, run_id):
     visible_state = moment.snapshot if moment else run.checkpoint
     reasons = [{'person_id': person['id'], 'reasons': list(person.get('decision_reasons', []))}
                for person in visible_state['people'].values() if person.get('decision_reasons')]
+    recent_ids = list(run.moments.filter(status='committed').order_by('-sequence')
+                      .values_list('id', flat=True)[:20])
+    recent = list(run.moments.filter(id__in=recent_ids)
+                  .values('sequence', 'time', 'created_at', 'committed_at', 'expected_requests'))
+    recent.sort(key=lambda item: item['sequence'])
+    boundaries = []
+    for index, item in enumerate(recent):
+        next_time = recent[index + 1]['time'] if index + 1 < len(recent) else run.checkpoint['time']
+        boundaries.append({'sequence': item['sequence'], 'game_time': item['time'],
+                           'game_seconds': max(0, next_time - item['time']),
+                           'wall_seconds': ((item['committed_at'] - item['created_at']).total_seconds()
+                                            if item['committed_at'] else None),
+                           'decision_count': len(item['expected_requests'])})
+    wait_events = list(run.events.order_by('-sequence').values_list('sequence', 'payload')[:200])
+    wait_rows = []
+    names = {person['id']: person['name'] for person in run.checkpoint['people'].values()}
+    for _, payload in wait_events:
+        if payload.get('kind') != 'wait_review_due':
+            continue
+        data = payload.get('data', {})
+        person_id = (payload.get('actors') or [None])[0]
+        started = data.get('started_at')
+        reviewed = data.get('review_at', payload.get('moment'))
+        duration = reviewed - started if isinstance(started, int) and isinstance(reviewed, int) else None
+        wait_rows.append({'person_id': person_id, 'person_name': names.get(person_id, person_id),
+                          'time': reviewed, 'reason': 'scheduled review',
+                          'duration_seconds': duration})
+    repeat_counts = {}
+    for item in wait_rows:
+        if item['duration_seconds'] is not None and item['duration_seconds'] <= 600:
+            repeat_counts[item['person_id']] = repeat_counts.get(item['person_id'], 0) + 1
+    repeated_short_waits = [item for item in wait_rows if repeat_counts.get(item['person_id'], 0) >= 3]
     return Response({**run_data(run), 'worker': worker, 'decision_phase': phase,
                      'pending_decisions': pending, 'answered_decisions': answered,
-                     'decision_reasons': reasons})
+                     'decision_reasons': reasons, 'recent_boundaries': boundaries,
+                     'recent_wait_reviews': wait_rows[:20], 'repeated_short_waits': repeated_short_waits[:20]})
 
 
 @local_api(['GET'])
@@ -104,12 +141,15 @@ def playback(request, run_id):
     people = [{'id': p['id'], 'name': p['name'], 'role': p['role'], 'location': p['location'],
                'health': p['health'], 'infection': p['infection']['status'], 'escaped': p.get('escaped', False),
                'relationships': p['relationships'], 'activity': p.get('activity'),
+               'panic': p.get('panic', 0), 'traits': p.get('traits', {}),
+               'concerns': p.get('concerns', []), 'history': p.get('history', []),
                'intention': p.get('intention'), 'attempts': p.get('attempts', []),
                'approach': p.get('approach'), 'paused_intention': p.get('paused_intention'),
                'decision_reasons': p.get('decision_reasons', []),
                'pending_observations': p.get('pending_observations', []), 'needs': p.get('needs', {})}
               for p in state['people'].values()]
-    return Response({'sequence': sequence, 'time': state['time'], 'version': state['version'], 'people': people,
+    return Response({'sequence': sequence, 'time': state['time'], 'start_time_seconds': state['configuration']['start_time_seconds'],
+                     'version': state['version'], 'people': people,
                      'events': list(run.events.filter(moment__sequence=sequence).values_list('payload', flat=True))
                      if sequence >= 0 else []})
 
@@ -138,7 +178,10 @@ def person_detail(request, run_id, person_id):
     for decision in decisions:
         decision['moment_sequence'] = decision.pop('moment__sequence')
     next_cursor = decisions[-1]['moment_sequence'] if has_more else None
-    return Response({'person': person, 'decisions': decisions, 'next_decision_cursor': next_cursor})
+    return Response({'person': person, 'clock': {
+        'start_time_seconds': run.checkpoint['configuration']['start_time_seconds'],
+        'elapsed_seconds': run.checkpoint['time']},
+        'decisions': decisions, 'next_decision_cursor': next_cursor})
 
 
 @local_api(['GET'])

@@ -8,11 +8,17 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 
 def committed_and_paused():
-    run_id = services.create_run(17, version=1)
+    run_id = services.create_run(17)
+    run = SimulationRun.objects.get(pk=run_id)
+    run.checkpoint['people']['person_2']['location'] = 'lobby'
+    run.initial_state['people']['person_2']['location'] = 'lobby'
+    run.initial_state = run.checkpoint
+    run.save(update_fields=['initial_state', 'checkpoint'])
     services.resume_run(run_id)
     moment = services.prepare_moment(run_id, person_ids=['person_1', 'person_2'])
     for decision in moment.decisions.all():
-        services.record_answer(run_id, {'request_id': decision.request_id, 'option_id': 'stay', 'evidence': {}})
+        services.record_answer(run_id, {'request_id': decision.request_id,
+                                        'option_id': decision.request['options'][0]['id'], 'evidence': {}})
     services.commit_moment(run_id)
     services.pause_run(run_id)
     return run_id, moment
@@ -21,6 +27,7 @@ def committed_and_paused():
 def test_announcement_reaches_working_speakers_without_forcing_actions():
     run_id, _ = committed_and_paused()
     run = SimulationRun.objects.get(pk=run_id)
+    run.checkpoint['people']['person_2']['location'] = 'reception'
     run.checkpoint['people']['person_3']['location'] = 'car_park'
     run.save(update_fields=['checkpoint'])
     before = run.checkpoint
@@ -39,6 +46,7 @@ def test_announcement_reaches_working_speakers_without_forcing_actions():
 def test_unpowered_announcement_is_rejected_without_mutation():
     run_id, _ = committed_and_paused()
     run = SimulationRun.objects.get(pk=run_id)
+    run.checkpoint['people']['person_2']['location'] = 'reception'
     run.checkpoint['resources']['power'] = False
     run.save(update_fields=['checkpoint'])
     with pytest.raises(services.RunStateError):
@@ -63,6 +71,8 @@ def test_fork_copies_recorded_inputs_and_checkpoint_without_calling_provider(mon
     assert child.next_moment == original.next_moment
     assert list(Decision.objects.filter(moment__run_id=child_id).order_by('request_id').values_list('answer', flat=True)) == list(
         Decision.objects.filter(moment__run_id=run_id).order_by('request_id').values_list('answer', flat=True))
+    child.checkpoint['people']['person_2']['location'] = 'reception'
+    child.save(update_fields=['checkpoint'])
     announce(child_id, {'kind': 'warning', 'text': 'Use the stairs'})
     original.refresh_from_db()
     assert not any(item.get('claim') == 'Use the stairs' for item in original.checkpoint['people']['person_2']['knowledge'])
@@ -87,7 +97,8 @@ def test_fork_replays_an_earlier_announcement_and_preserves_event_history():
     services.resume_run(run_id)
     next_moment = services.prepare_moment(run_id, person_ids=['person_2'])
     decision = next_moment.decisions.get()
-    services.record_answer(run_id, {'request_id': decision.request_id, 'option_id': 'stay', 'evidence': {}})
+    services.record_answer(run_id, {'request_id': decision.request_id,
+                                    'option_id': decision.request['options'][0]['id'], 'evidence': {}})
     services.commit_moment(run_id)
     services.pause_run(run_id)
     child_id = fork_run(run_id, next_moment.sequence)

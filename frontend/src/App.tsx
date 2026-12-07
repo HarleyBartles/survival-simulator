@@ -6,14 +6,8 @@ import HotelPlayback from './components/HotelPlayback';
 import PersonDetail from './components/PersonDetail';
 import RunControls from './components/RunControls';
 import Timeline from './components/Timeline';
+import { scenarioClock } from './clock';
 import './style.css';
-
-function displayTime(seconds: number) {
-  const day = Math.floor(seconds / 86400) + 1;
-  const hours = Math.floor(seconds % 86400 / 3600);
-  const minutes = Math.floor(seconds % 3600 / 60);
-  return `Day ${day}, ${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
-}
 
 export default function App() {
   const [runs, setRuns] = useState<Run[]>([]);
@@ -167,13 +161,24 @@ export default function App() {
         <option value="">Select a run</option>{runs.map(item => <option key={item.id} value={item.id}>{item.id.slice(0, 8)} - {item.status}</option>)}
       </select></label></section>
     {!run ? <p>Create a run or select a previous one to begin.</p> : <>
-      <section className="overview"><div><h2>{displayTime(run.time)}</h2><p>Status: <strong>{run.status.replaceAll('_', ' ')}</strong></p></div>
+      <section className="overview"><div><h2>{scenarioClock(run.start_time_seconds, run.time)}</h2><p>Elapsed: {Math.floor(run.time / 3600)}h {Math.floor(run.time % 3600 / 60)}m</p><p>Status: <strong>{run.status.replaceAll('_', ' ')}</strong></p></div>
         <RunControls run={run} busy={busy} workerAvailable={workerAvailable} workerOnline={workerOnline} onAction={action => perform(() => control(action))} />
         {run.decision_phase && <p>Decision phase: {run.decision_phase.replaceAll('_', ' ')}
           {run.pending_decisions ? ` · ${run.pending_decisions} pending` : ''}
           {run.answered_decisions ? ` · ${run.answered_decisions} saved` : ''}</p>}
         <dl>{Object.entries(run.summary).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
         <p>Food: {run.resources.food} | Water: {run.resources.water_litres} L | Power: {run.resources.power ? 'on' : 'off'}</p></section>
+      <details className="run-diagnostics"><summary>Recent simulation progress</summary>
+        <p>Each row is a committed boundary. Wall time measures processing; game time measures simulation progress.</p>
+        <ol>{(run.recent_boundaries ?? []).map(item => <li key={item.sequence}>
+          {scenarioClock(run.start_time_seconds, item.game_time)}: +{Math.floor(item.game_seconds / 60)}m game time,
+          {' '}{item.wall_seconds === null ? 'wall time pending' : `${item.wall_seconds.toFixed(2)}s wall time`},
+          {' '}{item.decision_count} decisions
+        </li>)}</ol>
+        {Boolean(run.repeated_short_waits?.length) && <><h3>Repeated short waits</h3><ul>{run.repeated_short_waits?.map((item, index) =>
+          <li key={`${item.person_id}-${item.time}-${index}`}>{item.person_name} at {scenarioClock(run.start_time_seconds, item.time)}: {item.reason}, {item.duration_seconds}s</li>)}</ul></>}
+        {run.recent_wait_reviews?.[0] && <p>Most recent wait review: {run.recent_wait_reviews[0].person_name} at {scenarioClock(run.start_time_seconds, run.recent_wait_reviews[0].time)} ({run.recent_wait_reviews[0].duration_seconds}s).</p>}
+      </details>
       {run.status === 'paused' && <section className="intervention"><h2>Intervene</h2>
         <label>Message type <select value={kind} onChange={event => setKind(event.target.value)}><option value="warning">Warning</option><option value="observation">Observation</option><option value="request">Request</option><option value="intention">Intention</option></select></label>
         <label>Announcement <textarea value={message} maxLength={1000} onChange={event => setMessage(event.target.value)} /></label>
@@ -183,7 +188,7 @@ export default function App() {
       <HotelPlayback runId={run.id} lastMoment={run.last_moment} />
       <div className="layout"><HotelView locations={locations} connections={connections} selectPerson={setSelected} />
         {person ? <PersonDetail details={person} close={() => setSelected(null)} onLoadEarlier={() => perform(loadEarlierDecisions)} /> :
-          <Timeline events={events} more={cursor === null ? undefined : () => perform(moreEvents)}
+          <Timeline events={events} startTimeSeconds={run.start_time_seconds} more={cursor === null ? undefined : () => perform(moreEvents)}
             people={new Map(locations.flatMap(location => location.occupants.map(occupant => [occupant.id, occupant.name] as const)))}
             selectPerson={setSelected} />}</div>
     </>}

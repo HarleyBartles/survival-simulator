@@ -11,13 +11,14 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 
 def setup_two_person_moment():
-    run_id = services.create_run(17, version=1)
+    run_id = services.create_run(17)
     services.resume_run(run_id)
     moment = services.prepare_moment(run_id, person_ids=['person_1', 'person_2'])
     return run_id, moment
 
 
-def answer(decision, option='stay'):
+def answer(decision, option=None):
+    option = option or decision.request['options'][0]['id']
     return {'request_id': decision.request_id, 'option_id': option, 'evidence': {}}
 
 
@@ -29,7 +30,7 @@ def test_missing_answer_prevents_commit_and_successful_answers_survive_retry():
     with pytest.raises(services.IncompleteMoment):
         services.commit_moment(run_id)
     assert SimulationRun.objects.get(pk=run_id).checkpoint == before
-    assert Decision.objects.get(pk=first.pk).answer['option_id'] == 'stay'
+    assert Decision.objects.get(pk=first.pk).answer['option_id'] == first.request['options'][0]['id']
     assert Decision.objects.get(pk=second.pk).answer is None
     services.record_answer(run_id, answer(second))
     services.commit_moment(run_id)
@@ -50,10 +51,10 @@ def test_committing_twice_does_not_duplicate_events():
     run_id, moment = setup_two_person_moment()
     decisions = list(Decision.objects.filter(moment=moment))
     for decision in decisions:
-        services.record_answer(run_id, answer(decision, 'observe'))
+        services.record_answer(run_id, answer(decision))
     services.commit_moment(run_id)
     original = list(WorldEvent.objects.filter(run_id=run_id).values_list('sequence', 'payload'))
-    assert len(original) == 2
+    assert original
     services.commit_moment(run_id)
     assert list(WorldEvent.objects.filter(run_id=run_id).values_list('sequence', 'payload')) == original
 
@@ -75,18 +76,18 @@ def test_restart_can_resume_a_partially_answered_moment_with_pause_pending():
     services.pause_run(run_id)
     recovered = services.prepare_moment(run_id)
     assert recovered.pk == moment.pk
-    assert Decision.objects.get(pk=first.pk).answer['option_id'] == 'stay'
+    assert Decision.objects.get(pk=first.pk).answer['option_id'] == first.request['options'][0]['id']
 
 
 def test_concurrent_committers_apply_one_moment_once(monkeypatch):
     run_id, moment = setup_two_person_moment()
     for decision in Decision.objects.filter(moment=moment):
-        services.record_answer(run_id, answer(decision, 'observe'))
+        services.record_answer(run_id, answer(decision))
     first_inside = Event()
     second_started = Event()
     second_inside = Event()
     release_first = Event()
-    original_resolve = services.resolve_actions
+    original_resolve = services.evolve_moment
     calls = []
 
     def slow_resolve(*args):
@@ -97,7 +98,7 @@ def test_concurrent_committers_apply_one_moment_once(monkeypatch):
         assert release_first.wait(timeout=10)
         return original_resolve(*args)
 
-    monkeypatch.setattr(services, 'resolve_actions', slow_resolve)
+    monkeypatch.setattr(services, 'evolve_moment', slow_resolve)
 
     def commit(started=None):
         close_old_connections()
@@ -110,7 +111,9 @@ def test_concurrent_committers_apply_one_moment_once(monkeypatch):
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(commit)
-        assert first_inside.wait(timeout=10)
+        if not first_inside.wait(timeout=10):
+            first.result(timeout=1)
+            pytest.fail('The first committer returned without entering the resolver')
         second = pool.submit(commit, second_started)
         assert second_started.wait(timeout=10)
         # The first transaction still owns the row; the second cannot resolve it.
@@ -123,5 +126,7 @@ def test_concurrent_committers_apply_one_moment_once(monkeypatch):
     assert results[0] == results[1]
     assert len(calls) == 1
     assert SimulationRun.objects.get(pk=run_id).next_moment == 1
-    assert WorldEvent.objects.filter(run_id=run_id).count() == 2
+    events = list(WorldEvent.objects.filter(run_id=run_id).values_list('sequence', flat=True))
+    assert events
+    assert len(events) == len(set(events))
     assert Moment.objects.get(pk=moment.pk).status == 'committed'

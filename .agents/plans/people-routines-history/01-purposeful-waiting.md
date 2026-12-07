@@ -20,6 +20,8 @@
 - A numeric panic change is not itself a decision trigger. Relevant perceived events, urgent physical needs and meaningful wait review deadlines remain valid decision reasons. Do not create a recurring decision sweep.
 - Use seeded, persisted state and deterministic elapsed-time math. Save required activity and scheduler state for worker restart, replay and fork; preserve frozen decision batches and same-time ordering. No paid calls in automated tests.
 - New behavioural tests must cover real gaps, demonstrate the intended failure by breaking or exercising the unfixed behaviour, then restore it. Avoid tests that only mirror implementation. Do not commit test-result receipts.
+- Multi-minute population end-to-end scenarios must be marked `integration` and excluded from the default backend suite; run them explicitly when needed.
+- A newly selected intention must get a feasible approach decision before same-boundary replacement or abandonment; abandoning an established intention enters configured downtime before another goal decision, unless an event interrupts it.
 - Start time is Day 1 18:00; duration is seven elapsed days. Waiting review bases are 600, 1200 and 3600 seconds for person, information and safety waits; multiply by `0.5 + patience / 10`, round to integer seconds.
 
 ## Review focus
