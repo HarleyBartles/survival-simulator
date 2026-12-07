@@ -20,8 +20,9 @@ This is a look-ahead roadmap, not authorization to implement every later stage. 
 |---|---|---|---|---|---|---|---|
 | 1 | Purposeful waiting and personal pressure | complete | `01-purposeful-waiting.md` | `7e209d6` | #5 | merged | Merged to main; review and validation closed out. |
 | 2 | Jev context ranking and batching | complete | `02-jev-batching-prototype.md` | `7273d4b` | #6 | merged | Individual Score ranking is implemented. Full-context four-way ablation finds grouped Choice is the largest divergence source; keep grouped batching disabled. |
-| 3 | Jev person-state semantics | in review | `03-jev-context-semantics.md` | `9c829ca` | upcoming PR | executing | v5 normalizes only Jev-facing person values, supplies a machine-readable scale contract and keeps engine state/mechanics unchanged. |
-| 4 | Grouped decision efficiency and behavior | next | `04-grouped-decision-evaluation.md` | - | future | draft | Refresh plan JIT after stage 3 merges; evaluate real boundary efficiency and full-run behavior with versioned semantics. No answer-agreement quality gate and no default batching. |
+| 3 | Jev person-state semantics | complete | `03-jev-context-semantics.md` | `93de885` | #7 | merged | v5 normalizes only Jev-facing person values, supplies a machine-readable scale contract and keeps engine state/mechanics unchanged. |
+| 4a | Grouped boundary efficiency evaluation | in progress | `04-grouped-boundary-evaluation.md` | - | upcoming PR | plan refreshed | Reproject committed v4 boundary snapshots through the v5 decision contract for offline evaluation only; measure complete boundaries under production-like concurrency. Keep live batching disabled. |
+| 4b | Paired full-run group behavior | planned | To refresh after 4a | - | future | draft | Use 4a evidence to decide whether the cost and implementation of paired full runs are justified; compare outcomes, not answer agreement. |
 | 5 | Families, identities and background | pending | To write | - | - | - | Build on the saved family design and the history contract from stage 1. |
 | 6 | Hotel duties and everyday routines | pending | To write | - | - | - | Give staff jobs, shifts, breaks and tasks, with individual decisions under pressure. |
 | 7 | Simulated hotel lead-up | pending | To write | - | - | - | Explore a bounded pre-18:00 simulation after ordinary routines exist; compare usefulness and cost. |
@@ -61,7 +62,7 @@ The detailed design and implementation checklist are in `03-jev-context-semantic
 
 ## Stage 4: Grouped decision efficiency and behavior
 
-Use the accepted grouped-decision design in `.agents/specs/jev-grouped-decision-efficiency.md`, refreshed after stage 3 against the current provider contract, available recorded data and actual boundary implementation. Keep individual decisions as the baseline. Separately report whether grouping improves production-like boundary throughput/cost and how paired full runs differ. Treat changed choices as behavioral evidence, not as correctness failures. The detailed implementation plan is `04-grouped-decision-evaluation.md` and remains to be written just before execution.
+Use the accepted grouped-decision design in `.agents/specs/jev-grouped-decision-efficiency.md`, refreshed after stage 3 against the current provider contract, available recorded data and actual boundary implementation. First implement and measure complete-boundary throughput and decision divergence using the same frozen snapshots, v5 projection, options, model and concurrency. Do not call a group-unit timing result a boundary result. Then decide whether to proceed to a separate paired full-run behavior study. Treat changed choices as behavioral evidence, not as correctness failures. The current JIT implementation plan is `.agents/plans/people-routines-history/04-grouped-boundary-evaluation.md`.
 
 ## Stage 5: Families, identities and background
 
