@@ -12,7 +12,32 @@ from simulation.batching_eval.dataset import group_boundary
 from simulation.batching_eval.runner import (
     MODES, EvaluationBudgetExceeded, estimate_cost, evaluation_units, plan_trial, run_trial, unit_modes,
 )
+from simulation.domain.v5.person_state import CONTEXT_SEMANTICS_VERSION, DECISION_CONTEXT_MODE, SIMULATION_VERSION
 from simulation.jev import JevClient
+
+
+def _has_current_decision_contract(row):
+    if not isinstance(row, dict):
+        return False
+    for key in ('request', 'ranked_request'):
+        request = row.get(key)
+        if not isinstance(request, dict):
+            return False
+        context = request.get('context')
+        contract = context.get('decision_contract') if isinstance(context, dict) else None
+        if (request.get('simulation_version') != SIMULATION_VERSION
+                or request.get('context_semantics_version') != CONTEXT_SEMANTICS_VERSION
+                or request.get('decision_context_mode') != DECISION_CONTEXT_MODE
+                or not isinstance(contract, dict)
+                or contract.get('id') != CONTEXT_SEMANTICS_VERSION
+                or contract.get('simulation_version') != SIMULATION_VERSION
+                or not isinstance(request.get('options'), list) or not request['options']):
+            return False
+    request, ranked = row['request'], row['ranked_request']
+    return (request.get('id') == row.get('request_id') == ranked.get('id')
+            and request.get('person_id') == row.get('person_id') == ranked.get('person_id')
+            and request.get('context') == ranked.get('context')
+            and request.get('options') == ranked.get('options'))
 
 
 class Command(BaseCommand):
@@ -56,10 +81,16 @@ class Command(BaseCommand):
         except (OSError, json.JSONDecodeError) as error:
             raise CommandError(f'Could not read frozen dataset: {error}') from error
         if (dataset.get('schema_version') != 2
-                or dataset.get('context_schema') != 'v4-full-person-perception'
+                or dataset.get('context_schema') != 'v5-normalized-person-state'
                 or not isinstance(dataset.get('boundaries'), list)
-                or any('ranked_request' not in row for boundary in dataset['boundaries']
-                       for row in boundary.get('requests', []))):
+                or any(not isinstance(boundary, dict)
+                       or not isinstance(boundary.get('requests'), list)
+                       or any(not _has_current_decision_contract(row)
+                              for row in boundary['requests'])
+                       for boundary in dataset['boundaries'])):
+            if (dataset.get('context_schema') == 'v5-normalized-person-state'
+                    and isinstance(dataset.get('boundaries'), list)):
+                raise CommandError('Invalid v5 decision contract in frozen dataset')
             raise CommandError('Unsupported frozen dataset schema')
 
         rng = random.Random(options['seed'])

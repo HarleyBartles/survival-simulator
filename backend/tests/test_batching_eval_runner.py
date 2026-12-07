@@ -259,7 +259,7 @@ def test_evaluation_command_dry_run_never_constructs_a_provider_client(tmp_path,
     output_dir = tmp_path / 'evaluation'
     boundary = {'run_id': 'run-a', 'moment_sequence': 1, 'time': 60,
                 'requests': [record('p1'), record('p2')]}
-    dataset_path.write_text(json.dumps({'schema_version': 2, 'context_schema': 'v4-full-person-perception', 'content_sha256': 'digest',
+    dataset_path.write_text(json.dumps({'schema_version': 2, 'context_schema': 'v5-normalized-person-state', 'content_sha256': 'digest',
         'source_counts': {'boundaries': 1}, 'boundaries': [boundary]}), encoding='utf-8')
 
     def forbidden(*args, **kwargs):
@@ -278,6 +278,26 @@ def test_evaluation_command_dry_run_never_constructs_a_provider_client(tmp_path,
     assert not (output_dir / 'trials.jsonl').exists()
 
 
+def test_evaluation_command_rejects_v5_contract_mismatch_before_client_construction(tmp_path, monkeypatch):
+    dataset_path = tmp_path / 'dataset.json'
+    output_dir = tmp_path / 'evaluation'
+    request_row = record('p1')
+    request_row['request']['context']['decision_contract']['id'] = 'wrong-semantics'
+    request_row['ranked_request']['context']['decision_contract']['id'] = 'wrong-semantics'
+    dataset_path.write_text(json.dumps({'schema_version': 2,
+        'context_schema': 'v5-normalized-person-state',
+        'boundaries': [{'run_id': 'run-a', 'moment_sequence': 1, 'time': 60,
+                        'requests': [request_row]}]}), encoding='utf-8')
+    monkeypatch.setattr('simulation.management.commands.evaluate_jev_batching.JevClient',
+                        lambda *args, **kwargs: pytest.fail('Invalid contract must be rejected first'))
+
+    with pytest.raises(CommandError, match='Invalid v5 decision contract'):
+        call_command('evaluate_jev_batching', dataset=str(dataset_path), output_dir=str(output_dir),
+                     model='typesafe/jev-1.13', group_size=[2], repeats=1)
+
+    assert not output_dir.exists()
+
+
 def test_evaluation_command_seeded_boundary_sample_is_bounded_and_recorded(tmp_path, monkeypatch):
     dataset_path = tmp_path / 'dataset.json'
     output_dir = tmp_path / 'evaluation'
@@ -286,11 +306,13 @@ def test_evaluation_command_seeded_boundary_sample_is_bounded_and_recorded(tmp_p
         rows = [record(f'p{index}-a'), record(f'p{index}-b')]
         for row in rows:
             row['request_id'] = f'{index}:{row["person_id"]}'
+            row['request']['id'] = row['request_id']
+            row['ranked_request']['id'] = row['request_id']
             row['run_id'] = 'run-a'
             row['moment_sequence'] = index
         boundaries.append({'run_id': 'run-a', 'moment_sequence': index,
                            'time': index * 60, 'requests': rows})
-    dataset_path.write_text(json.dumps({'schema_version': 2, 'context_schema': 'v4-full-person-perception', 'content_sha256': 'digest',
+    dataset_path.write_text(json.dumps({'schema_version': 2, 'context_schema': 'v5-normalized-person-state', 'content_sha256': 'digest',
         'source_counts': {'boundaries': 4}, 'boundaries': boundaries}), encoding='utf-8')
     monkeypatch.setattr('simulation.management.commands.evaluate_jev_batching.JevClient',
                         lambda *args, **kwargs: pytest.fail('Dry run must not construct a live Jev client'))
@@ -310,7 +332,7 @@ def test_paid_evaluation_rejects_a_plan_over_the_call_cap_before_provider_use(tm
     output_dir = tmp_path / 'evaluation'
     boundary = {'run_id': 'run-a', 'moment_sequence': 1, 'time': 60,
                 'requests': [record('p1'), record('p2')]}
-    dataset_path.write_text(json.dumps({'schema_version': 2, 'context_schema': 'v4-full-person-perception', 'boundaries': [boundary]}), encoding='utf-8')
+    dataset_path.write_text(json.dumps({'schema_version': 2, 'context_schema': 'v5-normalized-person-state', 'boundaries': [boundary]}), encoding='utf-8')
     monkeypatch.setattr('simulation.management.commands.evaluate_jev_batching.JevClient',
                         lambda *args, **kwargs: pytest.fail('Provider must not be constructed'))
 
@@ -327,7 +349,7 @@ def test_paid_command_builds_packet_lists_for_grouped_trials(tmp_path, monkeypat
     output_dir = tmp_path / 'evaluation'
     rows = [record('p1'), record('p2')]
     boundary = {'run_id': 'run-a', 'moment_sequence': 1, 'time': 60, 'requests': rows}
-    dataset_path.write_text(json.dumps({'schema_version': 2, 'context_schema': 'v4-full-person-perception', 'content_sha256': 'digest',
+    dataset_path.write_text(json.dumps({'schema_version': 2, 'context_schema': 'v5-normalized-person-state', 'content_sha256': 'digest',
         'source_counts': {'boundaries': 1}, 'boundaries': [boundary]}), encoding='utf-8')
     observed = []
 
