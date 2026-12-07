@@ -1,8 +1,13 @@
 import copy
+import hashlib
+import json
 
 import pytest
 
-from simulation.batching_eval.packets import PacketTooLarge, build_packets, build_score_packets
+from simulation.batching_eval.packets import (
+    PacketTooLarge, build_group_score_packets, build_packets, build_score_packets,
+)
+from simulation.batching_eval.perspective_cases import controlled_perspective_cases
 
 
 def record(person_id, private_fact, source='radio', time=600):
@@ -15,7 +20,8 @@ def record(person_id, private_fact, source='radio', time=600):
                                                           'decision_reasons': ['announcement']},
                                     'context_candidates': [shared,
                                         {'id': f'private-{person_id}', 'kind': 'report', 'source': source,
-                                         'time': time, 'value': private_fact}]},
+                                         'source_kind': 'recorded', 'time': time,
+                                         'value': private_fact}]},
                         'options': [{'id': 'stay', 'label': 'Stay'},
                                     {'id': f'leave:{person_id}', 'label': 'Leave'}]},
             'observed_event_ids': ['event-9']}
@@ -24,13 +30,16 @@ def record(person_id, private_fact, source='radio', time=600):
 def test_grouped_shared_packet_factors_only_exact_source_and_time_matched_facts():
     left = record('p1', 'Alternate road is flooded', source='driver-A')
     right = record('p2', 'Alternate road is flooded', source='driver-B')
+    right['request']['context']['context_candidates'][0]['id'] = 'road-closure-for-p2'
+    right['request']['context']['context_candidates'][0]['path'] = 'history[1]'
     before = copy.deepcopy([left, right])
     group = {'event_id': 'event-9', 'requests': [left, right]}
 
     [packet] = build_packets(group, mode='grouped_shared', byte_limit=100_000)
 
     shared = packet['state']['shared_candidates']
-    assert [fact['id'] for fact in shared] == ['road-closure']
+    assert len(shared) == 1
+    assert shared[0]['value']['event_id'] == 'event-9'
     assert [item['id'] for item in packet['state']['people']['p1']['context']['context_candidates']] == [
         'private-p1']
     assert [item['id'] for item in packet['state']['people']['p2']['context']['context_candidates']] == [
@@ -53,6 +62,24 @@ def test_grouped_control_keeps_full_private_context_separate():
     assert packet['state']['people']['p2']['context'] == right['request']['context']
 
 
+def test_ranked_shared_packet_moves_only_selected_common_facts_to_shared_section():
+    shared = {'kind': 'observation', 'source': 'event:event-9', 'source_kind': 'recorded',
+              'time': 600, 'value': {'event_id': 'event-9', 'claim': 'The bridge is closed'}}
+    left = record('p1', 'private one')
+    right = record('p2', 'private two')
+    left['request']['context'] = {'decision_envelope': {'person': {'id': 'p1'}},
+                                  'selected_context': [{**shared, 'id': 'candidate-left'}]}
+    right['request']['context'] = {'decision_envelope': {'person': {'id': 'p2'}},
+                                   'selected_context': [{**shared, 'id': 'candidate-right'}]}
+
+    [packet] = build_packets({'event_id': 'event-9', 'requests': [left, right]},
+                             mode='grouped_shared', byte_limit=100_000)
+
+    assert len(packet['state']['shared_candidates']) == 1
+    assert packet['state']['people']['p1']['context']['selected_context'] == []
+    assert packet['state']['people']['p2']['context']['selected_context'] == []
+
+
 def test_group_packets_split_to_serialized_utf8_budget_without_dropping_people():
     people = [record(f'p{i}', 'x' * 400) for i in range(4)]
     group = {'event_id': 'event-9', 'requests': people}
@@ -61,6 +88,8 @@ def test_group_packets_split_to_serialized_utf8_budget_without_dropping_people()
 
     assert len(packets) > 1
     assert all(packet['serialized_bytes'] <= 1500 for packet in packets)
+    assert all(packet['serialized_bytes'] == len(json.dumps(packet['body'], ensure_ascii=False).encode('utf-8'))
+               for packet in packets)
     assert [request_id for packet in packets for request_id in packet['question_to_request'].values()] == [
         item['request_id'] for item in people]
 
@@ -93,4 +122,66 @@ def test_score_candidate_that_cannot_fit_is_rejected_without_silent_pruning():
 
     with pytest.raises(PacketTooLarge, match='large'):
         build_score_packets({'person_id': 'p1'}, [candidate], byte_limit=400)
+
+
+def test_grouped_score_packets_keep_person_and_candidate_mapping_across_chunks():
+    left = record('p1', 'Private report one')
+    right = record('p2', 'Private report two')
+    for index in range(3):
+        left['request']['context'].setdefault('history', []).append(
+            {'id': f'left-{index}', 'kind': 'history', 'time': index, 'text': 'x' * 500})
+        right['request']['context'].setdefault('history', []).append(
+            {'id': f'right-{index}', 'kind': 'history', 'time': index, 'text': 'y' * 500})
+
+    packets = build_group_score_packets({'event_id': 'event-9', 'requests': [left, right]},
+                                        mode='grouped_control', byte_limit=12_000)
+
+    mapped = [target for packet in packets for target in packet['candidate_to_question'].values()]
+    assert {item['person_id'] for item in mapped} == {'p1', 'p2'}
+    assert len(mapped) == len({(item['person_id'], item['candidate_id']) for item in mapped})
+    assert all(packet['serialized_bytes'] <= 12_000 for packet in packets)
+    assert all(set(packet['state']['people']) == {'p1', 'p2'} for packet in packets)
+
+
+def test_grouped_score_packet_falls_back_to_smaller_person_groups_when_envelope_is_too_wide():
+    left, right = record('p1', 'private'), record('p2', 'private')
+    left['request']['context']['person'] = {'id': 'p1', 'name': 'A' * 1800, 'role': 'guest'}
+    right['request']['context']['person'] = {'id': 'p2', 'name': 'B' * 1800, 'role': 'guest'}
+
+    packets = build_group_score_packets({'event_id': 'event-9', 'requests': [left, right]},
+                                        byte_limit=4500)
+
+    assert packets
+    assert all(packet['serialized_bytes'] <= 4500 for packet in packets)
+    assert all(len(packet['state']['people']) == 1 for packet in packets)
+    assert {target['person_id'] for packet in packets
+            for target in packet['candidate_to_question'].values()} == {'p1', 'p2'}
+
+
+@pytest.mark.parametrize('case', controlled_perspective_cases(), ids=lambda item: item['case_id'])
+def test_controlled_perspective_case_keeps_road_reports_personal_in_individual_and_grouped_packets(case):
+    group = case['group']
+    individual = build_packets(group, mode='individual')
+    grouped = build_packets(group, mode='grouped_shared')[0]
+    expected_owner = case['expected_owner']
+    shared_ids = {item['value'].get('event_id') for item in grouped['state']['shared_candidates']}
+    individual_owners = {
+        packet['state']['person']['id']:
+        {item['value'].get('event_id') for item in packet['state']['context_candidates']}
+        for packet in individual
+    }
+    grouped_owners = {
+        person_id: {item['value'].get('event_id') for item in record['context']['context_candidates']}
+        for person_id, record in grouped['state']['people'].items()
+    }
+
+    assert 'event-1' in shared_ids
+    assert 'road-report-1' not in shared_ids
+    assert 'road-report-2' not in shared_ids
+    assert 'road-report-1' in individual_owners[expected_owner]
+    assert 'road-report-1' in grouped_owners[expected_owner]
+    assert all('road-report-1' not in values for person_id, values in grouped_owners.items()
+               if person_id != expected_owner)
+    assert all(row['criteria'] == {'stay': 'Stay', 'leave:north': 'Try the north route'}
+               for row in grouped['questions'].values())
 

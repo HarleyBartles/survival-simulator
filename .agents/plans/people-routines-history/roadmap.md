@@ -19,7 +19,7 @@ This is a look-ahead roadmap, not authorization to implement every later stage. 
 | # | Title | Status | Plan File | Commit | PR | Rating | Notes |
 |---|---|---|---|---|---|---|---|
 | 1 | Purposeful waiting and personal pressure | complete | `01-purposeful-waiting.md` | `7e209d6` | #5 | merged | Merged to main; review and validation closed out. |
-| 2 | Jev context ranking and batching | in progress | `02-jev-batching-prototype.md` | - | #6 | - | Implement broad candidate rating for new individual decisions and evaluate grouped ranking and decisions offline. Live batching stays off pending evidence. |
+| 2 | Jev context ranking and batching | in progress | `02-jev-batching-prototype.md` | - | #6 | - | Implement broad candidate rating for new individual decisions and evaluate grouped ranking and decisions offline. The first 30-boundary report rejects grouped Jev ranking; live batching stays off. |
 | 3 | Families, identities and background | pending | To write | - | - | - | Build on the saved family design and the history contract from stage 1. |
 | 4 | Hotel duties and everyday routines | pending | To write | - | - | - | Give staff jobs, shifts, breaks and tasks, with individual decisions under pressure. |
 | 5 | Simulated hotel lead-up | pending | To write | - | - | - | Explore a bounded pre-18:00 simulation after ordinary routines exist; compare usefulness and cost. |
@@ -44,6 +44,8 @@ After stage 1 merges, implement a typed Jev `Score` phase that rates a broad set
 In the same iteration, evaluate individual versus grouped Score and Choice phases offline against the concurrent individual-call baseline. Group only requests with evidence of the same personally perceived event; a shared room alone is insufficient. Compare grouped requests with complete separate contexts and grouped requests that factor only exactly equivalent facts. Keep every person's options, concerns, reasons, knowledge and candidate context, and test whether private context changes another person's ranking or answer. Do not enable live batching until evidence supports it.
 
 The implementation plan remains provisional. Before execution, refresh `.agents/specs/jev-batching-prototype.md` and `.agents/plans/people-routines-history/02-jev-batching-prototype.md` against the merged purposeful-waiting implementation, current provider contract, limits and available recorded boundaries. If records cannot establish personal facts or shared observations, report the gap and an inconclusive result.
+
+Stage 2 spike outcome (2026-12-07): the stopped sample supplied 137 committed boundaries and 1,086 decision requests from one run. A seeded 30-boundary sample produced 552 complete trials (2,020 provider attempts) at $1.007671 in provider-reported usage cost. Individually ranked decisions differed from the prior full-context call in 39.3% of paired choices; this measures context-funnel drift, not correctness. Grouped ranking had 52.2% (control) and 50.0% (shared context) paired choice disagreement against ranked individual calls, versus 8.8% ranked-individual repeat variability. The report rejects grouped ranking, leaves plain grouped-choice conditions inconclusive, and recommends individual calls. Keep live batching disabled. The separate controlled knowledge-swap cases preserved private reports in their owner's packet; a three-person grouped choice changed for the person with the open-road report, so retain the perspective-case outputs for follow-up.
 
 ## Stage 3: Families, identities and background
 

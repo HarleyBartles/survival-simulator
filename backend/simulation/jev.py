@@ -8,11 +8,15 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from .batching_eval.packets import PacketTooLarge, build_score_packets
+from .context_candidates import build_rankable_context
+
 ROUTES = {
     'typesafe': ('https://api.typesafe.ai/v1/systemone', 'jev-latest'),
     'openrouter': ('https://openrouter.ai/api/alpha/decisions', 'typesafe/jev-1.13'),
 }
 RETRYABLE = {429, 500, 502, 503, 504, 524, 529}
+SCORE_ROUNDING_TOLERANCE = 0.035
 
 
 class JevError(Exception):
@@ -44,7 +48,8 @@ def http_transport(endpoint, body, headers, timeout):
 
 class JevClient:
     def __init__(self, route='openrouter', api_key=None, endpoint=None, model=None,
-                 timeout=30, max_attempts=3, transport=http_transport, sleep=time.sleep):
+                 timeout=30, max_attempts=3, request_byte_limit=3 * 25600,
+                 transport=http_transport, sleep=time.sleep):
         if route not in ROUTES:
             raise ValueError('Unsupported Jev route')
         default_endpoint, default_model = ROUTES[route]
@@ -53,15 +58,148 @@ class JevClient:
         if (target.scheme != 'https' or target.hostname != expected.hostname or target.port not in (None, 443)
                 or target.username or target.password or target.fragment):
             raise ValueError('Endpoint must use the selected provider HTTPS origin')
-        if not 1 <= max_attempts <= 3 or timeout <= 0:
+        if not 1 <= max_attempts <= 3 or timeout <= 0 or request_byte_limit <= 0:
             raise ValueError('Invalid attempt limit or timeout')
         self.route, self.endpoint, self.model = route, endpoint, model or default_model
         self.api_key = api_key if api_key is not None else os.environ.get(
             'TYPESAFE_API_KEY' if route == 'typesafe' else 'OPENROUTER_API_KEY', '')
         self.timeout, self.max_attempts = timeout, max_attempts
+        self.request_byte_limit = request_byte_limit
         self.transport, self.sleep = transport, sleep
 
     def decide(self, request):
+        if 'clock' in request.get('context', {}):
+            return self._decide_with_ranked_context(request)
+        return self._decide_choice(request)
+
+    def _decide_with_ranked_context(self, request):
+        envelope, candidates = build_rankable_context(request['context'], request['options'])
+        packets = build_score_packets(envelope, candidates, self.request_byte_limit, self.model)
+        all_scores, chunks, attempts = [], [], 0
+        returned_model = None
+        for packet in packets:
+            payload, count = self._post(packet['body'])
+            attempts += count
+            model, scores = self._validate_scores(packet, payload, count)
+            if returned_model is not None and returned_model != model:
+                raise JevError('invalid_answer', 'Jev changed model between context-rating chunks', count)
+            returned_model = model
+            all_scores.extend(scores)
+            chunks.append({'model': model, 'usage': payload['usage'], 'attempts': count,
+                           'candidate_ids': list(packet['candidate_to_question'].values()),
+                           'question_to_candidate': packet['candidate_to_question'],
+                           'response': payload})
+
+        candidate_by_id = {item['id']: item for item in candidates}
+        ranked = sorted(all_scores, key=lambda item: (
+            -item['score'],
+            -(candidate_by_id[item['candidate_id']].get('time')
+              if isinstance(candidate_by_id[item['candidate_id']].get('time'), (int, float)) else -1),
+            item['candidate_id']))
+        selected = [candidate_by_id[item['candidate_id']] for item in ranked[:20]]
+        choice_context = {'decision_envelope': envelope, 'selected_context': selected}
+        choice_request = {**request, 'context': choice_context}
+        answer = self._decide_choice(choice_request)
+        if returned_model and answer['evidence']['model'] != returned_model:
+            raise JevError('invalid_answer', 'Jev changed model between context rating and action choice',
+                           answer['evidence']['attempts'])
+        answer['evidence']['attempts'] += attempts
+        answer['evidence']['choice_context'] = choice_context
+        answer['evidence']['selected_candidate_ids'] = [item['id'] for item in selected]
+        answer['evidence']['context_rating'] = {
+            'provider': 'jev', 'model': returned_model or self.model,
+            'candidate_count': len(candidates), 'scores': ranked, 'chunks': chunks,
+            'attempts': attempts,
+        }
+        return answer
+
+    def _validate_scores(self, packet, payload, attempts):
+        question_ids = set(packet['candidate_to_question'])
+        try:
+            model, usage, answers = payload['model'], payload['usage'], payload['answers']
+            valid = (isinstance(model, str) and bool(model) and isinstance(usage, dict)
+                     and isinstance(answers, dict) and set(answers) == question_ids)
+            scores = []
+            if valid:
+                for question_id, candidate_id in packet['candidate_to_question'].items():
+                    target = candidate_id
+                    if isinstance(target, dict):
+                        candidate_id = target['candidate_id']
+                    answer = answers[question_id]
+                    probabilities = answer['probabilities']
+                    expected_levels = {str(index) for index in range(len(packet['questions'][question_id]['criteria']))}
+                    score, confidence = answer['score'], answer['confidence']
+                    valid_answer = (answer['type'] == 'score' and set(probabilities) == expected_levels
+                                    and isinstance(score, (int, float)) and not isinstance(score, bool)
+                                    and math.isfinite(score) and 0 <= score <= len(expected_levels) - 1
+                                    and isinstance(confidence, (int, float)) and not isinstance(confidence, bool)
+                                    and math.isfinite(confidence) and 0 <= confidence <= 1
+                                    and all(isinstance(value, (int, float)) and not isinstance(value, bool)
+                                            and math.isfinite(value) and 0 <= value <= 1
+                                            for value in probabilities.values())
+                                    and abs(sum(probabilities.values()) - 1) <= 0.01)
+                    weighted_score = sum(int(level) * probability
+                                         for level, probability in probabilities.items())
+                    valid_answer = valid_answer and abs(score - weighted_score) <= SCORE_ROUNDING_TOLERANCE
+                    if not valid_answer:
+                        valid = False
+                        break
+                    scores.append({'candidate_id': candidate_id, 'score': float(score),
+                                   'confidence': float(confidence),
+                                   'probabilities': {key: float(value) for key, value in probabilities.items()},
+                                   **({'request_id': target['request_id'], 'person_id': target['person_id']}
+                                      if isinstance(target, dict) else {})})
+        except (KeyError, TypeError, AttributeError, ValueError):
+            valid, scores = False, []
+        if not valid:
+            raise JevError('invalid_answer', 'Jev returned incomplete or invalid context ratings', attempts)
+        return model, scores
+
+    def rate_packet(self, packet):
+        """Execute one Score packet for the offline evaluator, without applying its result."""
+        payload, attempts = self._post(packet['body'])
+        model, scores = self._validate_scores(packet, payload, attempts)
+        return {'model': model, 'scores': scores, 'usage': payload['usage'],
+                'attempts': attempts, 'response': payload}
+
+    def decide_many(self, packet):
+        """Execute a grouped Choice packet for offline evaluation only."""
+        expected = set(packet['question_to_request'])
+        try:
+            payload, attempts = self._post(packet['body'])
+            model, usage, answers = payload['model'], payload['usage'], payload['answers']
+            valid = (isinstance(model, str) and bool(model) and isinstance(usage, dict)
+                     and isinstance(answers, dict) and set(answers) == expected)
+            results = {}
+            if valid:
+                for question_id, request_id in packet['question_to_request'].items():
+                    answer = answers[question_id]
+                    criteria = packet['questions'][question_id]['criteria']
+                    choice, probabilities = answer['choice'], answer['probabilities']
+                    confidence = answer.get('confidence')
+                    valid_answer = (answer['type'] == 'choice' and choice in criteria
+                        and isinstance(probabilities, dict) and set(probabilities) == set(criteria)
+                        and all(isinstance(value, (int, float)) and not isinstance(value, bool)
+                                and math.isfinite(value) and 0 <= value <= 1
+                                for value in probabilities.values())
+                        and abs(sum(probabilities.values()) - 1) <= 0.01)
+                    if confidence is not None:
+                        valid_answer = valid_answer and isinstance(confidence, (int, float)) and not isinstance(confidence, bool) and math.isfinite(confidence) and 0 <= confidence <= 1
+                    if not valid_answer:
+                        valid = False
+                        break
+                    results[request_id] = {'option_id': choice,
+                                           'probabilities': probabilities,
+                                           'confidence': confidence}
+        except (JevError, KeyError, TypeError, AttributeError):
+            raise
+        if not valid:
+            raise JevError('invalid_answer', 'Jev returned incomplete or invalid grouped choices', attempts)
+        return {'answers': results, 'evidence': {'provider': 'jev', 'route': self.route,
+                'model': model, 'usage': usage, 'attempts': attempts, 'response': payload,
+                'question_to_request': packet['question_to_request']}}
+
+    def _decide_choice(self, request):
         options = request['options']
         if not options or len({item['id'] for item in options}) != len(options):
             raise JevError('invalid_request', 'Choice options must be nonempty and distinct')
@@ -114,7 +252,15 @@ class JevClient:
                     'instructions': 'Given this person, their knowledge and circumstances, which action do they choose now?',
                     'criteria': criteria}}}
         # Sheg reserves 20% of the documented context and estimates one token per 3 UTF-8 bytes.
-        if len(json.dumps(body, ensure_ascii=False).encode('utf-8')) > 3 * 25600:
+        payload, attempt = self._post(body)
+        result = self._validate(request, criteria, payload, attempt)
+        result['evidence']['question'] = body['questions']
+        return result
+
+    def _post(self, body):
+        if not self.api_key:
+            raise JevError('authentication', 'Jev API key is not configured')
+        if len(json.dumps(body, ensure_ascii=False).encode('utf-8')) > self.request_byte_limit:
             raise JevError('invalid_request', 'Estimated decision context exceeds the supported limit')
         headers = {'Authorization': f'Bearer {self.api_key}', 'Content-Type': 'application/json'}
         for attempt in range(1, self.max_attempts + 1):
@@ -136,9 +282,7 @@ class JevClient:
                 raise JevError('authentication', f'Jev authentication failed (HTTP {status})', attempt, status)
             if status != 200:
                 raise JevError('provider_unavailable', f'Jev request failed (HTTP {status})', attempt, status)
-            result = self._validate(request, criteria, payload, attempt)
-            result['evidence']['question'] = body['questions']
-            return result
+            return payload, attempt
         raise AssertionError('Unreachable retry state')
 
     def _validate(self, request, criteria, payload, attempts):
@@ -147,6 +291,7 @@ class JevClient:
             answer = payload['answers'][request['id']]
             choice, probabilities = answer['choice'], answer['probabilities']
             valid = (isinstance(model, str) and bool(model) and isinstance(usage, dict)
+                     and set(payload['answers']) == {request['id']}
                      and answer['type'] == 'choice' and choice in criteria
                      and isinstance(probabilities, dict) and set(probabilities) == set(criteria)
                      and all(isinstance(value, (int, float)) and not isinstance(value, bool)

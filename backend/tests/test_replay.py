@@ -58,6 +58,16 @@ def test_unpowered_announcement_is_rejected_without_mutation():
 
 def test_fork_copies_recorded_inputs_and_checkpoint_without_calling_provider(monkeypatch):
     run_id, moment = committed_and_paused()
+    recorded = Decision.objects.filter(moment=moment).first()
+    recorded.answer['evidence'] = {
+        'selected_candidate_ids': ['context:history:h1:history[0]'],
+        'choice_context': {'decision_envelope': {'decision_reasons': ['announcement']},
+                           'selected_context': [{'id': 'context:history:h1:history[0]', 'score': 3.0}]},
+        'context_rating': {'model': 'jev-test', 'scores': [
+            {'candidate_id': 'context:history:h1:history[0]', 'score': 3.0,
+             'confidence': 0.8, 'probabilities': {'0': 0, '1': 0, '2': 0, '3': 1}}]},
+    }
+    recorded.save(update_fields=['answer'])
     from simulation.jev import JevClient
     def forbidden(*args, **kwargs):
         raise AssertionError('Replay must not call Jev')

@@ -1,0 +1,142 @@
+import json
+
+from django.core.management import call_command
+
+from simulation.batching_eval.analysis import analyze, render_report
+
+
+MODES = ('ranked_context', 'grouped_control', 'ranked_grouped_control',
+         'grouped_shared', 'ranked_grouped_shared')
+
+
+def trial(boundary, mode, repeat, choice, model='jev-1.13', options=('stay', 'leave'),
+          cost=0.001, duration=3):
+    probability = 1.0
+    return {'trial_id': f'{boundary}-{mode}-{repeat}', 'run_id': 'run-a',
+            'moment_sequence': int(boundary), 'boundary_key': boundary,
+            'unit_id': f'{boundary}:2:event:0', 'group_size': 2, 'repeat': repeat,
+            'mode': mode, 'status': 'complete', 'elapsed_seconds': duration,
+            'estimated_cost_usd': cost, 'perspective_cases_reviewed': True,
+            'usage': [{'model': model, 'usage': {'input_tokens': 200, 'output_tokens': 5}}],
+            'responses': [{'status': 200, 'payload': {'model': model}}],
+            'answers': [{'request_id': '1:p1', 'option_id': choice,
+                         'probabilities': {option: probability if option == choice else 0
+                                           for option in options}},
+                        {'request_id': '1:p2', 'option_id': choice,
+                         'probabilities': {option: probability if option == choice else 0
+                                           for option in options}}]}
+
+
+def paired_trials():
+    rows = []
+    for boundary in ('10', '20'):
+        for repeat, choice in enumerate(('stay', 'leave')):
+            rows.append(trial(boundary, 'individual', repeat, choice, cost=0.002, duration=5))
+            for mode in MODES:
+                rows.append(trial(boundary, mode, repeat, choice))
+    return rows
+
+
+def test_analysis_pairs_same_decisions_and_clusters_interval_by_boundary():
+    report = analyze(paired_trials(), {'source_counts': {'boundaries': 2}}, seed=3)
+
+    grouped = report['conditions']['grouped_control']
+    assert report['baseline_repeat_disagreement'] == 1.0
+    assert grouped['matched_decisions'] == 8
+    assert grouped['selected_choice_disagreement'] == 0.0
+    assert grouped['difference_from_baseline_repeat'] == -1.0
+    assert grouped['boundary_bootstrap_95_difference_interval'] == [-1.0, -1.0]
+    assert grouped['total_variation_median'] == 0.0
+    assert grouped['estimated_cost_usd'] == 0.004
+    assert grouped['estimated_cost_reduction_vs_individual'] == 0.5
+    assert report['quality_gate']['status'] == 'pass'
+    assert report['benefit_gate']['status'] == 'pass'
+    assert report['trial_coverage'] == {'boundaries': 2, 'decisions': 4}
+    assert 'consider a bounded' in report['recommendation'].lower()
+    assert '| grouped_control |' in render_report(report)
+
+
+def test_analysis_excludes_model_and_option_mismatches_and_keeps_cost_unknown():
+    rows = [trial('10', 'individual', 0, 'stay', model='jev-1.13'),
+            trial('10', 'individual', 1, 'leave', model='jev-1.13'),
+            trial('10', 'grouped_control', 0, 'stay', model='jev-1.14', cost=None),
+            trial('10', 'grouped_control', 1, 'leave', model='jev-1.13',
+                  options=('stay', 'leave', 'wait'), cost=None)]
+    report = analyze(rows, {'source_counts': {'boundaries': 1}}, seed=4)
+
+    assert report['conditions']['grouped_control']['matched_decisions'] == 0
+    assert report['exclusions']['unmatched_model_pairs'] > 0
+    assert report['exclusions']['unmatched_option_pairs'] > 0
+    assert report['conditions']['grouped_control']['estimated_cost_usd'] is None
+    assert report['quality_gate']['status'] == 'inconclusive'
+    assert report['benefit_gate']['status'] == 'inconclusive'
+
+
+def test_ranked_group_conditions_compare_against_ranked_individual_baseline():
+    rows = []
+    for repeat in (0, 1):
+        rows.extend([
+            trial('10', 'individual', repeat, 'stay'),
+            trial('10', 'ranked_context', repeat, 'leave'),
+            trial('10', 'ranked_grouped_control', repeat, 'leave'),
+            trial('10', 'ranked_grouped_shared', repeat, 'leave'),
+        ])
+
+    report = analyze(rows, {'source_counts': {'boundaries': 1}}, seed=9)
+
+    assert report['conditions']['ranked_grouped_control']['baseline_mode'] == 'ranked_context'
+    assert report['conditions']['ranked_grouped_control']['selected_choice_disagreement'] == 0
+    assert report['conditions']['ranked_grouped_shared']['selected_choice_disagreement'] == 0
+
+
+def test_quality_failure_uses_matching_ranked_baseline_without_claiming_context_drift_is_batching():
+    rows = []
+    for boundary in ('10', '20'):
+        for repeat in (0, 1):
+            rows.extend([
+                trial(boundary, 'individual', repeat, 'stay'),
+                trial(boundary, 'ranked_context', repeat, 'stay'),
+                trial(boundary, 'grouped_control', repeat, 'stay'),
+                trial(boundary, 'grouped_shared', repeat, 'stay'),
+                trial(boundary, 'ranked_grouped_control', repeat, 'leave'),
+                trial(boundary, 'ranked_grouped_shared', repeat, 'leave'),
+            ])
+
+    report = analyze(rows, {'source_counts': {'boundaries': 2}}, seed=9)
+
+    assert report['quality_gate']['status'] == 'fail'
+    assert report['quality_gate']['compared_modes'] == [
+        'grouped_control', 'ranked_grouped_control', 'grouped_shared', 'ranked_grouped_shared']
+    assert report['conditions']['ranked_context']['selected_choice_disagreement'] == 0
+    assert report['conditions']['ranked_grouped_control']['difference_from_baseline_repeat'] == 1
+
+
+def test_one_boundary_has_no_bootstrap_interval_and_failure_is_visible():
+    rows = [trial('10', 'individual', 0, 'stay'),
+            trial('10', 'grouped_control', 0, 'stay')]
+    rows[-1]['status'] = 'failed'
+    rows[-1]['error'] = {'code': 'invalid_answer'}
+    report = analyze(rows, {'source_counts': {'boundaries': 1}})
+
+    assert report['failed_trials'] == 1
+    assert report['conditions']['grouped_control']['boundary_bootstrap_95_difference_interval'] is None
+    assert report['quality_gate']['status'] == 'fail'
+    assert report['benefit_gate']['status'] == 'inconclusive'
+
+
+def test_report_command_writes_machine_and_human_readable_outputs(tmp_path):
+    trials_path = tmp_path / 'trials.jsonl'
+    dataset_path = tmp_path / 'dataset.json'
+    output_dir = tmp_path / 'report'
+    trials_path.write_text('\n'.join(json.dumps(item) for item in paired_trials()) + '\n', encoding='utf-8')
+    dataset_path.write_text(json.dumps({'source_counts': {'boundaries': 2}}), encoding='utf-8')
+
+    call_command('report_jev_batching', trials=str(trials_path), dataset=str(dataset_path),
+                 output_dir=str(output_dir), seed=3)
+
+    report = json.loads((output_dir / 'report.json').read_text(encoding='utf-8'))
+    markdown = (output_dir / 'report.md').read_text(encoding='utf-8')
+    assert report['trial_count'] == len(paired_trials())
+    assert report['trial_coverage']['boundaries'] == 2
+    assert 'Quality gate' in markdown
+    assert 'estimated cost' in markdown.lower()
