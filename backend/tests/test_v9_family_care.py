@@ -173,6 +173,47 @@ def test_care_move_starts_one_group_journey_for_caregiver_and_child():
     assert state['family_journeys'][journey_id]['member_ids'] == sorted([caregiver['id'], child['id']])
 
 
+def test_care_search_travels_to_sourced_sighting_without_reading_hidden_guardian_location():
+    state = scenario_for_version(9, 1007)
+    child = next(person for person in state['people'].values()
+                 if 7 <= person.get('age', 18) <= 12)
+    caregiver = next(person for person in state['people'].values()
+                     if person['role'] == 'guest' and person.get('age', 18) >= 18
+                     and person['family_id'] != child['family_id'])
+    guardian = state['people'][child['guardians'][0]]
+    caregiver['dependents'] = []
+    caregiver['location'] = child['location'] = guardian['location'] = 'lobby'
+    caregiver['temporary_care'] = {'id': 'care-1007', 'child_id': child['id'],
+                                    'caregiver_id': caregiver['id'],
+                                    'original_guardian_id': guardian['id'], 'status': 'active'}
+    child['temporary_caregiver_id'] = caregiver['id']
+    guardian['hidden'] = True
+    child['known_person_locations'][guardian['id']] = {
+        'person_id': guardian['id'], 'location': 'restaurant', 'observed_at': 1,
+        'source_id': 'child-sighting', 'source_kind': 'observed_departure'}
+    caregiver['next_decision_at'] = state['time']
+    for other in state['people'].values():
+        if other['id'] not in (caregiver['id'], child['id'], guardian['id']):
+            other['next_decision_at'] = 100000
+            other['pending_observations'] = []
+            other['hidden'] = True
+
+    option = next(item for item in available_decisions_v9(state, caregiver['id'])
+                  if item.get('kind') == 'care_search' and item.get('destination') == 'restaurant')
+    decision = SimpleNamespace(request={'person_id': caregiver['id']},
+                               answer={'option_id': option['id']}, request_id='care-sourced-search')
+    state, events = evolve_moment_v9(state, [decision])
+
+    journey = next(iter(state['family_journeys'].values()))
+    assert journey['destination'] == 'restaurant'
+    assert state['people'][caregiver['id']]['location'] == 'lobby'
+    assert state['people'][caregiver['id']]['activity']['kind'] == 'travel'
+    assert state['people'][caregiver['id']]['activity']['destination'] == 'restaurant'
+    assert state['people'][guardian['id']]['location'] == 'lobby'
+    assert state['people'][guardian['id']]['hidden'] is True
+    assert any(event['kind'] == 'family_reunion_search_started' for event in events)
+
+
 def test_temporary_care_trip_arrival_does_not_start_an_unrequested_rest():
     state = scenario_for_version(9, 1006)
     child = next(person for person in state['people'].values()

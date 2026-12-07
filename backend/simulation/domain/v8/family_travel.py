@@ -216,6 +216,10 @@ def resolve_family_option(state, person_id, option, rng):
     if option_id.startswith('family_travel:accept_alternate_destination:'):
         destination = option_id.rsplit(':', 1)[-1]
         request['destination'] = destination
+        request['selected_approach'] = 'travel_to'
+        request['selected_target'] = destination
+        if request.get('care_search_destination') != destination:
+            request['care_search_destination'] = None
     willing = [request['guardian_id'], *request['automatically_included_ids']]
     willing.extend(child_id for child_id, response in request['responses'].items()
                     if (response.get('option_id') == 'family_travel:follow'
