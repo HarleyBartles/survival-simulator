@@ -90,4 +90,4 @@
 - [x] Exercise event-driven behavior with scripted providers and bounded scenarios. Validate backend and frontend behavior, production build, Django system checks and migration consistency.
 - [x] With the user's provider configuration, verify that a fresh v3 run advances through committed boundaries and pauses cleanly when requested. Treat this as a startup and progression check, not evidence of typical outcomes. Earlier exploratory runs were cleared at the user's request.
 - [x] Review the whole branch against the spec and staged changes, including readiness edits and the scoped run reset. Resolve findings and commit. Ignore generated `.playwright-mcp/` outputs and exclude local artifacts or credentials.
-- [ ] Push the branch and raise one PR containing the design, plan, readiness fixes and implementation. Attach the PR to this chat; describe actual validation and remaining limitations.
+- [x] Push the branch and open PR #4 containing the design, plan, readiness fixes and implementation. Attach it to this chat; describe validation and remaining limitations.
