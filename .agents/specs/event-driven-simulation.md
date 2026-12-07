@@ -6,7 +6,7 @@ Make the 100-person hotel run advance through meaningful simulated time while pe
 
 Jev makes choices for a person from their own perspective. The engine performs the chosen activity, enforces physical rules and records outcomes. There is no global simulation tick. The clock advances to the next scheduled event or decision deadline. A decision count is not a measure of elapsed game time.
 
-Intervention design is out of scope. Existing intervention and fork behavior must remain usable for supported old versions; do not silently change their semantics or introduce an unrecorded intervention into a frozen decision batch.
+Intervention redesign is out of scope. Preserve the existing in-world announcement and fork capabilities for new runs, without introducing an unrecorded intervention into a frozen decision batch.
 
 ## Time and scheduled events
 
@@ -40,7 +40,7 @@ Process immediate consequences at the same game time in finite stages. Define an
 
 ## Durability, recovery and versions
 
-New runs use a new rules version. Preserve version 1 and 2 state, replay and inspection under their existing rules; do not reinterpret old checkpoints. Persist initial state, configuration, schedule and event ordering, random state, decisions and answers, activity progress, observations, and checkpoints sufficient to recover and replay. Scheduled events are data, not in-memory callbacks. A restart resumes at the last committed boundary, retains valid answers for an open batch and does not apply partial outcomes twice. Replay and supported forks use recorded answers and random state without new Jev calls. Reject unsupported or inconsistent history explicitly.
+New runs use the current event-driven rules. Old runs may be cleared when incompatible; do not reinterpret old checkpoints under new rules. Retire legacy version support when it is no longer needed. Persist initial state, configuration, schedule and event ordering, random state, decisions and answers, activity progress, observations, and checkpoints sufficient to recover and replay. Scheduled events are data, not in-memory callbacks. A restart resumes at the last committed boundary, retains valid answers for an open batch and does not apply partial outcomes twice. Replay and supported forks use recorded answers and random state without new Jev calls. Reject unsupported or inconsistent history explicitly.
 
 On Jev failure or invalid answer after bounded retries, preserve successful sibling answers and stop at the decision boundary with an actionable error. Retry requests only missing or failed answers. Pause and stop requests are visible immediately and take effect at a safe committed boundary; show when waiting for a decision batch. Service readiness must distinguish an available API and database from a working simulation worker. The existing local readiness changes should be reviewed and included in the iteration PR if they meet this contract.
 
@@ -48,14 +48,14 @@ On Jev failure or invalid answer after bounded retries, preserve successful sibl
 
 Display game time separately from wall time and decision count. Show run state, including advancing, waiting for Jev, paused, stopped and failed, and the number and reasons for pending decisions when known. Show people on the hotel map with their current location and recorded movement along connected rooms, corridors and stairs. Person details include intention, activity, destination, status, relationships and recent events. The timeline presents meaningful events in game-time order and exposes decision reasons and outcomes.
 
-Record event times and activity start, route, completion and interruption data so playback can interpolate travel according to game time. The viewer is a consumer of recorded state, not the authority on occupancy or events. Seeking, pausing, changing floors and playback of sparse time intervals must not fabricate arrivals. Existing runs remain viewable with their available historical detail; missing travel intervals are not represented as recorded facts. A future event can be shown only when known from committed scheduling state, and the UI must not imply a predicted outcome is certain.
+Record event times and activity start, route, completion and interruption data so playback can interpolate travel according to game time. The viewer is a consumer of recorded state, not the authority on occupancy or events. Seeking, pausing, changing floors and playback of sparse time intervals must not fabricate arrivals. Incompatible old runs may be cleared; missing travel intervals are never represented as recorded facts. A future event can be shown only when known from committed scheduling state, and the UI must not imply a predicted outcome is certain.
 
 ## Acceptance
 
 - Quiet time advances to the next meaningful boundary without repeated Jev calls for continuing activities. A seven-day run can progress beyond the opening minutes without a one-second decision loop.
 - Travel across multiple spaces, food and rest complete with modeled durations; a changed circumstance interrupts the right people, and a failed attempt produces a recorded reason and bounded retry behavior.
 - Same-time arrivals, infection changes, reactions and competition follow the specified ordering; seeded tie results, cancellation and restart are reproducible.
-- A failed Jev batch retains valid answers and resumes without partial or duplicate application. Old runs remain inspectable and replay under their original version.
+- A failed Jev batch retains valid answers and resumes without partial or duplicate application. Runs made by this iteration replay under their recorded rules.
 - The UI distinguishes game time from decision activity, displays a person's intention and activity, and plays recorded movement and events accurately.
 - Evaluate a real run for elapsed game time, decision and event counts, repeated attempts and several individual histories. Provider responses vary, so a single narrative is evidence for that run, not proof of general behavior.
 

@@ -4,7 +4,7 @@
 
 **Goal:** Make new hotel runs advance through meaningful game time, ask Jev only when people need decisions, and make their activities and progress observable.
 
-**Architecture:** Introduce version 3 alongside frozen versions 1 and 2. A serializable event schedule advances to the next boundary, records observations and decision reasons, and uses the existing durable frozen decision barrier. Recorded activity intervals and events drive React and Phaser playback.
+**Architecture:** Introduce event-driven rules for new runs, retiring obsolete versions where appropriate. A serializable event schedule advances to the next boundary, records observations and decision reasons, and uses the existing durable frozen decision barrier. Recorded activity intervals and events drive React and Phaser playback.
 
 **Tech Stack:** Django, MySQL, Python, Jev adapter, React, TypeScript, Phaser, pytest and Vitest.
 
@@ -14,7 +14,7 @@
 
 ## Global constraints
 
-- Keep version 1 and 2 replay and run behavior unchanged; new runs use version 3. Preserve user data and the running local checkout.
+- New runs use event-driven rules. The user authorizes clearing incompatible old runs; do not reinterpret their snapshots. Preserve unrelated data and the running local checkout.
 - Jev selects from person-specific choices; engine rules resolve physical outcomes. Never silently substitute a decision.
 - Game time is integer seconds; no global tick and no Jev call merely for time passing or traversing a doorway.
 - Preserve the existing decision barrier, bounded provider retries, recorded answers, checkpoints and seeded randomness. Intervention redesign is excluded.
@@ -27,7 +27,7 @@
 - Multiple events or decisions at the same time leak knowledge or favor a fixed person: ordering and competition coverage in Task 3.
 - An interrupted journey or activity resumes with incorrect progress: behavior and playback coverage in Tasks 2 and 5.
 - A failing Jev batch or unavailable worker looks like a running simulation: lifecycle and UI coverage in Tasks 4 and 5.
-- Old recordings or forks are interpreted as version 3: compatibility coverage in Task 4.
+- An incompatible old run is accidentally interpreted under new rules: clear or explicitly reject it as covered in Task 4.
 
 ## Task 1: Version 3 clock and durable schedule
 
@@ -35,7 +35,7 @@
 
 **Interfaces:** `scenario_for_version(3, seed)` creates a version 3 snapshot; `schedule_event(state, time, kind, subject, payload)` adds serializable events with a monotonic stable ID; `next_boundary(state)` returns the earliest valid scheduled time or scenario end. Persist schedule, activity ownership and RNG in the snapshot. A stale event whose owner/activity ID no longer matches has no effect.
 
-- [ ] Start from the design branch on latest main. Inspect the existing version dispatch, scenario generation and replay paths; preserve the v1/v2 implementations and add v3 dispatch rather than editing their behavior.
+- [ ] Start from the design branch on latest main. Inspect existing version dispatch, scenario generation and replay paths; add v3 and remove obsolete dispatch and implementations where no longer needed. Do not reinterpret incompatible snapshots.
 - [ ] Add behavioral cases for a long quiet interval, equal-time stable ordering, a cancelled activity whose old arrival is skipped, and a need threshold crossed during a long interval. Prove each new case can fail for its intended reason before restoring the implementation.
 - [ ] Add schedule initialization and serializable event records; compute elapsed needs and the exact next urgent threshold, activity completion, infection event and scenario end. End-time events resolve before the completion status. If no earlier event exists, advance to the end. Do not introduce a recurring all-person decision sweep.
 - [ ] Run the focused pytest files using the repository venv and MySQL test database as described in `README.md`. Commit the working slice.
@@ -62,16 +62,16 @@
 - [ ] Recheck availability when an attempt takes effect; record success or failure for each participant. Ensure each decision sees the same post-event snapshot, and outcomes do not depend on provider response order. Persist random state and event order.
 - [ ] Run focused tests and commit.
 
-## Task 4: Durable worker, readiness and old runs
+## Task 4: Durable worker, readiness and run reset
 
-**Files:** Modify `backend/simulation/{services,worker,replay,api,models}.py`, `backend/config/views.py`, `backend/simulation/management/commands/simulation_worker.py`; add migration if required; cover using `backend/tests/test_worker.py`, `test_v2_worker_replay.py`, `test_replay.py`, `test_health.py`, `test_api.py` and `test_v3_worker_replay.py`.
+**Files:** Modify `backend/simulation/{services,worker,replay,api,models}.py`, `backend/config/views.py`, `backend/simulation/management/commands/simulation_worker.py`; add migration if required; cover using `backend/tests/test_worker.py`, `test_replay.py`, `test_health.py`, `test_api.py` and `test_v3_worker_replay.py`.
 
 **Interfaces:** Existing `prepare_moment`, `record_answer` and `commit_moment` retain transactional barrier semantics; v3 persists schedule and event state at committed boundaries. Health reports API/database and fresh worker heartbeat independently; start, resume and retry reject an unavailable worker with an actionable error.
 
 - [ ] Review the uncommitted readiness changes in `Z:\survival-simulator`: heartbeat model/migration and status helper, health and control endpoints, worker error handling, and frontend status changes. Port them deliberately into this branch, preserving the original checkout until their final disposition. Fix lease ownership and error classification rather than catching broad exceptions as invalid answers. Retain only changes that meet the design; include them in the iteration PR and tidy the original checkout only after safe custody is established.
 - [ ] Cover worker offline versus online, heartbeat expiry, start rejection, worker restart with an open batch containing a saved answer, failed-answer retry, stop while decisions are pending, and a stale event across restart. Prove each new test fails for its reason and restore.
-- [ ] Dispatch v3 create, evolution, replay and forks by recorded version; test version 1 and 2 recordings and forks retain their original semantics. Replay a v3 run without provider calls, including seeded conflict outcomes and schedule state. Fail explicitly on inconsistent or unsupported history.
-- [ ] Run focused backend tests and commit. Confirm no schema migration alters existing run snapshots.
+- [ ] Identify incompatible existing runs and clear them as needed, including dependent recorded data using the application model relationships; record the count and ensure no run is active before clearing. Remove obsolete version dispatch and tests where appropriate. Replay and fork a new run without provider calls, including seeded conflict outcomes and schedule state. Fail explicitly if incompatible or inconsistent history remains.
+- [ ] Run focused backend tests and commit. Confirm any reset is scoped to incompatible simulator runs and does not reset the database or unrelated data.
 
 ## Task 5: Observability and playback
 
@@ -79,8 +79,8 @@
 
 **Interfaces:** Run detail exposes committed game time, worker readiness, run/decision phase, pending decision counts and reasons; playback exposes recorded event times and activity intervals including route and interruption. The UI labels pending versus committed data and never presents a predicted event as a guaranteed outcome.
 
-- [ ] Add behavioral coverage for offline worker and pending batch messages, person intention/activity/destination, and a recorded travel interval interrupted before arrival with seek, pause and floor changes. Include an old recording lacking intervals. Show each added test can fail for the intended behavior, then restore.
-- [ ] Render the current state and a game-time timeline; animate recorded movement through doors, corridors and stairs based on timestamps. Preserve accurate occupancy and avoid fabricated movement on seeks, pauses or old recordings. Display decision reasons and progress independently of game time.
+- [ ] Add behavioral coverage for offline worker and pending batch messages, person intention/activity/destination, and a recorded travel interval interrupted before arrival with seek, pause and floor changes. Show each added test can fail for the intended behavior, then restore.
+- [ ] Render the current state and a game-time timeline; animate recorded movement through doors, corridors and stairs based on timestamps. Preserve accurate occupancy and avoid fabricated movement on seeks or pauses. Display decision reasons and progress independently of game time.
 - [ ] Run focused Vitest and backend API checks, and `npm run build`; inspect the live UI with a recorded run. Commit.
 
 ## Task 6: End-to-end evaluation and PR
@@ -89,5 +89,5 @@
 
 - [ ] Exercise a bounded scripted run with 100 people: demonstrate quiet time advances, people continue activities without repeated calls, and interruption, failure, downtime and replay are observable. Run focused existing and new backend/frontend suites as appropriate; the pre-commit hook supplies the full gate where configured.
 - [ ] With the user's existing provider configuration, run an exploratory hotel simulation long enough to observe meaningful time progression. Preserve the recorded run and report elapsed game time, decision and event counts, repeated attempts and several individual histories; do not claim a single run proves typical outcomes. Stop and report a provider or infrastructure failure instead of hiding it.
-- [ ] Review the whole branch against the spec and the actual staged changes, including readiness edits and old-version compatibility. Resolve findings, update documentation, and commit. Ensure no unrelated `.playwright-mcp/` artifacts or credentials are included.
+- [ ] Review the whole branch against the spec and the actual staged changes, including readiness edits and the scoped run reset. Resolve findings, update documentation, and commit. Ensure no unrelated `.playwright-mcp/` artifacts or credentials are included.
 - [ ] Push the branch and raise one PR containing the design, plan, readiness fixes and implementation when execution and publication are authorized. Attach the PR to this chat; describe actual validation and remaining limitations.
