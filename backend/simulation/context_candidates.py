@@ -153,9 +153,10 @@ def build_compact_rankable_context(context, options, recent_history=5):
         identity = json.dumps([item['id'] for item, _details in rows],
                               ensure_ascii=False, separators=(',', ':'))
         summary_id = 'context:history-summary:' + hashlib.sha256(identity.encode('utf-8')).hexdigest()[:16]
-        summary = {'id': summary_id, 'kind': 'history_summary', 'source': 'history',
+        summary = {'id': summary_id, 'kind': 'history_summary', 'source': rows[0][0]['source'],
                    'source_kind': 'summary', 'time': max(times) if times else None,
                    'value': {'activity_kind': rows[0][0]['kind'], 'record_count': len(rows),
+                       'record_source_kind': rows[0][0]['source_kind'],
                        'first_time': min(times) if times else None,
                        'last_time': max(times) if times else None,
                        'details': deepcopy(details), 'source_records': source_records}}

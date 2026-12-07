@@ -148,6 +148,8 @@ def test_compact_history_summarizes_only_old_exact_repeats_within_one_person():
     assert summary['value']['record_count'] == 8
     assert summary['value']['first_time'] == 0
     assert summary['value']['last_time'] == 7
+    assert summary['source'] == 'simulation'
+    assert summary['value']['record_source_kind'] == 'recorded'
     assert summary['value']['source_records'] == [
         {'id': f'history-{index}', 'event_id': f'meal-{index}'} for index in range(8)]
     assert summary['value']['details'] == {'description': 'ate breakfast', 'location': 'restaurant',
@@ -181,6 +183,21 @@ def test_compact_history_never_combines_two_people_or_two_distinct_facts():
     assert retained_unique[0]['value']['description'] == 'missed meal'
     assert all(not any(record.get('event_id', '').startswith('left-')
                        for record in item['value']['source_records']) for item in right_summaries)
+
+
+def test_compact_history_preserves_generated_background_provenance():
+    request = decision_request(4)
+    for index, item in enumerate(request['context']['history']):
+        item.update({'kind': 'routine', 'description': 'usual breakfast', 'time': index,
+                     'provenance': 'generated_background'})
+
+    _, candidates = build_compact_rankable_context(
+        request['context'], request['options'], recent_history=1)
+    summary = next(item for item in candidates if item['kind'] == 'history_summary')
+
+    assert summary['source'] == 'generated_background'
+    assert summary['value']['record_source_kind'] == 'recorded'
+    assert all(record['id'] for record in summary['value']['source_records'])
 
 
 def test_compact_variant_scores_compact_candidates_then_uses_the_complete_action_list():
