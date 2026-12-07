@@ -25,9 +25,11 @@ This is a look-ahead roadmap, not authorization to implement every later stage. 
 | 4b | Compact context candidates | complete | `04b-compact-context-candidates.md` | `e7ff8ea` | #9 | merged | Merged after exact-head review; 317 backend tests passed, one integration test remained deselected. No-network preflight estimated an 11.3% matched payload reduction from repeated-history summaries and 5.4% from lossless compaction. The paid comparison was not sent; live context-candidate ranking was retired in PR #11. |
 | 4c | Evolving relationship weights and direct Jev choices | complete | `04c-jev-evolving-relationship-weights.md` | `15296c1` | #11 | clean | Replace live context-candidate Scores with direct compact Choice and cached directed relationship importance updated from observed outcomes. |
 | 4d | Paired full-run group behavior | deferred | Refresh if grouping is reconsidered | - | future | draft | Live grouped decisions remain disabled; revisit only after the relationship-weight direction is implemented and reviewed. |
-| 5 | Families, identities and background | pending | To write | - | - | - | Build on the saved family design and the history contract from stage 1. |
-| 6 | Hotel duties and everyday routines | pending | To write | - | - | - | Give staff jobs, shifts, breaks and tasks, with individual decisions under pressure. |
-| 7 | Simulated hotel lead-up | pending | To write | - | - | - | Explore a bounded pre-18:00 simulation after ordinary routines exist; compare usefulness and cost. |
+| 5a | Family identities and background | in progress | `05a-family-identities-and-background.md` | - | #12 planned | draft | Pin Faker, generate the 100-person family graph and owner-specific pre-start history, and expose the schema through current v7 direct Choice. |
+| 5b | Child agency and guardian-led travel | pending | To write JIT after 5a | - | future | draft | Children respond by age and circumstance; guardians reconsider after refusal or hesitation; willing family members travel together. |
+| 5c | Separation, temporary care and reunification | pending | To write JIT after 5b | - | future | draft | Track sourced last-known locations, temporary care and reunion attempts; immediate danger takes priority. |
+| 6 | Hotel duties and everyday routines | pending | To write JIT after 5c | - | future | draft | Give staff jobs, shifts, breaks and tasks, with individual decisions under pressure. |
+| 7 | Simulated hotel lead-up | pending | To write JIT after 6 | - | future | draft | Explore a bounded pre-18:00 simulation after ordinary routines exist; compare usefulness and cost. |
 
 ## Stage 1: Purposeful waiting and personal pressure
 
@@ -76,11 +78,11 @@ Replace the production Score-candidate funnel with one direct Choice request ove
 
 ## Stage 5: Families, identities and background
 
-Use the family design as the detailed starting point, refreshed against stage 1. Generate varied names, ages and genders, adult staff, family groups and explicit directional relationships. Shared surnames indicate related people only; related people may have different surnames. Include close, strained and asymmetric relationships, separate care responsibilities from trust, and assign every child a guardian.
+Use `.agents/specs/families-children-and-identity.md` as the accepted family design. Stage 5a establishes names, ages, genders, family groups, directed relationships, guardian responsibility and a small structured pre-start history. Stage 5b adds age-appropriate child choices, guardian reconsideration and shared journeys. Stage 5c adds temporary care and knowledge-bounded reunification. Write and refresh each implementation plan just in time against the code and saved runs available at that point.
 
-Generate a small baseline of pre-start background for each person and shared events for people who know each other. Use structured entries with provenance and person-specific knowledge. Ensure ages, relationship histories, room assignments, starting needs and current activities agree. Include age-appropriate agency, caregiver-led journeys, refusal and reconsideration, separation, last known locations, temporary care and reunification. Immediate danger can take precedence over reunion.
+The first population uses 80 guests and 20 adult staff; 40 guest rooms are split into 12 singles, 18 pairs, eight trios and two groups of four. Thirteen family groups include 15 children, five in each age band: 0-6, 7-12 and 13-17. The infected guest and the adult companion remain together in the first room. Faker names use a pinned patch release and an isolated seeded stream. Shared pre-start memories appear only in the participant owners' histories. Detailed choices are recorded in the spec.
 
-Decide exact age capabilities, population distribution, family and room sizes, trust-changing events, and the mechanics of group travel before implementation. Keep multi-adult group coordination and a general social system outside this stage unless explicitly redesigned.
+Keep multi-adult group coordination and a general social/reputation system outside the family iteration.
 
 ## Stage 6: Hotel duties and everyday routines
 
@@ -95,5 +97,5 @@ Explore running a bounded ordinary hotel period before 18:00 to produce recent s
 ## Handoff notes
 
 - PR #5 merged the purposeful waiting and pressure implementation on 2026-12-07.
-- The family design was originally committed on `design/families-and-children` and incorporated into this branch. Keep it and this roadmap in Git; do not lose either when switching branches.
+- The family design originated on `design/families-and-children`; it now defines stages 5a-5c. Keep it and this roadmap in Git through implementation.
 - The user approved a small baseline background for everyone and shared events for people who know each other. Exact generation and history-selection rules remain to be designed.

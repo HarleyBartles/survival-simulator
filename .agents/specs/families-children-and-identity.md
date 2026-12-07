@@ -1,70 +1,79 @@
 # Families, children and identity
 
-## Purpose and scope
+## Purpose and sequence
 
-Make the 100-person hotel population more varied and give families meaningful behaviour during the outbreak. Generate identities and family relationships together, then let those relationships influence individual choices, shared journeys and reunification. This is the next simulation iteration; the separate simulation-loop bugfix comes first.
+Give the hotel population varied, replayable identities and meaningful relationships, then let family ties shape decisions and care. The work follows purposeful waiting and evolving relationship importance. It builds on the current direct Jev Choice packet and does not restore live context scoring or grouped decisions.
 
-The existing simulation uses age for adults, a general trust trait and directional relationship trust. It generates names from small lists and assigns room companions without defining family roles. Event-driven intentions, travel and recorded playback are being developed in PR #4. This design builds on those mechanics once available.
+Deliver this design in three dependent increments so each one has a useful, reviewable result:
+
+1. **Identity, family graph and background:** generate reproducible identities, family and companion relationships, guardian responsibility and a small shared pre-start history. Expose the information in Jev context and person details. This is the next iteration.
+2. **Child agency and guardian-led travel:** model age-appropriate responses to a guardian's travel request, give the guardian a chance to reconsider, and move willing participants together.
+3. **Separation and reunification:** model temporary care, last-known-location searches and reunion attempts, with immediate danger taking priority.
+
+Do not mark the family stage complete until all three increments are merged. Hotel duties and a simulated pre-start hotel period remain later roadmap work.
 
 ## Identity and population
 
-- Keep the 100-person hotel population and generate a mixture of solo guests, couples, friends and families. Include families with one or two adult guardians and one or more children. Staff are adults with their existing roles.
-- Generate family and travelling groups before identities and room assignments. A shared room does not itself imply family. The original infected guest and the person they care about begin together in a room, before panic starts.
-- Use a local seeded name generator, with Faker as the preferred candidate. Generate a wide variety of forenames and store forename and surname separately as well as a display name. Generate one surname per family where appropriate; related people can have different surnames. No surname is shared across unrelated families or individuals in the same run. Names alone do not create relationships.
-- Generate and record age and gender for every person. Gender is profile context, not an automatic modifier to competence, bravery or movement speed. Age informs plausible roles, decisions and capabilities, alongside individual traits and physical condition.
-- Generation is reproducible for a given seed and rules version. Pin the name generator version, isolate its random stream from simulation randomness, and save generated profiles in the initial snapshot. Replay uses those recorded profiles rather than generating them again.
+- Keep a 100-person hotel population: 80 guests and 20 staff. Every staff member is an adult. New snapshots store all generated identity data so replay never regenerates it.
+- Form the guest party and family graph before assigning room locations. Keep person IDs stable (`person_1` through `person_100`). The first two guests remain adults who care about each other, share a room at the start, and include the one initially infected person.
+- The opening population has 40 guest rooms with these party sizes: 12 solo guests, 18 pairs, eight groups of three, and two groups of four. Within those groups, include 13 child-raising families: five guardian-child pairs, six two-guardian families with one child, and two two-guardian families with two children. This yields 15 children. The remaining room parties are adult partners or friends. This is an initial scenario profile, not a claim about real hotel populations.
+- Include five children in each age band: 0-6, 7-12 and 13-17 years. Give each child at least one adult guardian who is present in the same starting party. Parent ages are adult; assign plausible adult ages independently. Use integer years.
+- Generate gender as named profile data. It does not directly modify competence, bravery, speed, trust or decision eligibility. Generate forenames independently of gender so names do not impose gendered mechanics.
+- Use the pinned Python Faker package with English locales `en_GB`, `en_US`, `en_CA` and `en_AU` for broad, varied names. Store `given_name`, `surname`, and the composed display `name` separately. Make surnames unique across unrelated party groups; family members may share one, while partners or other relatives may use different surnames. Names never create relationships.
+- Seed Faker's instance and the family generator's `random.Random` from a dedicated SHA-256-derived stream based on the run seed and generator identifier. Do not consume or alter the simulation's existing random stream. Record the generator identifier and Faker version in snapshot configuration. Pin Faker to an exact patch version in both dependency files; its datasets may change between patch versions.
+- Roommates who are not family remain friends or acquaintances, not family by shared room. Staff retain their role and are not assigned children or family ties by default.
 
-## Relationships and trust
+## Relationship and care model
 
-- Record family roles explicitly, including parent or guardian, child, sibling and partner; retain friend and acquaintance relationships. Each child starts with at least one adult guardian. Relationship direction matters: each person has their own view of the other.
-- Keep general trust as a personality trait, separate from directional trust in a particular person. Generate some close, some strained and some mixed family relationships. Store a short, concrete description of the relationship, so Jev has context beyond a number.
-- Care and guardian responsibility are distinct from trust. A strained relationship does not remove a guardian's concern or obligations, and family membership is not proof of high trust.
-- Trust can change through a small set of clearly recorded experiences, such as help, abandonment or information that proves wrong. Changes need an observable cause and history; avoid guessing a person's intent or silently treating an unverified claim as false. Detailed rules and supported events remain an implementation design decision.
-- Give Jev relevant relationship roles, directional trust, recent shared history and individual context. These influence choices without imposing a fixed outcome.
+- Relationship edges are directed. Each owner has their own trust value, importance value and short relationship description for the target. Initial trust ranges 1-10; importance begins at neutral 0.5, independently of trust. Existing Jev normalization maps these values to `[0,1]` at the request boundary.
+- Preserve the existing companion relationship behavior while adding explicit `relationship_role` values such as `parent`, `child`, `sibling`, `partner` and `friend`. Preserve `kind: companion` for people who can reasonably be chosen as a companion; acquaintance remains a distinct weaker relation.
+- Keep guardian responsibility separate from trust and general relationship importance. Store each child's guardian IDs and each guardian's dependent-child IDs. A low-trust parent remains responsible for care unless the simulation records that responsibility ending or transferring.
+- Generate relationships independently in each direction. Include close, ordinary and strained ties, with a short concrete context such as `close and protective` or `care remains, but they argued during the trip`. Do not derive a relationship from a surname, room, age or trust score.
+- Relationship-weight updates continue to use the current owner-specific Noul/Score phase. A family role does not give an edge an automatic high importance, and a failed update keeps the previous weight.
 
-## Age and agency
+## Structured background and shared history
 
-- Young children, approximately ages 0-6, generally follow a trusted guardian. The youngest cannot navigate independently and need a caregiver to accompany or carry them. An immediate threat, including a guardian becoming visibly dangerous, can interrupt normal following.
-- Children approximately 7-12 generally follow, but can hesitate, refuse or become distracted depending on the situation and relationship.
-- Teenagers approximately 13-17 can disagree, negotiate, refuse and travel independently. Age and their own priorities inform their choices.
-- These bands are design guidance, not fixed probability thresholds. Define exact capabilities and transitions during planning; observe real runs before claiming any numerical follow rate. Jev chooses where the child has meaningful agency, while the engine enforces age-appropriate physical capabilities.
+- Give each person a small generated personal baseline and give each party one or more shared events for people who know each other. Background is generated once, stored in the initial state and copied into snapshots; replay uses those exact records.
+- Use structured history rows with stable IDs, `kind`, integer `time` in elapsed seconds relative to the 18:00 start, `participants`, `provenance: generated_background`, and a short description. Pre-start events use negative elapsed seconds. Keep the rows in chronological order.
+- A shared event uses one stable event ID across its participants' individual histories. Only its participants receive it. A person's context never gets another party's private history. Solo guests and staff still receive their own baseline entries; do not invent shared history for people who do not know one another.
+- Generated background is not an event in the live timeline and does not change needs, locations, infection, resources or relationships by itself. If a background event explains a strained relationship, its participants may know the event; unrelated people do not.
+- Current history compaction remains deterministic and owner-local. Keep recent history records and summarize only repeated older entries as already specified in v6, with source IDs and provenance.
 
-## Shared journeys
+## Jev context and presentation
 
-1. A guardian chooses a destination and asks children in their care who are present and able to notice the request.
-2. A child with meaningful agency decides whether to follow, refuse or hesitate. For a very young dependent child, the engine normally carries out accompaniment with the caregiver; danger can interrupt it.
-3. If a child refuses or hesitates, the guardian gets an opportunity to reconsider before leaving. An immediate threat can interrupt this exchange.
-4. When participants are ready, the engine moves them as separate people through the actual spaces, keeping the journey together at a pace the group can manage. Record the request, responses, membership, travel and changes so playback reflects what happened.
-5. A blocked route, attack, refusal or other interruption may stop or separate participants. People who perceive a meaningful change get a decision; a person does not automatically know where someone else went.
+- Version the snapshot and person-state semantics together. For the identity and relationship schema change, new runs use one current version only; do not migrate old snapshots. The API and worker must both report the same current version before start. Clear disposable incompatible runs when needed, as previously authorized.
+- Direct Choice receives integer age, gender, forename and surname, family ID/role, explicit guardian/dependent relationships, directional trust, relationship importance and description, structured personal history, and the complete feasible option list. Add field meanings and boundaries to the versioned context contract. Do not include actual locations or hidden state of relatives unless that particular person has learned it.
+- The engine owns physical facts and rules. Jev selects among choices built from the person's current knowledge and the scenario. It does not invent legal actions, assign care responsibility, move people, or determine whether an event occurred.
+- Person details show identity, family role, guardians, dependents and relationships with names and direction. Show generated background as pre-start history, clearly distinguished from run events. Existing hotel map and playback remain the sources for current location and actual modeled state.
 
-For this iteration, a coordinated journey has one leading adult and children in their care. Other adults may travel independently toward the same place. Do not introduce a general crowd coordination system.
+## Child agency and shared journeys (increment 2)
 
-## Separation and temporary care
+- Children ages 0-6 cannot navigate independently. When their present guardian requests a journey and no immediate danger blocks it, the engine normally includes them with the guardian without a separate Jev call. An immediate threat can interrupt the group and separate them.
+- Children ages 7-12 can follow, hesitate or refuse through their own typed Jev choice. The request, the guardian's identity, destination, relationship and current situation are visible to the child. Do not hard-code a follow percentage; Jev uses the child's own profile and circumstances.
+- Teenagers ages 13-17 can agree, negotiate, hesitate, refuse or travel independently. Their choice does not require the guardian's permission to be valid.
+- A guardian asks before leaving with dependent children who are present and able to perceive the request. Children respond independently when they have agency. After a refusal or hesitation, the guardian receives a new decision that includes those responses and can reconsider. The engine never silently removes a refusing child from care.
+- Once the group is ready, the engine moves willing participants along the same known route at a shared pace, recording the group, members, route, interruptions and arrival. A blocked route or immediate threat may interrupt and separate people; bystanders learn only what they can perceive.
 
-- Store each person's last observed location of the other with its time and source. Knowledge is personal and can become stale; the engine does not reveal a missing person's actual location just because they are related.
-- Separation creates a reason to reconsider, subject to what the person perceives. A guardian may return to a last known location, search a known nearby space, ask someone for information or stay with another dependent child. A child may wait somewhere familiar, seek their guardian or ask a nearby adult for help, with options appropriate to age and situation.
-- An adult who finds an unaccompanied child may offer help. A child old enough to make a meaningful choice can accept or refuse. For a very young child, the engine can model the adult taking care of them. Record temporary caregiver responsibility without replacing the original family relationship.
-- A temporary caregiver should try to reunite the child with their guardian when they know where the guardian is, unless immediate danger makes safety more pressing. People still decide how to act; travel, sighting and reunion are resolved by the engine.
-- Searching is local in this iteration: travel to a known place or ask a specific person. Reports retain their source and time and need not be correct or current.
+## Separation and temporary care (increment 3)
 
-## Interface and observability
+- Store last observed locations for each person with time and source. Do not reveal a missing person's actual location to a relative without a new observation or sourced report.
+- Separation creates age-appropriate choices using last-known locations and feasible known routes. A young child cannot independently plan a multi-space search. A child may wait, call for help or accept help in a way appropriate to age and immediate danger.
+- An adult who encounters an unaccompanied child can offer help. Children old enough to decide can accept or refuse. A very young child can be placed under temporary care by the engine after the adult's offer; this does not replace the original guardian relationship.
+- A temporary caregiver with reason to believe the original guardian may be found should attempt reunion unless immediate danger makes safety more urgent. The person chooses whether and how to pursue reunion; the engine resolves travel, sightings and reunion from recorded state.
+- Record care offers, responses, transfers, reunification attempts and outcomes with actor IDs, time and observed basis. Trust changes only after supported observed events; do not treat an unverified claim as fact.
 
-Show age, gender, family and caregiver relationships, directional trust and relationship context in person details. Make shared travel, separation, last known locations, care offers and reunion visible in the timeline and playback. Distinguish observed information from actual world state in decision context; operator views may show the actual state with clear labels.
+## Boundaries
 
-## Boundaries and follow-up
-
-- Do not implement a hotel-wide search, promises and reputation system, complex social simulation, or multi-adult group coordination in this iteration.
-- Before planning this work, fix and investigate the separate simulation-loop problem observed in the stopped run: choosing wait after an old attempt can produce repeated one-second waits and hundreds of Jev calls. Review repeated information seeking and add useful progress diagnostics as part of that bugfix round. This design does not prescribe a fix without that investigation.
-- Existing runs are disposable during iteration. Do not reinterpret incompatible saved snapshots; clear test runs where necessary, as already authorized.
+- Do not add a general social graph, reputation system, promises, crowd coordination, hotel-wide search, or simulated childhood histories.
+- Do not simulate the ordinary hotel period before 18:00 in this stage. Generated background is bounded person-specific history, not a second simulation.
+- Do not retain old snapshot readers or convert old run records. User-authorized test runs are disposable during the schema iteration.
 
 ## Acceptance criteria
 
-- A seeded population contains varied identities and valid family groups, every child has a guardian, staff are adults, and unrelated people do not share surnames. Replay preserves recorded identities.
-- Relationships can be close, strained or asymmetric, and care responsibilities survive low trust. Jev receives age and relevant relationship context without hidden knowledge.
-- A dependent child accompanies a caregiver; an older child can refuse; the guardian can reconsider; and an interrupted journey can produce a recorded separation without revealing unseen locations.
-- A temporary caregiver can help a child and pursue reunion, with immediate danger taking priority when appropriate.
-- Individual positions, decisions, relevant events and relationship changes are inspectable in the UI and reconstructible from the run record. Tests cover meaningful outcomes and demonstrate their intended failure modes.
-
-## Decisions for implementation planning
-
-Choose exact age capability thresholds, the population and family-size distribution, room allocation for families, and the small set of trust-changing events. Define the duration and state of a request/response exchange, how group pace and carrying work, interruption and reunion detection, and the evidence required for last known locations. These details should satisfy the behaviour above without introducing a general-purpose social system.
+- A seed deterministically produces 100 people, 80 guests, 20 adult staff, 40 guest rooms, 15 minors across the three age bands and at least one guardian for every child. A different seed changes generated profiles, while Faker use does not perturb the existing world-event random stream.
+- The two initial infection-room occupants remain adults, mutually related, and together in their bedroom. Every unrelated party has distinct surnames; all generated relationship edges are directed and carry independently generated trust/context plus neutral importance.
+- Every person has stored, structured, provenance-labeled pre-start history. Shared history IDs and participants match across owners, and no uninvolved person's Jev packet contains it.
+- Jev's versioned direct Choice packet contains age, gender, family and care semantics, observed relationship details, and complete legal choices. Invalid snapshot or semantics versions are rejected before provider calls.
+- Children respond by the defined age band; guardians can reconsider after refusal or hesitation; group movement follows modeled routes and pace; danger can interrupt; separated families can pursue knowledge-bounded reunion and temporary care.
+- The person panel and recorded events show family/care information and distinguish generated background from live events. Replay reproduces generated identities, background, care outcomes and relationship updates without provider calls.
+- New behavior tests fail when the family/guardian/knowledge boundary they cover is deliberately broken, and their assertions distinguish the intended path from equivalent outcomes through another path.
