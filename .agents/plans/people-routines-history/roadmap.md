@@ -1,0 +1,61 @@
+# People, routines and history roadmap
+
+## Aim
+
+Give each person a coherent life and situation that make their choices meaningful. The engine maintains physical state, time, activities and what each person knows. It offers feasible typed choices; Jev chooses using a substantial person-specific packet. Record enough context and history to understand and replay outcomes. The hotel starts at 18:00 during a normal storm shelter, with 100 people and one infected guest.
+
+This is a look-ahead roadmap, not authorization to implement every later stage. Write designs and implementation plans just in time. The family design is in `.agents/specs/families-children-and-identity.md`; the current simulation design is in `.agents/specs/event-driven-simulation.md`.
+
+## Shared principles
+
+- Jev chooses among typed, engine-generated options. The engine executes actions, advances time and determines physical outcomes. The decision packet is the only context Jev receives, so include relevant personal traits, needs, relationships, knowledge and history, and explain why the decision is due.
+- Keep world truth separate from each person's observations and beliefs. Do not supply hidden facts in Jev context. Preserve source and time for reports and last known locations.
+- Track state changes without asking Jev merely because a numeric value changes. Decisions arise from a meaningful event, an activity or wait reaching its review point, or another actual choice. Deduplicate reasons at a boundary.
+- A recorded history may include generated background and events that actually occurred in the simulation. Label their provenance; save generated starting state and history so replay does not regenerate them.
+- Seed generation and preserve replay determinism. Test runs are disposable; clear incompatible runs when required, without reinterpreting their history.
+
+## Sequence
+
+| # | Title | Status | Plan File | Commit | PR | Rating | Notes |
+|---|---|---|---|---|---|---|---|
+| 1 | Purposeful waiting and personal pressure | pending | To write | - | #5 | - | Expand the open wait-loop PR after a design and implementation plan are agreed. |
+| 2 | Families, identities and background | pending | To write | - | - | - | Build on the saved family design and the history contract from stage 1. |
+| 3 | Hotel duties and everyday routines | pending | To write | - | - | - | Give staff jobs, shifts, breaks and tasks, with individual decisions under pressure. |
+| 4 | Simulated hotel lead-up | pending | To write | - | - | - | Explore a bounded pre-18:00 simulation after ordinary routines exist; compare usefulness and cost. |
+
+## Stage 1: Purposeful waiting and personal pressure
+
+The one-second wait loop has an immediate fix in PR #5. Extend that PR with the agreed design and implementation, rather than treating a fixed duration as the final behaviour.
+
+- Display Day 1, 18:00 at elapsed time zero, consistently in run views, timelines, playback and decision context. Preserve elapsed seconds for mechanics, durations and replay.
+- Replace generic waiting with engine-generated, context-specific choices: wait for a person at a place when there is reason to expect them, wait for information from a plausible source, and stay somewhere for a safety reason. Do not infer a person's whereabouts or an expected return from hidden world state. Each activity records purpose, subject/place where applicable, start, review time, observable condition and outcome.
+- Observing the expected event, a meaningful interruption, or reaching the review time prompts a decision. The engine calculates review time from purpose and personal patience; Jev sees elapsed time and context and can choose to continue or do something else. Continuing schedules a meaningful new review. A review does not imply the expected event happened.
+- Add patience and composure as stable traits and panic as changing state. Specific unresolved concerns (missing a companion, unexplained local threat, lack of important information) can gradually increase panic; relevant reassurance, information, safety or reunion can reduce it. Calibrate rates and boundaries in the design. Panic is decision context, not an independent decision trigger or automatic behaviour.
+- Define structured, time-stamped history with source/provenance and a decision-context summary. Send relevant activities, attempts, concerns and changes along with profile, needs, situation and engine-generated choices. Record enough to explain the selected summary and preserve replay; unknown history stays unknown.
+- Evaluate actual run behaviour, including repeated information seeking, decision rates, wait durations and progress through game time. Add useful diagnostics where they help distinguish a busy batch from a behavioural loop. Do not claim one run establishes typical behaviour.
+
+Design and planning must settle how waits are grounded in a person's knowledge, observable completion conditions, interruption and resumption, review timing, concern resolution, panic accrual and recovery, and bounded history selection. Confirm the existing retry cooldown does not silently suppress distinct, feasible choices.
+
+## Stage 2: Families, identities and background
+
+Use the family design as the detailed starting point, refreshed against stage 1. Generate varied names, ages and genders, adult staff, family groups and explicit directional relationships. Shared surnames indicate related people only; related people may have different surnames. Include close, strained and asymmetric relationships, separate care responsibilities from trust, and assign every child a guardian.
+
+Generate a small baseline of pre-start background for each person and shared events for people who know each other. Use structured entries with provenance and person-specific knowledge. Ensure ages, relationship histories, room assignments, starting needs and current activities agree. Include age-appropriate agency, caregiver-led journeys, refusal and reconsideration, separation, last known locations, temporary care and reunification. Immediate danger can take precedence over reunion.
+
+Decide exact age capabilities, population distribution, family and room sizes, trust-changing events, and the mechanics of group travel before implementation. Keep multi-adult group coordination and a general social system outside this stage unless explicitly redesigned.
+
+## Stage 3: Hotel duties and everyday routines
+
+The hotel begins during an ordinary early-evening shift, with staff on duty and some on breaks. Give roles a small set of schedules and tasks: staffed reception, meal preparation and service, security posts or patrols, and appropriate work for other roles. Record shift starts, duties, breaks and activity history; seed coherent pre-start background where needed. Jev weighs duty against needs, relationships and danger; the engine carries out travel, task durations and physical results. Staff can leave a duty or respond to events rather than being forced to follow a schedule.
+
+Define what food preparation, service, breaks and staffing actually change before offering their choices. Public expectations of service must be based on what a person can reasonably know, not the hidden staff schedule.
+
+## Stage 4: Simulated hotel lead-up
+
+Explore running a bounded ordinary hotel period before 18:00 to produce recent shared experiences and initial conditions. Longer-term personal history can remain generated. Compare the resulting coherence, decision volume, runtime and cost against direct background generation; do not assume a full life simulation is necessary. Preserve provenance and the 18:00 scenario boundary, and avoid introducing foreknowledge of the outbreak.
+
+## Handoff notes
+
+- PR #5 currently contains the immediate wait-loop fix; this roadmap records the user's direction to do purposeful waiting work in that PR. Its existing title and description should be updated when scope and implementation change.
+- The family design was originally committed on `design/families-and-children` and incorporated into this branch. Keep it and this roadmap in Git; do not lose either when switching branches.
+- The user approved a small baseline background for everyone and shared events for people who know each other. Exact generation and history-selection rules remain to be designed.
