@@ -98,7 +98,7 @@
 - [x] Export available committed boundaries from the historical stopped run. Those saved Decision requests lack the current full-context schema, so they are retained only as historical-packet evidence.
 - [x] Export same-boundary v4 person snapshots across multiple disposable runs, then preflight and execute the four-way factorial on 30-50 groupable boundaries. Select one seeded pair per boundary, repeat all four arms twice, and count unmatched people and unavailable source categories as exclusions. The user authorized disposable runs with preflighted provider budgets; do not treat the older request contexts as the full-context arm.
 - [x] Inspect sensitive discrepancies and perspective cases, generate the report, and include a recommendation supported by coverage, uncertainty and actual data. Record whether any grouping sizes or scenarios were unavailable.
-- [ ] Document commands, local output custody and limitations in README; update the roadmap without marking worker integration complete. Review the branch against the spec and this plan, obtain a fresh whole-branch review, address material findings, and publish according to the user's instructions at execution time. Do not commit raw personal decision packets, provider responses or test-result receipts.
+- [x] Document commands, local output custody and limitations in README; update the roadmap without marking worker integration complete. Review the branch against the spec and this plan, obtain a fresh whole-branch review, address material findings, and publish according to the user's instructions at execution time. Do not commit raw personal decision packets, provider responses or test-result receipts.
 
 ## Execution evidence and limits
 

@@ -19,7 +19,7 @@ This is a look-ahead roadmap, not authorization to implement every later stage. 
 | # | Title | Status | Plan File | Commit | PR | Rating | Notes |
 |---|---|---|---|---|---|---|---|
 | 1 | Purposeful waiting and personal pressure | complete | `01-purposeful-waiting.md` | `7e209d6` | #5 | merged | Merged to main; review and validation closed out. |
-| 2 | Jev context ranking and batching | in progress | `02-jev-batching-prototype.md` | - | #6 | - | Individual Score ranking is implemented. Full-context four-way ablation finds grouped Choice is the largest divergence source; keep grouped batching disabled. Final PR review and publication remain. |
+| 2 | Jev context ranking and batching | in review | `02-jev-batching-prototype.md` | `7273d4b` | #6 | reviewed | Individual Score ranking is implemented. Full-context four-way ablation finds grouped Choice is the largest divergence source; keep grouped batching disabled. PR #6 is open. |
 | 3 | Families, identities and background | pending | To write | - | - | - | Build on the saved family design and the history contract from stage 1. |
 | 4 | Hotel duties and everyday routines | pending | To write | - | - | - | Give staff jobs, shifts, breaks and tasks, with individual decisions under pressure. |
 | 5 | Simulated hotel lead-up | pending | To write | - | - | - | Explore a bounded pre-18:00 simulation after ordinary routines exist; compare usefulness and cost. |
