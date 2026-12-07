@@ -52,7 +52,10 @@ def fail_decision(run_id, token, request_id, error):
     services._assert_lease(run, token)
     run.status = 'stopped' if run.stop_requested else 'decision_failed'
     run.stop_requested = False
-    run.error = {'request_id': request_id, 'code': getattr(error, 'code', 'invalid_answer'),
+    code = getattr(error, 'code', None)
+    if code is None:
+        code = 'invalid_answer' if isinstance(error, services.InvalidAnswer) else 'worker_error'
+    run.error = {'request_id': request_id, 'code': code,
                  'message': str(error), 'attempts': getattr(error, 'attempts', 0)}
     run.lease_token = None
     run.lease_until = None
@@ -87,5 +90,10 @@ def run_once(run_id, token, client):
             return
         renew_lease(run_id, token)
         services.commit_moment(run_id, lease_token=token)
+    except Exception as error:
+        open_moment = SimulationRun.objects.get(pk=run_id).moments.filter(status='open').first()
+        request_id = (open_moment.expected_requests[0]
+                      if open_moment and open_moment.expected_requests else 'simulation')
+        fail_decision(run_id, token, request_id, error)
     finally:
         release_lease(run_id, token)

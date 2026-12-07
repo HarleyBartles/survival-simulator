@@ -1,8 +1,16 @@
 export type Run = {
-  id: string; status: string; time: number; duration: number; last_moment: number | null;
+  id: string; status: string; version: number; time: number; duration: number; last_moment: number | null;
   summary: Record<string, number>; resources: Record<string, number | boolean>;
   error: null | { request_id: string; code: string; message: string; attempts: number };
   parent: string | null; pause_requested: boolean; stop_requested: boolean;
+  worker?: SystemHealth['worker']; decision_phase?: string; pending_decisions?: number;
+  answered_decisions?: number; decision_reasons?: {person_id: string; reasons: string[]}[];
+};
+export type SystemHealth = {
+  status: string;
+  ready: boolean;
+  worker: { available: boolean; online: boolean; compatible: boolean; required_version: number;
+    supported_snapshot_versions: number[]; state: string; last_seen: string | null; run_id: string | null };
 };
 export type Occupant = { id: string; name: string; role: string; health: string; infection: string };
 export type Location = { id: string; kind: string; occupants: Occupant[] };

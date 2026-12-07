@@ -14,7 +14,7 @@ vi.mock('phaser', () => {
   }
   return {default: {Scene, Game, AUTO: 0, Scale: {FIT: 0, CENTER_BOTH: 0}}};
 });
-import HotelPlayback, {movementOrigin, routeBetween, stairTransition, travelPosition} from './components/HotelPlayback';
+import HotelPlayback, {movementOrigin, playbackLocation, routeBetween, stairTransition, transitionTravelActivity, travelPosition} from './components/HotelPlayback';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -62,6 +62,42 @@ test('travel position follows the recorded interval along the route', () => {
   expect(travelPosition(leg, 30, path)).toEqual({x:10,y:10});
   expect(travelPosition(leg, 40, path)).toEqual({x:10,y:10});
   expect(travelPosition({...leg,status:'interrupted'},20,path)).toEqual({x:0,y:0});
+  expect(travelPosition({...leg,status:'interrupted',progress_seconds:5},20,path)).toEqual({x:5,y:0});
+});
+
+test('next recorded boundary supplies a travel interval and freezes its saved interruption progress', () => {
+  const activity = {id:'leg-1',kind:'travel',origin:'bedroom_1',destination:'corridor_1',
+    started_at:10,ends_at:30,status:'travelling',pace:'normal'};
+  const next = {sequence:0,time:20,version:3,people:[],events:[
+    {id:'event-1',moment:10,kind:'travel_started',actors:['person_1'],location:'bedroom_1',data:activity},
+    {id:'event-2',moment:20,kind:'travel_interrupted',actors:['person_1'],location:'bedroom_1',
+      data:{activity_id:'leg-1',activity:{...activity,status:'interrupted',progress_seconds:10}}},
+  ]};
+
+  expect(transitionTravelActivity(next,'person_1',5)).toBeNull();
+  expect(transitionTravelActivity(next,'person_1',15)?.status).toBe('travelling');
+  expect(transitionTravelActivity(next,'person_1',20)).toMatchObject({status:'interrupted',progress_seconds:10});
+});
+
+test('sparse recorded playback selects each current travel leg and its intermediate room', () => {
+  const legs = [
+    {id:'leg-1',kind:'travel',origin:'bedroom_1',destination:'corridor_1',started_at:0,ends_at:20,status:'travelling',pace:'normal'},
+    {id:'leg-2',kind:'travel',origin:'corridor_1',destination:'stairs',started_at:20,ends_at:95,status:'travelling',pace:'normal'},
+    {id:'leg-3',kind:'travel',origin:'stairs',destination:'corridor_2',started_at:95,ends_at:125,status:'travelling',pace:'normal'},
+  ];
+  const next = {sequence:1,time:125,version:3,people:[],events:legs.map((leg,index)=>({
+    id:`event-${index+1}`,moment:leg.started_at,kind:'travel_started',actors:['person_1'],
+    location:leg.origin,data:leg,
+  }))};
+
+  const secondLeg = transitionTravelActivity(next,'person_1',50);
+  const thirdLeg = transitionTravelActivity(next,'person_1',110);
+
+  expect(transitionTravelActivity(next,'person_1',10)?.id).toBe('leg-1');
+  expect(secondLeg?.id).toBe('leg-2');
+  expect(thirdLeg?.id).toBe('leg-3');
+  expect(playbackLocation('bedroom_1',secondLeg,new Set(['bedroom_1','corridor_1','stairs']))).toBe('corridor_1');
+  expect(playbackLocation('bedroom_1',thirdLeg,new Set(['bedroom_1','corridor_1','stairs']))).toBe('stairs');
 });
 
 test('keeps one map canvas when the floor and recorded moment change', async () => {

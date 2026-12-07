@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
-import type { Connection, Location, PersonDetails, Run, SimEvent } from './types';
+import type { Connection, Location, PersonDetails, Run, SimEvent, SystemHealth } from './types';
 import HotelView from './components/HotelView';
 import HotelPlayback from './components/HotelPlayback';
 import PersonDetail from './components/PersonDetail';
@@ -17,6 +17,7 @@ function displayTime(seconds: number) {
 
 export default function App() {
   const [runs, setRuns] = useState<Run[]>([]);
+  const [health, setHealth] = useState<SystemHealth | null>(null);
   const [run, setRun] = useState<Run | null>(null);
   const [locations, setLocations] = useState<Location[]>([]);
   const [connections, setConnections] = useState<Connection[]>([]);
@@ -31,7 +32,10 @@ export default function App() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const lastEventSequence = useRef(0);
+  const apiWasUnavailable = useRef(true);
   const runId = run?.id;
+  const workerAvailable = run?.worker?.available ?? health?.worker.available ?? false;
+  const workerOnline = run?.worker?.online ?? health?.worker.online ?? false;
   const runIdRef = useRef(runId);
   const selectedRef = useRef(selected);
   runIdRef.current = runId;
@@ -49,6 +53,27 @@ export default function App() {
 
   const refreshRuns = useCallback(async () => setRuns((await api.list()).runs), []);
   useEffect(() => { refreshRuns().catch(reason => setError(String(reason.message))); }, [refreshRuns]);
+  useEffect(() => {
+    let active = true;
+    const refresh = async () => {
+      try {
+        const current = await api.health();
+        if (active) {
+          setHealth(current);
+          if (apiWasUnavailable.current) refreshRuns().catch(() => undefined);
+          apiWasUnavailable.current = false;
+        }
+      } catch {
+        if (active) {
+          setHealth(null);
+          apiWasUnavailable.current = true;
+        }
+      }
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 3000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [refreshRuns]);
   useEffect(() => {
     if (!runId) return;
     let active = true;
@@ -126,15 +151,27 @@ export default function App() {
 
   return <main>
     <header><h1>Survival simulator</h1><p>Hotel outbreak</p></header>
+    <section className={`system-status ${health?.worker.available ? 'available' : 'unavailable'}`} role="status" aria-live="polite">
+      <strong>{health?.worker.available ? 'Simulation services ready' : health?.worker.online ? 'Simulation worker version mismatch' : 'Simulation worker offline'}</strong>
+      <span>{health?.worker.available
+        ? health.worker.state === 'working' ? 'The worker is processing decisions.' : 'The API, database and worker are available.'
+        : health?.worker.online ? `The worker supports snapshot versions ${health.worker.supported_snapshot_versions.join(', ')}, while this API creates version ${health.worker.required_version}. Restart the worker from the same backend checkout.`
+          : health ? 'The API and database are responding, but runs cannot start or advance until the worker is running.'
+          : 'The API or database is unavailable, so runs cannot start or advance.'}</span>
+      {!health?.worker.available && <small>Start the worker with <code>python manage.py simulation_worker</code> from the backend folder.</small>}
+    </section>
     {error && <div role="alert" className="error">{error}</div>}
     <section className="setup"><label>Seed <input type="number" value={seed} onChange={event => setSeed(event.target.value)} /></label>
-      <button disabled={busy} onClick={() => perform(create)}>Create run</button>
+      <button disabled={busy || Boolean(health?.worker.online && !health.worker.compatible)} onClick={() => perform(create)}>Create run</button>
       <label>Previous runs <select value={runId ?? ''} onChange={event => { const selectedRun = runs.find(item => item.id === event.target.value); if (selectedRun) chooseRun(selectedRun); }}>
         <option value="">Select a run</option>{runs.map(item => <option key={item.id} value={item.id}>{item.id.slice(0, 8)} - {item.status}</option>)}
       </select></label></section>
     {!run ? <p>Create a run or select a previous one to begin.</p> : <>
       <section className="overview"><div><h2>{displayTime(run.time)}</h2><p>Status: <strong>{run.status.replaceAll('_', ' ')}</strong></p></div>
-        <RunControls run={run} busy={busy} onAction={action => perform(() => control(action))} />
+        <RunControls run={run} busy={busy} workerAvailable={workerAvailable} workerOnline={workerOnline} onAction={action => perform(() => control(action))} />
+        {run.decision_phase && <p>Decision phase: {run.decision_phase.replaceAll('_', ' ')}
+          {run.pending_decisions ? ` · ${run.pending_decisions} pending` : ''}
+          {run.answered_decisions ? ` · ${run.answered_decisions} saved` : ''}</p>}
         <dl>{Object.entries(run.summary).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
         <p>Food: {run.resources.food} | Water: {run.resources.water_litres} L | Power: {run.resources.power ? 'on' : 'off'}</p></section>
       {run.status === 'paused' && <section className="intervention"><h2>Intervene</h2>

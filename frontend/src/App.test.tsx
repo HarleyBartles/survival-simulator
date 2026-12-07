@@ -7,7 +7,9 @@ import App from './App';
 
 vi.mock('./components/HotelPlayback', () => ({default: () => null}));
 
-const run = { id: 'run-1', status: 'paused', time: 300, duration: 604800, last_moment: 0,
+const worker = { available: true, online: true, compatible: true, required_version: 3,
+  supported_snapshot_versions: [1, 2, 3], state: 'idle', last_seen: null, run_id: null };
+const run = { id: 'run-1', status: 'paused', version: 3, time: 300, duration: 604800, last_moment: 0,
   summary: { people: 1, uninfected: 1, bitten: 0, turned: 0, inactive: 0, dead: 0, escaped: 0 },
   resources: { food: 10, water_litres: 10, power: true }, error: null, parent: null,
   pause_requested: false, stop_requested: false };
@@ -17,7 +19,8 @@ beforeEach(() => {
     const url = String(input);
     let data: unknown = {};
     let status = 200;
-    if (url === '/api/runs/' && !init?.method) data = { runs: [] };
+    if (url === '/api/health/') data = {status: 'ok', ready: true, worker};
+    else if (url === '/api/runs/' && !init?.method) data = { runs: [] };
     else if (url === '/api/runs/' && init?.method === 'POST') { data = run; status = 201; }
     else if (url === '/api/runs/run-1/') data = run;
     else if (url === '/api/runs/run-1/locations/') data = { locations: [{ id: 'lobby', kind: 'lobby', occupants: [{id: 'person_1', name: 'Alex', role: 'guest', health: 'healthy', infection: 'uninfected'}, {id: 'person_3', name: 'Morgan', role: 'guest', health: 'healthy', infection: 'uninfected'}] }], connections: [{from: 'lobby', to: 'reception', door: null}] };
@@ -106,6 +109,76 @@ test('shows the reason an announcement was rejected', async () => {
   await user.type(await screen.findByLabelText('Announcement'), 'Avoid the lobby');
   await user.click(screen.getByRole('button', { name: 'Send announcement' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('The announcement system is unavailable');
+});
+
+test('explains worker outage and disables starting a ready run', async () => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    if (String(input) === '/api/health/') return new Response(JSON.stringify({status: 'ok', ready: false,
+      worker: {...worker, available: false, online: false, compatible: false, state: 'offline'}}), {status: 200});
+    if (String(input) === '/api/runs/') return new Response(JSON.stringify({runs: [{...run, status: 'ready'}]}), {status: 200});
+    if (String(input) === '/api/runs/run-1/') return new Response(JSON.stringify({...run, status: 'ready'}), {status: 200});
+    return original(input, init);
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  expect(await screen.findByText('Simulation worker offline')).toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText('Previous runs'), 'run-1');
+  expect(screen.getByRole('button', {name: 'Start'})).toBeDisabled();
+  expect(screen.getByText(/Start the worker with/)).toBeInTheDocument();
+});
+
+test('disables resume and retry when the worker is offline', async () => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  for (const status of ['paused', 'decision_failed']) {
+    const current = {...run, status};
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input) === '/api/health/') return new Response(JSON.stringify({status: 'ok', ready: false,
+        worker: {...worker, available: false, online: false, compatible: false, state: 'offline'}}), {status: 200});
+      if (String(input) === '/api/runs/') return new Response(JSON.stringify({runs: [current]}), {status: 200});
+      if (String(input) === '/api/runs/run-1/') return new Response(JSON.stringify(current), {status: 200});
+      return original(input, init);
+    });
+    const view = render(<App />);
+    const user = userEvent.setup();
+    await screen.findByRole('option', {name: /run-1/});
+    await user.selectOptions(screen.getByLabelText('Previous runs'), 'run-1');
+    const button = await screen.findByRole('button', {name: status === 'paused' ? 'Resume' : 'Retry'});
+    expect(button).toBeDisabled();
+    view.unmount();
+  }
+});
+
+test('explains that an offline worker cannot finish a pending stop request', async () => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  const current = {...run, status: 'running', stop_requested: true};
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    if (String(input) === '/api/health/') return new Response(JSON.stringify({status: 'ok', ready: false,
+      worker: {...worker, available: false, online: false, compatible: false, state: 'offline'}}), {status: 200});
+    if (String(input) === '/api/runs/') return new Response(JSON.stringify({runs: [current]}), {status: 200});
+    if (String(input) === '/api/runs/run-1/') return new Response(JSON.stringify(current), {status: 200});
+    return original(input, init);
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole('option', {name: /run-1/});
+  await user.selectOptions(screen.getByLabelText('Previous runs'), 'run-1');
+  expect(await screen.findByText(/Worker offline\. The stop request is recorded/)).toBeInTheDocument();
+});
+
+test('shows an incompatible worker and prevents creating a mismatched run', async () => {
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    if (String(input) === '/api/health/') return new Response(JSON.stringify({status: 'ok', ready: false,
+      worker: {...worker, available: false, compatible: false, state: 'incompatible',
+        supported_snapshot_versions: [1, 2]}}), {status: 200});
+    if (String(input) === '/api/runs/' && !init?.method) return new Response(JSON.stringify({runs: []}), {status: 200});
+    return new Response(JSON.stringify({}), {status: 200});
+  });
+  render(<App />);
+
+  expect(await screen.findByText('Simulation worker version mismatch')).toBeInTheDocument();
+  expect(screen.getByText(/supports snapshot versions 1, 2, while this API creates version 3/)).toBeInTheDocument();
+  expect(screen.getByRole('button', {name: 'Create run'})).toBeDisabled();
 });
 
 test('shows a failed decision and sends an explicit retry', async () => {

@@ -4,6 +4,9 @@ main { max-width: 1200px; margin: auto; padding: 1.5rem; }
 header { display: flex; align-items: baseline; gap: 1rem; }
 h1 { margin-bottom: .3rem; } h2 { margin-top: 0; } h3 { margin: .4rem 0; font-size: 1rem; }
 section { background: white; border: 1px solid #d4dce0; border-radius: .5rem; padding: 1rem; margin-bottom: 1rem; }
+.system-status { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; }
+.system-status.available { background:#e7f5eb; border-color:#9ac9a4; }
+.system-status.unavailable { background:#fff0d9; border-color:#e0ae5d; }
 .setup, .controls, .fork { display: flex; flex-wrap: wrap; gap: .8rem; align-items: end; }
 label { display: grid; gap: .25rem; }
 button, input, select, textarea { font: inherit; padding: .45rem .6rem; }
