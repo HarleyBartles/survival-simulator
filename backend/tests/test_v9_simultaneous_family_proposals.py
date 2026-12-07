@@ -98,3 +98,15 @@ def test_invalidated_family_request_does_not_change_frozen_guardian_options():
     assert cancelled_state['family_travel_requests'][request['id']]['status'] == 'cancelled'
     assert events[0]['kind'] == 'family_travel_cancelled'
     assert offered_before_cancellation == offered_after_cancellation
+    option = next(option for option in available_decisions_v9(state, guardian['id'])
+                  if option['id'] in offered_before_cancellation)
+    decision = SimpleNamespace(
+        request={'person_id': guardian['id']},
+        answer={'option_id': option['id']},
+        request_id=f"0:{guardian['id']}",
+    )
+
+    advanced, emitted = evolve_moment_v9(state, [decision])
+
+    assert advanced['family_travel_requests'][request['id']]['status'] == 'cancelled'
+    assert any(event['kind'] == 'family_travel_cancelled' for event in emitted)
