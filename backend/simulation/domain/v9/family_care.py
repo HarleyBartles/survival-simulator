@@ -109,12 +109,15 @@ def resolve_care_option(state, person_id, option, rng):
 
     if kind == 'care_offer':
         child = state['people'][option['child_id']]
+        own_care = person.get('temporary_care') or {}
+        adult_already_caring = own_care.get('status') == 'active'
         active_care = any((other.get('temporary_care') or {}).get('status') == 'active'
                           and (other.get('temporary_care') or {}).get('child_id') == child['id']
                           for other in state['people'].values())
         pending_offer = any(offer.get('status') == 'pending' for offer in child.get('care_offers', []))
         if (person.get('age', 18) < 18 or person.get('health') == 'dead' or person.get('escaped')
                 or person.get('hidden') or person.get('infection', {}).get('status') in ('turned', 'inactive')
+                or adult_already_caring
                 or child['location'] != person['location'] or child.get('health') == 'dead'
                 or child.get('escaped') or child.get('hidden') or active_care or pending_offer
                 or child.get('infection', {}).get('status') in ('turned', 'inactive')
@@ -158,6 +161,16 @@ def resolve_care_option(state, person_id, option, rng):
             event = make_event(state, 'family_help_offer_expired', [offer['adult_id'], person_id],
                                person['location'], {'offer_id': offer['id'],
                                                     'basis_source_id': offer['basis_source_id']})
+            person['pending_observations'] = []
+            return state, [event]
+        caregiver_care = caregiver.get('temporary_care') or {}
+        if (caregiver_care.get('status') == 'active'
+                and caregiver_care.get('child_id') != person_id):
+            offer.update({'status': 'expired', 'responded_at': state['time']})
+            event = make_event(state, 'family_help_offer_expired', [offer['adult_id'], person_id],
+                               person['location'], {'offer_id': offer['id'],
+                                                    'basis_source_id': offer['basis_source_id'],
+                                                    'reason': 'caregiver_already_responsible_for_child'})
             person['pending_observations'] = []
             return state, [event]
         active_care = any((other.get('temporary_care') or {}).get('status') == 'active'

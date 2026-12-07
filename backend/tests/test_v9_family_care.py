@@ -163,17 +163,73 @@ def test_care_move_starts_one_group_journey_for_caregiver_and_child():
                                     'caregiver_id': caregiver['id'],
                                     'original_guardian_id': guardian_id, 'status': 'active'}
     child['temporary_caregiver_id'] = caregiver['id']
-    reachable = next(location for location in caregiver['known_locations']
-                     if location != caregiver['location']
-                     and _known_route(state, caregiver, location) is not None)
-    option = {'id': f"care:move:{child['id']}:{reachable}", 'kind': 'care_move',
-              'child_id': child['id'], 'destination': reachable}
+    option = next(option for option in available_decisions_v9(state, caregiver['id'])
+                  if option.get('kind') == 'care_move')
 
     state, events = resolve_care_option(state, caregiver['id'], option, random.Random(992))
 
     journey_id = next(event['data']['journey_id'] for event in events
                       if event['kind'] == 'family_care_journey_started')
     assert state['family_journeys'][journey_id]['member_ids'] == sorted([caregiver['id'], child['id']])
+
+
+def test_care_journey_advances_time_without_same_time_followup_decisions():
+    state = scenario_for_version(9, 1001)
+    child = next(person for person in state['people'].values()
+                 if 7 <= person.get('age', 18) <= 12)
+    caregiver = next(person for person in state['people'].values()
+                     if person['role'] == 'guest' and person.get('age', 18) >= 18
+                     and person['family_id'] != child['family_id'])
+    caregiver['location'] = child['location'] = 'lobby'
+    caregiver['temporary_care'] = {'id': 'care-advance', 'child_id': child['id'],
+                                    'caregiver_id': caregiver['id'],
+                                    'original_guardian_id': child['guardians'][0], 'status': 'active'}
+    child['temporary_caregiver_id'] = caregiver['id']
+    option = next(option for option in available_decisions_v9(state, caregiver['id'])
+                  if option.get('kind') == 'care_move')
+    caregiver['next_decision_at'] = child['next_decision_at'] = state['time']
+    for other in state['people'].values():
+        if other['id'] not in (caregiver['id'], child['id']):
+            other['next_decision_at'] = 100000
+            other['pending_observations'] = []
+            other['hidden'] = True
+    decision = SimpleNamespace(request={'person_id': caregiver['id']},
+                               answer={'option_id': option['id']}, request_id='care-journey')
+
+    state, events = evolve_moment_v9(state, [decision])
+
+    assert state['time'] > 0
+    assert state['same_time_boundary_count'] == 0
+    assert any(event['kind'] == 'family_care_journey_started' for event in events)
+
+
+def test_temporary_caregiver_cannot_overwrite_their_responsibility_for_another_child():
+    state = scenario_for_version(9, 1002)
+    children = [person for person in state['people'].values()
+                if 7 <= person.get('age', 18) <= 12][:2]
+    caregiver = next(person for person in state['people'].values()
+                     if person['role'] == 'guest' and person.get('age', 18) >= 18
+                     and person['family_id'] not in {child['family_id'] for child in children})
+    first, second = children
+    caregiver['location'] = second['location'] = 'lobby'
+    caregiver['temporary_care'] = {'id': 'care-first', 'child_id': first['id'],
+                                    'caregiver_id': caregiver['id'], 'status': 'active'}
+    first['temporary_caregiver_id'] = caregiver['id']
+    assert not any(option.get('kind') == 'care_offer' and option.get('child_id') == second['id']
+                   for option in available_decisions_v9(state, caregiver['id']))
+    offer = {'id': 'offer-second', 'adult_id': caregiver['id'], 'child_id': second['id'],
+             'place': 'lobby', 'offered_at': 0, 'basis_source_id': 'visible-second-child',
+             'status': 'pending'}
+    second['care_offers'] = [offer]
+    response = {'id': f"care:accept:{offer['id']}", 'kind': 'care_response', 'offer_id': offer['id']}
+
+    state, events = resolve_care_option(state, second['id'], response, random.Random(1002))
+
+    assert caregiver['temporary_care']['child_id'] == first['id']
+    assert first['temporary_caregiver_id'] == caregiver['id']
+    assert second.get('temporary_caregiver_id') is None
+    assert offer['status'] == 'expired'
+    assert events[0]['kind'] == 'family_help_offer_expired'
 
 
 def test_moved_adult_offer_expires_instead_of_separating_child_from_caregiver():
@@ -412,3 +468,51 @@ def test_recreation_activity_advances_to_completion_without_same_time_jev_choice
     assert completed['activity'] is None
     assert 'recreation_completed' in completed['decision_reasons']
     assert any(event['kind'] == 'recreation_completed' for event in events)
+
+
+def test_minor_cannot_take_a_solo_leisure_trip():
+    state = scenario_for_version(9, 1003)
+    child = next(person for person in state['people'].values()
+                 if person['role'] == 'guest' and person.get('age', 18) < 18)
+    child['location'] = 'reception'
+    child['decision_reasons'] = ['downtime_expired']
+
+    assert not any(option.get('kind') == 'recreation_travel'
+                   for option in available_decisions_v9(state, child['id']))
+
+
+def test_guardian_leisure_trip_uses_child_response_and_group_route():
+    state = scenario_for_version(9, 1004)
+    child = next(person for person in state['people'].values()
+                 if person['role'] == 'guest' and 7 <= person.get('age', 18) <= 12)
+    guardian = state['people'][child['guardians'][0]]
+    guardian['location'] = child['location'] = 'reception'
+    guardian['next_decision_at'] = state['time']
+    guardian['decision_reasons'] = ['downtime_expired']
+    for other in state['people'].values():
+        if other['id'] not in (guardian['id'], child['id']):
+            other['next_decision_at'] = 100000
+            other['pending_observations'] = []
+            other['hidden'] = True
+
+    proposal = next(option for option in available_decisions_v9(state, guardian['id'])
+                    if option.get('kind') == 'family_travel_proposal'
+                    and option.get('destination') == 'lounge' and option.get('purpose') == 'leisure')
+    decision = SimpleNamespace(request={'person_id': guardian['id']},
+                               answer={'option_id': proposal['id']}, request_id='family-leisure-proposal')
+    state, events = evolve_moment_v9(state, [decision])
+    request = next(item for item in state['family_travel_requests'].values()
+                   if item.get('purpose') == 'leisure')
+    assert request['status'] == 'awaiting_child_responses'
+    follow = next(option for option in available_decisions_v9(state, child['id'])
+                  if option.get('id') == 'family_travel:follow')
+    child_decision = SimpleNamespace(request={'person_id': child['id']},
+                                     answer={'option_id': follow['id']}, request_id='family-leisure-child')
+
+    state, travel_events = evolve_moment_v9(state, [child_decision])
+
+    journey = next(item for item in state['family_journeys'].values()
+                   if item.get('request_id') == request['id'])
+    assert journey['member_ids'] == sorted([guardian['id'], child['id']])
+    assert state['people'][guardian['id']]['leisure_destination'] == 'lounge'
+    assert any(event['kind'] == 'family_travel_started' for event in travel_events)

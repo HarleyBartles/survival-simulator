@@ -63,7 +63,7 @@
 ### 4. Resolve completed information intentions into purposeful downtime
 
 - [x] A receptionist shares only a concrete road report they know; a confirmed open/blocked report completes a guest's road-information intention and records the source. Unknown/no-update answers do not complete it.
-- [x] After scheduled downtime expires, offer a small set of engine-valid leisure activities. Offer reading only where reading material is modeled and television only where a television and power are available; offer feasible travel to a known leisure location when needed.
+- [x] After scheduled downtime expires, offer a small set of engine-valid leisure activities. Offer reading only where reading material is modeled and television only where a television and power are available; offer feasible travel to a known leisure location when needed, with guardian-child movement using the existing age-aware consent flow.
 - [x] Persist leisure travel/activity and duration, then return the person to ordinary intention selection at arrival/completion. Active travel and timed activities advance without repeat Jev calls unless a new observation interrupts them.
 - [x] Do not turn this into a generalized job, room-amenity or personal-interest system.
 

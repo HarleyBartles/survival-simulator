@@ -28,6 +28,12 @@ def evolve_moment_v9(snapshot, decisions):
             activity.update({'activity': option['activity'], 'purpose': 'chosen leisure activity'})
             events[0]['data'].update({'activity': option['activity'], 'purpose': activity['purpose']})
             return state, events
+        if option.get('kind') == 'family_travel_proposal' and option.get('purpose') == 'leisure':
+            state, events = resolve_family_option(state, person_id, option, rng)
+            proposed = next(event for event in events if event.get('kind') == 'family_travel_proposed')
+            request = state['family_travel_requests'][proposed['data']['request_id']]
+            request['purpose'] = 'leisure'
+            return state, events
         result = resolve_care_option(state, person_id, option, rng)
         if result is not None:
             return result
@@ -38,6 +44,12 @@ def evolve_moment_v9(snapshot, decisions):
     state, events = evolve_moment_v4(snapshot, decisions, options_for=available_decisions_v9,
                                      resolve_one=resolve_one_v9)
     events = [*cancellation_events, *events]
+    for event in events:
+        if event.get('kind') != 'family_travel_started':
+            continue
+        request = state.get('family_travel_requests', {}).get(event.get('data', {}).get('request_id')) or {}
+        if request.get('purpose') == 'leisure':
+            state['people'][request['guardian_id']]['leisure_destination'] = request['destination']
     for event in events:
         if event.get('kind') != 'travel_arrived':
             continue
