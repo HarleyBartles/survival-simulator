@@ -131,7 +131,8 @@ def build_compact_rankable_context(context, options, recent_history=5):
             continue
         value = item['value'] if isinstance(item.get('value'), dict) else {'value': item.get('value')}
         details = {key: value[key] for key in sorted(value)
-                   if key not in {'id', 'event_id', 'time', 'provenance', 'kind', 'source'}}
+                   if key not in {'id', 'event_id', 'time', 'kind', 'source'}
+                   and not (key == 'provenance' and value[key] == item.get('source'))}
         signature = json.dumps({'kind': item.get('kind'), 'source': item.get('source'),
                                 'source_kind': item.get('source_kind'), 'details': details},
                                sort_keys=True, ensure_ascii=False, separators=(',', ':'))

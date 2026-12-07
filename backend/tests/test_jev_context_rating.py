@@ -200,6 +200,30 @@ def test_compact_history_preserves_generated_background_provenance():
     assert all(record['id'] for record in summary['value']['source_records'])
 
 
+def test_compact_history_keeps_distinct_provenance_when_source_is_shared():
+    request = decision_request(6)
+    for index, item in enumerate(request['context']['history']):
+        item.update({'kind': 'routine', 'description': 'usual breakfast', 'time': index,
+                     'source': 'system',
+                     'provenance': 'simulation' if index % 2 == 0 else 'generated_background'})
+
+    _, candidates = build_compact_rankable_context(
+        request['context'], request['options'], recent_history=0)
+    summaries = [item for item in candidates if item['kind'] == 'history_summary']
+
+    assert len(summaries) == 2
+    summaries_by_provenance = {
+        item['value']['details']['provenance']: item for item in summaries}
+    assert set(summaries_by_provenance) == {'simulation', 'generated_background'}
+    assert all(item['source'] == 'system' for item in summaries)
+    assert [record['id'] for record in
+            summaries_by_provenance['simulation']['value']['source_records']] == [
+                'history-0', 'history-2', 'history-4']
+    assert [record['id'] for record in
+            summaries_by_provenance['generated_background']['value']['source_records']] == [
+                'history-1', 'history-3', 'history-5']
+
+
 def test_compact_variant_scores_compact_candidates_then_uses_the_complete_action_list():
     request = decision_request(25)
     for index, item in enumerate(request['context']['history']):
