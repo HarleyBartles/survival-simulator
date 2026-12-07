@@ -18,8 +18,6 @@ def trial(boundary, mode, repeat, choice, model='jev-1.13', options=('stay', 'le
             'unit_id': f'{boundary}:2:event:0', 'group_size': 2, 'repeat': repeat,
             'mode': mode, 'status': 'complete', 'elapsed_seconds': duration,
             'estimated_cost_usd': cost,
-            'perspective_case_ids_reviewed': ['owner-knows-closure', 'knowledge-swapped',
-                                              'third-person-conflict'],
             'usage': [{'model': model, 'usage': {'input_tokens': 200, 'output_tokens': 5}}],
             'responses': [{'status': 200, 'payload': {'model': model}}],
             'answers': [{'request_id': '1:p1', 'option_id': choice,
@@ -213,6 +211,29 @@ def test_excluded_cluster_answers_do_not_enter_pairwise_analysis_or_coverage():
     assert report['trial_coverage']['boundaries'] == 1
     assert report['excluded_trials'] == 10
     assert report['evaluation_coverage_complete'] is True
+
+
+def test_passing_numeric_quality_still_requires_separate_perspective_review():
+    rows = []
+    modes = ('individual', 'ranked_context', 'grouped_score_individual_choice',
+             'individual_score_grouped_choice', 'ranked_grouped_control')
+    for boundary in range(30):
+        for repeat in (0, 1):
+            for mode in modes:
+                row = trial(str(boundary), mode, repeat, 'stay')
+                row['run_id'] = f'run-{boundary % 3}'
+                row.pop('perspective_case_ids_reviewed', None)
+                rows.append(row)
+
+    report = analyze(rows, dataset_for(rows), seed=3)
+
+    assert report['quality_gate']['status'] == 'pass'
+    assert report['perspective_review']['status'] == 'required'
+    assert report['perspective_review']['cases'] == [
+        'knowledge-swapped', 'owner-knows-closure', 'third-person-conflict']
+    assert report['adoption_gate']['status'] == 'blocked'
+    assert 'human perspective review' in report['recommendation'].lower()
+    assert 'human review required' in render_report(report).lower()
 
 
 def test_report_command_writes_machine_and_human_readable_outputs(tmp_path):

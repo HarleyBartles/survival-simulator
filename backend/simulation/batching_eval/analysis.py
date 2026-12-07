@@ -290,10 +290,8 @@ def analyze(trials, dataset, seed=1):
     factorial_run_ids.discard(None)
     factorial_sample_gate = factorial_boundary_count >= 30 and len(factorial_run_ids) >= 3
 
-    expected_perspective_cases = {'owner-knows-closure', 'knowledge-swapped', 'third-person-conflict'}
-    reviewed_perspective_cases = {case_id for item in completed_rows
-                                  for case_id in item.get('perspective_case_ids_reviewed', [])}
-    perspective_reviewed = expected_perspective_cases.issubset(reviewed_perspective_cases)
+    expected_perspective_cases = sorted(
+        ['owner-knows-closure', 'knowledge-swapped', 'third-person-conflict'])
     planned = [item for item in (dataset.get('evaluation_plan') or [])
                if item.get('status') != 'excluded' and not item.get('preflight_error')]
     planned_keys = {(item.get('unit_id'), item.get('mode'), item.get('repeat')) for item in planned}
@@ -310,7 +308,7 @@ def analyze(trials, dataset, seed=1):
         quality_status = 'fail'
     elif not factorial_sample_gate:
         quality_status = 'inconclusive'
-    elif not coverage_complete or not perspective_reviewed:
+    elif not coverage_complete:
         quality_status = 'inconclusive'
     elif any(report_modes[mode]['matched_decisions'] == 0 for mode in QUALITY_MODES):
         quality_status = 'inconclusive'
@@ -327,13 +325,17 @@ def analyze(trials, dataset, seed=1):
     benefit_status = 'inconclusive'
 
     if quality_status == 'fail':
-        recommendation = 'Keep individual calls; the quality gate failed.'
+        recommendation = ('Keep individual calls; the quality gate failed. Human perspective review of the controlled '
+                          'perspective outputs is also required before any adoption.')
     elif quality_status != 'pass':
-        recommendation = 'Keep individual calls; evidence is inconclusive.'
+        recommendation = ('Keep individual calls; evidence is inconclusive. Human perspective review of the controlled '
+                          'perspective outputs is also required before any adoption.')
     elif benefit_status == 'pass':
-        recommendation = 'Consider a bounded grouped-call follow-up; do not enable batching from this report alone.'
+        recommendation = ('Do not enable batching from this report alone. Review the controlled perspective '
+                          'outputs separately before considering adoption.')
     else:
-        recommendation = 'Keep individual calls; no verified material benefit was demonstrated.'
+        recommendation = ('Keep individual calls; no verified material benefit was demonstrated. Human perspective review '
+                          'of the controlled perspective outputs is also required before any adoption.')
     return {'schema_version': 1, 'seed': seed,
             'dataset_coverage': dataset.get('source_counts', {}),
             'trial_coverage': {'boundaries': len(sampled_boundaries), 'decisions': len(sampled_decisions)},
@@ -351,10 +353,12 @@ def analyze(trials, dataset, seed=1):
                                    'independent_runs': len(factorial_run_ids),
                                    'minimum_boundaries': 30, 'minimum_runs': 3,
                                    'meets_minimum': factorial_sample_gate},
-            'perspective_cases_reviewed': perspective_reviewed,
+            'perspective_review': {'status': 'required', 'cases': expected_perspective_cases,
+                                   'evidence': 'not captured by the automated trial analyzer'},
+            'adoption_gate': {'status': 'blocked',
+                              'reason': 'Controlled perspective outputs require separate human review.'},
             'quality_gate': {'status': quality_status,
                              'choice_disagreement_limit_above_baseline': 0.05,
-                             'perspective_review_required': sorted(expected_perspective_cases),
                              'compared_modes': list(QUALITY_MODES)},
             'benefit_gate': {'status': benefit_status,
                              'time_reduction_target': 0.2,
@@ -392,7 +396,9 @@ def render_report(report):
     lines.extend(['', '## Exclusions', '',
                   f"Mismatched offered-option pairs: {report['exclusions']['unmatched_option_pairs']}",
                   f"Mismatched or unknown model pairs: {report['exclusions']['unmatched_model_pairs']}",
-                  f"Perspective cases reviewed: {report['perspective_cases_reviewed']}", '',
+                  'Perspective review: required (not captured by automated trials)',
+                  'Adoption: blocked. Human review required before considering controlled perspective outputs '
+                  'for adoption.', '',
                   f"Factorial coverage: {report['factorial_coverage']['complete_boundaries']} complete boundaries "
                   f"across {report['factorial_coverage']['independent_runs']} runs "
                   f"(minimum: {report['factorial_coverage']['minimum_boundaries']} boundaries and "
