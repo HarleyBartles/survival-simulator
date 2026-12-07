@@ -8,13 +8,19 @@ from django.db import transaction
 from django.utils import timezone
 
 from . import services
-from .domain.v8.relationships import build_relationship_update_requests
+from .domain.versions import functions_for_version
 from .jev import JevError
 from .models import Decision, Moment, SimulationRun
 
 # Covers the bounded provider retry window for grouped, staged Jev choices.
 LEASE_SECONDS = 360
 MAX_PROVIDER_CONCURRENCY = 8
+
+
+def build_relationship_update_requests(snapshot, resolved_state, decisions, events):
+    """Resolve the correct relationship updater from the snapshot's version."""
+    domain = functions_for_version(snapshot.get('version'))
+    return domain['build_relationship_update_requests'](snapshot, resolved_state, decisions, events)
 
 
 @transaction.atomic

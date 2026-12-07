@@ -7,10 +7,12 @@ export default function PersonDetail({details, close, onLoadEarlier}: {details: 
   const background = history.filter(item => item.provenance === 'generated_background');
   const liveHistory = history.filter(item => item.provenance !== 'generated_background');
   const profileFields = ['traits', 'panic', 'concerns', 'priorities', 'skills', 'health', 'infection', 'needs',
-    'knowledge', 'attempts', 'possessions', 'activity'];
+    'knowledge', 'attempts', 'possessions', 'activity', 'known_person_locations', 'family_separations', 'temporary_care'];
   return <section><div className="heading"><h2>{person.name}</h2><button onClick={close}>Close</button></div>
     <p>{person.role}{typeof person.age === 'number' ? ` · age ${person.age}` : ''}{person.gender ? ` · ${String(person.gender)}` : ''}</p>
     {typeof person.family_role === 'string' && <p>Family role: {person.family_role}</p>}
+    {typeof person.temporary_caregiver_id === 'string' && <p>Temporary caregiver: {relatedPeople.find(relation => relation.person_id === person.temporary_caregiver_id)?.name ?? person.temporary_caregiver_id}</p>}
+    {typeof person.temporary_care === 'object' && person.temporary_care !== null && <p>Temporary care: {JSON.stringify(person.temporary_care)}</p>}
     <p>{scenarioClock(details.clock.start_time_seconds, details.clock.elapsed_seconds)}
       {' '}· elapsed {Math.floor(details.clock.elapsed_seconds / 3600)}h {Math.floor(details.clock.elapsed_seconds % 3600 / 60)}m</p>
     <p>Location: {String(person.location).replaceAll('_', ' ')}</p>

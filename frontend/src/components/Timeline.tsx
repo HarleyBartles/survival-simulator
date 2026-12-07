@@ -28,6 +28,17 @@ function familySummary(event: SimEvent, people: Map<string, string>) {
   if (event.kind === 'family_travel_started') return `Family travel to ${destination} started with ${actorNames}.`;
   if (event.kind === 'family_travel_interrupted') return `Family travel interrupted: ${value('reason').replaceAll('_', ' ')}.`;
   if (event.kind === 'family_travel_arrived') return `Family arrived at ${event.location.replaceAll('_', ' ')}.`;
+  if (event.kind === 'family_help_offered') return `${names(event.actors.slice(0, 1))} offered to help ${names(event.actors.slice(1))}.`;
+  if (event.kind === 'family_help_called') return `${actorNames} called for help finding their family.`;
+  if (event.kind === 'family_member_separated') return `${actorNames} became separated at ${event.location.replaceAll('_', ' ')}.`;
+  if (event.kind === 'family_sighting_reported') return `${names(event.actors.slice(0, 1))} heard from ${names(event.actors.slice(1))} that ${names([value('target_person_id')])} was last seen at ${value('location').replaceAll('_', ' ')}.`;
+  if (event.kind === 'family_help_refused') return `${names(event.actors.slice(0, 1))} declined an offer of help from ${names(event.actors.slice(1))}.`;
+  if (event.kind === 'family_temporary_care_started') return `${names(event.actors.slice(0, 1))} took temporary care of ${names(event.actors.slice(1))}.`;
+  if (event.kind === 'family_temporary_care_ended') return `Temporary care ended: ${value('end_reason').replaceAll('_', ' ')}.`;
+  if (event.kind === 'family_reunion_search_started') return `${actorNames} started a reunion search toward ${destination}.`;
+  if (event.kind === 'family_care_journey_started') return `${actorNames} traveled together to ${destination}.`;
+  if (event.kind === 'family_reunited') return `${actorNames} reunited at ${event.location.replaceAll('_', ' ')}.`;
+  if (event.kind === 'recreation_completed') return `${actorNames} finished ${value('activity').replaceAll('_', ' ')}.`;
   return null;
 }
 

@@ -174,6 +174,14 @@ def person_detail(request, run_id, person_id):
             'importance': relationship.get('importance'),
             'description': relationship.get('description'),
         })
+    caregiver_id = person.get('temporary_caregiver_id')
+    if caregiver_id and not any(item['person_id'] == caregiver_id for item in related_people):
+        caregiver = checkpoint_people.get(caregiver_id)
+        if caregiver:
+            related_people.append({'person_id': caregiver_id, 'name': caregiver['name'],
+                                   'role': caregiver['role'], 'relationship_role': None,
+                                   'care_role': 'temporary_caregiver', 'trust': None,
+                                   'importance': None, 'description': 'Recorded temporary care'})
     try:
         before = request.query_params.get('before')
         before = int(before) if before is not None else None
