@@ -62,17 +62,18 @@ def _bootstrap_interval(values, seed, repetitions=1000):
 
 def analyze(trials, dataset, seed=1):
     trial_rows = list(trials)
+    completed_rows = [item for item in trial_rows if item.get('status') == 'complete']
     sampled_boundaries = {item.get('boundary_key') or f"{item.get('run_id')}:{item.get('moment_sequence')}"
-                          for item in trial_rows}
+                          for item in completed_rows}
     sampled_boundaries.discard('None:None')
     sampled_decisions = {(trial.get('boundary_key') or f"{trial.get('run_id')}:{trial.get('moment_sequence')}",
                           answer['request_id'])
-                         for trial in trial_rows for answer in trial.get('answers', [])
+                         for trial in completed_rows for answer in trial.get('answers', [])
                          if answer.get('request_id')}
-    by_trial = {(item.get('unit_id'), item.get('mode'), item.get('repeat')): item for item in trial_rows}
+    by_trial = {(item.get('unit_id'), item.get('mode'), item.get('repeat')): item for item in completed_rows}
     answers = {}
     invalid_answers = 0
-    for trial in trial_rows:
+    for trial in completed_rows:
         for answer in trial.get('answers', []):
             distribution = _distribution(answer)
             if not answer.get('option_id') or distribution is None:
@@ -290,7 +291,7 @@ def analyze(trials, dataset, seed=1):
     factorial_sample_gate = factorial_boundary_count >= 30 and len(factorial_run_ids) >= 3
 
     expected_perspective_cases = {'owner-knows-closure', 'knowledge-swapped', 'third-person-conflict'}
-    reviewed_perspective_cases = {case_id for item in trial_rows
+    reviewed_perspective_cases = {case_id for item in completed_rows
                                   for case_id in item.get('perspective_case_ids_reviewed', [])}
     perspective_reviewed = expected_perspective_cases.issubset(reviewed_perspective_cases)
     planned = [item for item in (dataset.get('evaluation_plan') or [])
@@ -337,7 +338,9 @@ def analyze(trials, dataset, seed=1):
             'dataset_coverage': dataset.get('source_counts', {}),
             'trial_coverage': {'boundaries': len(sampled_boundaries), 'decisions': len(sampled_decisions)},
             'evaluation_coverage_complete': coverage_complete,
-            'trial_count': len(trial_rows), 'failed_trials': len(failures),
+            'trial_count': len(trial_rows), 'excluded_trials': sum(item.get('status') == 'excluded'
+                                                                      for item in trial_rows),
+            'failed_trials': len(failures),
             'invalid_answers': invalid_answers,
             'exclusions': {'unmatched_option_pairs': unmatched_option_pairs,
                            'unmatched_model_pairs': unmatched_model_pairs},
@@ -362,7 +365,8 @@ def analyze(trials, dataset, seed=1):
 
 def render_report(report):
     lines = ['# Jev context ranking and batching evaluation', '',
-             f"Trials: {report['trial_count']}; sampled coverage: {report['trial_coverage']}; "
+             f"Trials: {report['trial_count']} ({report['excluded_trials']} excluded); "
+             f"sampled coverage: {report['trial_coverage']}; "
              f"source dataset: {report['dataset_coverage']}",
              f"Quality gate: **{report['quality_gate']['status']}**",
              f"Benefit gate: **{report['benefit_gate']['status']}**", '',

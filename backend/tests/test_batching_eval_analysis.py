@@ -60,7 +60,8 @@ def dataset_for(rows, include_plan=True):
     result = {'source_counts': {'boundaries': len({row['boundary_key'] for row in rows})}}
     if include_plan:
         result['evaluation_plan'] = [{'unit_id': row['unit_id'], 'mode': row['mode'],
-                                      'repeat': row['repeat']} for row in rows]
+                                      'repeat': row['repeat']} for row in rows
+                                     if row.get('status') != 'excluded']
     return result
 
 
@@ -191,6 +192,27 @@ def test_one_boundary_has_no_bootstrap_interval_and_failure_is_visible():
     assert report['conditions']['grouped_control']['boundary_bootstrap_95_difference_interval'] is None
     assert report['quality_gate']['status'] == 'fail'
     assert report['benefit_gate']['status'] == 'inconclusive'
+
+
+def test_excluded_cluster_answers_do_not_enter_pairwise_analysis_or_coverage():
+    rows = []
+    modes = ('individual', 'ranked_context', 'grouped_score_individual_choice',
+             'individual_score_grouped_choice', 'ranked_grouped_control')
+    for repeat in (0, 1):
+        rows.extend(trial('10', mode, repeat, 'stay') for mode in modes)
+        for mode in modes:
+            excluded = trial('20', mode, repeat, 'leave' if mode != 'individual' else 'stay')
+            excluded['status'] = 'excluded'
+            rows.append(excluded)
+
+    report = analyze(rows, dataset_for(rows))
+
+    grouped = report['conditions']['grouped_score_individual_choice']
+    assert grouped['matched_decisions'] == 4
+    assert grouped['selected_choice_disagreement'] == 0
+    assert report['trial_coverage']['boundaries'] == 1
+    assert report['excluded_trials'] == 10
+    assert report['evaluation_coverage_complete'] is True
 
 
 def test_report_command_writes_machine_and_human_readable_outputs(tmp_path):
