@@ -29,7 +29,7 @@ This is a look-ahead roadmap, not authorization to implement every later stage. 
 | 5b | Child agency and guardian-led travel | pending | To write JIT after 5a | - | future | draft | Children respond by age and circumstance; guardians reconsider after refusal or hesitation; willing family members travel together. |
 | 5c | Separation, temporary care and reunification | pending | To write JIT after 5b | - | future | draft | Track sourced last-known locations, temporary care and reunion attempts; immediate danger takes priority. |
 | 5d | Guest room invitations and emergency shelter | pending | To write JIT after 5c | - | future | draft | Separate room-location knowledge from entry permission; model guest consent at the door, role-based staff access (housekeeping, manager, security), no routine kitchen access, and temporary emergency refuge. |
-| 6 | Hotel duties and everyday routines | pending | To write JIT after 5c | - | future | draft | Give staff jobs, shifts, breaks and tasks, with individual decisions under pressure. |
+| 6 | Hotel duties and everyday routines | pending | To write JIT after 5d | - | future | draft | Give staff jobs, shifts, breaks and tasks, with reporting lines and separate internal communications; staff still make individual decisions under pressure. |
 | 7 | Simulated hotel lead-up | pending | To write JIT after 6 | - | future | draft | Explore a bounded pre-18:00 simulation after ordinary routines exist; compare usefulness and cost. |
 
 ## Stage 1: Purposeful waiting and personal pressure
@@ -87,7 +87,9 @@ Keep multi-adult group coordination and a general social/reputation system outsi
 
 ## Stage 6: Hotel duties and everyday routines
 
-The hotel begins during an ordinary early-evening shift, with staff on duty and some on breaks. Give roles a small set of schedules and tasks: staffed reception, meal preparation and service, security posts or patrols, and appropriate work for other roles. Record shift starts, duties, breaks and activity history; seed coherent pre-start background where needed. Jev weighs duty against needs, relationships and danger; the engine carries out travel, task durations and physical results. Staff can leave a duty or respond to events rather than being forced to follow a schedule.
+After guest room consent and role-based access are established in stage 5d, give staff a small set of schedules and tasks: staffed reception, meal preparation and service, security posts or patrols, housekeeping and appropriate work for other roles. Model reporting lines such as a head chef directing kitchen staff. Supervisors can assign or redirect duties, while each staff member still decides how to respond and can leave a duty or react to events. Record shifts, assignments, breaks and activity history; seed coherent pre-start background where needed. The engine carries out travel, task durations and physical results.
+
+Represent staff internal communications separately from guest-to-guest information sharing. Begin with role-appropriate links such as internal phones and security radios, and make reachability and reliability explicit state so storm damage, power loss, distance or equipment failure can reduce or cut communication. Staff should know messages only when delivered or received through a plausible channel; do not use the communication network to reveal hidden world state. Define which duties and decisions depend on successful communication before implementing the network.
 
 Define what food preparation, service, breaks and staffing actually change before offering their choices. Public expectations of service must be based on what a person can reasonably know, not the hidden staff schedule.
 
