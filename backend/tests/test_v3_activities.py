@@ -31,6 +31,27 @@ def test_waiting_person_is_not_reasked_until_wait_activity_ends():
     assert next_request['context']['decision_reasons'] == ['wait_expired']
 
 
+def test_wait_after_an_old_attempt_starts_a_new_full_wait():
+    state = generate_scenario_v3(41)
+    state['schedule'] = []
+    for person in state['people'].values():
+        person['next_decision_at'] = 99999
+        person['decision_reasons'] = []
+    person = state['people']['person_1']
+    person['intention'] = {'id': 'road-1', 'kind': 'road_information', 'status': 'active'}
+    person['attempts'] = [{'intention_id': 'road-1', 'approach': 'ask_reception',
+                           'target': 'reception', 'time': 0, 'outcome': 'delivered'}]
+    state['time'] = 950
+    person['next_decision_at'] = 950
+    decision = SimpleNamespace(request={'person_id': person['id']}, answer={'option_id': 'wait'})
+
+    after, events = evolve_moment_v3(state, [decision])
+
+    assert after['time'] == 950 + state['configuration']['repeat_wait_seconds']
+    assert any(event['kind'] == 'activity_completed' and event['data']['kind'] == 'wait' for event in events)
+    assert person['id'] in {item['person_id'] for item in prepare_decisions_v3(after)}
+
+
 def test_arrival_at_turning_time_places_witness_before_world_event():
     state = generate_scenario_v3(41)
     infected = state['people']['person_1']
