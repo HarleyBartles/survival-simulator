@@ -27,6 +27,22 @@ def trial(boundary, mode, repeat, choice, model='jev-1.13', options=('stay', 'le
                                            for option in options}}]}
 
 
+def rated_trial(mode, scores, selected):
+    row = trial('10', mode, 0, 'stay')
+    answer = row['answers'][0]
+    score_rows = [{'candidate_id': candidate_id, 'score': score}
+                  for candidate_id, score in scores.items()]
+    if mode == 'ranked_context':
+        answer['evidence'] = {'context_rating': {'scores': score_rows},
+                              'selected_candidate_ids': selected}
+    else:
+        answer['context_rating'] = {
+            'scores': score_rows,
+            'choice_context': {'selected_context': [{'id': candidate_id} for candidate_id in selected]},
+        }
+    return row
+
+
 def paired_trials():
     rows = []
     for boundary in ('10', '20'):
@@ -109,6 +125,25 @@ def test_quality_failure_uses_matching_ranked_baseline_without_claiming_context_
         'grouped_control', 'ranked_grouped_control', 'grouped_shared', 'ranked_grouped_shared']
     assert report['conditions']['ranked_context']['selected_choice_disagreement'] == 0
     assert report['conditions']['ranked_grouped_control']['difference_from_baseline_repeat'] == 1
+
+
+def test_analysis_reports_grouped_score_and_top_twenty_drift_separately():
+    candidates = [f'candidate-{index:02d}' for index in range(25)]
+    individual_scores = {candidate: 3 if index < 20 else 0
+                         for index, candidate in enumerate(candidates)}
+    grouped_scores = {candidate: 3 if index >= 5 else 0
+                      for index, candidate in enumerate(candidates)}
+    rows = [rated_trial('ranked_context', individual_scores, set(candidates[:20])),
+            rated_trial('ranked_grouped_control', grouped_scores, set(candidates[5:]))]
+
+    report = analyze(rows, {'source_counts': {'boundaries': 1}}, seed=3)
+
+    grouped = report['score_context_diagnostics']['ranked_grouped_control']
+    assert grouped['paired_person_decisions'] == 1
+    assert grouped['common_candidates_median'] == 25
+    assert grouped['candidate_score_mean_absolute_difference'] == 1.2
+    assert grouped['selected_top20_jaccard_mean'] == 0.6
+    assert '| ranked_grouped_control | 1 | 25.000 | 1.200 |' in render_report(report)
 
 
 def test_one_boundary_has_no_bootstrap_interval_and_failure_is_visible():

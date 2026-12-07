@@ -33,6 +33,16 @@ def _distribution(answer):
     return probabilities
 
 
+def _context_rating(answer, mode):
+    if mode == 'ranked_context':
+        evidence = answer.get('evidence') or {}
+        return evidence.get('context_rating') or {}, set(evidence.get('selected_candidate_ids') or ())
+    rating = answer.get('context_rating') or {}
+    selected = {item.get('id') for item in rating.get('choice_context', {}).get('selected_context', [])
+                if isinstance(item, dict) and item.get('id')}
+    return rating, selected
+
+
 def _bootstrap_interval(values, seed, repetitions=1000):
     if len(values) < 2:
         return None
@@ -64,8 +74,9 @@ def analyze(trials, dataset, seed=1):
                 invalid_answers += 1
                 continue
             key = (trial.get('unit_id'), answer['request_id'], trial.get('repeat'), trial['mode'])
+            rating, selected = _context_rating(answer, trial['mode'])
             answers[key] = {'option_id': answer['option_id'], 'probabilities': distribution,
-                            'trial': trial}
+                            'trial': trial, 'rating': rating, 'selected_candidate_ids': selected}
 
     failures = [item for item in trial_rows if item.get('status') != 'complete']
     report_modes = {}
@@ -186,6 +197,47 @@ def analyze(trials, dataset, seed=1):
             'actual_provider_cost_available': False,
         }
 
+    score_context_diagnostics = {}
+    for mode in ('ranked_grouped_control', 'ranked_grouped_shared'):
+        score_differences, top_overlaps, correlations, candidate_counts = [], [], [], []
+        for key, grouped in answers.items():
+            unit_id, request_id, repeat, candidate_mode = key
+            if candidate_mode != mode:
+                continue
+            individual = answers.get((unit_id, request_id, repeat, 'ranked_context'))
+            if individual is None:
+                continue
+            individual_scores = {item['candidate_id']: item['score']
+                                 for item in individual['rating'].get('scores', [])}
+            grouped_scores = {item['candidate_id']: item['score']
+                              for item in grouped['rating'].get('scores', [])}
+            common_ids = sorted(set(individual_scores) & set(grouped_scores))
+            if len(common_ids) < 2:
+                continue
+            left = [individual_scores[item] for item in common_ids]
+            right = [grouped_scores[item] for item in common_ids]
+            left_mean, right_mean = sum(left) / len(left), sum(right) / len(right)
+            left_variance = sum((value - left_mean) ** 2 for value in left)
+            right_variance = sum((value - right_mean) ** 2 for value in right)
+            if left_variance and right_variance:
+                correlations.append(sum((a - left_mean) * (b - right_mean)
+                                        for a, b in zip(left, right))
+                                    / math.sqrt(left_variance * right_variance))
+            left_top = individual['selected_candidate_ids']
+            right_top = grouped['selected_candidate_ids']
+            if left_top and right_top:
+                top_overlaps.append(len(left_top & right_top) / len(left_top | right_top))
+            score_differences.append(sum(abs(a - b) for a, b in zip(left, right)) / len(common_ids))
+            candidate_counts.append(len(common_ids))
+        score_context_diagnostics[mode] = {
+            'paired_person_decisions': len(score_differences),
+            'common_candidates_median': statistics.median(candidate_counts) if candidate_counts else None,
+            'candidate_score_mean_absolute_difference': (statistics.mean(score_differences)
+                                                        if score_differences else None),
+            'candidate_score_correlation_median': statistics.median(correlations) if correlations else None,
+            'selected_top20_jaccard_mean': statistics.mean(top_overlaps) if top_overlaps else None,
+        }
+
     perspective_reviewed = any(item.get('perspective_cases_reviewed') for item in trial_rows)
     if failures or invalid_answers:
         quality_status = 'fail'
@@ -231,6 +283,7 @@ def analyze(trials, dataset, seed=1):
             'exclusions': {'unmatched_option_pairs': unmatched_option_pairs,
                            'unmatched_model_pairs': unmatched_model_pairs},
             'baseline_repeat_disagreement': baseline_repeat,
+            'score_context_diagnostics': score_context_diagnostics,
             'perspective_cases_reviewed': perspective_reviewed,
             'quality_gate': {'status': quality_status,
                              'choice_disagreement_limit_above_baseline': 0.05,
@@ -257,7 +310,17 @@ def render_report(report):
                      f"{fmt(values['selected_choice_disagreement'])} | "
                      f"{fmt(values['baseline_repeat_disagreement'])} | "
                      f"{fmt(values['total_variation_median'])} | "
-                     f"{fmt(values['estimated_cost_reduction_vs_individual'])} |")
+                     f"{fmt(values['estimated_cost_reduction_vs_baseline'])} |")
+    lines.extend(['', '## Grouped score context drift', '',
+                  '| Condition | Paired person decisions | Common candidates (median) | Mean score difference | Median score correlation | Mean top-20 Jaccard |',
+                  '| --- | ---: | ---: | ---: | ---: | ---: |'])
+    for mode, values in report['score_context_diagnostics'].items():
+        fmt = lambda value: 'unknown' if value is None else f'{value:.3f}'
+        lines.append(f"| {mode} | {values['paired_person_decisions']} | "
+                     f"{fmt(values['common_candidates_median'])} | "
+                     f"{fmt(values['candidate_score_mean_absolute_difference'])} | "
+                     f"{fmt(values['candidate_score_correlation_median'])} | "
+                     f"{fmt(values['selected_top20_jaccard_mean'])} |")
     lines.extend(['', '## Exclusions', '',
                   f"Mismatched offered-option pairs: {report['exclusions']['unmatched_option_pairs']}",
                   f"Mismatched or unknown model pairs: {report['exclusions']['unmatched_model_pairs']}",
@@ -265,6 +328,9 @@ def render_report(report):
                   'The ranked individual condition measures context-funnel drift against the prior full-context call. '
                   'The batching quality gate compares each grouped condition with its matching individual baseline '
                   '(ranked to ranked, unranked to unranked).', '',
+                  "Grouped score diagnostics compare score levels and selected top-20 facts with the same person's "
+                  'ranked individual condition. They describe score-context drift but cannot identify whether a '
+                  'choice change came from grouped scoring or grouped choice without a further ablation.', '',
                   '## Recommendation', '', report['recommendation'], '',
                   'Provider-cost values are estimates from reported token usage and supplied prices. '
                   'They are not invoice totals. Grouped input is shared with Jev and does not provide technical '
