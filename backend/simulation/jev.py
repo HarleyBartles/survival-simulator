@@ -17,6 +17,7 @@ ROUTES = {
 }
 RETRYABLE = {429, 500, 502, 503, 504, 524, 529}
 SCORE_ROUNDING_TOLERANCE = 0.035
+MAX_CONTEXT_RATING_PACKETS = 8
 
 
 class JevError(Exception):
@@ -92,6 +93,12 @@ class JevClient:
         """Score every context candidate and return the mapped top-20 Choice context."""
         envelope, candidates = build_rankable_context(request['context'], request['options'])
         packets = build_score_packets(envelope, candidates, self.request_byte_limit, self.model)
+        if len(packets) > MAX_CONTEXT_RATING_PACKETS:
+            raise JevError(
+                'context_limit',
+                f'Context rating needs {len(packets)} Score packets, exceeding '
+                f'the maximum of {MAX_CONTEXT_RATING_PACKETS}',
+            )
         all_scores, chunks, attempts = [], [], 0
         returned_model = None
         for packet in packets:

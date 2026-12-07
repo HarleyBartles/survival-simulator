@@ -110,3 +110,5 @@
 ### Approved four-way batching spike
 
 Use the refreshed schema-2 export with full person context reconstructed from each committed v4 snapshot. The current preflight selects one seeded two-person, shared-event group per boundary, across four runs, and repeats the four factorial conditions twice. Grouped calls keep complete person contexts separate; shared-fact factoring is excluded to isolate grouped Score and Choice. The preflight currently estimates 2,184 provider calls and $1.86 for 30 groupable boundaries, before retries; the paid command will enforce a $3 estimate ceiling and an attempt cap of 6,552. No provider calls for this ablation have been made yet. Update this section after the paid run and report analysis; keep live batching disabled.
+
+Live ranking is capped at eight Score packets per decision. Requests beyond this cap fail visibly before contacting Jev rather than silently dropping context or switching decision modes.

@@ -3,11 +3,13 @@ import copy
 import pytest
 
 from simulation.jev import JevClient, JevError
+import simulation.jev as jev_module
 from simulation.context_candidates import build_rankable_context
 
 
 def decision_request(count=25):
     return {'id': '4:person_1', 'person_id': 'person_1', 'moment': 600,
+            'decision_context_mode': 'jev_score_v1',
             'context': {'person': {'id': 'person_1', 'name': 'Ari', 'role': 'guest',
                                    'age': 31, 'traits': {'patience': 7},
                                    'needs': {'hunger': 40}},
@@ -110,6 +112,28 @@ def test_live_decision_scores_every_candidate_then_passes_top_twenty_to_choice()
     assert result['evidence']['choice_context'] == choice_context
     assert all('probabilities' in item and item['confidence'] == 0.2
                for item in result['evidence']['context_rating']['scores'])
+
+
+def test_live_context_rating_rejects_work_above_packet_limit_before_provider_call(monkeypatch):
+    monkeypatch.setattr(jev_module, 'MAX_CONTEXT_RATING_PACKETS', 1, raising=False)
+    calls = []
+
+    def transport(endpoint, body, headers, timeout):
+        calls.append(body)
+        if all(question['type'] == 'score' for question in body['questions'].values()):
+            return 200, score_payload(body)
+        return 200, choice_payload(body)
+
+    client = JevClient(route='typesafe', api_key='test', transport=transport)
+
+    request = decision_request(700)
+    request['decision_context_mode'] = 'jev_score_v1'
+    with pytest.raises(JevError, match='maximum') as error:
+        client.decide(request)
+
+    assert error.value.code == 'context_limit'
+    assert error.value.attempts == 0
+    assert calls == []
 
 
 def test_equal_scores_break_ties_by_newest_time_then_stable_candidate_id():
