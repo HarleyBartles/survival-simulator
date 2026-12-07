@@ -83,6 +83,8 @@ def analyze_boundary_efficiency(trials):
             'elapsed_p95_seconds': percentile(times, 0.95),
             'provider_calls': sum(item.get('provider_calls', 0) for item in selected),
             'provider_attempts': sum(len(item.get('attempts', [])) for item in selected),
+            'usage_incomplete_trials': sum(item.get('usage_complete') is not True
+                                            for item in selected),
             'reported_input_tokens': sum((item.get('usage') or {}).get('input_tokens', 0)
                                          for item in selected),
             'reported_output_tokens': sum((item.get('usage') or {}).get('output_tokens', 0)
@@ -107,19 +109,21 @@ def render_boundary_efficiency_report(report):
     lines = ['# Complete-boundary Jev efficiency evaluation', '',
              f"Paired boundary-policy comparisons: {report['paired_boundary_policy_comparisons']}; "
              f"incomplete trials: {report['incomplete_trials']}", '',
-             '| Policy | Complete | Failure rate | p50 seconds | p95 seconds | Calls | Attempts | Input tokens | Output tokens | Est. cost USD | Fallback groups | Choice divergence vs individual |',
-             '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |']
+             '| Policy | Complete | Failure rate | p50 seconds | p95 seconds | Calls | Attempts | Usage incomplete | Input tokens | Output tokens | Est. cost USD | Fallback groups | Choice divergence vs individual |',
+             '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |']
     for policy, item in report['policies'].items():
         fmt = lambda value: 'unknown' if value is None else f'{value:.3f}'
         lines.append(f"| {policy} | {item['complete_boundaries']}/{item['boundaries']} | "
                      f"{fmt(item['failure_rate'])} | "
                      f"{fmt(item['elapsed_p50_seconds'])} | {fmt(item['elapsed_p95_seconds'])} | "
                      f"{item['provider_calls']} | {item['provider_attempts']} | "
+                     f"{item['usage_incomplete_trials']} | "
                      f"{item['reported_input_tokens']} | {item['reported_output_tokens']} | "
                      f"{fmt(item['estimated_cost_usd'])} | "
                      f"{item['fallback_groups']} | "
                      f"{fmt(item['mean_choice_divergence_from_individual'])} |")
-    lines.extend(['', 'Elapsed time covers packet preparation, scheduling, provider attempts, validation and fallback. '
+    lines.extend(['', 'Token totals may be partial when Usage incomplete is nonzero. '
+                  'Elapsed time covers packet preparation, scheduling, provider attempts, validation and fallback. '
                   'Game timestamps are reported per trial and are not wall-clock durations. '
                   'Choice divergence is descriptive and is not a quality score.', ''])
     return '\n'.join(lines)

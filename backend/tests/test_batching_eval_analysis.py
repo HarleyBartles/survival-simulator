@@ -106,6 +106,7 @@ def test_boundary_report_pairs_per_person_and_excludes_incomplete_trials():
             'elapsed_seconds': elapsed, 'time': 3600, 'provider_calls': 3,
             'group_members': [{'event_id': 'evt', 'request_ids': ['req-1']}],
             'unmatched_request_ids': [],
+            'usage_complete': True,
             'attempts': [{}, {}, {}], 'usage': {'input_tokens': tokens, 'output_tokens': 4},
             'estimated_cost_usd': 0.01, 'fallbacks': [],
             'responses': [{'payload': {'model': 'jev-test'}}],
@@ -137,6 +138,20 @@ def test_boundary_report_pairs_per_person_and_excludes_incomplete_trials():
     assert grouped['mean_choice_divergence_from_individual'] == 0.5
     assert report['incomplete_trials'] == 1
     assert '| grouped_score_grouped_choice |' in render_boundary_efficiency_report(report)
+
+
+def test_boundary_report_marks_filtered_token_totals_as_incomplete():
+    row = {'policy': 'individual', 'boundary_key': 'run:1', 'repeat': 0,
+        'status': 'complete', 'provider_calls': 1, 'attempts': [{}],
+        'usage_complete': False, 'usage': {'input_tokens': 0, 'output_tokens': 0},
+        'estimated_cost_usd': 0.01, 'answers': {}}
+
+    report = analyze_boundary_efficiency([row])
+    rendered = render_boundary_efficiency_report(report)
+
+    assert report['policies']['individual']['usage_incomplete_trials'] == 1
+    assert 'Token totals may be partial' in rendered
+    assert '| individual |' in rendered
 
 
 def test_boundary_report_does_not_pair_different_models_or_memberships():

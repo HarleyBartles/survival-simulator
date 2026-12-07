@@ -169,6 +169,8 @@ The first exact-head review found duplicate individual fallbacks when multiple p
 
 The second exact-head review confirmed both fixes and found that negative integers or booleans were accepted as token counts. Added a negative-usage test that failed before the validation change. Usage counts now require nonnegative integers excluding booleans; invalid counts are excluded from totals and make usage incomplete, so cost falls back to the request estimate. Re-ran the regular backend suite serially: 305 passed, one long population integration test deselected.
 
+The third exact-head review confirmed usage validation and raised a reporting concern: aggregate token totals could appear complete even when malformed usage was filtered. The per-policy report now shows how many trials have incomplete usage and warns that token totals may be partial. Focused tests pass, and the regular backend suite passes with 306 passed and one long population integration test deselected.
+
 ## Closeout gates
 
 - The current v5 dataset is accepted by the offline evaluator; stale contracts and unsupported versions fail before transport.
