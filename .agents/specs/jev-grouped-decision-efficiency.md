@@ -1,6 +1,6 @@
 # Jev grouped decisions: efficiency and simulation effects
 
-**Status:** Approved evaluation design, refreshed 2026-12-07 after PR #7 merged. This design does not enable grouped decisions in the live worker.
+**Status:** Approved evaluation design, refreshed 2026-12-07 after PR #8 merged. This design does not enable grouped decisions in the live worker.
 
 ## Purpose
 
@@ -17,9 +17,11 @@ The PR #6 factorial used current full-context packets for 30 complete boundaries
 
 The read-only local database contains four stopped version-4 runs with 156 committed boundaries and 1,787 committed decisions. The Stage 4a exporter projected the frozen decision contexts to the v5 Jev contract and found no non-equivalent option sets. The projected dataset contains 54 groupable boundaries across all four runs. This one-way offline projection does not rewrite, resume, or claim that a saved v4 answer was produced under v5. Version 5 reuses the same deterministic v4 hotel mechanics and adds Jev-facing normalization and contract metadata.
 
-The Stage 4a dry-run preflight selected 30 groupable boundaries for two repeats. Six boundaries from one source run were excluded because one person's context required 9 to 11 Score packets, exceeding Jev's current eight-packet individual context-rating limit. The remaining 24 boundaries across three runs cover 678 decision requests. Across four policies and two repeats, the conservative plan is 22,916 logical provider calls, up to 68,748 attempts including three attempts per request, and $53.25 at the current TypeSafe input price. The no-retry estimate is $17.75. This is a packet-size estimate, not an invoice, and no paid calls have been sent.
+The Stage 4a dry-run preflight selected 30 groupable boundaries for two repeats. Six boundaries from one source run were excluded because one person's context required 9 to 11 Score packets, exceeding Jev's current eight-packet individual context-rating limit. The remaining 24 boundaries across three runs cover 678 decision requests. Across four policies and two repeats, the conservative plan is 22,916 logical provider calls, up to 68,748 attempts including three attempts per request, and a $53.25 estimated-cost guard at the current TypeSafe input price. The no-retry estimate is $17.75. This is a packet-size estimate, not an invoice or hard provider-side spend cap, and no paid calls have been sent.
 
 The preflight breakdown points to context ranking as the cost driver. In one 50-person boundary, the generic candidate builder produced 5,839 candidates. Individual Score ranking needed 95 packets and 5.58 MB of request payload; 50 Choice packets used 0.81 MB. Score represented about 87% of that boundary's request bytes. The builder currently sends addressable context records largely in their original shape, and packet splitting repeats the fixed person envelope. This warrants a compact structured-candidate comparison before a full-run grouping study.
+
+The Stage 4b no-network preflight used 30 boundaries from four runs and two repeats. Across the same 740 eligible person requests, compact history summaries reduced estimated Score-plus-Choice request bytes from 174.47 MB to 154.17 MB (11.6%) and Score packets from 2,718 to 2,486 (8.5%). Lossless metadata compaction alone reduced bytes by 5.4%. The three-arm estimate is $21.75 for up to 36,804 attempts; no Jev calls were sent and choice divergence is not yet measured. These packet-size costs use the current price and request-byte token estimate, not provider-reported invoices. See `.agents/plans/people-routines-history/04b-compact-context-candidates.md`.
 
 ## Decision-context semantics
 
@@ -52,7 +54,7 @@ A grouped request exposes the whole packet to Jev. Labels and instructions are n
 
 ## Evaluation design
 
-Run the evaluations in sequence with the same `hotel-person-state-v2` context semantics, provider model and grouped membership rules. Stage 4a establishes production-like boundary efficiency and the immediate decision differences on matched frozen boundaries. The preflight found that most request bytes go to Score candidates, so Stage 4b now compares compact, structured context candidates with today's raw candidates before any grouped policy is considered for a paired full run. Stage 4c is a separate paired full-run study, planned only after the candidate representation and its cost are reviewed. The small boundary benchmark must not be presented as a full-run behavior result.
+Run the evaluations in sequence with the same `hotel-person-state-v2` context semantics, provider model and grouped membership rules. Stage 4a establishes production-like boundary efficiency and the immediate decision differences on matched frozen boundaries. The preflight found that most request bytes go to Score candidates, so Stage 4b compares the current raw candidate projection, a lossless compact record format and structured summaries of older repeated history before any grouped policy is considered for a paired full run. The compact candidates and their actions must be measured on the same frozen v5 requests. Stage 4c is a separate paired full-run study, planned only after the candidate representation and its cost are reviewed. The small boundary benchmark must not be presented as a full-run behavior result.
 
 ### Boundary efficiency benchmark
 
@@ -95,4 +97,4 @@ No result automatically enables grouped decisions. Persist the policy on the run
 
 ## Handoff and sequencing
 
-PR #7 merged the v5 person-state contract while leaving live decisions individual. Stage 4a is specified in `.agents/plans/people-routines-history/04-grouped-boundary-evaluation.md`. Reproject older committed snapshots only inside the offline exporter and label that evidence honestly. Keep raw datasets, requests, provider responses and results outside Git. Stage 4a produced a dry-run estimate only. Any paid evaluation requires a current-provider preflight, an explicit attempt cap and estimated-cost guard, and approval of that concrete estimate. The guard does not guarantee a hard maximum against provider billing; dry-run and local tests make no provider calls.
+PR #7 merged the v5 person-state contract. PR #8 merged the offline projection, full-boundary runner and dry-run cost preflight while leaving live decisions individual. The Stage 4a implementation and evidence are in `.agents/plans/people-routines-history/04-grouped-boundary-evaluation.md`; Stage 4b's JIT implementation plan is `.agents/plans/people-routines-history/04b-compact-context-candidates.md`. Reproject older committed snapshots only inside the offline exporter and label that evidence honestly. Keep raw datasets, requests, provider responses and results outside Git. Stage 4a produced a dry-run estimate only. Any paid evaluation requires a current-provider preflight, an explicit attempt cap and estimated-cost guard, and approval of that concrete estimate. The guard does not guarantee a hard maximum against provider billing; dry-run and local tests make no provider calls.

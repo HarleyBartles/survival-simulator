@@ -9,7 +9,8 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .batching_eval.packets import PacketTooLarge, build_score_packets
-from .context_candidates import build_rankable_context
+from .context_candidates import (build_compact_rankable_context,
+    build_lossless_compact_context, build_rankable_context)
 from .domain.versions import functions_for_version
 
 ROUTES = {
@@ -113,8 +114,36 @@ class JevClient:
 
     def rate_ranked_context(self, request):
         """Score every context candidate and return the mapped top-20 Choice context."""
+        return self._rate_ranked_context(request, build_rankable_context)
+
+    def rate_ranked_context_variant(self, request, variant, recent_history=5):
+        """Evaluation-only candidate representation hook; production callers use the raw method."""
+        builders = {
+            'raw_current': build_rankable_context,
+            'compact_lossless': build_lossless_compact_context,
+            'compact_history': lambda context, options: build_compact_rankable_context(
+                context, options, recent_history=recent_history),
+        }
+        if variant not in builders:
+            raise ValueError(f'Unsupported context candidate variant: {variant}')
+        return self._rate_ranked_context(request, builders[variant])
+
+    def decide_ranked_context_variant(self, request, variant, recent_history=5):
+        """Run an evaluation-only candidate arm through Jev Score and Choice."""
+        ranked_request, rating = self.rate_ranked_context_variant(request, variant, recent_history)
+        answer = self._decide_choice(ranked_request)
+        if rating['model'] and answer['evidence']['model'] != rating['model']:
+            raise JevError('invalid_answer', 'Jev changed model between context rating and action choice',
+                           answer['evidence']['attempts'])
+        answer['evidence']['attempts'] += rating['attempts']
+        answer['evidence']['choice_context'] = ranked_request['context']
+        answer['evidence']['selected_candidate_ids'] = rating['selected_candidate_ids']
+        answer['evidence']['context_rating'] = rating
+        return answer
+
+    def _rate_ranked_context(self, request, candidate_builder):
         self._validate_context_contract(request)
-        envelope, candidates = build_rankable_context(request['context'], request['options'])
+        envelope, candidates = candidate_builder(request['context'], request['options'])
         packets = build_score_packets(envelope, candidates, self.request_byte_limit, self.model)
         if len(packets) > MAX_CONTEXT_RATING_PACKETS:
             raise JevError(

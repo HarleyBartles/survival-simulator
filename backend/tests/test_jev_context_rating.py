@@ -4,7 +4,9 @@ import pytest
 
 from simulation.jev import JevClient, JevError
 import simulation.jev as jev_module
-from simulation.context_candidates import build_rankable_context
+from simulation.batching_eval.packets import build_score_packets
+from simulation.context_candidates import (build_compact_rankable_context,
+    build_rankable_context, build_lossless_compact_context)
 
 
 def decision_request(count=25):
@@ -82,6 +84,140 @@ def test_context_projection_keeps_a_small_envelope_and_emits_all_person_context_
     assert all(item['id'] for item in candidates)
     assert [item['id'] for item in candidates] == [item['id'] for item in build_rankable_context(
         context, envelope['options'])[1]]
+
+
+def test_lossless_compact_candidates_keep_every_fact_and_the_same_actions():
+    request = decision_request(3)
+
+    raw_envelope, raw = build_rankable_context(request['context'], request['options'])
+    compact_envelope, compact = build_lossless_compact_context(request['context'], request['options'])
+
+    assert compact_envelope == raw_envelope
+    assert compact_envelope['options'] == request['options']
+    assert [item['id'] for item in compact] == [item['id'] for item in raw]
+    assert all('path' not in item for item in compact)
+    assert [item['kind'] for item in compact] == [item['kind'] for item in raw]
+    assert [item['source'] for item in compact] == [item['source'] for item in raw]
+    assert [item['time'] for item in compact] == [item['time'] for item in raw]
+    for original, projected in zip(raw, compact):
+        expected = copy.deepcopy(original['value'])
+        if isinstance(expected, dict):
+            for key in ('kind', 'source', 'provenance', 'time'):
+                if key in expected and expected[key] == original.get(key):
+                    expected.pop(key)
+        assert projected['value'] == expected
+
+
+def test_lossless_compact_candidates_reduce_score_packet_bytes_without_changing_options():
+    request = decision_request(25)
+    raw_envelope, raw = build_rankable_context(request['context'], request['options'])
+    compact_envelope, compact = build_lossless_compact_context(request['context'], request['options'])
+    raw_packets = build_score_packets(raw_envelope, raw)
+    compact_packets = build_score_packets(compact_envelope, compact)
+
+    raw_bytes = sum(packet['serialized_bytes'] for packet in raw_packets)
+    compact_bytes = sum(packet['serialized_bytes'] for packet in compact_packets)
+
+    assert [option['id'] for option in compact_envelope['options']] == [
+        option['id'] for option in raw_envelope['options']]
+    assert [option['label'] for option in compact_envelope['options']] == [
+        option['label'] for option in raw_envelope['options']]
+    assert compact_bytes < raw_bytes
+
+
+def test_compact_history_summarizes_only_old_exact_repeats_within_one_person():
+    request = decision_request(10)
+    for index, item in enumerate(request['context']['history']):
+        item.update({'event_id': f'meal-{index}', 'kind': 'meal', 'description': 'ate breakfast',
+                     'outcome': 'completed', 'location': 'restaurant',
+                     'participants': ['person_1'], 'provenance': 'simulation', 'time': index})
+    request['context']['observations'].append({'event_id': 'recent-noise', 'kind': 'announcement', 'time': 30})
+
+    envelope, candidates = build_compact_rankable_context(
+        request['context'], request['options'], recent_history=2)
+    summaries = [item for item in candidates if item['kind'] == 'history_summary']
+    recent = [item for item in candidates if item['kind'] == 'meal' and
+              item['value'].get('id') in {'history-8', 'history-9'}]
+    observation = next(item for item in candidates
+                       if isinstance(item.get('value'), dict)
+                       and item['value'].get('event_id') == 'recent-noise')
+    summary = summaries[0]
+
+    assert envelope['options'] == request['options']
+    assert len(summaries) == 1
+    assert summary['value']['record_count'] == 8
+    assert summary['value']['first_time'] == 0
+    assert summary['value']['last_time'] == 7
+    assert summary['value']['source_records'] == [
+        {'id': f'history-{index}', 'event_id': f'meal-{index}'} for index in range(8)]
+    assert summary['value']['details'] == {'description': 'ate breakfast', 'location': 'restaurant',
+        'outcome': 'completed', 'participants': ['person_1']}
+    assert len(recent) == 2
+    assert observation['value']['event_id'] == 'recent-noise'
+
+
+def test_compact_history_never_combines_two_people_or_two_distinct_facts():
+    left, right = decision_request(4), decision_request(4)
+    right['person_id'] = 'person_2'
+    right['context']['person']['id'] = 'person_2'
+    for index in range(4):
+        left['context']['history'][index].update({'kind': 'meal', 'description': 'ate',
+            'event_id': f'left-{index}', 'time': index})
+        right['context']['history'][index].update({'kind': 'meal', 'description': 'ate',
+            'event_id': f'right-{index}', 'time': index})
+    right['context']['history'][0]['description'] = 'missed meal'
+
+    _, left_candidates = build_compact_rankable_context(left['context'], left['options'], recent_history=1)
+    _, right_candidates = build_compact_rankable_context(right['context'], right['options'], recent_history=1)
+    left_summary = next(item for item in left_candidates if item['kind'] == 'history_summary')
+    right_summaries = [item for item in right_candidates if item['kind'] == 'history_summary']
+
+    assert left_summary['value']['source_records'] == [
+        {'id': f'history-{index}', 'event_id': f'left-{index}'} for index in range(3)]
+    assert [item['value']['record_count'] for item in right_summaries] == [2]
+    retained_unique = [item for item in right_candidates if item['kind'] == 'meal'
+                       and item['value'].get('description') == 'missed meal']
+    assert len(retained_unique) == 1
+    assert retained_unique[0]['value']['description'] == 'missed meal'
+    assert all(not any(record.get('event_id', '').startswith('left-')
+                       for record in item['value']['source_records']) for item in right_summaries)
+
+
+def test_compact_variant_scores_compact_candidates_then_uses_the_complete_action_list():
+    request = decision_request(25)
+    for index, item in enumerate(request['context']['history']):
+        item.update({'event_id': f'meal-{index}', 'kind': 'meal', 'description': 'ate breakfast',
+                     'outcome': 'completed', 'time': index})
+    calls = []
+
+    def transport(endpoint, body, headers, timeout):
+        calls.append(copy.deepcopy(body))
+        if all(question['type'] == 'score' for question in body['questions'].values()):
+            return 200, score_payload(body)
+        return 200, choice_payload(body)
+
+    client = JevClient(route='openrouter', api_key='test', transport=transport)
+    result = client.decide_ranked_context_variant(request, 'compact_history', recent_history=2)
+
+    raw_count = len(build_rankable_context(request['context'], request['options'])[1])
+    assert result['option_id'] == 'stay'
+    assert result['evidence']['context_rating']['candidate_count'] == raw_count - 22
+    assert result['evidence']['selected_candidate_ids'] == [
+        item['id'] for item in result['evidence']['choice_context']['selected_context']]
+    assert result['evidence']['choice_context']['decision_envelope']['options'] == request['options']
+    assert all(question['type'] == 'score' for body in calls[:-1]
+               for question in body['questions'].values())
+    assert all(calls[-1]['questions'][question_id]['criteria'] == {
+        option['id']: option['label'] for option in request['options']}
+        for question_id in calls[-1]['questions'])
+
+
+def test_unknown_candidate_variant_fails_before_transport():
+    client = JevClient(route='openrouter', api_key='test',
+                       transport=lambda *args: pytest.fail('No request should be sent'))
+
+    with pytest.raises(ValueError, match='Unsupported context candidate variant'):
+        client.rate_ranked_context_variant(decision_request(1), 'handwritten_relevance_switch')
 
 
 def test_live_decision_scores_every_candidate_then_passes_top_twenty_to_choice():
