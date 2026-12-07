@@ -65,7 +65,7 @@ def _travel_duration(state, person, origin, destination, pace):
     return max(1, (duration.numerator + duration.denominator - 1) // duration.denominator)
 
 
-def _start_next_leg(state, person_id, target, pace, remaining, excluded=()):
+def _start_next_leg(state, person_id, target, pace, remaining, excluded=(), *, trust_group_route=False):
     person = state['people'][person_id]
     origin = person['location']
     if not remaining:
@@ -76,7 +76,8 @@ def _start_next_leg(state, person_id, target, pace, remaining, excluded=()):
     if not remaining:
         raise ValueError('Person is already at the travel destination')
     destination, *tail = remaining
-    if (origin, destination) not in {(item['from'], item['to']) for item in person['known_connections']}:
+    if (not trust_group_route
+            and (origin, destination) not in {(item['from'], item['to']) for item in person['known_connections']}):
         raise ValueError('Travel edge is not in this person’s known map')
     if _edge(state, origin, destination) is None:
         raise ValueError('Known travel edge is absent from the hotel topology')
@@ -97,19 +98,23 @@ def _start_next_leg(state, person_id, target, pace, remaining, excluded=()):
     return state, [*visibility_events, event]
 
 
-def start_leg(state, person_id, destination, pace='normal', rng=None):
+def start_leg(state, person_id, destination, pace='normal', rng=None, *, route=None,
+              trust_group_route=False):
     if pace not in state['configuration']['travel_pace_percent']:
         raise ValueError(f'Unknown travel pace: {pace}')
     result = deepcopy(state)
     person = result['people'][person_id]
     if person.get('activity') and person['activity'].get('status') == 'travelling':
         raise ValueError('Person is already travelling')
-    if destination not in person['known_locations']:
+    if route is None and destination not in person['known_locations']:
         raise ValueError('Travel destination is not known to this person')
-    route = _known_route(result, person, destination)
-    if route is None:
+    route = _known_route(result, person, destination) if route is None else list(route)
+    if (route is None or (route and route[-1] != destination)
+            or any(_edge(result, origin, end) is None
+                   for origin, end in zip([person['location'], *route[:-1]], route))):
         raise ValueError('No known route to the destination')
-    return _start_next_leg(result, person_id, destination, pace, route)
+    return _start_next_leg(result, person_id, destination, pace, route,
+                           trust_group_route=trust_group_route)
 
 
 def _blocked_edge(state, person, origin, destination):
@@ -134,6 +139,37 @@ def _blocked_edge(state, person, origin, destination):
 def _valid_traveller(person):
     return (not person.get('escaped') and person['health'] != 'dead'
             and person['infection']['status'] not in ('turned', 'inactive'))
+
+
+def _interrupt_group_journey(state, journey_id, reason, obstacle=None):
+    journey = state.get('family_journeys', {}).get(journey_id)
+    if not journey or journey.get('status') != 'travelling':
+        return []
+    journey['status'] = 'interrupted'
+    journey['ended_at'] = state['time']
+    journey['reason'] = reason
+    if obstacle:
+        journey['obstacle'] = obstacle
+    request = state.get('family_travel_requests', {}).get(journey.get('request_id'))
+    if request:
+        request['status'] = 'interrupted'
+    events = []
+    for person_id in journey['member_ids']:
+        person = state['people'][person_id]
+        activity = person.get('activity') or {}
+        if activity.get('group_journey_id') == journey_id:
+            activity['status'] = 'cancelled'
+            person['activity'] = None
+            person['approach'] = None
+            person['next_decision_at'] = state['time']
+            person.setdefault('pending_observations', []).append(
+                {'kind': 'family_travel_interrupted', 'time': state['time'],
+                 'location': person['location'], 'actors': list(journey['member_ids'])})
+    events.append(make_event(state, 'family_travel_interrupted', journey['member_ids'],
+                             state['people'][journey['guardian_id']]['location'],
+                             {'journey_id': journey_id, 'request_id': journey['request_id'],
+                              'reason': reason, **({'obstacle': obstacle} if obstacle else {})}))
+    return events
 
 
 def _reschedule_changed_travel(state):
@@ -200,13 +236,18 @@ def _advance_elapsed(state, until):
 def _resolve_arrival(state, person_id, rng):
     person = state['people'][person_id]
     activity = person['activity']
+    group_journey_id = activity.get('group_journey_id')
     if not _valid_traveller(person):
+        if group_journey_id:
+            return _interrupt_group_journey(state, group_journey_id, 'member_unable_to_travel')
         activity['status'] = 'cancelled'
         return [make_event(state, 'travel_interrupted', [person_id], person['location'],
                            {'activity_id': activity['id'], 'reason': 'person_unable_to_travel'})]
     origin, destination, target = activity['origin'], activity['destination'], activity['target']
     obstacle = _blocked_edge(state, person, origin, destination)
     if obstacle:
+        if group_journey_id:
+            return _interrupt_group_journey(state, group_journey_id, 'route_blocked', obstacle)
         activity['status'] = 'interrupted'
         event = make_event(state, 'travel_interrupted', [person_id], origin,
                            {'activity_id': activity['id'], 'reason': 'route_blocked',
@@ -259,7 +300,8 @@ def _resolve_arrival(state, person_id, rng):
                        {'activity_id': activity['id'], 'origin': origin,
                         'destination': destination, 'target': target,
                         'started_at': activity['started_at'], 'arrived_at': state['time'],
-                        'pace': activity['pace']})
+                        'pace': activity['pace'],
+                        **({'group_journey_id': group_journey_id} if group_journey_id else {})})
     remaining = activity.get('route_remaining', [])
     if destination == 'boundary' and target == 'boundary':
         person['escaped'] = True
@@ -274,7 +316,13 @@ def _resolve_arrival(state, person_id, rng):
     else:
         person['activity'] = None
         state, next_events = _start_next_leg(state, person_id, target, activity['pace'], remaining,
-                                             [tuple(edge) for edge in activity.get('blocked_edges', [])])
+                                             [tuple(edge) for edge in activity.get('blocked_edges', [])],
+                                             trust_group_route=bool(group_journey_id))
+        if group_journey_id:
+            state['people'][person_id]['activity']['group_journey_id'] = group_journey_id
+            for next_event in next_events:
+                if next_event['kind'] == 'travel_started' and person_id in next_event['actors']:
+                    next_event['data']['group_journey_id'] = group_journey_id
         if person.get('approach'):
             person['activity']['approach_id'] = person['approach']['id']
         return [*([injury] if injury else []), event, *next_events]
@@ -323,6 +371,27 @@ def _advance_without_routine(state, until, rng):
                 arrivals = _resolve_arrival(result, person_id, rng)
                 capture_observations(result, arrivals)
                 events.extend(arrivals)
+        group_ends = {}
+        for person in result['people'].values():
+            activity = person.get('activity') or {}
+            if activity.get('status') == 'travelling' and activity.get('group_journey_id'):
+                journey_id = activity['group_journey_id']
+                group_ends[journey_id] = max(group_ends.get(journey_id, 0), activity['ends_at'])
+        for person in result['people'].values():
+            activity = person.get('activity') or {}
+            journey_id = activity.get('group_journey_id')
+            if activity.get('status') == 'travelling' and journey_id in group_ends:
+                activity['ends_at'] = group_ends[journey_id]
+        for journey_id, journey in result.get('family_journeys', {}).items():
+            if journey.get('status') == 'travelling' and all(
+                    (result['people'][person_id].get('activity') or {}).get('group_journey_id') != journey_id
+                    and result['people'][person_id]['location'] == journey['destination']
+                    for person_id in journey['member_ids']):
+                journey['status'] = 'arrived'
+                journey['ended_at'] = boundary
+                events.append(make_event(result, 'family_travel_arrived', journey['member_ids'],
+                                         journey['destination'],
+                                         {'journey_id': journey_id, 'request_id': journey['request_id']}))
         due_activities = [(person_id, person) for person_id, person in sorted(result['people'].items())
                           if (person.get('activity')
                               and person['activity'].get('kind') in ('wait', 'rest', 'interaction', 'eating', 'downtime')

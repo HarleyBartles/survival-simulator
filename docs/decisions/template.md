@@ -3,6 +3,7 @@
 - Status: Proposed | Accepted | Superseded
 - Date: YYYY-MM-DD
 - Supersedes: None | ADR-NNNN (link to the prior record)
+- Amends: None | ADR-NNNN (link to a complementary or clarified record)
 
 ## Context
 

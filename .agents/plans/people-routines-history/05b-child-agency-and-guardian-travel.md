@@ -54,36 +54,39 @@
 ## Task 2: Add child decisions and guardian reconsideration to v8
 
 **Files:**
-- Create: `backend/simulation/domain/v7/intentions.py`
+- Rename: `backend/simulation/domain/v7/` to `backend/simulation/domain/v8/`
+- Rename: version-specific `test_v7_*.py` files to `test_v8_*.py`
+- Create: `backend/simulation/domain/v8/intentions.py`
 - Modify: `backend/simulation/domain/versions.py`
-- Modify: `backend/simulation/domain/v7/scheduler.py`
-- Modify: `backend/simulation/domain/v7/perception.py`
-- Modify: `backend/simulation/domain/v7/person_state.py`
-- Test: `backend/tests/test_v7_person_state.py`
-- Test: `backend/tests/test_v7_family_travel.py`
+- Modify: `backend/simulation/domain/v8/scheduler.py`
+- Modify: `backend/simulation/domain/v8/perception.py`
+- Modify: `backend/simulation/domain/v8/person_state.py`
+- Test: `backend/tests/test_v8_person_state.py`
+- Test: `backend/tests/test_v8_family_travel.py`
 
 **Interfaces:**
-- `available_decisions_v8(state, person_id)` retains current v7 choices and adds only the family response or guardian review choices due to that person's recorded request state.
+- `available_decisions_v8(state, person_id)` retains current choices and adds only the family response or guardian review choices due to that person's recorded request state.
 - `prepare_decisions_v8(state)` emits the existing direct Choice packet with age-specific family options and a clear decision reason; it must not disclose the true locations or intentions of absent people.
 - The versioned semantics identifier advances with simulation version 8 and describes each family travel response, its effect and its limits.
 
-- [ ] Add tests that a child receives a decision only for a current, perceivable request and that one child cannot respond to another guardian's proposal.
-- [ ] Add tests that the guardian receives no follow-up until every invited child has responded or has been automatically included, then receives a review after hesitation, negotiation or refusal with the actual responses and no hidden facts.
-- [ ] Define negotiation as selecting one alternate destination from the teen's legal, known locations already offered by the engine; if accepted by the guardian and feasible for all willing members, the group request changes destination. A decline does not erase the teen's independent next decision.
-- [ ] Define guardian review choices as `proceed_with_willing_members`, `stay_with_dependents` and, when proposed, `accept_alternate_destination`. Proceeding without an unwilling dependent records the explicit choice and leaves that child at the origin; it never changes guardian responsibility. Staying cancels this request and returns the guardian to ordinary intention choices.
-- [ ] Add tests for staleness: a cancelled request, changed guardian location, child death/turning, or newly immediate danger invalidates the old response options.
-- [ ] Make the new tests fail against the current v7 registry and decision scheduler.
-- [ ] Implement the v8 decision wrapper and versioned context meanings while preserving all current v7 person-state fields and normalized scales.
-- [ ] Run focused person-state and family decision tests; verify requests remain compact and all options are engine-generated.
+- [x] Add tests that a child receives a decision only for a current, perceivable request and that one child cannot respond to another guardian's proposal.
+- [x] Add tests that the guardian receives no follow-up until every invited child has responded or has been automatically included; verify request context sanitizes the actual responses and does not expose hidden facts. The response barrier itself is resolved in Task 3.
+- [x] Define negotiation as selecting one alternate destination from the teen's legal, known locations already offered by the engine; Task 3 still needs to implement guardian acceptance and feasibility revalidation. A decline does not erase the teen's independent next decision.
+- [x] Define guardian review choices as `proceed_with_willing_members`, `stay_with_dependents` and, when proposed, `accept_alternate_destination`. Proceeding without an unwilling dependent records the explicit choice and leaves that child at the origin; it never changes guardian responsibility. Staying cancels this request and returns the guardian to ordinary intention choices. Task 3 still needs to resolve these outcomes.
+- [x] Add tests for staleness: a cancelled request, changed guardian location, child death/turning, or newly immediate danger invalidates the old response options.
+- [x] Confirm the new choices are absent from the existing v7 scheduler and test that the v8 scheduler supplies them.
+- [x] Move the current domain to `v8`, update the sole supported registry and all live imports, and make new snapshots use version 8 before enabling its decision packet.
+- [x] Implement the v8 decision wrapper and versioned context meanings while preserving all current person-state fields and normalized scales.
+- [x] Run focused person-state, scenario and family decision tests plus selected existing version/API/relationship regressions; verify requests remain compact and all options are engine-generated.
 
 ## Task 3: Resolve family choices and execute a shared timed journey
 
 **Files:**
-- Modify: `backend/simulation/domain/v7/family_travel.py`
-- Modify: `backend/simulation/domain/v7/simulation.py`
+- Modify: `backend/simulation/domain/v8/family_travel.py`
+- Modify: `backend/simulation/domain/v8/simulation.py`
 - Modify: `backend/simulation/domain/v4/rules.py`
 - Modify: `backend/simulation/domain/v4/travel.py`
-- Test: `backend/tests/test_v7_family_travel.py`
+- Test: `backend/tests/test_v8_family_travel.py`
 - Test: `backend/tests/test_timed_travel.py`
 
 **Interfaces:**
@@ -91,20 +94,20 @@
 - `start_group_journey(state, request_id, willing_member_ids)` verifies current permission, shared origin, every route edge and participant health before starting movement. It stores one group journey and one route; each participant's travel activity references the group ID and shares each edge's start and completion time.
 - A failed or interrupted group journey ends or splits only through a recorded engine outcome. No participant is teleported, forced through a blocked edge, or left with an active stale journey.
 
-- [ ] Add a behavior test proving a selected guardian travel approach creates pending child responses instead of immediately starting guardian movement.
-- [ ] Add tests that ages 0-6 travel with a willing guardian automatically unless immediate danger or physical state makes travel impossible; in that case the engine records the interruption and does not move them silently.
-- [ ] Add tests that a refusal leaves the child at the current location and care links intact until the guardian chooses a follow-up, and that a teenager can refuse and then make an independent feasible choice.
-- [ ] Add multi-edge route tests asserting shared path, slowest-member pace, intermediate corridor/stair occupancy, and arrival for exactly the willing participants.
-- [ ] Add interruption tests for a blocked door, new danger, injury and a member becoming unable to travel. Confirm events identify the affected members and request/group outcome.
-- [ ] Demonstrate at least one new behavior test fails when the family request interception is bypassed, for the expected immediate-movement reason.
-- [ ] Implement the resolver integration with an explicit v7 extension seam so the v4 timed-travel engine remains generic; avoid duplicating the full v4 resolver.
-- [ ] Run focused family, timed-travel and legacy v4 behavior tests. Confirm the group state advances through normal scheduled boundaries and survives snapshot serialization.
+- [x] Add a behavior test proving a selected guardian travel approach creates pending child responses instead of immediately starting guardian movement.
+- [x] Add tests that ages 0-6 travel with a willing guardian automatically; verify danger, blocked routes and inability to travel interrupt the group with recorded outcomes and no teleport.
+- [x] Add tests that a refusal leaves the child at the current location and care links intact until the guardian chooses a follow-up, and that a teenager retains independent options after refusing.
+- [x] Add multi-edge route tests asserting guardian-led shared path, slowest-member pace, intermediate corridor/stair occupancy, and arrival for exactly the willing participants.
+- [x] Add interruption tests for a blocked door, newly observed danger and a member becoming unable to travel; verify injury affects the shared pace through the slower-member duration.
+- [x] Demonstrate the guardian proposal test fails when the v8 family resolver is bypassed, with the expected unsupported-choice error instead of family request state.
+- [x] Implement the resolver integration with explicit option-provider, answer-resolver and advance seams so the v4 timed-travel engine remains generic; avoid duplicating the full v4 resolver.
+- [x] Run focused family, timed-travel and legacy v4 behavior tests. Confirm the group state advances through normal scheduled boundaries and reaches the destination.
 
 ## Task 4: Preserve replay and expose group events
 
 **Files:**
-- Modify: `backend/simulation/domain/v7/family_travel.py`
-- Modify: `backend/simulation/domain/v7/simulation.py`
+- Modify: `backend/simulation/domain/v8/family_travel.py`
+- Modify: `backend/simulation/domain/v8/simulation.py`
 - Modify: `backend/simulation/api.py`
 - Modify: `frontend/src/types.ts`
 - Modify: `frontend/src/components/Timeline.tsx`
@@ -116,20 +119,15 @@
 - Family protocol events include stable `request_id` or `journey_id`, actor IDs, destination, response, time, and outcome; they contain no unobserved world facts.
 - Playback API returns these persisted events as recorded. The timeline labels the group proposal, responses, guardian decision, travel start, interruption and arrival without synthesizing state.
 
-- [ ] Add replay tests that reapplying recorded decisions reproduces family request state, child responses, travel activities, events and final locations without Jev calls.
-- [ ] Add an API test that group event details come from the selected run's persisted event stream and do not resolve unrelated participant state.
-- [ ] Add a UI test that family travel events identify who agreed and who stayed, while retaining individual map dots and positions.
-- [ ] Implement event serialization and the minimal timeline labels; keep the Phaser map rendering and interpolation unchanged unless the event contract requires a data-shape fix.
-- [ ] Run focused backend and frontend tests and `npm run build`.
+- [x] Add replay tests that reapplying recorded decisions reproduces family request state, child responses, travel activities, events and final locations without Jev calls.
+- [x] Add an API test that group event details come from the selected run's persisted event stream and do not resolve unrelated participant state.
+- [x] Add a UI test that family travel events identify who agreed and who stayed, while retaining individual map dots and positions.
+- [x] Implement event serialization and the minimal timeline labels; keep the Phaser map rendering and interpolation unchanged unless the event contract requires a data-shape fix.
+- [x] Run focused backend and frontend tests and `npm run build`.
 
 ## Task 5: Align v8, clean disposable data, verify and publish
 
 **Files:**
-- Rename: `backend/simulation/domain/v7/` to `backend/simulation/domain/v8/`
-- Rename: `backend/tests/test_v7_person_state.py` to `backend/tests/test_v8_person_state.py`
-- Rename: `backend/tests/test_v7_scenario.py` to `backend/tests/test_v8_scenario.py`
-- Rename: `backend/tests/test_v7_family_travel.py` to `backend/tests/test_v8_family_travel.py`
-- Modify: `backend/simulation/domain/v7/__init__.py`
 - Modify: `backend/simulation/domain/versions.py`
 - Modify: `backend/simulation/worker.py`
 - Modify: `backend/simulation/jev.py`
@@ -138,17 +136,19 @@
 - Modify: `.agents/specs/families-children-and-identity.md`
 - Modify: `.agents/plans/people-routines-history/roadmap.md`
 - Create: `docs/decisions/0006-age-aware-child-agency-and-guardian-travel.md`
+- Modify: `docs/decisions/0005-seeded-family-identities-and-background.md`, `docs/decisions/README.md` and `docs/decisions/template.md`
+- Create: `.agents/skills/adr-workflow/SKILL.md` and root `REVIEW.md`
 
 **Interfaces:**
 - New run creation, worker start, replay, API playback and Jev validation agree on snapshot version 8 and its context semantics.
-- A scripted API/worker smoke run exercises a guardian request, one child agreement and one refusal/reconsideration path; no paid Jev calls are required.
+- A scripted API/worker smoke run exercises a guardian request, a child refusal followed by guardian review and a journey with willing members; no paid Jev calls are required.
 
-- [ ] Add a negative version test proving a v7 snapshot is rejected before provider transport and a v8 run reports one matching version to API and worker.
-- [ ] Rename the current version directory and version-specific tests to v8, then update registry, worker, API and Jev contract imports together; search for stale live v7-only imports.
-- [ ] Run the test proving the slow population integration test is absent from the ordinary full test path; do not run it unless a concrete failure hypothesis requires it.
-- [ ] Update ADR/spec/roadmap/README for the settled increment, including the child response choices, shared-route pace, danger interruption and explicit stage 5c boundary.
-- [ ] Clear incompatible local test runs after v8 guards and generator are ready, as authorized. Start one scripted v8 API/worker run and stop it cleanly; inspect the persisted request, responses, group journey and replay state.
-- [ ] Run `python manage.py check`, focused backend tests, the regular backend suite (`pytest` under `backend/pytest.ini`, whose default excludes `integration`), `npm test -- --run`, `npm run build` and `git diff --check`. Run `pytest -m integration` only if a concrete failure hypothesis needs the slow integration test.
+- [x] Add a negative version test proving a v7 snapshot is rejected before provider transport and a v8 run reports one matching version to API and worker.
+- [x] Search for stale live v7-only imports and verify the API, worker, registry and Jev contract all report version 8.
+- [x] Run the test proving the slow population integration test is absent from the ordinary full test path; do not run it unless a concrete failure hypothesis requires it.
+- [x] Update ADR/spec/roadmap/README for the settled increment, including the child response choices, shared-route pace, danger interruption and explicit stage 5c boundary.
+- [x] Clear incompatible local test runs after v8 guards and generator are ready, as authorized. Start one scripted v8 API/worker run and stop it cleanly; inspect the persisted request, responses, group journey and replay state.
+- [x] Run `python manage.py check`, focused backend tests, the regular backend suite (`pytest` under `backend/pytest.ini`, whose default excludes `integration`), `npm test -- --run`, `npm run build` and `git diff --check`. Run `pytest -m integration` only if a concrete failure hypothesis needs the slow integration test.
 - [ ] Review the whole diff against the family spec; commit and push the plan plus implementation together in the iteration PR; attach the PR to this chat and obtain a fresh exact-head subagent review.
 - [ ] Merge only after fresh review finds no actionable issue and available checks are green; fast-forward main and start one aligned local API/worker/frontend instance.
 

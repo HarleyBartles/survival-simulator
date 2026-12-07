@@ -1,7 +1,11 @@
 import pytest
+from copy import deepcopy
+from types import SimpleNamespace
+from django.test import Client
+from django.utils import timezone
 
 from simulation import services
-from simulation.models import Decision, Moment, SimulationRun, WorldEvent
+from simulation.models import Decision, Moment, SimulationRun, WorkerHeartbeat, WorldEvent
 from simulation.replay import ReplayError, announce, fork_run
 from simulation.domain.v2.travel import start_leg
 from simulation.worker import claim_run, run_once
@@ -9,11 +13,132 @@ from simulation.worker import claim_run, run_once
 pytestmark = pytest.mark.django_db(transaction=True)
 
 
+def test_family_decision_chain_replays_without_jev_calls():
+    from simulation.domain.v8.scenario import generate_scenario_v8
+    from simulation.domain.v8.scheduler import prepare_decisions_v8
+    from simulation.domain.v8.simulation import evolve_moment_v8
+
+    initial = generate_scenario_v8(812)
+    guardian = next(person for person in initial['people'].values()
+                    if any(initial['people'][child_id]['age'] >= 7
+                           for child_id in person['dependents']))
+    child_id = next(child_id for child_id in guardian['dependents']
+                    if initial['people'][child_id]['age'] >= 7)
+    initial['people'][child_id]['age'] = 10
+    guardian['location'] = initial['people'][child_id]['location'] = guardian['bedroom']
+    for person in initial['people'].values():
+        person['next_decision_at'] = 0 if person['id'] in (guardian['id'], child_id) else 999999
+
+    def replay():
+        state = deepcopy(initial)
+        applied_events = []
+
+        def choose(person_id, option_id):
+            request = next(item for item in prepare_decisions_v8(state)
+                           if item['person_id'] == person_id)
+            decision = SimpleNamespace(request={'person_id': person_id},
+                                       request_id=f"{person_id}-{state['time']}",
+                                       answer={'option_id': option_id, 'evidence': {}})
+            updated, events = evolve_moment_v8(state, [decision])
+            state.clear()
+            state.update(updated)
+            applied_events.extend(events)
+
+        proposal = next(item for item in prepare_decisions_v8(state)
+                        if item['person_id'] == guardian['id'])
+        option = next(item for item in proposal['options']
+                      if item.get('kind') == 'family_travel_proposal' and item.get('destination'))
+        choose(guardian['id'], option['id'])
+        child_request = next(item for item in prepare_decisions_v8(state)
+                             if item['person_id'] == child_id)
+        assert any(item['id'] == 'family_travel:refuse' for item in child_request['options'])
+        choose(child_id, 'family_travel:refuse')
+        guardian_review = next(item for item in prepare_decisions_v8(state)
+                               if item['person_id'] == guardian['id'])
+        assert any(item['id'] == 'family_travel:proceed_with_willing_members'
+                   for item in guardian_review['options'])
+        choose(guardian['id'], 'family_travel:proceed_with_willing_members')
+        return state, applied_events
+
+    first_state, first_events = replay()
+    second_state, second_events = replay()
+
+    assert first_state == second_state
+    assert first_events == second_events
+    assert first_state['family_travel_requests']
+    assert first_state['family_journeys']
+
+
+def test_api_worker_runs_guardian_proposal_child_refusal_and_reconsideration():
+    from simulation.domain.versions import CURRENT_SIMULATION_VERSION
+
+    WorkerHeartbeat.objects.update_or_create(worker='simulation', defaults={
+        'state': 'idle', 'run_id': None, 'last_seen': timezone.now(),
+        'supported_snapshot_versions': [CURRENT_SIMULATION_VERSION],
+        'capabilities_seen_at': timezone.now(),
+    })
+    client = Client()
+    created = client.post('/api/runs/', {'seed': 812}, content_type='application/json')
+    assert created.status_code == 201
+    run_id = created.json()['id']
+    run = SimulationRun.objects.get(pk=run_id)
+    guardian = next(person for person in run.checkpoint['people'].values() if person['dependents'])
+    child_id = guardian['dependents'][0]
+    guardian['location'] = run.checkpoint['people'][child_id]['location'] = 'lobby'
+    run.checkpoint['people'][child_id]['age'] = 10
+    for person in run.checkpoint['people'].values():
+        person['next_decision_at'] = 999999
+        person['pending_observations'] = []
+        person['decision_reasons'] = []
+    guardian['next_decision_at'] = 0
+    run.initial_state = deepcopy(run.checkpoint)
+    run.save(update_fields=['checkpoint', 'initial_state'])
+
+    class FamilyProvider:
+        def __init__(self):
+            self.requests = []
+
+        def decide(self, request):
+            self.requests.append((request['person_id'], request['options']))
+            selected = next((option for option in request['options']
+                             if option.get('kind') == 'family_travel_proposal'), None)
+            if selected:
+                option_id = selected['id']
+            elif any(option['id'] == 'family_travel:refuse' for option in request['options']):
+                option_id = 'family_travel:refuse'
+            elif any(option['id'] == 'family_travel:proceed_with_willing_members'
+                     for option in request['options']):
+                option_id = 'family_travel:proceed_with_willing_members'
+            else:
+                option_id = request['options'][0]['id']
+            return {'request_id': request['id'], 'option_id': option_id, 'evidence': {}}
+
+    provider = FamilyProvider()
+    assert client.post(f'/api/runs/{run_id}/start/').status_code == 200
+    for index in range(3):
+        token = claim_run(run_id)
+        failed_run = SimulationRun.objects.get(pk=run_id)
+        assert token is not None, (index, failed_run.status, failed_run.error)
+        run_once(run_id, token, provider)
+
+    run.refresh_from_db()
+    request = next(iter(run.checkpoint['family_travel_requests'].values()))
+    journey = next(iter(run.checkpoint['family_journeys'].values()))
+    persisted = client.get(f'/api/runs/{run_id}/events/').json()['events']
+    assert [person_id for person_id, _ in provider.requests] == [guardian['id'], child_id, guardian['id']]
+    assert request['responses'][child_id]['option_id'] == 'family_travel:refuse'
+    assert request['status'] in ('travelling', 'interrupted')
+    assert child_id not in journey['member_ids']
+    assert any(event['kind'] == 'family_guardian_reviewed' for event in persisted)
+    stopped = client.post(f'/api/runs/{run_id}/stop/')
+    assert stopped.status_code in (200, 409)
+
+
 def test_new_run_uses_the_current_version_with_seeded_intentions():
     run_id = services.create_run(17)
     run = SimulationRun.objects.get(pk=run_id)
 
-    assert run.initial_state['version'] == 7
+    assert run.initial_state['version'] == 8
     assert run.checkpoint == run.initial_state
     assert len(run.initial_state['people']) == 100
     assert all(person['intention']['status'] == 'active'
@@ -40,8 +165,8 @@ def test_current_barrier_is_frozen_and_keeps_answered_sibling_after_retry():
 
     checkpoint = services.commit_moment(run_id)
 
-    assert moment.snapshot['version'] == 7
-    assert checkpoint['version'] == 7
+    assert moment.snapshot['version'] == 8
+    assert checkpoint['version'] == 8
     assert Moment.objects.get(pk=moment.pk).status == 'committed'
     assert Decision.objects.filter(moment=moment, answer__isnull=False).count() == 2
     assert WorldEvent.objects.filter(run_id=run_id, moment=moment,
@@ -94,7 +219,7 @@ def test_v2_fork_replays_announcement_and_decisions_without_provider_calls(monke
     child = SimulationRun.objects.get(pk=child_id)
 
     assert child.checkpoint == parent.checkpoint
-    assert child.checkpoint['version'] == 7
+    assert child.checkpoint['version'] == 8
     assert child.checkpoint['people']['person_1']['paused_intention']['id'] == 'intent-road'
     assert child.checkpoint['people']['person_1']['attempts'][0]['outcome'] == 'unattended'
     assert list(child.events.values_list('payload', flat=True)) == list(parent.events.values_list('payload', flat=True))

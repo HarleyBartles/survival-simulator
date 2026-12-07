@@ -1,4 +1,4 @@
-"""Seeded family identities and owner-scoped background for version 7."""
+"""Seeded family identities and owner-scoped background for version 8."""
 
 import hashlib
 from importlib.metadata import version
@@ -9,7 +9,7 @@ from faker import Faker
 from ..v2.perception import known_places_for
 
 
-POPULATION_GENERATOR_ID = 'survival-simulator-v7-population'
+POPULATION_GENERATOR_ID = 'survival-simulator-v8-population'
 GENDERS = ('female', 'male', 'nonbinary')
 
 

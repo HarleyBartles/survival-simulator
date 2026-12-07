@@ -1,11 +1,11 @@
-"""Versioned, Jev-facing person-state scales for simulation version 7."""
+"""Versioned, Jev-facing person-state scales for simulation version 8."""
 
 from copy import deepcopy
 import math
 
 
-CONTEXT_SEMANTICS_VERSION = 'hotel-person-state-v4'
-SIMULATION_VERSION = 7
+CONTEXT_SEMANTICS_VERSION = 'hotel-person-state-v5'
+SIMULATION_VERSION = 8
 DECISION_CONTEXT_MODE = 'jev_choice_v2'
 
 TRAIT_FIELDS = {
@@ -113,10 +113,24 @@ def decision_contract(state):
                                       'direction': 'owner responsibility toward target'},
         'history[].provenance': {'value': 'generated_background',
                                  'effect': 'marks seeded pre-start memories; these are owner-scoped observations'},
+        'family_travel': {'source': 'current recorded request involving this person',
+                          'effect': 'describes the guardian request, visible child profile and recorded responses; '
+                                    'does not reveal hidden health causes or locations'},
     }
     return {'id': CONTEXT_SEMANTICS_VERSION, 'simulation_version': SIMULATION_VERSION,
             'normalized_range': [0, 1], 'maximum_decimal_places': 3,
             'fields': fields,
+            'family_travel': {
+                'guardian_choices': ['proceed_with_willing_members', 'stay_with_dependents',
+                                     'accept_alternate_destination'],
+                'age_bands': {
+                    '0-6': 'The engine includes a present dependent with the guardian without a Jev response.',
+                    '7-12': 'The child can follow, hesitate or refuse the current request.',
+                    '13-17': 'The teenager can follow, propose a feasible alternate destination, hesitate, refuse '
+                             'or choose an independent next action.',
+                },
+                'engine_authority': 'The engine determines who is present, legal destinations, movement, pace and outcomes.',
+            },
             'thresholds': {'urgent_need': thresholds, 'fatal_need': fatal,
                            'travel_fatigue': fatigue_threshold},
             'natural_units': {'age': 'years', 'time': 'seconds', 'counts': 'integers'},

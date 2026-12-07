@@ -1,11 +1,41 @@
 import type { SimEvent } from '../types';
 import { scenarioClock } from '../clock';
 
+function familySummary(event: SimEvent, people: Map<string, string>) {
+  const value = (key: string) => typeof event.data[key] === 'string' ? event.data[key] as string : '';
+  const names = (ids: unknown) => Array.isArray(ids)
+    ? ids.map(id => typeof id === 'string' ? people.get(id) ?? id : '').filter(Boolean).join(', ')
+    : '';
+  const actorNames = names(event.actors);
+  const destination = value('destination').replaceAll('_', ' ');
+  if (event.kind === 'family_travel_proposed') return `Family trip proposed to ${destination}.`;
+  if (event.kind === 'family_child_response') {
+    const response = value('response');
+    const label = response === 'family_travel:follow' ? 'agreed to go'
+      : response === 'family_travel:hesitate' ? 'asked the guardian to reconsider'
+        : response === 'family_travel:refuse' ? 'refused the trip'
+          : response.startsWith('family_travel:negotiate:')
+            ? `proposed going to ${response.split(':').at(-1)?.replaceAll('_', ' ')}`
+            : 'chose an independent response';
+    return `${actorNames} ${label}.`;
+  }
+  if (event.kind === 'family_guardian_reviewed') {
+    const choice = value('choice');
+    const left = names(event.data.left_at_origin);
+    return `${actorNames} chose to ${choice.replace('family_travel:', '').replaceAll('_', ' ')}.`
+      + (left ? ` Staying behind: ${left}.` : ' Everyone willing traveled together.');
+  }
+  if (event.kind === 'family_travel_started') return `Family travel to ${destination} started with ${actorNames}.`;
+  if (event.kind === 'family_travel_interrupted') return `Family travel interrupted: ${value('reason').replaceAll('_', ' ')}.`;
+  if (event.kind === 'family_travel_arrived') return `Family arrived at ${event.location.replaceAll('_', ' ')}.`;
+  return null;
+}
+
 export default function Timeline({events, startTimeSeconds, more, people, selectPerson}: {
   events: SimEvent[]; startTimeSeconds: number; more?: () => void; people: Map<string, string>; selectPerson: (id: string) => void;
 }) {
   return <section><h2>Timeline</h2>{events.length === 0 ? <p>No events yet.</p> : <ol>{events.map(event =>
-    <li key={event.id}><strong>{scenarioClock(startTimeSeconds, event.moment)}</strong> {event.kind.replaceAll('_', ' ')} at{' '}
+    <li key={event.id}><strong>{scenarioClock(startTimeSeconds, event.moment)}</strong> {familySummary(event, people) ?? event.kind.replaceAll('_', ' ')} at{' '}
       <a href={`#hotel-location-${event.location}`}>{event.location.replaceAll('_', ' ')}</a>{' '}
       {event.actors.map((actor, index) => <span key={actor}>{index > 0 ? ', ' : ''}
         <button className="timeline-link" onClick={() => selectPerson(actor)}

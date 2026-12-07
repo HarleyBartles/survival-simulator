@@ -28,7 +28,7 @@ def test_seeded_scenario_assigns_deterministic_initial_intentions_without_provid
 
     from simulation.domain.versions import CURRENT_SIMULATION_VERSION, scenario_for_version
     current = scenario_for_version(CURRENT_SIMULATION_VERSION, 17)
-    assert current['version'] == CURRENT_SIMULATION_VERSION == 7
+    assert current['version'] == CURRENT_SIMULATION_VERSION == 8
     assert current != scenario_for_version(CURRENT_SIMULATION_VERSION, 18)
     assert current['configuration']['start_time_seconds'] == 18 * 60 * 60
     import pytest

@@ -2,7 +2,7 @@ import pytest
 
 from django.utils import timezone
 
-from simulation.models import Decision, Moment, SimulationRun, WorkerHeartbeat
+from simulation.models import Decision, Moment, SimulationRun, WorkerHeartbeat, WorldEvent
 from simulation import services
 from simulation.domain.versions import CURRENT_SIMULATION_VERSION, SUPPORTED_SIMULATION_VERSIONS
 
@@ -20,6 +20,8 @@ def worker_is_online():
 def test_create_run_and_inspect_hotel_and_person(client):
     created = client.post('/api/runs/', {'seed': 17}, content_type='application/json')
     assert created.status_code == 201
+    assert created.json()['version'] == CURRENT_SIMULATION_VERSION == 8
+    assert WorkerHeartbeat.objects.get(worker='simulation').supported_snapshot_versions == [CURRENT_SIMULATION_VERSION]
     run_id = created.json()['id']
     run = client.get(f'/api/runs/{run_id}/').json()
     assert run['status'] == 'ready'
@@ -230,6 +232,24 @@ def test_events_page_and_fork_copy_a_committed_moment(client):
     assert fork.json()['status'] == 'paused'
 
 
+def test_family_events_are_returned_from_only_the_selected_run(client):
+    selected_id = services.create_run(17)
+    other_id = services.create_run(18)
+    selected = SimulationRun.objects.get(pk=selected_id)
+    other = SimulationRun.objects.get(pk=other_id)
+    payload = {'id': 'event-family-review', 'moment': 0, 'kind': 'family_guardian_reviewed',
+               'actors': ['person_1'], 'location': 'bedroom_1',
+               'data': {'request_id': 'request-1', 'choice': 'family_travel:proceed_with_willing_members',
+                        'left_at_origin': ['person_2']}}
+    WorldEvent.objects.create(run=selected, sequence=1, payload=payload)
+    WorldEvent.objects.create(run=other, sequence=1,
+                              payload={**payload, 'id': 'other-run-event'})
+
+    response = client.get(f'/api/runs/{selected_id}/events/').json()
+
+    assert response['events'] == [payload]
+
+
 def test_playback_returns_saved_initial_and_committed_positions(client):
     run_id = services.create_run(17)
     run = SimulationRun.objects.get(pk=run_id)
@@ -264,7 +284,7 @@ def test_playback_exposes_version_and_only_recorded_travel_activity(client):
     run.save(update_fields=['initial_state', 'checkpoint'])
     current = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
     traveler = next(person for person in current['people'] if person['id'] == 'person_1')
-    assert current['version'] == 7
+    assert current['version'] == 8
     assert current['start_time_seconds'] == 18 * 60 * 60
     assert traveler['activity']['kind'] == 'travel'
     assert traveler['activity']['origin'] == 'bedroom_1'

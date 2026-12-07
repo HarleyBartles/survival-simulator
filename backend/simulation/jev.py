@@ -12,7 +12,7 @@ from .batching_eval.packets import PacketTooLarge, build_score_packets
 from .context_candidates import (build_compact_rankable_context,
     build_lossless_compact_context, build_rankable_context)
 from .domain.versions import functions_for_version
-from .domain.v7.relationships import validate_weight_update
+from .domain.v8.relationships import validate_weight_update
 
 ROUTES = {
     'typesafe': ('https://api.typesafe.ai/v1/systemone', 'jev-latest'),

@@ -24,7 +24,7 @@ def _reasons_for(person, state):
     return list(dict.fromkeys(reasons))
 
 
-def prepare_decisions_v4(state):
+def prepare_decisions_v4(state, *, options_for=available_decisions_v4):
     from .pressure import sync_concerns
     sync_concerns(state)
     requests = []
@@ -38,7 +38,7 @@ def prepare_decisions_v4(state):
         if (activity.get('kind') in ('wait', 'rest') and activity.get('ends_at', 0) > state['time']
                 and not interrupted):
             continue
-        options = available_decisions_v4(state, person_id)
+        options = options_for(state, person_id)
         if options:
             person['decision_reasons'] = _reasons_for(person, state)
             requests.append({'person_id': person_id, 'moment': state['time'],

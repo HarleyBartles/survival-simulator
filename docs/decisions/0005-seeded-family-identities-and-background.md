@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-07
 - Supersedes: None
+- Amended by: [ADR-0006](0006-age-aware-child-agency-and-guardian-travel.md)
 
 ## Context
 
@@ -16,7 +17,7 @@ The 100-person population needs varied names, ages, genders, family structures a
 
 ## Decision
 
-New runs use snapshot version 7, with version 7 as the only current and supported snapshot. Generate 80 guests and 20 adult staff, with 15 children in explicit family groups, 40 guest rooms, directed relationship records and separate guardian/dependent responsibility. Use Faker pinned to `40.69.0` with English locales and seed an instance-specific random generator from the run seed and generator identifier. Use an additional dedicated `random.Random` stream for party layout, ages, gender, relationship traits and background. Do not consume or replace the simulation mechanics' existing random stream.
+At acceptance, new runs used snapshot version 7 as the only current and supported snapshot. ADR-0006 advances the current snapshot to version 8 and adds child agency and guardian travel; the identity, family, background, deterministic seeding and separate guardian/dependent responsibility choices here remain accepted. Generate 80 guests and 20 adult staff, with 15 children in explicit family groups, 40 guest rooms and directed relationship records. Use Faker pinned to `40.69.0` with English locales and seed an instance-specific random generator from the run seed and generator identifier. Use an additional dedicated `random.Random` stream for party layout, ages, gender, relationship traits and background. Do not consume or replace the simulation mechanics' existing random stream.
 
 Store generated names, profiles, relationships and structured pre-start memories in the initial snapshot. Shared history is copied only to its participants' owner histories with the same event ID and `generated_background` provenance. Replay never calls Faker or reconstructs these facts. The direct Jev Choice contract names family roles and care responsibility; it receives only the current person's relationships and history. Old incompatible local test runs may be cleared rather than migrated.
 
@@ -25,4 +26,4 @@ Store generated names, profiles, relationships and structured pre-start memories
 - Seeds create varied but reproducible populations for the pinned Faker version; changing Faker data or generation rules requires a new versioned snapshot and clearing incompatible test runs.
 - Person profiles and background occupy additional snapshot and Jev request space. The existing deterministic history compactor remains owner-local and the request-size guard remains active.
 - Trust, relationship importance and guardian responsibility remain separate values. Family roles do not force decisions or grant hidden knowledge.
-- Child agency, shared travel, temporary care and reunification are delivered in sequenced follow-up iterations under the family design.
+- Child agency and shared travel are defined by ADR-0006. Temporary care and reunification remain sequenced follow-up work under the family design.

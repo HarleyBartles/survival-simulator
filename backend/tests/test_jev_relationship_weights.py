@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from simulation.domain.v7.relationships import validate_weight_update
+from simulation.domain.v8.relationships import validate_weight_update
 from simulation.jev import JevClient, JevError
 
 

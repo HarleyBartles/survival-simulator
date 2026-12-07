@@ -68,12 +68,12 @@ def test_open_current_barrier_resumes_without_replacing_saved_sibling_answers():
     resumed = services.prepare_moment(run_id)
 
     assert resumed.pk == moment.pk
-    assert resumed.snapshot['version'] == 7
+    assert resumed.snapshot['version'] == 8
     assert Decision.objects.get(pk=decision.pk).answer['option_id'] == decision.request['options'][0]['id']
     assert resumed.decisions.count() == 2
 
 
-@pytest.mark.parametrize('version', [999, True])
+@pytest.mark.parametrize('version', [7, 999, True])
 def test_unknown_snapshot_version_is_rejected_before_open_moment_is_created(version):
     run_id = services.create_run(17)
     run = SimulationRun.objects.get(pk=run_id)

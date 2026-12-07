@@ -66,6 +66,24 @@ test('timeline event links select its person and point to its hotel room', async
   expect(await screen.findByRole('heading', {name:'Alex'})).toBeInTheDocument();
 });
 
+test('family travel timeline names willing travelers and children left behind', async () => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    if (String(input) === '/api/runs/run-1/events/') return new Response(JSON.stringify({events: [
+      {id:'family-review',moment:30,kind:'family_guardian_reviewed',actors:['person_1'],location:'bedroom_1',
+        data:{choice:'family_travel:proceed_with_willing_members',left_at_origin:['person_3']}},
+      {id:'family-start',moment:30,kind:'family_travel_started',actors:['person_1'],location:'bedroom_1',
+        data:{destination:'lobby',route:['corridor_1','lobby']}}
+    ],next_cursor:null}), {status:200,headers:{'Content-Type':'application/json'}});
+    return original(input, init);
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole('button', {name:'Create run'}));
+  expect(await screen.findByText(/Staying behind: Morgan\./)).toBeInTheDocument();
+  expect(screen.getByText(/Family travel to lobby started with Alex\./)).toBeInTheDocument();
+});
+
 test('does not replace the selected person when an earlier-history request finishes late', async () => {
   const original = vi.mocked(fetch).getMockImplementation()!;
   const secondRun = {...run, id: 'run-2'};

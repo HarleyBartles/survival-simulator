@@ -2,6 +2,8 @@
 
 This directory records durable decisions for Survival Simulator, including their context, alternatives and consequences. Records describe architectural choices; their status does not claim that the associated functionality is implemented. The design and implementation plan describe the first release's scope.
 
+Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKILL.md) when making, proposing, reviewing or changing architectural decisions, or aligning an ADR with a design, plan or roadmap.
+
 ## Records
 
 | ID | Decision | Status |
@@ -11,6 +13,7 @@ This directory records durable decisions for Survival Simulator, including their
 | [0003](0003-record-runs-for-replay-and-intervention.md) | Record runs for replay and intervention | Accepted |
 | [0004](0004-direct-choices-and-evolving-relationship-weights.md) | Use direct Jev choices and evolve relationship importance from outcomes | Accepted |
 | [0005](0005-seeded-family-identities-and-background.md) | Generate and record family identities and background | Accepted |
+| [0006](0006-age-aware-child-agency-and-guardian-travel.md) | Model age-aware child agency and guardian-led travel | Accepted |
 
 ## Writing and changing decisions
 
