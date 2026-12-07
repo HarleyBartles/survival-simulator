@@ -44,7 +44,7 @@ def test_worker_pauses_on_failure_and_reuses_successful_sibling_on_retry():
     token = claim_run(run_id)
     run_once(run_id, token, succeeding)
     after = SimulationRun.objects.get(pk=run_id)
-    assert after.status == 'running'
+    assert after.status == 'running', after.error
     assert after.next_moment == 1
     assert completed.isdisjoint(succeeding.requests)
 

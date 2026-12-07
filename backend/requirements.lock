@@ -4,6 +4,7 @@ colorama==0.4.6
 cryptography==51.0.1
 Django==5.2.11
 djangorestframework==3.16.1
+Faker==40.69.0
 iniconfig==2.3.1
 packaging==26.4
 pluggy==1.7.0

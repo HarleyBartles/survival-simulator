@@ -1,11 +1,11 @@
-"""Versioned, Jev-facing person-state scales for simulation version 6."""
+"""Versioned, Jev-facing person-state scales for simulation version 7."""
 
 from copy import deepcopy
 import math
 
 
-CONTEXT_SEMANTICS_VERSION = 'hotel-person-state-v3'
-SIMULATION_VERSION = 6
+CONTEXT_SEMANTICS_VERSION = 'hotel-person-state-v4'
+SIMULATION_VERSION = 7
 DECISION_CONTEXT_MODE = 'jev_choice_v2'
 
 TRAIT_FIELDS = {
@@ -101,6 +101,18 @@ def decision_contract(state):
                                        'normalization': 'stored directly',
                                        'direction': 'low to high influence on the owner’s choices',
                                        'effect': 'subjective decision context; does not change eligibility or mechanics'},
+        'person.age': {'unit': 'years', 'type': 'non-negative integer',
+                       'effect': 'informs age-appropriate choices; guardianship is represented separately'},
+        'person.gender': {'type': 'named categorical value', 'values': ['female', 'male', 'nonbinary'],
+                          'effect': 'descriptive profile only; does not determine behavior'},
+        'person.family_role': {'values': ['guardian', 'child', 'partner', None],
+                               'effect': 'describes the person\'s role in their guest party'},
+        'relationships[].relationship_role': {'values': ['parent', 'child', 'sibling', 'partner', 'friend'],
+                                               'direction': 'target role relative to owner'},
+        'relationships[].care_role': {'values': ['guardian', 'dependent', None],
+                                      'direction': 'owner responsibility toward target'},
+        'history[].provenance': {'value': 'generated_background',
+                                 'effect': 'marks seeded pre-start memories; these are owner-scoped observations'},
     }
     return {'id': CONTEXT_SEMANTICS_VERSION, 'simulation_version': SIMULATION_VERSION,
             'normalized_range': [0, 1], 'maximum_decimal_places': 3,
@@ -123,6 +135,15 @@ def normalize_person_context(context, state):
         raise ValueError(f'unsupported person traits: {sorted(unknown_traits)}')
     profile['traits'] = {name: _trait(value, name) for name, value in traits.items()}
     profile['panic'] = _number(profile.get('panic', 0), 'panic', 0, 100)
+    age = profile.get('age')
+    if age is not None and (isinstance(age, bool) or not isinstance(age, int) or age < 0):
+        raise ValueError('person age must be a non-negative integer in years')
+    gender = profile.get('gender')
+    if gender is not None and gender not in ('female', 'male', 'nonbinary'):
+        raise ValueError('person gender must be a declared categorical value')
+    family_role = profile.get('family_role')
+    if family_role not in (None, 'guardian', 'child', 'partner'):
+        raise ValueError('person family_role must be a declared categorical value')
 
     config = state['configuration']
     fatal_hunger = _positive_config(config, 'fatal_hunger')
@@ -147,6 +168,10 @@ def normalize_person_context(context, state):
     for relationship in relationships:
         if not isinstance(relationship, dict):
             raise ValueError('each person relationship must be a mapping')
+        if relationship.get('relationship_role') not in (None, 'parent', 'child', 'sibling', 'partner', 'friend'):
+            raise ValueError('relationship role must be a declared categorical value')
+        if relationship.get('care_role') not in (None, 'guardian', 'dependent'):
+            raise ValueError('relationship care_role must be a declared categorical value')
         if 'trust' in relationship:
             relationship['trust'] = _trait(relationship['trust'], 'relationship trust')
             relationship['owner_person_id'] = profile['id']

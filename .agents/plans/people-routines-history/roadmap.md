@@ -28,6 +28,7 @@ This is a look-ahead roadmap, not authorization to implement every later stage. 
 | 5a | Family identities and background | in progress | `05a-family-identities-and-background.md` | - | #12 planned | draft | Pin Faker, generate the 100-person family graph and owner-specific pre-start history, and expose the schema through current v7 direct Choice. |
 | 5b | Child agency and guardian-led travel | pending | To write JIT after 5a | - | future | draft | Children respond by age and circumstance; guardians reconsider after refusal or hesitation; willing family members travel together. |
 | 5c | Separation, temporary care and reunification | pending | To write JIT after 5b | - | future | draft | Track sourced last-known locations, temporary care and reunion attempts; immediate danger takes priority. |
+| 5d | Guest room invitations and emergency shelter | pending | To write JIT after 5c | - | future | draft | Separate room-location knowledge from entry permission; model guest consent at the door, role-based staff access (housekeeping, manager, security), no routine kitchen access, and temporary emergency refuge. |
 | 6 | Hotel duties and everyday routines | pending | To write JIT after 5c | - | future | draft | Give staff jobs, shifts, breaks and tasks, with individual decisions under pressure. |
 | 7 | Simulated hotel lead-up | pending | To write JIT after 6 | - | future | draft | Explore a bounded pre-18:00 simulation after ordinary routines exist; compare usefulness and cost. |
 

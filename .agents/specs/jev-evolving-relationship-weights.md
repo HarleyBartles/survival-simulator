@@ -50,7 +50,7 @@ The candidate edges come from generic graph incidence: an observed event identif
 
 ## State semantics and versioning
 
-- Raise the registered simulation snapshot version from 5 to 6. Version 6 is the only supported version for new operation; old disposable runs may be cleared. No conversion or compatibility path is required.
+- The family identity iteration raises the registered simulation snapshot to version 7. Version 7 is the only supported version for new operation; old disposable runs may be cleared. No conversion or compatibility path is required.
 - Set a new context-semantics identifier and direct-Choice mode. The contract describes `relationships[].importance`, its normalized range, direction and non-mechanical effect.
 - Compact history deterministically and retain the original provenance and source event references in the stored state. The compact decision projection is not itself authoritative state.
 - Record the scenario's run-local importance initialization (`0.5`) in generated state so replay does not reinitialize it.
@@ -73,7 +73,7 @@ The candidate edges come from generic graph incidence: an observed event identif
 
 ## Acceptance criteria
 
-- New runs use snapshot version 6 and versioned direct Choice semantics; a version mismatch fails before provider transport.
+- New runs use snapshot version 7 and versioned direct Choice semantics; a version mismatch fails before provider transport.
 - Live Choice sends no candidate-ranking Score packets and keeps all engine-generated options.
 - Compact direct Choice packets fit the current local request-byte guard on representative stored boundaries, or fail clearly before transport without dropping legal options.
 - Jev receives the current directed trust and importance weights with an unambiguous key describing each scale.
