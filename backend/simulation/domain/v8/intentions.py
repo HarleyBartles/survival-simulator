@@ -3,13 +3,12 @@
 from copy import deepcopy
 
 from ..v1.events import make_event
-from ..v4.interruptions import MATERIAL_EVENTS
 from ..v4.intentions import available_decisions_v4
-from .family_travel import child_travel_options, present_dependents
+from .family_travel import (_family_request_is_current, _guardian_request_is_current,
+                            _request_is_current, child_travel_options, present_dependents)
 
 
 ACTIVE_REQUEST_STATES = {'awaiting_child_responses', 'awaiting_guardian_review'}
-REQUEST_INVALIDATING_EVENTS = MATERIAL_EVENTS | {'zombie_attack'}
 
 
 def _request_for(state, person_id):
@@ -87,48 +86,6 @@ def _proposal(state, person, option, destination):
             'alternate_destinations': alternatives,
             'source_option_id': option['id'], 'selected_approach': option.get('approach'),
             'selected_target': option.get('target')}
-
-
-def _request_is_current(state, person_id, request):
-    guardian = state['people'].get(request.get('guardian_id'))
-    child = state['people'].get(person_id)
-    origin = request.get('origin')
-    if not guardian or not child or not origin:
-        return False
-    if (guardian.get('location') != origin or child.get('location') != origin
-            or guardian.get('escaped') or child.get('escaped')
-            or guardian.get('health') == 'dead' or child.get('health') == 'dead'
-            or child.get('hidden')
-            or guardian.get('infection', {}).get('status') in ('turned', 'inactive')
-            or child.get('infection', {}).get('status') in ('turned', 'inactive')):
-        return False
-    if request.get('guardian_id') not in child.get('guardians', []):
-        return False
-    if any(observation.get('kind') in REQUEST_INVALIDATING_EVENTS
-           for participant_id in (guardian['id'], person_id)
-           for observation in state['people'][participant_id].get('pending_observations', [])):
-        return False
-    return person_id in request.get('response_ids', [])
-
-
-def _guardian_request_is_current(state, request):
-    origin = request.get('origin')
-    for participant_id in request.get('participant_ids', []):
-        participant = state['people'].get(participant_id)
-        if (not participant or participant.get('location') != origin or participant.get('escaped')
-                or participant.get('health') == 'dead' or participant.get('hidden')
-                or participant.get('infection', {}).get('status') in ('turned', 'inactive')
-                or any(observation.get('kind') in REQUEST_INVALIDATING_EVENTS
-                       for observation in participant.get('pending_observations', []))):
-            return False
-    return True
-
-
-def _family_request_is_current(state, request):
-    if not _guardian_request_is_current(state, request):
-        return False
-    return all(_request_is_current(state, child_id, request)
-               for child_id in request.get('response_ids', []))
 
 
 def cancel_invalid_family_travel_requests(state):

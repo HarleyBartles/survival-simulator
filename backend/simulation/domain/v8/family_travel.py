@@ -3,7 +3,53 @@
 from copy import deepcopy
 
 from ..v1.events import make_event
+from ..v4.interruptions import MATERIAL_EVENTS
 from ..v4.travel import _known_route, _travel_duration, start_leg
+
+
+REQUEST_INVALIDATING_EVENTS = MATERIAL_EVENTS | {'zombie_attack'}
+
+
+def _request_is_current(state, person_id, request):
+    guardian = state['people'].get(request.get('guardian_id'))
+    child = state['people'].get(person_id)
+    origin = request.get('origin')
+    if not guardian or not child or not origin:
+        return False
+    if (guardian.get('location') != origin or child.get('location') != origin
+            or guardian.get('escaped') or child.get('escaped')
+            or guardian.get('health') == 'dead' or child.get('health') == 'dead'
+            or child.get('hidden')
+            or guardian.get('infection', {}).get('status') in ('turned', 'inactive')
+            or child.get('infection', {}).get('status') in ('turned', 'inactive')):
+        return False
+    if request.get('guardian_id') not in child.get('guardians', []):
+        return False
+    if any(observation.get('kind') in REQUEST_INVALIDATING_EVENTS
+           for participant_id in (guardian['id'], person_id)
+           for observation in state['people'][participant_id].get('pending_observations', [])):
+        return False
+    return person_id in request.get('response_ids', [])
+
+
+def _guardian_request_is_current(state, request):
+    origin = request.get('origin')
+    for participant_id in request.get('participant_ids', []):
+        participant = state['people'].get(participant_id)
+        if (not participant or participant.get('location') != origin or participant.get('escaped')
+                or participant.get('health') == 'dead' or participant.get('hidden')
+                or participant.get('infection', {}).get('status') in ('turned', 'inactive')
+                or any(observation.get('kind') in REQUEST_INVALIDATING_EVENTS
+                       for observation in participant.get('pending_observations', []))):
+            return False
+    return True
+
+
+def _family_request_is_current(state, request):
+    if not _guardian_request_is_current(state, request):
+        return False
+    return all(_request_is_current(state, child_id, request)
+               for child_id in request.get('response_ids', []))
 
 
 def present_dependents(state, guardian_id):
@@ -15,7 +61,8 @@ def present_dependents(state, guardian_id):
     reserved_ids = {
         person_id
         for request in state.get('family_travel_requests', {}).values()
-        if request.get('status') in pending_request_statuses
+        if (request.get('status') in pending_request_statuses
+            and _family_request_is_current(state, request))
         for person_id in request.get('participant_ids', [])
     }
     reserved_ids.update(
