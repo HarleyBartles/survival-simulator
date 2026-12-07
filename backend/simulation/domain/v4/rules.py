@@ -322,10 +322,8 @@ def evolve_moment_v4(snapshot, decisions, *, options_for=available_decisions_v4,
     state, events = resolve_decisions_v4(snapshot, [
         {'person_id': decision.request['person_id'], 'option_id': decision.answer['option_id']}
         for decision in decisions], rng, options_for=options_for, resolve_one=resolve_one)
-    immediate_follow_up = any(
-        (person.get('next_decision_at', 0) <= state['time'] or person.get('pending_observations'))
-        and options_for(state, person_id)
-        for person_id, person in state['people'].items())
+    from .scheduler import has_due_decision_v4
+    immediate_follow_up = has_due_decision_v4(state, options_for=options_for)
     boundary = state['time'] if immediate_follow_up else next_boundary(state)
     state, world_events = advance(state, boundary, rng)
     events.extend(world_events)
