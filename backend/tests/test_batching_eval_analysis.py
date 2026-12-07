@@ -2,7 +2,8 @@ import json
 
 from django.core.management import call_command
 
-from simulation.batching_eval.analysis import analyze, render_report
+from simulation.batching_eval.analysis import (analyze, analyze_boundary_efficiency,
+    render_boundary_efficiency_report, render_report)
 
 
 MODES = ('ranked_context', 'grouped_control', 'ranked_grouped_control',
@@ -97,6 +98,41 @@ def test_analysis_excludes_model_and_option_mismatches_and_keeps_cost_unknown():
     assert report['conditions']['grouped_control']['estimated_cost_usd'] is None
     assert report['quality_gate']['status'] == 'inconclusive'
     assert report['benefit_gate']['status'] == 'inconclusive'
+
+
+def test_boundary_report_pairs_per_person_and_excludes_incomplete_trials():
+    def boundary_trial(policy, key, repeat, choice, elapsed, tokens, *, status='complete'):
+        return {'policy': policy, 'boundary_key': key, 'repeat': repeat, 'status': status,
+            'elapsed_seconds': elapsed, 'time': 3600, 'provider_calls': 3,
+            'attempts': [{}, {}, {}], 'usage': {'input_tokens': tokens, 'output_tokens': 4},
+            'estimated_cost_usd': 0.01, 'fallbacks': [],
+            'answers': {'req-1': {'option_id': choice}}}
+
+    trials = [
+        boundary_trial('individual', 'run:1', 0, 'stay', 2, 10),
+        boundary_trial('grouped_score_grouped_choice', 'run:1', 0, 'leave', 1, 8),
+        boundary_trial('individual', 'run:2', 0, 'stay', 4, 12),
+        boundary_trial('grouped_score_grouped_choice', 'run:2', 0, 'stay', 3, 9),
+        boundary_trial('grouped_score_grouped_choice', 'run:3', 0, 'leave', 0.5, 7,
+                       status='incomplete'),
+    ]
+
+    report = analyze_boundary_efficiency(trials)
+    grouped = report['policies']['grouped_score_grouped_choice']
+
+    assert grouped['boundaries'] == 3
+    assert grouped['complete_boundaries'] == 2
+    assert grouped['completion_rate'] == 2 / 3
+    assert grouped['failure_rate'] == 1 / 3
+    assert grouped['incomplete_boundaries'] == 1
+    assert grouped['elapsed_p50_seconds'] == 2
+    assert grouped['elapsed_p95_seconds'] == 2.9
+    assert grouped['provider_attempts'] == 9
+    assert grouped['reported_input_tokens'] == 24
+    assert grouped['estimated_cost_usd'] == 0.03
+    assert grouped['mean_choice_divergence_from_individual'] == 0.5
+    assert report['incomplete_trials'] == 1
+    assert '| grouped_score_grouped_choice |' in render_boundary_efficiency_report(report)
 
 
 def test_ranked_group_conditions_compare_against_ranked_individual_baseline():
