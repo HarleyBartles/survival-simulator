@@ -33,7 +33,7 @@ def _step(run_id, provider):
 
 
 def test_scripted_v2_run_travels_records_failure_hears_announcement_and_forks():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=2)
     run = SimulationRun.objects.get(pk=run_id)
     state = run.checkpoint
     for person in state['people'].values():
@@ -94,7 +94,7 @@ def test_scripted_v2_run_travels_records_failure_hears_announcement_and_forks():
 
 
 def test_scripted_v2_population_advances_through_a_bounded_95_minute_run():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=2)
     run = SimulationRun.objects.get(pk=run_id)
     state = run.checkpoint
     horizon = 95 * 60 + 24

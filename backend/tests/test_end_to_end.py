@@ -1,6 +1,8 @@
 import pytest
+from django.utils import timezone
 
-from simulation.models import SimulationRun, WorldEvent
+from simulation.models import SimulationRun, WorkerHeartbeat, WorldEvent
+from simulation.domain.versions import SUPPORTED_SIMULATION_VERSIONS
 from simulation import services
 from simulation.worker import claim_run, run_once
 
@@ -17,8 +19,12 @@ class ScriptedProvider:
 
 
 def test_api_worker_intervention_and_replay_complete_a_short_scenario(client):
+    WorkerHeartbeat.objects.update_or_create(worker='simulation', defaults={
+        'state': 'idle', 'run_id': None, 'last_seen': timezone.now(),
+        'supported_snapshot_versions': list(SUPPORTED_SIMULATION_VERSIONS),
+        'capabilities_seen_at': timezone.now()})
     # Keep this end-to-end fixture on the preserved V1 contract. New API runs
-    # use V2 and have their own end-to-end coverage.
+    # use the current registered version and have their own end-to-end coverage.
     run_id = services.create_run(17, version=1)
     run = SimulationRun.objects.get(pk=run_id)
     state = run.checkpoint

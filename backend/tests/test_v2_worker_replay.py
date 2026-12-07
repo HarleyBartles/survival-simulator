@@ -10,7 +10,7 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 
 def test_new_run_uses_version_two_with_seeded_intentions():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=2)
     run = SimulationRun.objects.get(pk=run_id)
 
     assert run.initial_state['version'] == 2
@@ -21,7 +21,7 @@ def test_new_run_uses_version_two_with_seeded_intentions():
 
 
 def test_v2_barrier_is_frozen_and_keeps_answered_sibling_after_retry():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=2)
     services.resume_run(run_id)
     moment = services.prepare_moment(run_id, person_ids=['person_1', 'person_2'])
     first, second = list(Decision.objects.filter(moment=moment).order_by('request_id'))
@@ -56,7 +56,7 @@ def test_v2_fork_replays_announcement_and_decisions_without_provider_calls(monke
         raise AssertionError('Version-2 replay must not call Jev')
 
     monkeypatch.setattr(JevClient, 'decide', forbidden)
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=2)
     run = SimulationRun.objects.get(pk=run_id)
     for person in run.checkpoint['people'].values():
         person['next_decision_at'] = 999999
@@ -101,7 +101,7 @@ def test_v2_fork_replays_announcement_and_decisions_without_provider_calls(monke
 
 
 def test_unknown_version_is_rejected_without_creating_a_moment_or_child():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=2)
     run = SimulationRun.objects.get(pk=run_id)
     run.checkpoint['version'] = 999
     run.initial_state['version'] = 999
@@ -119,7 +119,7 @@ def test_unknown_version_is_rejected_without_creating_a_moment_or_child():
 
 
 def test_worker_commits_an_empty_barrier_while_multileg_travel_continues():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=2)
     run = SimulationRun.objects.get(pk=run_id)
     state = run.checkpoint
     for person in state['people'].values():
@@ -150,7 +150,7 @@ def test_worker_commits_an_empty_barrier_while_multileg_travel_continues():
 def test_v2_provider_failure_and_restart_reuse_the_successful_frozen_answer():
     from simulation.jev import JevError
 
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=2)
     run = SimulationRun.objects.get(pk=run_id)
     for person_id, person in run.checkpoint['people'].items():
         person['next_decision_at'] = 0 if person_id in ('person_1', 'person_2') else 999999
@@ -198,7 +198,7 @@ def test_v2_provider_failure_and_restart_reuse_the_successful_frozen_answer():
 
 
 def test_v2_run_completes_when_no_person_can_act():
-    run_id = services.create_run(17)
+    run_id = services.create_run(17, version=2)
     run = SimulationRun.objects.get(pk=run_id)
     state = run.checkpoint
     state['configuration']['duration_seconds'] = 1

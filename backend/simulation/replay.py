@@ -14,14 +14,13 @@ class ReplayError(ValueError):
 
 
 def apply_announcement(state, message):
-    version = state.get('version')
-    functions_for_version(version)
-    if version == 1:
+    try:
+        domain = functions_for_version(state.get('version'))
+    except ValueError as error:
+        raise services.RunStateError(str(error)) from error
+    if state.get('version') == 1:
         return apply_announcement_v1(state, message)
-    if version == 2:
-        from .domain.v2.interruptions import apply_announcement_v2
-        return apply_announcement_v2(state, message)
-    raise ValueError(f"Unsupported snapshot version: {version}")
+    return domain['apply_announcement'](state, message)
 
 
 def apply_announcement_v1(state, message):

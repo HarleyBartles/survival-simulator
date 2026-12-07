@@ -1,0 +1,55 @@
+"""Prepare person-specific decisions only at meaningful decision boundaries."""
+
+from .intentions import available_decisions_v3
+from .perception import perceive_v2
+
+
+def _reasons_for(person, state):
+    reasons = list(person.get('decision_reasons', []))
+    observations = person.get('pending_observations', [])
+    for observation in observations:
+        kind = observation.get('kind', 'new_observation')
+        reason = 'urgent_need' if kind == 'urgent_need' else 'announcement' if kind == 'announcement' else 'perceived_event'
+        if reason not in reasons:
+            reasons.append(reason)
+    activity = person.get('activity') or {}
+    if activity and activity.get('ends_at', state['time'] + 1) <= state['time']:
+        reasons.append('activity_completed')
+    if person.get('last_approach_result') and person.get('next_decision_at', 0) <= state['time']:
+        reasons.append('approach_outcome')
+    if not person.get('intention') and person.get('next_decision_at', 0) <= state['time']:
+        reasons.append('choose_intention')
+    if person.get('next_decision_at', 0) <= state['time'] and not reasons:
+        reasons.append('pursue_intention')
+    return list(dict.fromkeys(reasons))
+
+
+def prepare_decisions_v3(state):
+    requests = []
+    for person_id, person in state['people'].items():
+        interrupted = bool(person.get('pending_observations'))
+        if person.get('next_decision_at', 0) > state['time'] and not interrupted:
+            continue
+        activity = person.get('activity') or {}
+        if activity.get('status') == 'travelling' and not interrupted:
+            continue
+        if (activity.get('kind') in ('wait', 'rest') and activity.get('ends_at', 0) > state['time']
+                and not interrupted):
+            continue
+        options = available_decisions_v3(state, person_id)
+        if options:
+            person['decision_reasons'] = _reasons_for(person, state)
+            from .perception import perceive_v3
+            requests.append({'person_id': person_id, 'moment': state['time'],
+                             'context': perceive_v3(state, person_id), 'options': options})
+    return requests
+
+
+def prepare_decisions_v2(state):
+    return prepare_decisions_v3(state)
+
+
+def has_eligible_actor_v3(state):
+    return any(not person.get('escaped') and person['health'] != 'dead'
+               and person['infection']['status'] not in ('turned', 'inactive')
+               for person in state['people'].values())

@@ -10,7 +10,7 @@ from .domain.v1.perception import perceive
 from .domain.randomness import restore
 from .domain.v1.rules import advance_world
 from .domain.v1.scheduler import action_duration, prepare_decisions
-from .domain.versions import functions_for_version, scenario_for_version
+from .domain.versions import CURRENT_SIMULATION_VERSION, functions_for_version, scenario_for_version
 from .models import Checkpoint, Decision, Moment, SimulationRun, WorldEvent
 
 
@@ -39,7 +39,8 @@ def _assert_lease(run, token):
         raise RunStateError('Worker lease is no longer valid')
 
 
-def create_run(seed, version=2):
+def create_run(seed, version=None):
+    version = CURRENT_SIMULATION_VERSION if version is None else version
     try:
         state = scenario_for_version(version, seed)
     except ValueError as error:
@@ -141,15 +142,12 @@ def evolve_moment(snapshot, decisions):
     """Reproduce a committed moment from its frozen state and recorded answers."""
     version = snapshot.get('version')
     try:
-        functions_for_version(version)
+        domain = functions_for_version(version)
     except ValueError as error:
         raise RunStateError(str(error)) from error
     if version == 1:
         return evolve_moment_v1(snapshot, decisions)
-    if version == 2:
-        from .domain.v2.rules import evolve_moment_v2
-        return evolve_moment_v2(snapshot, decisions)
-    raise RunStateError(f"Unsupported snapshot version: {version}")
+    return domain['evolve_moment'](snapshot, decisions)
 
 
 def evolve_moment_v1(snapshot, decisions):
@@ -184,15 +182,12 @@ def evolve_moment_v1(snapshot, decisions):
 def has_eligible_actor(snapshot):
     version = snapshot.get('version')
     try:
-        functions_for_version(version)
+        domain = functions_for_version(version)
     except ValueError as error:
         raise RunStateError(str(error)) from error
     if version == 1:
         return any(available_actions(snapshot, person_id) for person_id in snapshot['people'])
-    if version == 2:
-        from .domain.v2.scheduler import has_eligible_actor_v2
-        return has_eligible_actor_v2(snapshot)
-    raise RunStateError(f'Unsupported snapshot version: {version}')
+    return domain['has_eligible_actor'](snapshot)
 
 
 @transaction.atomic

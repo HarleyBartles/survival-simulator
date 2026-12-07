@@ -1,9 +1,20 @@
 import pytest
 
-from simulation.models import Decision, Moment, SimulationRun
+from django.utils import timezone
+
+from simulation.models import Decision, Moment, SimulationRun, WorkerHeartbeat
 from simulation import services
+from simulation.domain.versions import CURRENT_SIMULATION_VERSION, SUPPORTED_SIMULATION_VERSIONS
 
 pytestmark = pytest.mark.django_db(transaction=True)
+
+
+@pytest.fixture(autouse=True)
+def worker_is_online():
+    WorkerHeartbeat.objects.update_or_create(worker='simulation', defaults={
+        'state': 'idle', 'run_id': None, 'last_seen': timezone.now(),
+        'supported_snapshot_versions': list(SUPPORTED_SIMULATION_VERSIONS),
+        'capabilities_seen_at': timezone.now()})
 
 
 def test_create_run_and_inspect_hotel_and_person(client):
@@ -41,12 +52,78 @@ def test_person_decision_history_paginates_to_its_first_record(client):
 def test_invalid_lifecycle_transitions_and_seed_are_rejected(client):
     assert client.post('/api/runs/', {'seed': 'bad'}, content_type='application/json').status_code == 400
     run_id = client.post('/api/runs/', {'seed': 17}, content_type='application/json').json()['id']
-    assert SimulationRun.objects.get(pk=run_id).checkpoint['version'] == 2
+    assert SimulationRun.objects.get(pk=run_id).checkpoint['version'] == CURRENT_SIMULATION_VERSION
     assert client.post(f'/api/runs/{run_id}/pause/').status_code == 409
     assert client.post(f'/api/runs/{run_id}/start/').status_code == 200
     assert client.post(f'/api/runs/{run_id}/start/').status_code == 409
     assert client.post(f'/api/runs/{run_id}/pause/').status_code == 200
     assert client.post(f'/api/runs/{run_id}/resume/').status_code == 200
+
+
+def test_start_is_rejected_with_actionable_error_when_worker_is_offline(client):
+    WorkerHeartbeat.objects.filter(worker='simulation').delete()
+    run_id = services.create_run(17)
+
+    response = client.post(f'/api/runs/{run_id}/start/')
+
+    assert response.status_code == 503
+    assert 'worker is offline' in response.json()['error']
+    assert SimulationRun.objects.get(pk=run_id).status == 'ready'
+
+
+def test_run_creation_rejects_a_live_worker_from_an_older_rules_checkout(client):
+    WorkerHeartbeat.objects.update_or_create(worker='simulation', defaults={
+        'state': 'idle', 'run_id': None, 'last_seen': timezone.now(),
+        'supported_snapshot_versions': [1, 2], 'capabilities_seen_at': timezone.now()})
+    count_before = SimulationRun.objects.count()
+
+    response = client.post('/api/runs/', {'seed': 17}, content_type='application/json')
+
+    assert response.status_code == 503
+    assert 'different versioned rules' in response.json()['error']
+    assert SimulationRun.objects.count() == count_before
+
+
+@pytest.mark.parametrize(('status', 'action'), [('paused', 'resume'), ('decision_failed', 'retry')])
+def test_resume_and_retry_are_rejected_when_worker_is_offline(client, status, action):
+    WorkerHeartbeat.objects.filter(worker='simulation').delete()
+    run_id = services.create_run(18)
+    SimulationRun.objects.filter(pk=run_id).update(status=status)
+
+    response = client.post(f'/api/runs/{run_id}/{action}/')
+
+    assert response.status_code == 503
+    assert SimulationRun.objects.get(pk=run_id).status == status
+
+
+def test_run_detail_exposes_pending_batch_and_decision_reasons(client):
+    run_id = services.create_run(17)
+    services.resume_run(run_id)
+    moment = services.prepare_moment(run_id, person_ids=['person_1'])
+
+    detail = client.get(f'/api/runs/{run_id}/').json()
+    playback = client.get(f'/api/runs/{run_id}/playback/').json()
+
+    assert detail['decision_phase'] == 'waiting_for_decisions'
+    assert detail['pending_decisions'] == 1
+    assert detail['answered_decisions'] == 0
+    assert {'person_id': 'person_1', 'reasons': ['initial_approach']} in detail['decision_reasons']
+    assert playback['people'][0]['decision_reasons'] == ['initial_approach']
+
+
+def test_run_detail_reads_decision_reasons_from_open_moment_snapshot(client):
+    run_id = services.create_run(17)
+    run = SimulationRun.objects.get(pk=run_id)
+    run.checkpoint['people']['person_1']['decision_reasons'] = ['stale_checkpoint_reason']
+    run.save(update_fields=['checkpoint'])
+    services.resume_run(run_id)
+    moment = services.prepare_moment(run_id, person_ids=['person_1'])
+    moment.snapshot['people']['person_1']['decision_reasons'] = ['current_open_batch_reason']
+    moment.save(update_fields=['snapshot'])
+
+    detail = client.get(f'/api/runs/{run_id}/').json()
+
+    assert {'person_id': 'person_1', 'reasons': ['current_open_batch_reason']} in detail['decision_reasons']
 
 
 def test_announcement_requires_pause_and_a_working_system(client):
@@ -107,7 +184,7 @@ def test_playback_returns_saved_initial_and_committed_positions(client):
 
 
 def test_playback_exposes_version_and_only_recorded_travel_activity(client):
-    from simulation.domain.v2.travel import start_leg
+    from simulation.domain.v3.travel import start_leg
 
     run_id = services.create_run(17)
     run = SimulationRun.objects.get(pk=run_id)
@@ -115,16 +192,16 @@ def test_playback_exposes_version_and_only_recorded_travel_activity(client):
     run.initial_state = state
     run.checkpoint = state
     run.save(update_fields=['initial_state', 'checkpoint'])
-    v2 = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
-    traveler = next(person for person in v2['people'] if person['id'] == 'person_1')
-    assert v2['version'] == 2
+    v3 = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
+    traveler = next(person for person in v3['people'] if person['id'] == 'person_1')
+    assert v3['version'] == 3
     assert traveler['activity']['kind'] == 'travel'
     assert traveler['activity']['origin'] == 'bedroom_1'
     assert traveler['activity']['destination'] == 'corridor_1'
     assert traveler['activity']['started_at'] == 0
     assert traveler['activity']['ends_at'] == 20
     assert traveler['activity']['status'] == 'travelling'
-    assert 'jev_api_key' not in str(v2).lower()
+    assert 'jev_api_key' not in str(v3).lower()
 
     v1_id = services.create_run(17, version=1)
     v1 = client.get(f'/api/runs/{v1_id}/playback/?sequence=-1').json()
@@ -165,4 +242,22 @@ def test_browser_origin_can_create_run_with_csrf_token_but_untrusted_origin_cann
     assert accepted.status_code == 201
     denied = client.post('/api/runs/', {'seed': 17}, content_type='application/json',
                          HTTP_X_CSRFTOKEN=token, HTTP_ORIGIN='http://example.com')
+    assert denied.status_code == 403
+
+
+def test_loopback_frontend_origin_on_any_port_can_create_run():
+    from django.test import Client, override_settings
+    client = Client(enforce_csrf_checks=True)
+    client.get('/api/csrf/')
+    token = client.cookies['csrftoken'].value
+    accepted = client.post('/api/runs/', {'seed': 18}, content_type='application/json',
+                           HTTP_X_CSRFTOKEN=token, HTTP_ORIGIN='http://localhost:43827',
+                           HTTP_HOST='127.0.0.1:8001')
+
+    assert accepted.status_code == 201
+    with override_settings(ALLOWED_HOSTS=['testserver', 'example.com', '127.0.0.1']):
+        denied = client.post('/api/runs/', {'seed': 19}, content_type='application/json',
+                             HTTP_X_CSRFTOKEN=token, HTTP_ORIGIN='http://localhost:43827',
+                             HTTP_HOST='example.com')
+
     assert denied.status_code == 403

@@ -18,6 +18,15 @@ class SimulationRun(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
 
+class WorkerHeartbeat(models.Model):
+    worker = models.CharField(max_length=32, primary_key=True)
+    state = models.CharField(max_length=16, default='idle')
+    run_id = models.UUIDField(null=True, blank=True)
+    last_seen = models.DateTimeField()
+    supported_snapshot_versions = models.JSONField(default=list)
+    capabilities_seen_at = models.DateTimeField(null=True, blank=True)
+
+
 class Moment(models.Model):
     run = models.ForeignKey(SimulationRun, on_delete=models.CASCADE, related_name='moments')
     sequence = models.PositiveIntegerField()
