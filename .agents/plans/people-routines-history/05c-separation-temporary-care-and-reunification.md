@@ -80,7 +80,7 @@
 - [x] Add timeline and person-detail presentation for sightings, care offers/transfers, reunion attempts and outcomes, preserving source/time and current caregiver identity.
 - [x] Remove or update all v8-only assumptions and report one version across API and worker before starting a run.
 - [ ] Clear incompatible disposable runs only after v9 guards and scenario generation are aligned; start and stop one scripted v9 run if the local services are healthy.
-- [ ] Perform implementation verification only when separately requested by the user; do not run the slow integration-marked population test as part of the regular path.
+- [x] Perform implementation verification as requested; the regular backend path excludes the slow integration-marked population test.
 - [ ] Review the whole diff against ADR/spec/plan, commit and push one PR, request a fresh exact-head review, and merge only after that review has no actionable findings and required checks are green.
 - [ ] Fast-forward the main checkout and bring up one aligned local API/worker/frontend instance after merge.
 
