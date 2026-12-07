@@ -10,6 +10,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .batching_eval.packets import PacketTooLarge, build_score_packets
 from .context_candidates import build_rankable_context
+from .domain.versions import functions_for_version
 
 ROUTES = {
     'typesafe': ('https://api.typesafe.ai/v1/systemone', 'jev-latest'),
@@ -69,6 +70,11 @@ class JevClient:
         self.transport, self.sleep = transport, sleep
 
     def decide(self, request):
+        context = request.get('context') or {}
+        versioned_context = ('simulation_version' in request or 'context_semantics_version' in request
+                             or 'decision_contract' in context)
+        if versioned_context and request.get('decision_context_mode') != 'jev_score_v1':
+            self._validate_context_contract(request)
         if request.get('decision_context_mode') == 'jev_score_v1':
             return self._decide_with_ranked_context(request)
         return self._decide_choice(request)
@@ -89,8 +95,25 @@ class JevClient:
         answer['evidence']['context_rating'] = rating
         return answer
 
+    @staticmethod
+    def _validate_context_contract(request):
+        try:
+            domain = functions_for_version(request.get('simulation_version'))
+        except ValueError as error:
+            raise JevError('context_version_mismatch', str(error)) from error
+        expected_semantics = domain['context_semantics_version']
+        contract = (request.get('context') or {}).get('decision_contract')
+        if (request.get('decision_context_mode') != domain['decision_context_mode']
+                or request.get('context_semantics_version') != expected_semantics
+                or not isinstance(contract, dict)
+                or contract.get('id') != expected_semantics
+                or contract.get('simulation_version') != request.get('simulation_version')):
+            raise JevError('context_version_mismatch',
+                           'Decision request version, mode and person-state semantics do not match')
+
     def rate_ranked_context(self, request):
         """Score every context candidate and return the mapped top-20 Choice context."""
+        self._validate_context_contract(request)
         envelope, candidates = build_rankable_context(request['context'], request['options'])
         packets = build_score_packets(envelope, candidates, self.request_byte_limit, self.model)
         if len(packets) > MAX_CONTEXT_RATING_PACKETS:

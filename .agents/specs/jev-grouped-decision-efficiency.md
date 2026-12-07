@@ -19,18 +19,18 @@ The PR #6 factorial used current full-context packets for 30 complete boundaries
 
 Every Jev request must explain the meaning of the values it contains and the relevant rules of the simulation. Use a versioned `hotel-person-state-v2` semantics descriptor in the fixed decision envelope. The descriptor is shared once per grouped request and accompanies each person's separate state.
 
-Dimensionless values that represent a normalized amount use decimal values in the inclusive range `[0, 1]`, serialized to three decimal places. Every field declares its direction and meaning; there is no universal assumption that a larger number is better. Use these initial definitions:
+Dimensionless modeled person values use finite JSON numbers in `[0, 1]`, rounded to at most three decimal places at the decision boundary. JSON numeric encoding does not preserve trailing zeroes. The field direction and range reflect the engine's actual scales; there is no universal assumption that a larger number is better. The current implementation uses these definitions:
 
 | Field | Jev value | Meaning and relevant rule |
 |---|---:|---|
-| `panic` | `0.000` to `1.000` | Current pressure, from none to overwhelming. Unresolved concern severity and time can raise it; resolved concerns allow recovery. It informs urgency but does not trigger a decision or force an action by itself. |
-| `composure` | `0.000` to `1.000` | Stable ability to remain deliberate under pressure; higher composure slows engine-calculated panic growth. |
-| `patience` | `0.000` to `1.000` | Stable tolerance for waiting; higher patience lengthens the engine's wait review interval. |
-| `hunger`, `thirst`, `fatigue` | `0.000` to `1.000` | Current unmet need, from satisfied/rested to critical/starving, dehydrated or exhausted. The engine accrues these deterministically and generates feasible choices when appropriate. |
-| `risk_tolerance` | `0.000` to `1.000` | Stable preference from cautious to risk tolerant. It can inform choice but never makes an infeasible option legal. |
-| `trust` | `0.000` to `1.000` | Relationship trust from none to high. Its owner and target are explicit; a trust value about one person does not apply to another. |
+| `panic` | `panic / 100` | Current pressure, from none to overwhelming. Unresolved concern severity and time can raise it; resolved concerns allow recovery. It informs urgency but does not trigger a decision or force an action. |
+| `patience`, `composure`, `risk_tolerance`, `assertiveness`, profile `trust` | `(raw - 1) / 9` | Stable traits from low (0) to high (1). Patience lengthens wait reviews; composure slows panic growth. The others inform Jev but do not change mechanical eligibility. Profile trust is a general disposition. |
+| relationship `trust` | `(raw - 1) / 9` | Relationship-specific opinion from low (0) to high (1). Keep the owner and target explicit; it does not imply knowledge or consent. |
+| `hunger` | `raw / fatal_hunger` | 0 means satisfied; 1 means the fatal threshold. The engine's urgent threshold is currently 500/2000 = 0.250. |
+| `thirst` | `raw / fatal_thirst` | 0 means satisfied; 1 means the fatal threshold. The engine's urgent threshold is currently 400/1500 = 0.267. |
+| `fatigue` | `min(raw / travel_fatigue_threshold, 1)` | 0 means rested; 1 means the urgent/travel slowdown threshold. The current threshold is 100; crossing it makes travel 2.25 times slower. |
 
-The current 1-to-10 traits and trust values map to Jev as `(value - 1) / 9`; current 0-to-100 panic and need meters map as `value / 100`. The simulation may keep its existing fixed-point and mechanic units internally. Conversions happen at the perception boundary, with the semantics version recorded on each frozen request. Age stays in years, time in seconds, counts as integers and categorical states as named values. Choice probabilities stay in `[0, 1]`; the separate 0-to-3 Score rubric is ordinal and is not a person-state scale.
+The `stress` need is an inert zero placeholder and is omitted from Jev context until the engine defines its mechanics and range. The simulation retains native scales internally; conversion happens only in v5 decision perception. The descriptor carries run-specific urgent/fatal thresholds. Age stays in years, time in seconds, counts as integers and categorical states as named values. Choice probabilities stay in `[0, 1]`; the separate 0-to-3 Score rubric is ordinal and is not a person-state scale. See `.agents/plans/people-routines-history/03-jev-context-semantics.md` for the implementation contract.
 
 Jev selects only among engine-generated choices. The engine owns eligibility, timing, travel, access, needs accrual, infection, resource use and physical outcomes. The context explains the relevant directions and consequences without asking Jev to recalculate mechanics. New runs use one registered simulation and context-semantics version; saved requests retain their version for replay.
 

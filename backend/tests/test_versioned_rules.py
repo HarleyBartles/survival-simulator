@@ -68,7 +68,7 @@ def test_open_current_barrier_resumes_without_replacing_saved_sibling_answers():
     resumed = services.prepare_moment(run_id)
 
     assert resumed.pk == moment.pk
-    assert resumed.snapshot['version'] == 4
+    assert resumed.snapshot['version'] == 5
     assert Decision.objects.get(pk=decision.pk).answer['option_id'] == decision.request['options'][0]['id']
     assert resumed.decisions.count() == 2
 

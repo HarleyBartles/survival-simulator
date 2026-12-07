@@ -107,9 +107,11 @@ def prepare_moment(run_id, person_ids=None):
             continue
         request_id = f'{moment.sequence}:{person_id}'
         request = {'id': request_id, 'person_id': person_id, 'moment': state['time'],
+                   'simulation_version': state['version'],
                    'context': domain['perceive'](state, person_id), 'options': options}
-        if state.get('version') == 4:
-            request['decision_context_mode'] = 'jev_score_v1'
+        for metadata_key in ('context_semantics_version', 'decision_context_mode'):
+            if metadata_key in domain:
+                request[metadata_key] = domain[metadata_key]
         Decision.objects.create(moment=moment, request_id=request_id, request=request)
         request_ids.append(request_id)
     moment.expected_requests = request_ids

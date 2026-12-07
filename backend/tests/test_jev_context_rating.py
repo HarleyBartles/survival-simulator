@@ -9,8 +9,10 @@ from simulation.context_candidates import build_rankable_context
 
 def decision_request(count=25):
     return {'id': '4:person_1', 'person_id': 'person_1', 'moment': 600,
+            'simulation_version': 5, 'context_semantics_version': 'hotel-person-state-v2',
             'decision_context_mode': 'jev_score_v1',
-            'context': {'person': {'id': 'person_1', 'name': 'Ari', 'role': 'guest',
+            'context': {'decision_contract': {'id': 'hotel-person-state-v2', 'simulation_version': 5},
+                        'person': {'id': 'person_1', 'name': 'Ari', 'role': 'guest',
                                    'age': 31, 'traits': {'patience': 7},
                                    'needs': {'hunger': 40}},
                         'location': {'id': 'lobby', 'kind': 'public'},
@@ -70,7 +72,9 @@ def test_context_projection_keeps_a_small_envelope_and_emits_all_person_context_
     assert envelope['decision_reasons'] == ['announcement']
     assert envelope['concerns'] == context['concerns']
     assert envelope['options'][1]['id'] == 'leave'
+    assert envelope['decision_contract'] == context['decision_contract']
     by_path = {item['path']: item for item in candidates}
+    assert 'decision_contract' not in {item['path'] for item in candidates}
     assert 'person.traits.patience' in by_path
     assert 'person.needs.hunger' in by_path
     assert len([item for item in candidates if item['path'].startswith('history[')]) == 25
@@ -136,9 +140,53 @@ def test_live_context_rating_rejects_work_above_packet_limit_before_provider_cal
     assert calls == []
 
 
+def test_live_context_rating_rejects_stale_simulation_or_semantics_before_provider_call():
+    calls = []
+    client = JevClient(route='typesafe', api_key='test',
+                       transport=lambda *args: calls.append(args))
+    request = decision_request(1)
+    request['simulation_version'] = 4
+    request['context_semantics_version'] = 'hotel-person-state-v1'
+
+    with pytest.raises(JevError, match='Unsupported snapshot version') as error:
+        client.decide(request)
+
+    assert error.value.code == 'context_version_mismatch'
+    assert calls == []
+
+
+def test_live_context_rating_rejects_semantics_mismatch_before_provider_call():
+    calls = []
+    client = JevClient(route='typesafe', api_key='test',
+                       transport=lambda *args: calls.append(args))
+    request = decision_request(1)
+    request['context_semantics_version'] = 'hotel-person-state-v1'
+
+    with pytest.raises(JevError, match='do not match') as error:
+        client.decide(request)
+
+    assert error.value.code == 'context_version_mismatch'
+    assert calls == []
+
+
+def test_versioned_decision_without_ranked_context_mode_fails_before_provider_call():
+    calls = []
+    client = JevClient(route='typesafe', api_key='test',
+                       transport=lambda *args: calls.append(args))
+    request = decision_request(1)
+    del request['decision_context_mode']
+
+    with pytest.raises(JevError, match='do not match') as error:
+        client.decide(request)
+
+    assert error.value.code == 'context_version_mismatch'
+    assert calls == []
+
+
 def test_equal_scores_break_ties_by_newest_time_then_stable_candidate_id():
     request = decision_request(0)
-    request['context'] = {'person': {'id': 'person_1', 'name': 'Ari', 'role': 'guest'},
+    request['context'] = {'decision_contract': {'id': 'hotel-person-state-v2', 'simulation_version': 5},
+                          'person': {'id': 'person_1', 'name': 'Ari', 'role': 'guest'},
                           'location': {'id': 'lobby'}, 'clock': {'elapsed_seconds': 10},
                           'decision_reasons': ['announcement'], 'concerns': [],
                           'history': [{'id': 'z', 'time': 9, 'kind': 'history'},

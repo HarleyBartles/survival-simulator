@@ -4,7 +4,7 @@ import hashlib
 import json
 
 from simulation.models import Decision, Moment
-from simulation.domain.v4.perception import perceive_v4
+from simulation.domain.v5.perception import perceive_v5
 
 
 def _observed_event_ids(request):
@@ -77,7 +77,7 @@ def export_dataset(run_ids):
                 or any(item.answer is None for item in decisions)):
             exclusions['incomplete_moments'] += 1
             continue
-        if (moment.snapshot or {}).get('version') != 4:
+        if (moment.snapshot or {}).get('version') != 5:
             exclusions['invalid_requests'] += len(decisions)
             continue
         requests = []
@@ -91,7 +91,7 @@ def export_dataset(run_ids):
                 exclusions['invalid_requests'] += 1
                 continue
             try:
-                ranked_context = perceive_v4(moment.snapshot, person_id)
+                ranked_context = perceive_v5(moment.snapshot, person_id)
             except (KeyError, TypeError, ValueError):
                 exclusions['invalid_requests'] += 1
                 continue
@@ -105,7 +105,7 @@ def export_dataset(run_ids):
         if requests:
             boundaries.append({'run_id': str(moment.run_id), 'moment_sequence': moment.sequence,
                                'time': moment.time, 'requests': requests})
-    dataset = {'schema_version': 2, 'context_schema': 'v4-full-person-perception',
+    dataset = {'schema_version': 2, 'context_schema': 'v5-normalized-person-state',
                'boundaries': boundaries, 'exclusions': exclusions,
                'source_counts': {'runs': len(set(str(value) for value in run_ids)),
                                  'boundaries': len(boundaries),

@@ -5,7 +5,7 @@ import pytest
 
 from simulation.batching_eval.dataset import export_dataset, group_boundary
 from simulation.models import Decision, Moment, SimulationRun
-from simulation.domain.v4.scenario import generate_scenario_v4
+from simulation.domain.v5.scenario import generate_scenario_v5
 from simulation import services
 
 
@@ -56,7 +56,7 @@ def test_group_boundary_refuses_to_merge_across_run_or_moment():
 
 @pytest.mark.django_db
 def test_export_uses_only_committed_frozen_decision_requests():
-    initial = generate_scenario_v4(17)
+    initial = generate_scenario_v5(17)
     run = SimulationRun.objects.create(initial_state=initial, checkpoint=initial)
     snapshot = initial
     person_id = next(iter(snapshot['people']))
@@ -88,6 +88,8 @@ def test_export_uses_only_committed_frozen_decision_requests():
     ranked = dataset['boundaries'][0]['requests'][0]['ranked_request']
     assert ranked['decision_context_mode'] == 'jev_score_v1'
     assert len(ranked['context']['history']) == 1
+    assert ranked['context']['decision_contract']['simulation_version'] == 5
+    assert ranked['context']['person']['traits']['patience'] <= 1
     assert dataset['exclusions'] == {'uncommitted_moments': 1, 'incomplete_moments': 0,
                                      'invalid_requests': 1}
     canonical = json.dumps({key: value for key, value in dataset.items() if key != 'content_sha256'},
@@ -96,7 +98,7 @@ def test_export_uses_only_committed_frozen_decision_requests():
 
 
 @pytest.mark.django_db
-def test_new_v4_decision_requests_explicitly_select_ranked_context_mode():
+def test_new_v5_decision_requests_explicitly_select_ranked_context_mode():
     run_id = services.create_run(231)
     services.resume_run(run_id)
 
