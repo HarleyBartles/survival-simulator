@@ -12,6 +12,7 @@ from .batching_eval.packets import PacketTooLarge, build_score_packets
 from .context_candidates import (build_compact_rankable_context,
     build_lossless_compact_context, build_rankable_context)
 from .domain.versions import functions_for_version
+from .domain.v6.relationships import validate_weight_update
 
 ROUTES = {
     'typesafe': ('https://api.typesafe.ai/v1/systemone', 'jev-latest'),
@@ -80,6 +81,24 @@ class JevClient:
             return self._decide_with_ranked_context(request)
         return self._decide_choice(request)
 
+    def update_relationship_importance(self, request):
+        """Ask Jev whether observed outcomes change the owner's directed relationship weights."""
+        questions = request['questions']
+        if not questions:
+            raise JevError('invalid_request', 'A relationship update requires at least one affected edge')
+        body = {'model': self.model, 'state': json.dumps(request['context'], ensure_ascii=False),
+                'questions': questions}
+        payload, attempts = self._post(body)
+        try:
+            model, usage = payload['model'], payload['usage']
+            if not isinstance(model, str) or not model or not isinstance(usage, dict):
+                raise ValueError
+            evidence = validate_weight_update(request, payload, model=model, usage=usage, attempts=attempts)
+        except (KeyError, TypeError, ValueError, AttributeError) as error:
+            raise JevError('invalid_answer', 'Jev returned an invalid relationship weight update', attempts) from error
+        evidence.update({'provider': 'jev', 'route': self.route, 'request_id': request['id']})
+        return evidence
+
     def decide_ranked_context(self, request):
         """Explicitly evaluate a full-context ranking request offline."""
         return self._decide_with_ranked_context(request)
@@ -98,17 +117,25 @@ class JevClient:
 
     @staticmethod
     def _validate_context_contract(request):
-        try:
-            domain = functions_for_version(request.get('simulation_version'))
-        except ValueError as error:
-            raise JevError('context_version_mismatch', str(error)) from error
-        expected_semantics = domain['context_semantics_version']
+        version = request.get('simulation_version')
+        if type(version) is int and version == 5:
+            # Frozen v5 requests are retained for offline evaluation only. The live
+            # simulation registry intentionally accepts only its current snapshot.
+            from .domain.v5.person_state import CONTEXT_SEMANTICS_VERSION as expected_semantics
+            expected_mode = 'jev_score_v1'
+        else:
+            try:
+                domain = functions_for_version(version)
+            except ValueError as error:
+                raise JevError('context_version_mismatch', str(error)) from error
+            expected_semantics = domain['context_semantics_version']
+            expected_mode = domain['decision_context_mode']
         contract = (request.get('context') or {}).get('decision_contract')
-        if (request.get('decision_context_mode') != domain['decision_context_mode']
+        if (request.get('decision_context_mode') != expected_mode
                 or request.get('context_semantics_version') != expected_semantics
                 or not isinstance(contract, dict)
                 or contract.get('id') != expected_semantics
-                or contract.get('simulation_version') != request.get('simulation_version')):
+                or contract.get('simulation_version') != version):
             raise JevError('context_version_mismatch',
                            'Decision request version, mode and person-state semantics do not match')
 

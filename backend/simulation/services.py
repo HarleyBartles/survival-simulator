@@ -138,6 +138,21 @@ def record_answer(run_id, answer, lease_token=None):
         decision.save(update_fields=['answer'])
 
 
+@transaction.atomic
+def record_relationship_importance_update(run_id, request_id, evidence, lease_token=None):
+    """Persist an optional post-resolution Jev result without changing the Choice answer."""
+    run = SimulationRun.objects.select_for_update().get(pk=run_id)
+    _assert_lease(run, lease_token)
+    decision = Decision.objects.select_for_update().filter(
+        moment__run=run, moment__status='open', request_id=request_id).first()
+    if decision is None or decision.answer is None:
+        raise InvalidAnswer('Relationship update has no recorded owner decision')
+    answer = deepcopy(decision.answer)
+    answer.setdefault('evidence', {})['relationship_importance_update'] = deepcopy(evidence)
+    decision.answer = answer
+    decision.save(update_fields=['answer'])
+
+
 def evolve_moment(snapshot, decisions):
     """Reproduce a committed moment from its frozen state and recorded answers."""
     version = snapshot.get('version')

@@ -9,6 +9,7 @@ This directory records durable decisions for Survival Simulator, including their
 | [0001](0001-use-a-django-react-and-mysql-stack.md) | Use Django, React and MySQL | Accepted |
 | [0002](0002-use-jev-for-person-decisions.md) | Use Jev for person decisions within world rules | Accepted |
 | [0003](0003-record-runs-for-replay-and-intervention.md) | Record runs for replay and intervention | Accepted |
+| [0004](0004-direct-choices-and-evolving-relationship-weights.md) | Use direct Jev choices and evolve relationship importance from outcomes | Accepted |
 
 ## Writing and changing decisions
 
