@@ -20,7 +20,7 @@ This is a look-ahead roadmap, not authorization to implement every later stage. 
 |---|---|---|---|---|---|---|---|
 | 1 | Purposeful waiting and personal pressure | complete | `01-purposeful-waiting.md` | `7e209d6` | #5 | merged | Merged to main; review and validation closed out. |
 | 2 | Jev context ranking and batching | in review | `02-jev-batching-prototype.md` | `7273d4b` | #6 | reviewed | Individual Score ranking is implemented. Full-context four-way ablation finds grouped Choice is the largest divergence source; keep grouped batching disabled. PR #6 is open. |
-| 3 | Jev person-state semantics | planned | `03-jev-context-semantics.md` | - | #6 follow-up | draft | Normalize dimensionless person state for Jev and define each scale, direction and engine effect. Keep natural units for age, time and counts. |
+| 3 | Jev person-state semantics | in progress | `03-jev-context-semantics.md` | - | upcoming PR | executing | Refreshing the plan against merged PR #6; normalize only the Jev decision projection and document deterministic effects. |
 | 4 | Grouped decision efficiency and behavior | planned | `04-grouped-decision-evaluation.md` | - | future | draft | Evaluate real boundary efficiency and full-run behavior using the same versioned semantics; no answer-agreement quality gate and no default batching. |
 | 5 | Families, identities and background | pending | To write | - | - | - | Build on the saved family design and the history contract from stage 1. |
 | 6 | Hotel duties and everyday routines | pending | To write | - | - | - | Give staff jobs, shifts, breaks and tasks, with individual decisions under pressure. |
