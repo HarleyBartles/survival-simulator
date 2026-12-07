@@ -28,13 +28,15 @@ The offline batching evaluation is opt-in and never changes a run. Export select
 ..\.venv\Scripts\python manage.py export_batching_dataset --run-id <run-id> --output Z:\_agent-scratch\survival-simulator\jev-eval\dataset.json
 ```
 
-Plan a seeded sample first. The dry run makes no provider calls; `--max-boundaries` bounds planning and is recorded in `plan.json`:
+Plan a seeded sample first. The dry run makes no provider calls; `--max-boundaries` bounds planning and is recorded in `plan.json`. Add `--factorial-ablation` to sample one matched two-person event group per boundary and compare individual/grouped Score and Choice in all four combinations:
 
 ```powershell
-..\.venv\Scripts\python manage.py evaluate_jev_batching --dataset Z:\_agent-scratch\survival-simulator\jev-eval\dataset.json --output-dir Z:\_agent-scratch\survival-simulator\jev-eval\dry-run --model <explicit-model-id> --seed 17 --group-size 3 --repeats 2 --max-boundaries 3 --input-price-per-million <current-input-price> --output-price-per-million <current-output-price>
+..\.venv\Scripts\python manage.py evaluate_jev_batching --dataset Z:\_agent-scratch\survival-simulator\jev-eval\dataset.json --output-dir Z:\_agent-scratch\survival-simulator\jev-eval\dry-run --model <explicit-model-id> --seed 17 --group-size 2 --repeats 2 --max-boundaries 3 --factorial-ablation --input-price-per-million <current-input-price> --output-price-per-million <current-output-price>
 ```
 
-Only add `--paid` after reviewing the plan and its call and estimated-cost totals. Paid mode requires explicit provider-call and USD ceilings plus current input/output prices; it refuses the full plan before contacting Jev if either ceiling would be exceeded. Results include exact sanitized requests, responses, timings and usage. Keep datasets and outputs outside Git because frozen requests contain personal simulation context. Generate a report with `manage.py report_jev_batching --trials <results.jsonl> --dataset <dataset.json> --output-dir <new-report-directory>`; incomplete coverage, unreviewed perspective cases, mismatched models or unavailable cost keep the recommendation inconclusive. Grouped calls remain evaluation-only and are not enabled by the worker.
+Only add `--paid` after reviewing the plan and its call and estimated-cost totals. Paid mode requires explicit provider-call and USD ceilings plus current input/output prices; it refuses the full plan before contacting Jev if either ceiling would be exceeded. Results include sanitized requests, responses, timings and usage. Keep datasets and outputs outside Git because frozen requests contain personal simulation context. Generate a report with `manage.py report_jev_batching --trials <results.jsonl> --dataset <dataset.json> --output-dir <new-report-directory>`; incomplete coverage, unreviewed perspective cases, mismatched models or unavailable cost keep the recommendation inconclusive. Live individual context ranking is capped at eight Score packets per decision; a larger request is surfaced as a context-limit decision failure before any Score calls. Grouped calls remain evaluation-only and are not enabled by the worker.
+
+The current four-way evaluation found grouped Choice to be the largest source of choice divergence. The factorial model estimates a smaller grouped-Score effect, but the standalone grouped-Score comparison is inconclusive against repeat variability. The quality gate failed for grouped Choice, so keep batching disabled. See the execution results and limits in `.agents/plans/people-routines-history/02-jev-batching-prototype.md`. The raw dataset, paid responses and report remain in the local scratch folder recorded there.
 
 ## Intentions and travel
 
