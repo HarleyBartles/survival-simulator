@@ -14,6 +14,8 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0004](0004-direct-choices-and-evolving-relationship-weights.md) | Use direct Jev choices and evolve relationship importance from outcomes | Accepted |
 | [0005](0005-seeded-family-identities-and-background.md) | Generate and record family identities and background | Accepted |
 | [0006](0006-age-aware-child-agency-and-guardian-travel.md) | Model age-aware child agency and guardian-led travel | Accepted |
+| [0007](0007-sourced-family-sightings-and-temporary-care.md) | Record sourced family sightings and temporary care | Accepted |
+| [0008](0008-purposeful-leisure-after-downtime.md) | Offer purposeful leisure after downtime | Accepted |
 
 ## Writing and changing decisions
 

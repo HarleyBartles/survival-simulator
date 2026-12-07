@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import Phaser from 'phaser';
 import { scenarioClockWithSeconds } from '../clock';
 
-type Activity = { id:string; kind:string; origin:string; destination:string; started_at:number; ends_at:number; status:string; pace:string; progress_seconds?:number } | null;
+type Activity = { id:string; kind:string; origin:string; destination:string; started_at:number; ends_at:number; status:string; pace:string; activity?:string; progress_seconds?:number } | null;
 type Person = { id: string; name: string; role: string; location: string; health: string; infection: string; escaped: boolean; activity:Activity; intention?:{kind:string;reason:string;status:string}|null; attempts?:{approach:string;outcome:string;target:string}[]; relationships: {person_id: string; kind: string; trust: number}[]; decision_reasons?:string[] };
 type Frame = { sequence: number; time: number; start_time_seconds:number; version:number; people: Person[]; events: {id: string; moment:number; kind: string; actors: string[]; location: string; data: Record<string, unknown>}[] };
 type Room = { id: string; x: number; y: number; w: number; h: number; label: string };
@@ -115,6 +115,7 @@ export function routeBetween(floor:string, from:string, to:string): Point[] | nu
   return passage ? (passage.from===from ? passage.path : [...passage.path].reverse()) : null;
 }
 const colors: Record<string, number> = { uninfected:0x60d6c0, bitten:0xffbd65, turned:0xff6374, inactive:0x9177a8, dead:0x738398 };
+const roleColors = {guest:0x4ba9d1, staff:0xe6a14a};
 function MapCanvas({frame, nextFrame, floor, selected, playing, playbackTime, onSelect, onHover}: {frame:Frame; nextFrame:Frame|null; floor:string; selected:string|null; playing:boolean; playbackTime:number; onSelect:(id:string)=>void; onHover:(id:string|null)=>void}) {
   const container = useRef<HTMLDivElement>(null);
   const gameRef = useRef<Phaser.Game | null>(null);
@@ -170,8 +171,10 @@ function MapCanvas({frame, nextFrame, floor, selected, playing, playbackTime, on
           const candidate = arrivalAlreadyRecorded ? undefined : movementOrigin(previous, person, floor, frame.sequence, playing);
           const route = candidate ? routeBetween(floor, candidate.location, person.location) : null;
           const origin = route ? candidate : undefined;
-          const color=colors[person.health==='dead'?'dead':person.infection] ?? colors.uninfected;
-          const dot=this.add.circle(origin?.x ?? shown.x,origin?.y ?? shown.y,6,color).setStrokeStyle(person.id===selected?3:1,person.id===selected?0xffffff:0x193042).setInteractive({useHandCursor:true});
+          const statusColor=colors[person.health==='dead'?'dead':person.infection] ?? colors.uninfected;
+          const roleColor=person.role==='guest'?roleColors.guest:roleColors.staff;
+          const dot=this.add.circle(origin?.x ?? shown.x,origin?.y ?? shown.y,6,roleColor).setStrokeStyle(3,statusColor).setInteractive({useHandCursor:true});
+          if(person.id===selected) dot.setScale(1.3);
           if (isNext && prior && stairTransition(prior.location,person.location,visible)==='arrive') {
             dot.setAlpha(0);
             this.tweens.add({targets:dot, alpha:1, duration:700});
@@ -183,15 +186,16 @@ function MapCanvas({frame, nextFrame, floor, selected, playing, playbackTime, on
             this.tweens.chain({targets:dot,tweens:points.slice(1).map((point,index)=>({x:point.x,y:point.y,duration:700*lengths[index]/total,ease:'Linear'}))});
           }
           dot.on('pointerdown',()=>onSelect(person.id));
-          dot.on('pointerover',()=>{dot.setScale(1.5);onHover(person.id);}); dot.on('pointerout',()=>{dot.setScale(1);onHover(null);});
+          dot.on('pointerover',()=>{dot.setScale(1.5);onHover(person.id);}); dot.on('pointerout',()=>{dot.setScale(person.id===selected?1.3:1);onHover(null);});
         });
       }
       if (isNext && previous) {
         for (const person of frame.people) {
           const prior = previous.people.get(person.id), origin = previous.positions.get(person.id);
           if (!prior || !origin || stairTransition(prior.location,person.location,visible)!=='depart') continue;
-          const color=colors[prior.health==='dead'?'dead':prior.infection] ?? colors.uninfected;
-          const dot=this.add.circle(origin.x,origin.y,6,color);
+          const statusColor=colors[prior.health==='dead'?'dead':prior.infection] ?? colors.uninfected;
+          const roleColor=prior.role==='guest'?roleColors.guest:roleColors.staff;
+          const dot=this.add.circle(origin.x,origin.y,6,roleColor).setStrokeStyle(3,statusColor);
           this.tweens.add({targets:dot,alpha:0,duration:700,onComplete:()=>dot.destroy()});
         }
       }
@@ -234,8 +238,8 @@ export default function HotelPlayback({runId,lastMoment}: {runId:string; lastMom
   const person=frame?.people.find(p=>p.id===selected);
   const hover=frame?.people.find(p=>p.id===hovered);
   return <section className="playback"><div className="playback-heading"><div><p className="eyebrow">RECORDED HOTEL · PHASER PROOF</p><h2>Watch the hotel</h2><p>Room positions are illustrative. The replay uses recorded checkpoints.</p></div><div className="replay-clock">{frame?scenarioClockWithSeconds(frame.start_time_seconds,playbackTime):'Loading…'}</div></div>
-    <div className="map-toolbar"><div className="floor-tabs">{[['ground','Ground'],['one','Floor 1'],['two','Floor 2'],['outside','Outside']].map(([id,label])=><button key={id} className={floor===id?'active':''} onClick={()=>setFloor(id)}>{label}</button>)}</div><div className="legend"><span>● Uninfected</span><span className="bitten">● Bitten</span><span className="turned">● Turned</span></div></div>
-    {error&&<p role="alert">{error}</p>}{frame&&<div className="map-layout"><div><MapCanvas frame={frame} nextFrame={nextFrame} floor={floor} selected={selected} playing={playing} playbackTime={playbackTime} onSelect={selectPerson} onHover={hoverPerson}/><div className="hover-info" aria-live="polite">{hover?`${hover.name} · ${hover.role} · ${hover.infection} · ${hover.health} · ${hover.location.replaceAll('_',' ')}`:'Hover over a dot for details; click to select.'}</div></div><aside className="map-detail">{person?<><p className="eyebrow">SELECTED PERSON</p><h3>{person.name}</h3><p>{person.role} · {person.health}</p><p><strong>{person.infection}</strong><br/>{person.location.replaceAll('_',' ')}</p>{person.intention&&<><h4>Current intention</h4><p>{person.intention.kind.replaceAll('_',' ')} · {person.intention.status}<br/><small>{person.intention.reason}</small></p></>}{person.activity&&<><h4>Activity</h4><p>{person.activity.kind==='travel'?`Travelling from ${person.activity.origin.replaceAll('_',' ')} to ${person.activity.destination.replaceAll('_',' ')}`:person.activity.kind.replaceAll('_',' ')}<br/><small>{person.activity.status} · until {scenarioClockWithSeconds(frame.start_time_seconds,person.activity.ends_at)}</small></p></>}{(person.decision_reasons?.length ?? 0)>0&&<><h4>Decision due because</h4><ul>{person.decision_reasons!.map(reason=><li key={reason}>{reason.replaceAll('_',' ')}</li>)}</ul></>}{(person.attempts?.length ?? 0)>0&&<><h4>Recent attempts</h4><ul>{person.attempts!.slice(-3).map((attempt,index)=><li key={`${attempt.approach}-${attempt.target}-${index}`}>{attempt.approach.replaceAll('_',' ')} at {attempt.target.replaceAll('_',' ')} · {attempt.outcome}</li>)}</ul></>}{person.relationships.length?person.relationships.map(rel=>{const other=frame.people.find(p=>p.id===rel.person_id);return <button className="relation" key={rel.person_id} onClick={()=>setSelected(rel.person_id)}>{other?.name ?? rel.person_id}<small>{rel.kind} · trust {rel.trust} · {other?.location.replaceAll('_',' ')}</small></button>}):<p>No recorded relationships</p>}</>:<><p className="eyebrow">EXPLORE THE HOTEL</p><h3>Select a dot</h3><p>See a person’s condition, location and relationships.</p><p>Dots are arranged for readability within each room.</p></>}</aside></div>}
+    <div className="map-toolbar"><div className="floor-tabs">{[['ground','Ground'],['one','Floor 1'],['two','Floor 2'],['outside','Outside']].map(([id,label])=><button key={id} className={floor===id?'active':''} onClick={()=>setFloor(id)}>{label}</button>)}</div><div className="legend" aria-label="Person marker legend"><span><i className="role-swatch guest"/> Guest</span><span><i className="role-swatch staff"/> Staff</span><span>Ring:</span><span className="ring-state uninfected">Uninfected</span><span className="ring-state bitten">Bitten</span><span className="ring-state turned">Turned</span><span className="ring-state dead">Dead</span></div></div>
+    {error&&<p role="alert">{error}</p>}{frame&&<div className="map-layout"><div><MapCanvas frame={frame} nextFrame={nextFrame} floor={floor} selected={selected} playing={playing} playbackTime={playbackTime} onSelect={selectPerson} onHover={hoverPerson}/><p className="map-legend">Dot fill: guest or staff. Ring: infection/health status. Hover for the person’s name and exact status.</p><div className="hover-info" aria-live="polite">{hover?`${hover.name} · ${hover.role} · ${hover.infection} · ${hover.health} · ${hover.location.replaceAll('_',' ')}`:'Hover over a dot for details; click to select.'}</div></div><aside className="map-detail">{person?<><p className="eyebrow">SELECTED PERSON</p><h3>{person.name}</h3><p>{person.role} · {person.health}</p><p><strong>{person.infection}</strong><br/>{person.location.replaceAll('_',' ')}</p>{person.intention&&<><h4>Current intention</h4><p>{person.intention.kind.replaceAll('_',' ')} · {person.intention.status}<br/><small>{person.intention.reason}</small></p></>}{person.activity&&<><h4>Activity</h4><p>{person.activity.kind==='travel'?`Travelling from ${person.activity.origin.replaceAll('_',' ')} to ${person.activity.destination.replaceAll('_',' ')}`:person.activity.kind==='recreation'?String(person.activity.activity ?? 'leisure activity').replaceAll('_',' '):person.activity.kind.replaceAll('_',' ')}<br/><small>{person.activity.status} · until {scenarioClockWithSeconds(frame.start_time_seconds,person.activity.ends_at)}</small></p></>}{(person.decision_reasons?.length ?? 0)>0&&<><h4>Decision due because</h4><ul>{person.decision_reasons!.map(reason=><li key={reason}>{reason.replaceAll('_',' ')}</li>)}</ul></>}{(person.attempts?.length ?? 0)>0&&<><h4>Recent attempts</h4><ul>{person.attempts!.slice(-3).map((attempt,index)=><li key={`${attempt.approach}-${attempt.target}-${index}`}>{attempt.approach.replaceAll('_',' ')} at {attempt.target.replaceAll('_',' ')} · {attempt.outcome}</li>)}</ul></>}{person.relationships.length?person.relationships.map(rel=>{const other=frame.people.find(p=>p.id===rel.person_id);return <button className="relation" key={rel.person_id} onClick={()=>setSelected(rel.person_id)}>{other?.name ?? rel.person_id}<small>{rel.kind} · trust {rel.trust} · {other?.location.replaceAll('_',' ')}</small></button>}):<p>No recorded relationships</p>}</>:<><p className="eyebrow">EXPLORE THE HOTEL</p><h3>Select a dot</h3><p>See a person’s condition, location and relationships.</p><p>Dots are arranged for readability within each room.</p></>}</aside></div>}
     <div className="playback-controls"><button disabled={lastMoment===null} onClick={()=>{if(sequence===lastMoment){setSequence(-1);setPlaybackTime(frame?.time??0);}setPlaying(!playing);}}>{playing?'Pause playback':'Play recording'}</button><label>Recorded moment <input aria-label="Recorded moment" type="range" min={-1} max={lastMoment??-1} value={sequence} onChange={e=>{setPlaying(false);setSequence(Number(e.target.value));}}/></label><span>{sequence<0?'Start':`${sequence+1} / ${(lastMoment??-1)+1}`} · {playing?'30×':'paused'}</span></div>
     {frame && <p className="moment-summary">Version {frame.version} · {frame.events.length} events at this boundary · {frame.events.filter(e=>e.kind==='moved'||e.kind==='travel_arrived').length} moves · {frame.events.filter(e=>e.kind==='message_shared').length} messages</p>}
   </section>;

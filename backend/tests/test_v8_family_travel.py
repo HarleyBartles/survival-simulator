@@ -142,6 +142,8 @@ def test_guardian_accepting_teen_alternate_destination_takes_that_teen_along():
     journey = next(iter(state['family_journeys'].values()))
     assert set(journey['member_ids']) == {guardian['id'], child['id']}
     assert journey['destination'] == 'restaurant'
+    assert state['people'][guardian['id']]['activity']['target'] == 'restaurant'
+    assert state['people'][child['id']]['activity']['target'] == 'restaurant'
     assert state['people'][child['id']]['activity']['group_journey_id'] == journey['id']
 
 

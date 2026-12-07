@@ -66,7 +66,8 @@ def _travel_destination(state, person, option):
     if target in state.get('locations', {}):
         return target if target != person.get('location') else None
     if option.get('approach') == 'meet_companion' and target in state.get('people', {}):
-        known_location = person.get('known_person_locations', {}).get(target)
+        known_value = person.get('known_person_locations', {}).get(target)
+        known_location = known_value.get('location') if isinstance(known_value, dict) else known_value
         return known_location if known_location and known_location != person.get('location') else None
     return None
 

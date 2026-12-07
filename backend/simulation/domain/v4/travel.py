@@ -394,7 +394,7 @@ def _advance_without_routine(state, until, rng):
                                          {'journey_id': journey_id, 'request_id': journey['request_id']}))
         due_activities = [(person_id, person) for person_id, person in sorted(result['people'].items())
                           if (person.get('activity')
-                              and person['activity'].get('kind') in ('wait', 'rest', 'interaction', 'eating', 'downtime')
+                              and person['activity'].get('kind') in ('wait', 'rest', 'interaction', 'eating', 'downtime', 'recreation')
                               and person['activity']['ends_at'] == boundary)]
         competing_meals = [entry for entry in due_activities if entry[1]['activity'].get('kind') == 'eating']
         rng.shuffle(competing_meals)
@@ -424,6 +424,15 @@ def _advance_without_routine(state, until, rng):
                     person.setdefault('decision_reasons', []).append('downtime_expired')
                     events.append(make_event(result, 'activity_completed', [person_id], person['location'],
                                              {'activity_id': activity['id'], 'kind': 'downtime'}))
+                elif activity['kind'] == 'recreation':
+                    person['activity'] = None
+                    person['next_decision_at'] = boundary
+                    person.setdefault('decision_reasons', []).append('recreation_completed')
+                    events.append(make_event(result, 'recreation_completed', [person_id], person['location'],
+                                             {'activity_id': activity['id'],
+                                              'activity': activity.get('activity'),
+                                              'started_at': activity.get('started_at'),
+                                              'ends_at': activity.get('ends_at')}))
                 else:
                     from .approaches import complete_approach
                     result, completed = complete_approach(result, person_id, rng)

@@ -19,7 +19,7 @@ def capture_observations(state, events):
             for person in state['people'].values():
                 if (not traveler or person['id'] == traveler or person.get('escaped')
                         or person['health'] == 'dead' or person.get('hidden')
-                        or not any(item.get('event_id') == event['id'] for item in person.get('history', []))):
+                        or person['location'] != event['location']):
                     continue
                 journey_id = (event.get('data') or {}).get('group_journey_id')
                 if (journey_id and
@@ -27,13 +27,37 @@ def capture_observations(state, events):
                     continue
                 relation = any(item.get('person_id') == traveler and item.get('kind') == 'companion'
                                for item in person.get('relationships', []))
+                family_relation = (
+                    isinstance(person.get('known_person_locations', {}).get(traveler), dict)
+                    and (traveler in person.get('guardians', [])
+                         or traveler in person.get('dependents', [])))
                 if relation:
-                    person.setdefault('known_person_locations', {})[traveler] = event['location']
+                    known = person.setdefault('known_person_locations', {})
+                    if isinstance(known.get(traveler), dict):
+                        known[traveler] = {'person_id': traveler, 'location': event['location'],
+                                           'observed_at': event['moment'], 'source_id': event['id'],
+                                           'source_kind': 'observed_departure'}
+                    else:
+                        known[traveler] = event['location']
+                if family_relation and isinstance(person.get('known_person_locations', {}).get(traveler), dict):
+                    person['known_person_locations'][traveler] = {
+                        'person_id': traveler, 'location': event['location'],
+                        'observed_at': event['moment'], 'source_id': event['id'],
+                        'source_kind': 'observed_family_departure'}
+                    person.setdefault('family_separations', {})[traveler] = {
+                        'person_id': traveler, 'last_seen_at': event['moment'],
+                        'last_seen_location': event['location'], 'source_id': event['id'],
+                        'source_kind': 'observed_family_departure'}
+                    from ..v1.events import make_event
+                    events.append(make_event(state, 'family_member_separated', [person['id'], traveler],
+                                             event['location'], {'source_event_id': event['id'],
+                                                                 'person_id': traveler,
+                                                                 'last_seen_location': event['location']}))
                 expected = any(item.get('kind') == 'companion_expectation'
                                and item.get('person_id') == traveler
                                and item.get('place') == person['location']
                                for item in person.get('knowledge', []))
-                if not (expected and relation):
+                if not ((expected and relation) or family_relation):
                     continue
                 from .history import record_person_history
                 record_person_history(person, event, 'companion_departed')
@@ -68,12 +92,17 @@ def capture_observations(state, events):
                 if (journey_id and
                         (person.get('activity') or {}).get('group_journey_id') == journey_id):
                     continue
-                if not any(item.get('event_id') == event['id'] for item in person.get('history', [])):
-                    continue
                 arriving_id = event.get('actors', [None])[0]
                 if any(item.get('person_id') == arriving_id and item.get('kind') == 'companion'
                        for item in person.get('relationships', [])):
-                    person.setdefault('known_person_locations', {})[arriving_id] = event['location']
+                    known = person.setdefault('known_person_locations', {})
+                    if isinstance(known.get(arriving_id), dict):
+                        known[arriving_id] = {'person_id': arriving_id, 'location': event['location'],
+                                              'observed_at': event['moment'], 'source_id': event['id'],
+                                              'source_kind': 'observed_arrival'}
+                    else:
+                        known[arriving_id] = event['location']
+                    person.setdefault('family_separations', {}).pop(arriving_id, None)
                 wait = person.get('activity') or {}
                 arriving_person = state['people'].get(event.get('actors', [None])[0])
                 expected = wait.get('target')

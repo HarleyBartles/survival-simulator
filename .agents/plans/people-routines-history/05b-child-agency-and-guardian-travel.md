@@ -150,7 +150,7 @@
 - [x] Clear incompatible local test runs after v8 guards and generator are ready, as authorized. Start one scripted v8 API/worker run and stop it cleanly; inspect the persisted request, responses, group journey and replay state.
 - [x] Run `python manage.py check`, focused backend tests, the regular backend suite (`pytest` under `backend/pytest.ini`, whose default excludes `integration`), `npm test -- --run`, `npm run build` and `git diff --check`. Run `pytest -m integration` only if a concrete failure hypothesis needs the slow integration test.
 - [x] Review the whole diff against the family spec; commit and push the plan plus implementation together in the iteration PR; attach the PR to this chat and obtain a fresh exact-head subagent review with no actionable findings.
-- [ ] Merge only after fresh review finds no actionable issue and available checks are green; fast-forward main and start one aligned local API/worker/frontend instance.
+- [x] Merge only after fresh review finds no actionable issue and available checks are green; fast-forward main and start one aligned local API/worker/frontend instance. PR #13 merged as `7e457d6`; main is current.
 
 ## Scope exits
 

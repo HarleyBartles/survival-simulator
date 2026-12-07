@@ -78,17 +78,17 @@ def test_v7_decision_contract_is_rejected_before_provider_transport():
     assert called is False
 
 
-def test_v8_scheduler_packet_matches_the_registered_jev_contract():
-    from simulation.domain.v8.scenario import generate_scenario_v8
-    from simulation.domain.v8.scheduler import prepare_decisions_v8
+def test_v9_scheduler_packet_matches_the_registered_jev_contract():
+    from simulation.domain.v9.scenario import generate_scenario_v9
+    from simulation.domain.v9.scheduler import prepare_decisions_v9
 
-    request = prepare_decisions_v8(generate_scenario_v8(17))[0]
+    request = prepare_decisions_v9(generate_scenario_v9(17))[0]
     client = JevClient(route='typesafe', api_key='test')
 
     client._validate_context_contract(request)
 
-    assert request['simulation_version'] == 8
-    assert request['context_semantics_version'] == 'hotel-person-state-v5'
+    assert request['simulation_version'] == 9
+    assert request['context_semantics_version'] == 'hotel-person-state-v6'
 
 
 def test_choice_plan_includes_existing_stages_for_over_limit_option_lists():

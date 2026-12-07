@@ -77,7 +77,10 @@ def known_companion_targets(state, person):
         visible = (state['people'][target]['location'] == person['location']
                    and not state['people'][target].get('hidden')
                    and not state['people'][target].get('escaped'))
-        remembered = locations.get(target) in known
+        remembered_value = locations.get(target)
+        remembered_location = (remembered_value.get('location')
+                               if isinstance(remembered_value, dict) else remembered_value)
+        remembered = remembered_location in known
         if (visible or remembered or target in expected) and not _retry_suppressed(
                 state, person, 'meet_companion', target):
             targets.append(target)
@@ -149,7 +152,8 @@ def available_decisions_v4(state, person_id):
                                    'target': target, 'place': location,
                                    'expectation': {'basis': 'personal_expectation',
                                                    'fact': expectation.get('event_id')}})
-            known_location = person.get('known_person_locations', {}).get(target)
+            known_value = person.get('known_person_locations', {}).get(target)
+            known_location = known_value.get('location') if isinstance(known_value, dict) else known_value
             if (target in state['people'] and known_location in known
                     and not _retry_suppressed(state, person, 'meet_companion', target)):
                 _add_if_retryable(state, person, approaches, 'meet_companion', target,

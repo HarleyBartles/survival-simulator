@@ -175,13 +175,29 @@ def resolve_family_option(state, person_id, option, rng):
         request = state['family_travel_requests'][request['id']]
         request['selected_target'] = option['selected_target']
         request['alternate_destinations'] = sorted(set(option.get('alternate_destinations', [])))
+        additional_ids = sorted(set(option.get('additional_participant_ids', []))
+                                - set(request['participant_ids']))
+        for additional_id in additional_ids:
+            participant = state['people'].get(additional_id)
+            if (not participant or participant.get('location') != request['origin']
+                    or participant.get('escaped') or participant.get('hidden')
+                    or participant.get('health') == 'dead'
+                    or participant.get('infection', {}).get('status') in ('turned', 'inactive')):
+                raise ValueError('Additional family traveler is no longer present and able to travel')
+        request['participant_ids'] = [*request['participant_ids'], *additional_ids]
+        request['automatically_included_ids'] = sorted(set(request['automatically_included_ids'])
+                                                        | set(additional_ids))
+        for key in ('purpose', 'care_id', 'care_child_id', 'care_search_destination'):
+            if key in option:
+                request[key] = option[key]
         for child_id in request['response_ids']:
             child = state['people'][child_id]
             child['next_decision_at'] = state['time']
             child['pending_observations'] = []
         events = [make_event(state, 'family_travel_proposed', [person_id], request['origin'],
                              {'request_id': request['id'], 'destination': request['destination'],
-                              'participants': request['participant_ids']})]
+                              'participants': request['participant_ids'],
+                              **({'purpose': request['purpose']} if request.get('purpose') else {})})]
         if request['status'] == 'ready_to_travel':
             state, started = _start_group_journey(state, request, request['participant_ids'], rng)
             events.extend(started)
@@ -200,6 +216,10 @@ def resolve_family_option(state, person_id, option, rng):
     if option_id.startswith('family_travel:accept_alternate_destination:'):
         destination = option_id.rsplit(':', 1)[-1]
         request['destination'] = destination
+        request['selected_approach'] = 'travel_to'
+        request['selected_target'] = destination
+        if request.get('care_search_destination') != destination:
+            request['care_search_destination'] = None
     willing = [request['guardian_id'], *request['automatically_included_ids']]
     willing.extend(child_id for child_id, response in request['responses'].items()
                     if (response.get('option_id') == 'family_travel:follow'

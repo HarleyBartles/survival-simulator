@@ -11,8 +11,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from .batching_eval.packets import PacketTooLarge, build_score_packets
 from .context_candidates import (build_compact_rankable_context,
     build_lossless_compact_context, build_rankable_context)
-from .domain.versions import functions_for_version
-from .domain.v8.relationships import validate_weight_update
+from .domain.versions import CURRENT_SIMULATION_VERSION, functions_for_version
 
 ROUTES = {
     'typesafe': ('https://api.typesafe.ai/v1/systemone', 'jev-latest'),
@@ -93,7 +92,9 @@ class JevClient:
             model, usage = payload['model'], payload['usage']
             if not isinstance(model, str) or not model or not isinstance(usage, dict):
                 raise ValueError
-            evidence = validate_weight_update(request, payload, model=model, usage=usage, attempts=attempts)
+            version = request.get('simulation_version', CURRENT_SIMULATION_VERSION)
+            validator = functions_for_version(version)['validate_weight_update']
+            evidence = validator(request, payload, model=model, usage=usage, attempts=attempts)
         except (KeyError, TypeError, ValueError, AttributeError) as error:
             raise JevError('invalid_answer', 'Jev returned an invalid relationship weight update', attempts) from error
         evidence.update({'provider': 'jev', 'route': self.route, 'request_id': request['id']})

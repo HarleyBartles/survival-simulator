@@ -7,9 +7,20 @@ from .schedule import schedule_event
 from .travel import start_leg
 
 
-def _shareable_claim(person):
+def _shareable_claim(person, topic=None):
     return next((item['claim'] for item in reversed(person['knowledge'])
-                 if item.get('claim') and item.get('visibility') != 'private'), None)
+                 if item.get('claim') and item.get('visibility') != 'private'
+                 and (topic is None or item.get('topic') == topic)), None)
+
+
+def _confirmed_road_report(claim):
+    text = (claim or '').lower()
+    if any(term in text for term in ('may ', 'might ', 'possibly', 'perhaps', 'unknown',
+                                     'no confirmed update', "don't know", 'do not know')):
+        return False
+    return any(term in text for term in ('road is open', 'road is blocked', 'road is closed',
+                                         'road is impassable', 'road is not open',
+                                         "road isn't open", 'road isn’t open'))
 
 
 def _start_activity(state, person_id, kind, duration, rng=None):
@@ -37,7 +48,8 @@ def start_approach(state, person_id, approach, target, rng):
                           'intention_id': intention.get('id'), 'chosen_at': state['time']}
     if target in state['people']:
         if state['people'][target]['location'] != person['location']:
-            known_location = person.get('known_person_locations', {}).get(target)
+            known_value = person.get('known_person_locations', {}).get(target)
+            known_location = known_value.get('location') if isinstance(known_value, dict) else known_value
             if (approach == 'meet_companion' and known_location
                     and known_location in person['known_locations']):
                 person['approach']['known_location'] = known_location
@@ -95,17 +107,22 @@ def complete_approach(state, person_id, rng=None):
             return _start_activity(state, person_id, 'rest', state['configuration']['rest_seconds'], rng)
         outcome, detail = 'completed', {}
         if kind == 'ask_reception':
-            staff = next((other for other in state['people'].values()
+            available_staff = [other for other in state['people'].values()
                           if other['location'] == 'reception' and other['role'] in ('manager', 'receptionist')
                           and other['health'] != 'dead' and not other.get('hidden')
-                          and other['infection']['status'] not in ('turned', 'inactive')), None)
+                          and other['infection']['status'] not in ('turned', 'inactive')]
+            staff = next((other for other in available_staff
+                          if _shareable_claim(other, topic='road')), None) or next(iter(available_staff), None)
             if not staff:
                 outcome = 'unattended'
             else:
-                claim = _shareable_claim(staff) or 'Staff have no confirmed update about the road.'
+                road_claim = _shareable_claim(staff, topic='road')
+                claim = road_claim or 'Staff have no confirmed update about the road.'
+                confirmed = _confirmed_road_report(road_claim)
                 person['knowledge'].append({'kind': 'reported', 'claim': claim,
                                             'source': staff['id'], 'time': state['time'], 'topic': 'road'})
-                outcome, detail = 'delivered', {'source': staff['id'], 'claim': claim}
+                outcome, detail = 'delivered', {'source': staff['id'], 'claim': claim,
+                                                'topic': 'road', 'confirmed': confirmed}
         elif kind in ('ask_person', 'ask_companion', 'meet_companion'):
             other = state['people'].get(target)
             if (not other or other['location'] != person['location'] or other.get('escaped')
@@ -122,15 +139,30 @@ def complete_approach(state, person_id, rng=None):
                     outcome = 'unhelpful_answer'
             if kind == 'meet_companion' and other:
                 if outcome == 'unattended':
-                    place = approach.get('known_location') or person.get('known_person_locations', {}).get(target)
+                    known_value = person.get('known_person_locations', {}).get(target)
+                    fallback = known_value.get('location') if isinstance(known_value, dict) else known_value
+                    place = approach.get('known_location') or fallback
                     if place == person['location']:
-                        person.setdefault('known_person_locations', {})[target] = None
+                        known_locations = person.setdefault('known_person_locations', {})
+                        if isinstance(known_locations.get(target), dict):
+                            known_locations[target] = {**known_locations[target], 'location': None,
+                                                        'observed_at': state['time'],
+                                                        'source_kind': 'failed_search'}
+                        else:
+                            known_locations[target] = None
                         person['knowledge'].append({'kind': 'observation', 'target': target,
                                                     'claim': f"Could not find {other['name']} at their last known location.",
                                                     'source': 'witnessed', 'time': state['time'],
                                                     'place': place})
                 elif outcome in ('delivered', 'unhelpful_answer'):
-                    person.setdefault('known_person_locations', {})[target] = person['location']
+                    known_locations = person.setdefault('known_person_locations', {})
+                    existing = known_locations.get(target)
+                    if isinstance(existing, dict):
+                        known_locations[target] = {**existing, 'location': person['location'],
+                                                   'observed_at': state['time'],
+                                                   'source_kind': 'direct_interaction'}
+                    else:
+                        known_locations[target] = person['location']
         elif kind == 'tell_person':
             other = state['people'].get(target)
             claim = next((item['claim'] for item in reversed(person['knowledge']) if item.get('claim')), None)
@@ -181,6 +213,12 @@ def complete_approach(state, person_id, rng=None):
         person['intention']['status'] = 'completed'
         person['intention']['ended_at'] = state['time']
         person['intention']['end_reason'] = f"Approach {approach['kind']} completed"
+    if (outcome == 'delivered' and approach['kind'] == 'ask_reception'
+            and (person.get('intention') or {}).get('kind') == 'road_information'
+            and detail.get('topic') == 'road'
+            and detail.get('confirmed') is True):
+        person['intention'].update({'status': 'completed', 'ended_at': state['time'],
+                                    'end_reason': 'Received a confirmed road report'})
     person['next_decision_at'] = state['time']
     event_kind = 'approach_completed' if outcome in ('delivered', 'completed') else 'approach_failed'
     actors = [person_id]
@@ -190,6 +228,15 @@ def complete_approach(state, person_id, rng=None):
                        {'intention_id': attempt['intention_id'], 'approach': attempt['approach'],
                         'target': attempt['target'],
                         'outcome': outcome, **detail})
+    if approach['kind'] == 'meet_companion':
+        known = person.setdefault('known_person_locations', {}).get(approach['target'])
+        if isinstance(known, dict):
+            known['source_id'] = event['id']
+            known['observed_at'] = state['time']
+            known['source_kind'] = ('searched_without_finding'
+                                    if outcome == 'unattended' else 'direct_interaction')
+        if outcome in ('delivered', 'unhelpful_answer'):
+            person.setdefault('family_separations', {}).pop(approach['target'], None)
     from .history import record_person_history
     record_person_history(person, event, attempt['approach'], outcome)
     if detail.get('recipient'):
