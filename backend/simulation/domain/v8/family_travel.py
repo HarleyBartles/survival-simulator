@@ -10,14 +10,20 @@ def present_dependents(state, guardian_id):
     """Return available dependent children who are present with their guardian."""
     people = state['people']
     guardian = people[guardian_id]
-    active_request_statuses = {'awaiting_child_responses', 'awaiting_guardian_review',
-                               'ready_to_travel', 'travelling'}
+    pending_request_statuses = {'awaiting_child_responses', 'awaiting_guardian_review',
+                                'ready_to_travel'}
     reserved_ids = {
         person_id
         for request in state.get('family_travel_requests', {}).values()
-        if request.get('status') in active_request_statuses
+        if request.get('status') in pending_request_statuses
         for person_id in request.get('participant_ids', [])
     }
+    reserved_ids.update(
+        person_id
+        for journey in state.get('family_journeys', {}).values()
+        if journey.get('status') == 'travelling'
+        for person_id in journey.get('member_ids', [])
+    )
     if (guardian.get('escaped') or guardian.get('health') == 'dead'
             or guardian.get('infection', {}).get('status') in ('turned', 'inactive')):
         return []
