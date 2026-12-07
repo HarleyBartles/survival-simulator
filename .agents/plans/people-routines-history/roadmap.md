@@ -18,7 +18,7 @@ This is a look-ahead roadmap, not authorization to implement every later stage. 
 
 | # | Title | Status | Plan File | Commit | PR | Rating | Notes |
 |---|---|---|---|---|---|---|---|
-| 1 | Purposeful waiting and personal pressure | pending | To write | - | #5 | - | Expand the open wait-loop PR after a design and implementation plan are agreed. |
+| 1 | Purposeful waiting and personal pressure | ready | `01-purposeful-waiting.md` | - | #5 | - | Implementation plan prepared for review; expand the open wait-loop PR. |
 | 2 | Families, identities and background | pending | To write | - | - | - | Build on the saved family design and the history contract from stage 1. |
 | 3 | Hotel duties and everyday routines | pending | To write | - | - | - | Give staff jobs, shifts, breaks and tasks, with individual decisions under pressure. |
 | 4 | Simulated hotel lead-up | pending | To write | - | - | - | Explore a bounded pre-18:00 simulation after ordinary routines exist; compare usefulness and cost. |
