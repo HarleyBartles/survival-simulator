@@ -7,9 +7,17 @@ from ..v4.travel import _known_route, _travel_duration, start_leg
 
 
 def present_dependents(state, guardian_id):
-    """Return living, perceiving dependent children who are with their guardian."""
+    """Return available dependent children who are present with their guardian."""
     people = state['people']
     guardian = people[guardian_id]
+    active_request_statuses = {'awaiting_child_responses', 'awaiting_guardian_review',
+                               'ready_to_travel', 'travelling'}
+    reserved_ids = {
+        person_id
+        for request in state.get('family_travel_requests', {}).values()
+        if request.get('status') in active_request_statuses
+        for person_id in request.get('participant_ids', [])
+    }
     if (guardian.get('escaped') or guardian.get('health') == 'dead'
             or guardian.get('infection', {}).get('status') in ('turned', 'inactive')):
         return []
@@ -19,10 +27,12 @@ def present_dependents(state, guardian_id):
         child = people.get(child_id)
         if not child:
             continue
+        activity = child.get('activity') or {}
         if (child.get('age', 18) >= 18 or guardian_id not in child.get('guardians', [])
                 or child.get('escaped') or child.get('hidden') or child.get('health') == 'dead'
                 or child.get('infection', {}).get('status') in ('turned', 'inactive')
-                or child.get('location') != guardian.get('location')):
+                or child.get('location') != guardian.get('location')
+                or activity.get('status') == 'travelling' or child_id in reserved_ids):
             continue
         present.append(child_id)
     return sorted(set(present))
