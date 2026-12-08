@@ -102,7 +102,7 @@ The currently implemented Jev worker already runs independent choice requests co
 - [x] Compare the reconstructed queue and full-copy baseline, include measurement limits, and recommend defer for both production changes pending an incremental-queue design and explicit state-ownership contract.
 - [x] Keep the calm-hotel checkpoint open until a useful stretch of ordinary routines has been observed; keep stage 6d behind this check.
 - [x] Run focused tests, confirm the long evaluation remains excluded from default pytest, and run `git diff --check`.
-- [ ] Receive a fresh exact-head subagent review; resolve any findings and merge only after focused validation and review are green.
+- [x] Receive a fresh exact-head subagent review; resolve any findings and merge only after focused validation and review are green.
 
 ## Execution evidence
 
