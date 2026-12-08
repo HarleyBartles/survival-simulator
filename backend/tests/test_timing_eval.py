@@ -150,6 +150,28 @@ def test_work_queue_rebuild_ignores_passive_notices_and_discards_stale_activity_
     assert at_activity_boundary == ['activity_end', 'turn']
 
 
+def test_queue_comparison_exposes_current_scheduler_waking_on_passive_notice():
+    initial = build_calm_hotel_scenario(seed=61308, horizon_seconds=30)
+    for person in initial['people'].values():
+        person['next_decision_at'] = 20
+        person['decision_reasons'] = []
+        person['pending_observations'] = []
+    person = initial['people']['person_1']
+    person['activity'] = {'id': 'rest-1', 'kind': 'rest', 'status': 'active', 'ends_at': 10}
+    person['pending_observations'] = [{
+        'event_id': 'passive-arrival', 'kind': 'motion_observed',
+        'decision_relevant': False, 'passive': True, 'time': 0,
+    }]
+
+    queue = WorkQueue.from_snapshot(initial)
+    requests = prepare_decisions_v13(deepcopy(initial))
+    comparison = compare_queue_with_scan(initial, requests, discovered_queue=queue)
+
+    assert comparison['queue_due_people'] == []
+    assert comparison['scan_due_people'] == ['person_1']
+    assert comparison['decision_readiness_matches'] is False
+
+
 def test_work_queue_boundary_matches_scan_for_activity_end_even_when_activity_is_cancelled():
     initial = build_calm_hotel_scenario(seed=61308, horizon_seconds=20)
     initial['schedule'] = []
