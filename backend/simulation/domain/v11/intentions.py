@@ -5,7 +5,7 @@ from ..v4.approaches import _confirmed_road_report
 from ..v9.intentions import available_decisions_v9
 from ..v4.travel import _known_route
 from ..v8.family_travel import present_dependents
-from ..v8.intentions import _proposal
+from ..v8.intentions import _proposal, _request_for
 
 
 def _known_sighting(person, target_id):
@@ -37,9 +37,9 @@ def _road_inquiry_reason(state, person):
     return inquiry
 
 
-def _inquiry_retry_suppressed(state, person, target_id, inquiry_id):
+def _inquiry_retry_suppressed(state, person, approach, target_id, inquiry_id):
     attempts = [item for item in person.get('attempts', [])
-                if item.get('approach') == 'ask_person' and item.get('target') == target_id
+                if item.get('approach') == approach and item.get('target') == target_id
                 and item.get('inquiry_id') == inquiry_id]
     if not attempts:
         return False
@@ -90,12 +90,17 @@ def _message_options(state, person, options):
 
 def available_decisions_v11(state, person_id):
     person = state['people'][person_id]
+    if (person.get('escaped') or person.get('health') == 'dead'
+            or person.get('infection', {}).get('status') in ('turned', 'inactive')):
+        return []
     if person.get('age', 18) < 13 and any(
             request.get('status') == 'pending' and person_id in request.get('visitor_ids', [])
             and request.get('requester_id') != person_id
             for request in state.get('room_access_requests', {}).values()):
         return []
     options = available_decisions_v9(state, person_id)
+    if _request_for(state, person_id):
+        return options
     intention = person.get('intention') or {}
     inquiry = _road_inquiry_reason(state, person)
     def inherited_road_choice(option):
@@ -109,7 +114,8 @@ def available_decisions_v11(state, person_id):
 
     options = [option for option in options if not inherited_road_choice(option)]
     options = _message_options(state, person, options)
-    if (inquiry
+    if (inquiry and not _inquiry_retry_suppressed(
+                state, person, 'ask_reception', 'reception', inquiry.get('id'))
             and 'reception' in person.get('known_locations', [])
             and _known_route(state, person, 'reception') is not None):
         base = {'id': f"approach:ask_reception:reception:{inquiry['id']}",
@@ -119,11 +125,12 @@ def available_decisions_v11(state, person_id):
                 'inquiry_reason': inquiry['reason'], 'inquiry_source_id': inquiry['source_id'],
                 'inquiry_created_at': inquiry['created_at']}
         dependents = present_dependents(state, person_id)
-        proposal = _proposal(state, person, base, 'reception') if dependents else None
+        proposal = _proposal(state, person, base, 'reception', allow_retry=True) if dependents else None
         if proposal:
-            proposal.update({'selected_option': base, **{key: base[key] for key in
-                             ('topic', 'inquiry_id', 'inquiry_reason', 'inquiry_source_id',
-                              'inquiry_created_at')}})
+            proposal['selected_option'] = {key: base[key] for key in
+                                           ('topic', 'inquiry_id', 'inquiry_reason',
+                                            'inquiry_source_id', 'inquiry_created_at')}
+            proposal.update(proposal['selected_option'])
             options.append(proposal)
         elif not dependents:
             options.append(base)
@@ -135,7 +142,8 @@ def available_decisions_v11(state, person_id):
             if (not other or other.get('location') != person.get('location')
                     or other.get('hidden') or other.get('escaped') or other.get('health') == 'dead'
                     or other.get('infection', {}).get('status') in ('turned', 'inactive')
-                    or _inquiry_retry_suppressed(state, person, other_id, inquiry.get('id'))):
+                    or _inquiry_retry_suppressed(state, person, 'ask_person', other_id,
+                                                 inquiry.get('id'))):
                 continue
             ask = {'id': f'approach:ask_person:{other_id}:road:{inquiry["id"]}',
                    'label': f"Ask {other['name']} about {inquiry['reason']}",

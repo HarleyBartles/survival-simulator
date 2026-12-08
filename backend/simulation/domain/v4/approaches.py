@@ -216,7 +216,9 @@ def complete_approach(state, person_id, rng=None):
             if message:
                 detail = {'request_id': message.get('request_id'), 'claim_id': message.get('claim_id'),
                           'requested_recipient_id': message.get('recipient_id')}
-                if (not other or other['location'] != person['location'] or other.get('escaped')
+                if (person.get('escaped') or person.get('hidden') or person.get('health') == 'dead'
+                        or person.get('infection', {}).get('status') in ('turned', 'inactive')
+                        or not other or other['location'] != person['location'] or other.get('escaped')
                         or other.get('hidden') or other.get('health') == 'dead'
                         or other.get('infection', {}).get('status') in ('turned', 'inactive')
                         or not claim_record or not request):

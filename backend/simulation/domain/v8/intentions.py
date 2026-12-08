@@ -75,9 +75,10 @@ def _travel_destination(state, person, option):
     return None
 
 
-def _proposal(state, person, option, destination):
+def _proposal(state, person, option, destination, *, allow_retry=False):
     from ..v4.travel import _known_route
-    if _retry_suppressed(state, person, option.get('approach'), option.get('target')):
+    if (not allow_retry
+            and _retry_suppressed(state, person, option.get('approach'), option.get('target'))):
         return None
     dependents = present_dependents(state, person['id'])
     negotiating_children = [state['people'][child_id] for child_id in dependents
