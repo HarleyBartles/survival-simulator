@@ -103,7 +103,7 @@
 - [x] Update the event-driven simulation specification to state that witnessed history and pending decision observations are distinct; only explicit danger, relevant concern changes, and meaningful information enter the interruption queue.
 - [x] Add roadmap stage 6c.6, `Incremental due-work scheduling`, as pending after 6c.5. Its JIT plan must profile the merged v13 path after owned-state adoption, compare targeted discovery with scanning on identical state transitions, preserve same-time phases and stable application order, and avoid claiming a speedup from rebuilding an index.
 - [x] Keep 6d dependent on completion of 6c.6 and the calm-hotel checkpoint; do not expand staff delegation in this iteration.
-- [ ] Mark stage 6c.5 complete only after the focused checks pass and the PR merges. Keep plan checkboxes accurate through review and merge.
+- [x] Mark stage 6c.5 complete only after the focused checks pass and the PR merges. PR #33 merged as `ac04de2`; `main` is fast-forwarded to that commit.
 - [x] Run `git diff --check`; do not run the repository's full gate locally because the commit hook owns it.
 
 ## Acceptance
