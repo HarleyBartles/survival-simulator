@@ -14,6 +14,19 @@ The examples use PowerShell on Windows and Python 3.12.
 
 The default database credentials are for local development. `.env.example` documents configuration; Compose reads a root `.env` file, but Django and the worker read their process environment. Set matching environment variables in each terminal if overriding defaults. `docker compose down` stops the database and retains its volume.
 
+### Local storage hygiene
+
+The Compose MySQL service disables binary logging because this disposable local database has no replica or point-in-time recovery consumer. Do not copy this setting to a production database. On run creation and whenever a run becomes completed or stopped, the application retains the five newest terminal runs plus any ancestors they need for fork history. Active, paused, failed and ready runs are preserved; a parent run is kept while a retained fork still references it. Deep fork ancestry can therefore exceed five terminal rows, so this is a soft history target rather than a hard storage bound; the monthly volume thresholds below are the safeguard for unusually long fork chains.
+
+To inspect Docker storage, run `docker system df -v`. To inspect the simulator and reusable pytest database from the repository root:
+
+```powershell
+docker exec survival-simulator-mysql-1 sh -c 'du -sh /var/lib/mysql/survival /var/lib/mysql/test_survival'
+docker exec survival-simulator-mysql-1 sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -NBe "SHOW VARIABLES LIKE \"log_bin\"; SELECT COUNT(*) FROM survival.simulation_simulationrun; SELECT table_schema,ROUND(SUM(data_length+index_length)/1024/1024,1) FROM information_schema.tables WHERE table_schema IN (\"survival\",\"test_survival\") GROUP BY table_schema;"'
+```
+
+Check Docker and database usage monthly and after long simulation or integration-test batches. Investigate if the simulator MySQL volume exceeds 10 GB, the reusable `test_survival` schema exceeds 2 GB, C: falls below 50 GB free, or the D: Docker drive falls below 500 GB free. `pytest.ini` enables `--reuse-db`, so the test database persists between runs and its InnoDB files can retain their peak allocation after test rows are cleared. Compare both schema sizes and row counts before intervening; do not assume a large empty test tablespace means the run database still contains rows. Keep other Docker projects' named volumes; do not use broad `docker system prune --volumes` cleanup. Docker Desktop's disk image location is set in Settings > Resources > Advanced. If it is on an external drive, keep that drive connected with a stable drive letter; database I/O will be slower than on an internal SSD. Deleting data inside Docker may not shrink the host-side VHDX automatically. If Docker's reported data usage has dropped but its VHDX remains disproportionately large, stop Docker Desktop and use Windows [DiskPart `compact vdisk`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/compact-vdisk) only on the detached, dynamically expanding disk; verify Docker starts and its volumes are present before removing any backup copy.
+
 ## Jev and runs
 
 The default route is OpenRouter. Set `OPENROUTER_API_KEY` in the worker terminal. To use TypeSafe instead, set `JEV_ROUTE=typesafe` and `TYPESAFE_API_KEY`. `JEV_MODEL` can override the default model for the selected route. Never commit keys. Jev receives each decision's person context and offered choices, so those inputs leave the local machine. Provider usage is recorded when returned; actual cost depends on the selected provider and model.

@@ -5,7 +5,7 @@ from django.test import Client
 from django.utils import timezone
 
 from simulation import services
-from simulation.models import Decision, Moment, SimulationRun, WorkerHeartbeat, WorldEvent
+from simulation.models import Checkpoint, Decision, Moment, SimulationRun, WorkerHeartbeat, WorldEvent
 from simulation.replay import ReplayError, announce, fork_run
 from simulation.domain.v2.travel import start_leg
 from simulation.worker import claim_run, run_once
@@ -150,6 +150,9 @@ def test_current_barrier_is_frozen_and_keeps_answered_sibling_after_retry():
     services.resume_run(run_id)
     moment = services.prepare_moment(run_id, person_ids=['person_1', 'person_2'])
     first, second = list(Decision.objects.filter(moment=moment).order_by('request_id'))
+    frozen_snapshot = deepcopy(moment.snapshot)
+    frozen_packets = {item.request_id: deepcopy(item.request)
+                      for item in (first, second)}
     choice = next(option['id'] for option in first.request['options'] if option['id'] == 'hide')
 
     services.record_answer(run_id, {'request_id': first.request_id,
@@ -167,10 +170,25 @@ def test_current_barrier_is_frozen_and_keeps_answered_sibling_after_retry():
 
     assert moment.snapshot['version'] == 13
     assert checkpoint['version'] == 13
-    assert Moment.objects.get(pk=moment.pk).status == 'committed'
+    committed_moment = Moment.objects.get(pk=moment.pk)
+    assert committed_moment.status == 'committed'
+    assert committed_moment.snapshot == frozen_snapshot
+    assert {item.request_id: item.request for item in committed_moment.decisions.all()} == frozen_packets
     assert Decision.objects.filter(moment=moment, answer__isnull=False).count() == 2
+    stored_checkpoint = deepcopy(SimulationRun.objects.get(pk=run_id).checkpoint)
+    checkpoint_row = Checkpoint.objects.get(moment=committed_moment)
+    stored_events = list(WorldEvent.objects.filter(run_id=run_id).order_by('sequence')
+                         .values_list('payload', flat=True))
     assert WorldEvent.objects.filter(run_id=run_id, moment=moment,
                                      payload__kind='hid').count() == 2
+
+    checkpoint['people']['person_1']['needs']['hunger'] += 1
+    checkpoint_row.snapshot['people']['person_1']['needs']['hunger'] += 1
+
+    assert SimulationRun.objects.get(pk=run_id).checkpoint == stored_checkpoint
+    assert Checkpoint.objects.get(pk=checkpoint_row.pk).snapshot == stored_checkpoint
+    assert list(WorldEvent.objects.filter(run_id=run_id).order_by('sequence')
+                .values_list('payload', flat=True)) == stored_events
 
 
 def test_v2_fork_replays_announcement_and_decisions_without_provider_calls(monkeypatch):

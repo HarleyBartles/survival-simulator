@@ -5,12 +5,13 @@ from copy import deepcopy
 from .senses import accessible_first_step, perceived_signals
 from .randomness import snapshot
 from .events import make_event
+from ..ownership import transition_state
 
 
 def advance_world(state, until, rng):
     if until < state['time']:
         raise ValueError('Cannot advance backwards')
-    result = deepcopy(state)
+    result = transition_state(state)
     due = [item['time'] for item in result['scheduled_events'] if item['time'] <= until]
     boundary = min(due, default=until)
     # Do not jump over the first fatal need threshold when the caller asks to

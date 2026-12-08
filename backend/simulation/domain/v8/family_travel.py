@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from ..v1.events import make_event
+from ..ownership import transition_state
 from ..v4.interruptions import MATERIAL_EVENTS
 from ..v4.travel import _known_route, _travel_duration, start_leg
 
@@ -117,7 +118,7 @@ def begin_family_travel_request(state, guardian_id, destination, selected_approa
     if destination not in state.get('locations', {}):
         raise ValueError('Family travel destination is not in the hotel topology')
 
-    result = deepcopy(state)
+    result = transition_state(state)
     sequence = result.get('family_travel_sequence', 0) + 1
     request_id = f"family-travel-{guardian_id}-{state['time']}-{sequence}"
     dependent_ids = present_dependents(result, guardian_id)

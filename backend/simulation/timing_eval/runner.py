@@ -12,8 +12,8 @@ from simulation.domain.v4 import rules as rules_v4
 from simulation.domain.v13 import simulation as simulation_v13
 from simulation.domain.v13.scheduler import prepare_decisions_v13
 from simulation.domain.v13.simulation import evolve_moment_v13
+from simulation.domain.ownership import OwnedSimulationState
 from .work_queue import WorkQueue, compare_queue_with_scan
-from .owned_state import OwnedWorkingState
 
 
 MAX_EVALUATION_BOUNDARIES = 20_000
@@ -238,11 +238,12 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
     if state_ownership not in ('snapshot', 'owned'):
         raise ValueError(f'Unknown state ownership mode: {state_ownership}')
 
-    state = deepcopy(initial_state)
     owned_state = None
     if state_ownership == 'owned':
-        owned_state = OwnedWorkingState(state)
+        owned_state = OwnedSimulationState.from_snapshot(initial_state)
         state = owned_state
+    else:
+        state = deepcopy(initial_state)
     if horizon_seconds <= state['time']:
         raise ValueError('The evaluation horizon must be after the initial simulation time')
     state['configuration']['duration_seconds'] = horizon_seconds
@@ -381,7 +382,7 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
                 (item['lateness_seconds'] for item in scheduled_event_lateness), default=0),
             'state_ownership': {
                 'mode': state_ownership,
-                'full_world_copy_elisions': (owned_state.full_world_copy_elisions
+                'full_world_copy_elisions': (owned_state.transition_clone_elisions
                                              if owned_state is not None else 0),
             },
             'boundary_metrics': boundary_metrics,

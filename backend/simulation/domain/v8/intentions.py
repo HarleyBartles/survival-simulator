@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from ..v1.events import make_event
+from ..ownership import transition_state
 from ..v4.intentions import _retry_suppressed, available_decisions_v4
 from .family_travel import (_family_request_is_current, _guardian_request_is_current,
                             _request_is_current, child_travel_options, present_dependents)
@@ -97,7 +98,7 @@ def _proposal(state, person, option, destination, *, allow_retry=False):
 
 def cancel_invalid_family_travel_requests(state):
     """Persist invalidation before ordinary decisions can clear its evidence."""
-    result = deepcopy(state)
+    result = transition_state(state)
     events = []
     for request in result.get('family_travel_requests', {}).values():
         if (request.get('status') not in ACTIVE_REQUEST_STATES

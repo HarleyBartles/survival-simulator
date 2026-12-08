@@ -6,6 +6,7 @@ from fractions import Fraction
 from math import prod
 
 from ..v1.events import make_event
+from ..ownership import transition_state
 from ..v1.rules import advance_world
 from ..randomness import snapshot
 from .interruptions import capture_observations
@@ -102,7 +103,7 @@ def start_leg(state, person_id, destination, pace='normal', rng=None, *, route=N
               trust_group_route=False):
     if pace not in state['configuration']['travel_pace_percent']:
         raise ValueError(f'Unknown travel pace: {pace}')
-    result = deepcopy(state)
+    result = transition_state(state)
     person = result['people'][person_id]
     if person.get('activity') and person['activity'].get('status') == 'travelling':
         raise ValueError('Person is already travelling')
@@ -270,7 +271,7 @@ def _accrue_activity_progress(state, boundary):
 def _advance_elapsed(state, until):
     if until < state['time']:
         raise ValueError('Cannot advance backwards')
-    result = deepcopy(state)
+    result = transition_state(state)
     elapsed = until - result['time']
     from .pressure import advance_pressure
     advance_pressure(result, elapsed)
@@ -476,7 +477,7 @@ def _advance_without_routine(state, until, rng, *, complete_approach_fn=None):
         raise ValueError('Cannot advance backwards')
     if complete_approach_fn is None:
         from .approaches import complete_approach as complete_approach_fn
-    result = deepcopy(state)
+    result = transition_state(state)
     events = _reschedule_changed_travel(result)
     while result['time'] < until or any(item['time'] <= result['time'] for item in result['scheduled_events']):
         activities = [person['activity']['ends_at'] for person in result['people'].values()
@@ -611,7 +612,7 @@ def advance_v4(state, until, rng, *, complete_approach_fn=None):
     """Advance through scheduled boundaries without the version-two routine tick."""
     from .schedule import schedule_event
 
-    result = deepcopy(state)
+    result = transition_state(state)
     result['scheduled_events'] = []
     for event in result.pop('schedule', []):
         if event['kind'] == 'activity_end':

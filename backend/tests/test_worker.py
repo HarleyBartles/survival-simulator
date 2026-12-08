@@ -2,12 +2,13 @@ import json
 import pytest
 from datetime import timedelta
 from threading import Barrier, Event, Lock
+from unittest.mock import patch
 
 from django.utils import timezone
 
 from simulation import services
 from simulation.jev import JevError
-from simulation.models import Decision, SimulationRun
+from simulation.models import Decision, SimulationRun, WorldEvent
 from simulation.worker import claim_run, run_once
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -90,6 +91,59 @@ def test_worker_calls_decisions_concurrently_from_the_same_frozen_snapshot():
                for request in observed)
 
 
+@pytest.mark.parametrize('first_response_person', ['person_1', 'person_2'])
+def test_worker_resolves_shared_resource_conflict_independent_of_response_order(first_response_person):
+    run_id = services.create_run(61308)
+    run = SimulationRun.objects.get(pk=run_id)
+    for person in run.checkpoint['people'].values():
+        person['hidden'] = True
+        person['activity'] = None
+        person['next_decision_at'] = 100000
+        person['pending_observations'] = []
+    for person_id in ('person_1', 'person_2'):
+        person = run.checkpoint['people'][person_id]
+        person.update({'hidden': False, 'location': 'restaurant', 'next_decision_at': 0})
+        person['needs']['hunger'] = 500
+    run.checkpoint['resources']['food'] = 1
+    run.save(update_fields=['checkpoint'])
+    services.resume_run(run_id)
+
+    both_started = Barrier(2, timeout=3)
+    first_response_ready = Event()
+    persisted_order = []
+    save_answer = services.record_answer
+
+    class CompetingMealJev:
+        def decide(self, request):
+            both_started.wait()
+            person_id = request['person_id']
+            if person_id == first_response_person:
+                first_response_ready.set()
+            else:
+                assert first_response_ready.wait(timeout=3)
+            meal = next(option for option in request['options']
+                        if option.get('offering_id') == 'restaurant_meal')
+            return {'request_id': request['id'], 'option_id': meal['id'],
+                    'evidence': {'model': 'scripted'}}
+
+    def record_answer(run_id, answer, lease_token=None):
+        persisted_order.append(answer['request_id'].split(':', 1)[1])
+        return save_answer(run_id, answer, lease_token=lease_token)
+
+    with patch('simulation.worker.services.record_answer', side_effect=record_answer):
+        run_once(run_id, claim_run(run_id), CompetingMealJev())
+
+    resolved = SimulationRun.objects.get(pk=run_id).checkpoint
+    events = list(WorldEvent.objects.filter(run_id=run_id).order_by('sequence')
+                  .values_list('payload', flat=True))
+    assert persisted_order == [first_response_person,
+                               'person_2' if first_response_person == 'person_1' else 'person_1']
+    assert resolved['resources']['food'] == 0
+    assert (resolved['people']['person_1']['activity'] or {}).get('kind') == 'offering'
+    assert resolved['people']['person_2']['needs']['hunger'] == 500
+    assert sum(event['kind'] == 'offering_unavailable' for event in events) == 1
+
+
 def test_worker_logs_boundary_phase_and_provider_latency_metrics(caplog):
     run_id = services.create_run(17)
     run = SimulationRun.objects.get(pk=run_id)
@@ -166,6 +220,32 @@ def test_worker_completes_at_seven_day_boundary():
     run.refresh_from_db()
     assert run.status == 'completed'
     assert run.checkpoint['time'] == state['configuration']['duration_seconds']
+
+
+def test_cleanup_error_after_commit_does_not_mark_completed_worker_run_failed():
+    run_id = services.create_run(17)
+    run = SimulationRun.objects.get(pk=run_id)
+    state = run.checkpoint
+    state['time'] = state['configuration']['duration_seconds'] - 10
+    state['schedule'] = []
+    state['work_tasks'] = {}
+    for person in state['people'].values():
+        person['next_decision_at'] = state['configuration']['duration_seconds'] + 1
+        person['decision_reasons'] = []
+    run.checkpoint = state
+    run.save(update_fields=['checkpoint'])
+    services.resume_run(run_id)
+
+    def fail_cleanup():
+        raise RuntimeError('cleanup failed')
+
+    with patch('simulation.services.prune_terminal_runs', new=fail_cleanup):
+        run_once(run_id, claim_run(run_id), ScriptedJev())
+
+    run.refresh_from_db()
+    assert run.status == 'completed'
+    assert run.next_moment == 1
+    assert run.moments.get(sequence=0).status == 'committed'
 
 
 def test_received_message_triggers_a_new_decision_before_routine_tick():

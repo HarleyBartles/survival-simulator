@@ -101,6 +101,7 @@ def fail_decision(run_id, token, request_id, error):
     run.lease_token = None
     run.lease_until = None
     run.save(update_fields=['status', 'error', 'stop_requested', 'lease_token', 'lease_until'])
+    services.prune_terminal_runs_after_commit(run.status)
 
 
 def run_once(run_id, token, client):
@@ -177,11 +178,12 @@ def run_once(run_id, token, client):
         metrics['lease_renewal_seconds'] += time.perf_counter() - phase_started
         phase_started = time.perf_counter()
         all_decisions = list(Decision.objects.filter(moment=moment).order_by('request_id'))
-        provisional_state, event_delta = services.evolve_moment(moment.snapshot, all_decisions)
+        provisional_state, event_delta = services.evolve_owned_moment(moment.snapshot, all_decisions)
         metrics['provisional_evolution_seconds'] = time.perf_counter() - phase_started
         phase_started = time.perf_counter()
         update_requests = build_relationship_update_requests(
             moment.snapshot, provisional_state, all_decisions, event_delta)
+        del provisional_state, event_delta
         metrics['relationship_request_build_seconds'] = time.perf_counter() - phase_started
         metrics['relationship_request_count'] = len(update_requests)
         for offset in range(0, len(update_requests), MAX_PROVIDER_CONCURRENCY):
