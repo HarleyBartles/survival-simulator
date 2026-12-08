@@ -4,19 +4,19 @@ from types import SimpleNamespace
 import pytest
 
 from simulation.domain.versions import scenario_for_version, functions_for_version
-from simulation.domain.v10.relationships import (apply_recorded_updates,
+from simulation.domain.v11.relationships import (apply_recorded_updates,
     build_relationship_update_requests, validate_weight_update)
 
 
 def _decision(state, person_id):
-    request = next(item for item in functions_for_version(10)['prepare_decisions'](state)
+    request = next(item for item in functions_for_version(11)['prepare_decisions'](state)
                    if item['person_id'] == person_id)
     return SimpleNamespace(request_id=f"0:{person_id}", request=request,
                            answer={'option_id': request['options'][0]['id'], 'evidence': {}})
 
 
 def test_post_resolution_packet_is_owner_scoped_and_targets_only_observed_incident_edges():
-    before = scenario_for_version(10, 29)
+    before = scenario_for_version(11, 29)
     owner = before['people']['person_1']
     owner['relationships'] = [
         {'person_id': 'person_2', 'kind': 'companion', 'trust': 7, 'importance': 0.5},
@@ -43,7 +43,7 @@ def test_post_resolution_packet_is_owner_scoped_and_targets_only_observed_incide
 
 
 def test_noul_gate_and_absolute_score_update_only_the_directed_edge():
-    state = scenario_for_version(10, 29)
+    state = scenario_for_version(11, 29)
     owner = state['people']['person_1']
     owner['relationships'] = [{'person_id': 'person_2', 'kind': 'companion',
                                'trust': 7, 'importance': 0.5}]
@@ -77,7 +77,7 @@ def test_noul_gate_and_absolute_score_update_only_the_directed_edge():
     (0.3, 9, 'unchanged'), (0.5, 9, 'ambiguous'), (0.9, float('nan'), 'invalid_score'),
 ])
 def test_non_actionable_or_invalid_update_preserves_previous_weight(gate, score, expected_status):
-    state = scenario_for_version(10, 29)
+    state = scenario_for_version(11, 29)
     state['people']['person_1']['relationships'] = [
         {'person_id': 'person_2', 'kind': 'companion', 'trust': 7, 'importance': 0.5}]
     decision = _decision(state, 'person_1')
@@ -101,7 +101,7 @@ def test_non_actionable_or_invalid_update_preserves_previous_weight(gate, score,
 
 
 def test_failed_auxiliary_update_does_not_mutate_weight_or_create_world_event():
-    state = scenario_for_version(10, 29)
+    state = scenario_for_version(11, 29)
     state['people']['person_1']['relationships'] = [
         {'person_id': 'person_2', 'kind': 'companion', 'trust': 7, 'importance': 0.5}]
     decision = _decision(state, 'person_1')

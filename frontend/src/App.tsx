@@ -6,6 +6,7 @@ import HotelPlayback from './components/HotelPlayback';
 import PersonDetail from './components/PersonDetail';
 import RunControls from './components/RunControls';
 import Timeline from './components/Timeline';
+import RoadmapDashboard from './components/RoadmapDashboard';
 import { scenarioClock } from './clock';
 import './style.css';
 
@@ -145,6 +146,7 @@ export default function App() {
 
   return <main>
     <header><h1>Survival simulator</h1><p>Hotel outbreak</p></header>
+    <RoadmapDashboard />
     <section className={`system-status ${health?.worker.available ? 'available' : 'unavailable'}`} role="status" aria-live="polite">
       <strong>{health?.worker.available ? 'Simulation services ready' : health?.worker.online ? 'Simulation worker version mismatch' : 'Simulation worker offline'}</strong>
       <span>{health?.worker.available

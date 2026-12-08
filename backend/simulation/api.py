@@ -1,5 +1,6 @@
 """Local API for inspecting and controlling simulation runs."""
 
+from pathlib import Path
 from django.shortcuts import get_object_or_404
 from django.utils.decorators import decorator_from_middleware
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
@@ -19,6 +20,48 @@ def local_api(methods):
         csrf_protected = decorator_from_middleware(LocalPortCsrfViewMiddleware)(function)
         return api_view(methods)(authentication_classes([])(permission_classes([AllowAny])(csrf_protected)))
     return decorate
+
+
+def build_roadmap_progress(root):
+    root = Path(root)
+    roadmap_path = root / '.agents' / 'plans' / 'people-routines-history' / 'roadmap.md'
+    plans = []
+    for line in roadmap_path.read_text(encoding='utf-8-sig').splitlines():
+        if not line.startswith('| 6'):
+            continue
+        cells = [cell.strip().strip('`') for cell in line.strip().strip('|').split('|')]
+        if len(cells) < 8:
+            continue
+        if cells[3].endswith('.md'):
+            relative_plan = Path(cells[3])
+            plan_path = (root / relative_plan if relative_plan.parts[:1] == ('.agents',)
+                         else roadmap_path.parent / relative_plan)
+        else:
+            plan_path = None
+        plan_file_status = ('not_planned' if plan_path is None
+                            else 'present' if plan_path.is_file() else 'missing')
+        tasks = []
+        if plan_file_status == 'present':
+            for task_line in plan_path.read_text(encoding='utf-8-sig').splitlines():
+                stripped = task_line.strip()
+                marker = stripped[:5].lower()
+                if marker in ('- [x]', '- [ ]'):
+                    tasks.append({'text': stripped[5:].strip(), 'complete': marker == '- [x]'})
+        plans.append({'id': cells[0], 'title': cells[1], 'status': cells[2],
+                      'path': cells[3] if plan_file_status == 'present' else None,
+                      'plan_file_status': plan_file_status, 'tasks': tasks,
+                      'task_complete': sum(task['complete'] for task in tasks),
+                      'task_total': len(tasks)})
+    done = sum(plan['status'] in ('complete', 'done', 'merged') for plan in plans)
+    return {'plans': plans, 'plan_complete': done, 'plan_total': len(plans),
+            'task_complete': sum(plan['task_complete'] for plan in plans),
+            'task_total': sum(plan['task_total'] for plan in plans)}
+
+
+@local_api(['GET'])
+def roadmap_progress(request):
+    root = Path(__file__).resolve().parents[2]
+    return Response(build_roadmap_progress(root))
 
 
 def run_data(run):

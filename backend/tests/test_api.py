@@ -17,10 +17,20 @@ def worker_is_online():
         'capabilities_seen_at': timezone.now()})
 
 
+def test_roadmap_dashboard_endpoint_is_available_to_the_local_ui(client):
+    response = client.get('/api/roadmap-progress/')
+
+    assert response.status_code == 200
+    progress = response.json()
+    assert {'plans', 'plan_complete', 'plan_total', 'task_complete', 'task_total'} <= progress.keys()
+    assert any(plan['id'] == '6a' for plan in progress['plans'])
+    assert progress['plan_total'] == len(progress['plans'])
+
+
 def test_create_run_and_inspect_hotel_and_person(client):
     created = client.post('/api/runs/', {'seed': 17}, content_type='application/json')
     assert created.status_code == 201
-    assert created.json()['version'] == CURRENT_SIMULATION_VERSION == 10
+    assert created.json()['version'] == CURRENT_SIMULATION_VERSION == 11
     assert WorkerHeartbeat.objects.get(worker='simulation').supported_snapshot_versions == [CURRENT_SIMULATION_VERSION]
     run_id = created.json()['id']
     run = client.get(f'/api/runs/{run_id}/').json()
@@ -254,6 +264,11 @@ def test_playback_returns_saved_initial_and_committed_positions(client):
     run_id = services.create_run(17)
     run = SimulationRun.objects.get(pk=run_id)
     run.checkpoint['people']['person_1']['intention']['kind'] = 'road_information'
+    run.checkpoint['people']['person_1']['road_inquiry'] = {
+        'id': 'recorded-road-question', 'status': 'open',
+        'reason': 'A family member asked whether they can travel',
+        'source_id': 'question-event-1', 'created_at': run.checkpoint['time'],
+    }
     run.initial_state = run.checkpoint
     run.save(update_fields=['initial_state', 'checkpoint'])
     services.resume_run(run_id)
@@ -284,7 +299,7 @@ def test_playback_exposes_version_and_only_recorded_travel_activity(client):
     run.save(update_fields=['initial_state', 'checkpoint'])
     current = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
     traveler = next(person for person in current['people'] if person['id'] == 'person_1')
-    assert current['version'] == 10
+    assert current['version'] == 11
     assert current['start_time_seconds'] == 18 * 60 * 60
     assert traveler['activity']['kind'] == 'travel'
     assert traveler['activity']['origin'] == 'bedroom_1'

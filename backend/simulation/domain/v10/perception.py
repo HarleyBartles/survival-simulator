@@ -55,7 +55,14 @@ def perceive_v10(state, person_id):
     context['family_separations'] = deepcopy(person.get('family_separations', {}))
     context['care_offers'] = [deepcopy(offer) for offer in person.get('care_offers', [])
                               if offer.get('status') == 'pending']
+    context['communication_requests'] = [deepcopy(request)
+                                         for request in person.get('communication_requests', [])
+                                         if request.get('status') == 'pending']
+    context['communication_requests'] = [deepcopy(request)
+                                         for request in person.get('communication_requests', [])
+                                         if request.get('status') == 'pending']
     context['room_access'] = _request_context(state, person_id)
+    context['road_inquiry'] = deepcopy(person.get('road_inquiry'))
     context = normalize_person_context(context, state)
     context['decision_contract']['fields']['known_person_locations'] = {
         'source': 'this person\'s observations or named reports only',
@@ -67,4 +74,13 @@ def perceive_v10(state, person_id):
     context['decision_contract']['fields']['known_room_locations'] = {
         'source': 'assigned room, role knowledge, personal observation or named report',
         'effect': 'Room location supports navigation only; it does not authorize entry.'}
+    context['decision_contract']['fields']['communication_requests'] = {
+        'source': 'a question directly asked of this person and recorded from the exchange',
+        'effect': 'A pending request can be answered only from this person\'s shareable knowledge.'}
+    context['decision_contract']['fields']['road_inquiry'] = {
+        'source': 'a recorded unresolved question with its source event and time',
+        'effect': 'Only an open inquiry without a confirmed personal road report enables a follow-up question.'}
+    context['decision_contract']['fields']['communication_requests'] = {
+        'source': 'a question directly asked of this person and recorded from the exchange',
+        'effect': 'A pending request can be answered only from this person\'s shareable knowledge.'}
     return context

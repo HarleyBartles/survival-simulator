@@ -195,7 +195,8 @@ def _resolve_one(state, person_id, option_id, rng, offered_options):
             person['hidden'] = False
             events.append(make_event(state, 'left_hiding', [person_id], person['location'], {}))
         person['pending_observations'] = []
-        state, started = start_approach(state, person_id, option['approach'], option['target'], rng)
+        state, started = start_approach(state, person_id, option['approach'], option['target'], rng,
+                                        selected_option=option)
         return state, [*events, *started]
     if option_id == 'continue':
         if not person.get('activity') or person['activity'].get('status') not in ('travelling', 'interrupted'):

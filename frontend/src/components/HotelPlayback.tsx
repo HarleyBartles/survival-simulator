@@ -115,7 +115,7 @@ export function routeBetween(floor:string, from:string, to:string): Point[] | nu
   return passage ? (passage.from===from ? passage.path : [...passage.path].reverse()) : null;
 }
 const colors: Record<string, number> = { uninfected:0x60d6c0, bitten:0xffbd65, turned:0xff6374, inactive:0x9177a8, dead:0x738398 };
-const roleColors = {guest:0x4ba9d1, staff:0xe6a14a};
+const roleColors = {guest:0x9bdcff, staff:0x2455aa};
 function MapCanvas({frame, nextFrame, floor, selected, playing, playbackTime, onSelect, onHover}: {frame:Frame; nextFrame:Frame|null; floor:string; selected:string|null; playing:boolean; playbackTime:number; onSelect:(id:string)=>void; onHover:(id:string|null)=>void}) {
   const container = useRef<HTMLDivElement>(null);
   const gameRef = useRef<Phaser.Game | null>(null);

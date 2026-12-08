@@ -39,18 +39,18 @@ def _version_9():
             'decision_context_mode': DECISION_CONTEXT_MODE}
 
 
-def _version_10():
-    from .v10.intentions import available_decisions_v10
+def _version_11():
+    from .v11.intentions import available_decisions_v11
     from .v4.interruptions import apply_announcement_v4
-    from .v10.person_state import CONTEXT_SEMANTICS_VERSION, DECISION_CONTEXT_MODE, SIMULATION_VERSION
-    from .v10.perception import perceive_v10
-    from .v10.relationships import build_relationship_update_requests, validate_weight_update
-    from .v10.scenario import generate_scenario_v10
-    from .v10.scheduler import prepare_decisions_v10, has_eligible_actor_v10
-    from .v10.simulation import evolve_moment_v10
-    return {'available_actions': available_decisions_v10, 'perceive': perceive_v10,
-            'prepare_decisions': prepare_decisions_v10, 'scenario': generate_scenario_v10,
-            'evolve_moment': evolve_moment_v10, 'has_eligible_actor': has_eligible_actor_v10,
+    from .v11.person_state import CONTEXT_SEMANTICS_VERSION, DECISION_CONTEXT_MODE, SIMULATION_VERSION
+    from .v11.perception import perceive_v11
+    from .v11.relationships import build_relationship_update_requests, validate_weight_update
+    from .v11.scenario import generate_scenario_v11
+    from .v11.scheduler import prepare_decisions_v11, has_eligible_actor_v11
+    from .v11.simulation import evolve_moment_v11
+    return {'available_actions': available_decisions_v11, 'perceive': perceive_v11,
+            'prepare_decisions': prepare_decisions_v11, 'scenario': generate_scenario_v11,
+            'evolve_moment': evolve_moment_v11, 'has_eligible_actor': has_eligible_actor_v11,
             'apply_announcement': apply_announcement_v4,
             'build_relationship_update_requests': build_relationship_update_requests,
             'validate_weight_update': validate_weight_update,
@@ -59,7 +59,7 @@ def _version_10():
             'decision_context_mode': DECISION_CONTEXT_MODE}
 
 
-VERSION_REGISTRY = {10: _version_10}
+VERSION_REGISTRY = {11: _version_11}
 CURRENT_SIMULATION_VERSION = max(VERSION_REGISTRY)
 SUPPORTED_SIMULATION_VERSIONS = tuple(VERSION_REGISTRY)
 

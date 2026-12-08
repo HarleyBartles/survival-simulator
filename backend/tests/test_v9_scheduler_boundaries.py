@@ -2,8 +2,8 @@ from types import SimpleNamespace
 
 from simulation.domain.v8.family_travel import begin_family_travel_request
 from simulation.domain.v9.intentions import available_decisions_v9
-from simulation.domain.v10.scheduler import prepare_decisions_v10
-from simulation.domain.v10.simulation import evolve_moment_v10
+from simulation.domain.v11.scheduler import prepare_decisions_v11
+from simulation.domain.v11.simulation import evolve_moment_v11
 from simulation.domain.versions import scenario_for_version
 
 
@@ -16,7 +16,7 @@ def _silence_unrelated_people(state, active_ids):
 
 
 def test_pending_family_choice_does_not_force_a_resting_child_into_empty_boundaries():
-    state = scenario_for_version(10, 62101)
+    state = scenario_for_version(11, 62101)
     child = next(person for person in state['people'].values()
                  if 7 <= person.get('age', 18) <= 12)
     guardian = state['people'][child['guardians'][0]]
@@ -32,7 +32,7 @@ def test_pending_family_choice_does_not_force_a_resting_child_into_empty_boundar
     assert any(option.get('kind') == 'family_travel_response'
                for option in available_decisions_v9(state, child['id']))
 
-    advanced, _ = evolve_moment_v10(state, [])
+    advanced, _ = evolve_moment_v11(state, [])
 
     assert advanced['time'] == child['activity']['ends_at']
     assert advanced['same_time_boundary_count'] == 0
@@ -40,7 +40,7 @@ def test_pending_family_choice_does_not_force_a_resting_child_into_empty_boundar
 
 
 def test_family_travel_request_interrupts_a_childs_timed_activity_for_their_response():
-    state = scenario_for_version(10, 62102)
+    state = scenario_for_version(11, 62102)
     child = next(person for person in state['people'].values()
                  if 7 <= person.get('age', 18) <= 12)
     guardian = state['people'][child['guardians'][0]]
@@ -55,8 +55,8 @@ def test_family_travel_request_interrupts_a_childs_timed_activity_for_their_resp
     decision = SimpleNamespace(request={'person_id': guardian['id']},
                                answer={'option_id': proposal['id']}, request_id='interrupt-resting-child')
 
-    state, _ = evolve_moment_v10(state, [decision])
-    child_requests = [request for request in prepare_decisions_v10(state)
+    state, _ = evolve_moment_v11(state, [decision])
+    child_requests = [request for request in prepare_decisions_v11(state)
                       if request['person_id'] == child['id']]
 
     assert len(child_requests) == 1

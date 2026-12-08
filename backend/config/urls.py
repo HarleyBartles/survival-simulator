@@ -3,6 +3,7 @@ from .views import csrf_token, health
 from simulation import api
 
 urlpatterns = [path('api/health/', health), path('api/csrf/', csrf_token), path('api/runs/', api.runs),
+               path('api/roadmap-progress/', api.roadmap_progress),
                path('api/runs/<uuid:run_id>/', api.run_detail),
                path('api/runs/<uuid:run_id>/locations/', api.locations),
                path('api/runs/<uuid:run_id>/playback/', api.playback),

@@ -123,8 +123,8 @@ def _blocked_edge(state, person, origin, destination):
     edge = _edge(state, origin, destination)
     if edge is None:
         return None
-    if state.get('version') == 10:
-        from ..v10.room_access import room_entry_denied
+    if state.get('version') == 11:
+        from ..v11.room_access import room_entry_denied
         denied = room_entry_denied(state, person['id'], origin, destination)
         if denied:
             return denied
@@ -134,7 +134,7 @@ def _blocked_edge(state, person, origin, destination):
     door = state['doors'][door_id]
     if door.get('barricaded'):
         return door_id
-    if (state.get('version') == 10
+    if (state.get('version') == 11
             and state['locations'].get(destination, {}).get('kind') == 'bedroom'):
         return None
     if door.get('locked') and not door.get('open'):
@@ -162,6 +162,8 @@ def _interrupt_group_journey(state, journey_id, reason, obstacle=None):
     if request:
         request['status'] = 'interrupted'
     events = []
+    guardian = state['people'][journey['guardian_id']]
+    approach = deepcopy(guardian.get('approach') or {})
     for person_id in journey['member_ids']:
         person = state['people'][person_id]
         activity = person.get('activity') or {}
@@ -173,10 +175,35 @@ def _interrupt_group_journey(state, journey_id, reason, obstacle=None):
             person.setdefault('pending_observations', []).append(
                 {'kind': 'family_travel_interrupted', 'time': state['time'],
                  'location': person['location'], 'actors': list(journey['member_ids'])})
-    events.append(make_event(state, 'family_travel_interrupted', journey['member_ids'],
-                             state['people'][journey['guardian_id']]['location'],
-                             {'journey_id': journey_id, 'request_id': journey['request_id'],
-                              'reason': reason, **({'obstacle': obstacle} if obstacle else {})}))
+    attempt = None
+    if reason == 'route_blocked' and approach:
+        attempt = {'approach_id': approach.get('id'), 'intention_id': approach.get('intention_id'),
+                   'approach': approach.get('kind'), 'target': approach.get('target'),
+                   'time': state['time'], 'outcome': 'blocked', 'observed_change': obstacle,
+                   **{key: deepcopy(approach[key]) for key in
+                      ('inquiry_id', 'inquiry_source_id', 'inquiry_created_at') if key in approach}}
+        guardian.setdefault('attempts', []).append(attempt)
+        guardian['last_approach_result'] = deepcopy(attempt)
+    event = make_event(state, 'family_travel_interrupted', journey['member_ids'],
+                       guardian['location'],
+                       {'journey_id': journey_id, 'request_id': journey['request_id'],
+                        'reason': reason, **({'obstacle': obstacle} if obstacle else {}),
+                        **({'approach': attempt['approach'], 'target': attempt['target'],
+                            'outcome': 'blocked',
+                            **{key: attempt[key] for key in
+                               ('inquiry_id', 'inquiry_source_id', 'inquiry_created_at') if key in attempt}}
+                           if attempt else {})})
+    for person_id in journey['member_ids']:
+        for observation in state['people'][person_id].get('pending_observations', []):
+            if (observation.get('kind') == 'family_travel_interrupted'
+                    and observation.get('time') == state['time']
+                    and observation.get('actors') == list(journey['member_ids'])
+                    and 'event_id' not in observation):
+                observation['event_id'] = event['id']
+    if attempt:
+        guardian['approach'] = None
+        guardian['next_decision_at'] = state['time']
+    events.append(event)
     return events
 
 
@@ -276,7 +303,9 @@ def _resolve_arrival(state, person_id, rng):
         if approach:
             attempt = {'intention_id': approach['intention_id'], 'approach': approach['kind'],
                        'target': approach['target'], 'time': state['time'], 'outcome': 'blocked',
-                       'observed_change': obstacle}
+                       'observed_change': obstacle,
+                       **{key: deepcopy(approach[key]) for key in
+                          ('inquiry_id', 'inquiry_source_id', 'inquiry_created_at') if key in approach}}
             person['attempts'].append(attempt)
             person['last_approach_result'] = deepcopy(attempt)
             person['approach'] = None
@@ -284,7 +313,10 @@ def _resolve_arrival(state, person_id, rng):
             failed = make_event(state, 'approach_failed', [person_id], origin,
                                 {'intention_id': attempt['intention_id'],
                                  'approach': attempt['approach'], 'target': attempt['target'],
-                                 'outcome': 'blocked', 'observed_obstacle': obstacle})
+                                 'outcome': 'blocked', 'observed_obstacle': obstacle,
+                                 **{key: attempt[key] for key in
+                                    ('inquiry_id', 'inquiry_source_id', 'inquiry_created_at')
+                                    if key in attempt}})
             return [event, failed]
         return [event]
     edge = _edge(state, origin, destination)
@@ -293,13 +325,13 @@ def _resolve_arrival(state, person_id, rng):
         door_id in person['possessions'] or 'master_key' in person['possessions']
         or (state['locations'][origin]['kind'] == 'bedroom'
             and state['doors'][door_id].get('opens_from_inside'))))
-    if state.get('version') == 10 and door_id:
+    if state.get('version') == 11 and door_id:
         if state['locations'].get(destination, {}).get('kind') == 'bedroom':
-            from ..v10.room_access import can_enter_room
+            from ..v11.room_access import can_enter_room
             can_open_door = can_enter_room(state, person_id, destination)
         if state['locations'].get(origin, {}).get('kind') == 'bedroom':
             can_open_door = True
-    secured_door_state = deepcopy(state['doors'][door_id]) if state.get('version') == 10 and door_id else None
+    secured_door_state = deepcopy(state['doors'][door_id]) if state.get('version') == 11 and door_id else None
     if can_open_door:
         door = state['doors'][door_id]
         door['open'] = True
@@ -325,10 +357,10 @@ def _resolve_arrival(state, person_id, rng):
                         'pace': activity['pace'],
                         **({'door_id': door_id,
                             'door_state_after_passage': deepcopy(state['doors'][door_id])}
-                           if state.get('version') == 10 and door_id else {}),
+                           if state.get('version') == 11 and door_id else {}),
                         **({'group_journey_id': group_journey_id} if group_journey_id else {})})
     access_event = None
-    if state.get('version') == 10 and door_id:
+    if state.get('version') == 11 and door_id:
         origin_kind = state['locations'][origin]['kind']
         destination_kind = state['locations'][destination]['kind']
         authority = person.get('room_access_authority') or {}

@@ -39,13 +39,19 @@ def _start_activity(state, person_id, kind, duration, rng=None):
     return state, [event]
 
 
-def start_approach(state, person_id, approach, target, rng):
+def start_approach(state, person_id, approach, target, rng, *, selected_option=None):
     person = state['people'][person_id]
     intention = person.get('intention') or {}
     kind = intention.get('kind')
     person['approach'] = {'id': f"approach-{person_id}-{state['event_sequence'] + 1}",
                           'kind': approach, 'target': target,
                           'intention_id': intention.get('id'), 'chosen_at': state['time']}
+    if approach == 'tell_person' and selected_option and selected_option.get('message'):
+        person['approach']['message'] = deepcopy(selected_option['message'])
+    if selected_option:
+        for field in ('topic', 'inquiry_id', 'inquiry_reason', 'inquiry_source_id', 'inquiry_created_at'):
+            if field in selected_option:
+                person['approach'][field] = deepcopy(selected_option[field])
     if target in state['people']:
         if state['people'][target]['location'] != person['location']:
             known_value = person.get('known_person_locations', {}).get(target)
@@ -117,23 +123,32 @@ def complete_approach(state, person_id, rng=None):
                 outcome = 'unattended'
             else:
                 road_claim = _shareable_claim(staff, topic='road')
-                claim = road_claim or 'Staff have no confirmed update about the road.'
-                confirmed = _confirmed_road_report(road_claim)
-                person['knowledge'].append({'kind': 'reported', 'claim': claim,
-                                            'source': staff['id'], 'time': state['time'], 'topic': 'road'})
-                outcome, detail = 'delivered', {'source': staff['id'], 'claim': claim,
-                                                'topic': 'road', 'confirmed': confirmed}
+                if (not road_claim
+                        and (approach.get('topic') == 'road'
+                             or (person.get('intention') or {}).get('kind') == 'road_information')):
+                    outcome = 'unhelpful_answer'
+                    staff = None
+                else:
+                    claim = road_claim or 'Staff have no confirmed update about the road.'
+                    confirmed = _confirmed_road_report(road_claim)
+                    person['knowledge'].append({'kind': 'reported', 'claim': claim,
+                                                'source': staff['id'], 'time': state['time'], 'topic': 'road'})
+                    outcome, detail = 'delivered', {'source': staff['id'], 'claim': claim,
+                                                    'topic': 'road', 'confirmed': confirmed}
         elif kind in ('ask_person', 'ask_companion', 'meet_companion'):
             other = state['people'].get(target)
             if (not other or other['location'] != person['location'] or other.get('escaped')
-                    or other.get('hidden')):
+                    or other.get('hidden') or other.get('health') == 'dead'
+                    or other.get('infection', {}).get('status') in ('turned', 'inactive')):
                 outcome = 'unattended'
             else:
-                claim = _shareable_claim(other)
+                claim = _shareable_claim(other, topic=approach.get('topic'))
                 if claim:
                     person['knowledge'].append({'kind': 'reported', 'claim': claim,
-                                                'source': other['id'], 'time': state['time']})
-                    detail = {'source': other['id'], 'claim': claim}
+                                                'source': other['id'], 'time': state['time'],
+                                                **({'topic': approach['topic']} if approach.get('topic') else {})})
+                    detail = {'source': other['id'], 'claim': claim,
+                              **({'topic': approach['topic']} if approach.get('topic') else {})}
                     outcome = 'delivered'
                 else:
                     outcome = 'unhelpful_answer'
@@ -165,16 +180,67 @@ def complete_approach(state, person_id, rng=None):
                         known_locations[target] = person['location']
         elif kind == 'tell_person':
             other = state['people'].get(target)
-            claim = next((item['claim'] for item in reversed(person['knowledge']) if item.get('claim')), None)
-            if (not other or other['location'] != person['location'] or other.get('escaped')
-                    or other.get('hidden') or not claim):
-                outcome = 'not_delivered'
+            message = approach.get('message') or {}
+            if not message:
+                # The active v10 menu no longer offers generic messages. Keep
+                # the inherited low-level v4 helper usable by its isolated
+                # historical domain tests and callers.
+                claim = next((item['claim'] for item in reversed(person['knowledge'])
+                              if item.get('claim') and item.get('visibility') != 'private'), None)
+                if (not other or other['location'] != person['location'] or other.get('escaped')
+                        or other.get('hidden') or not claim):
+                    outcome = 'not_delivered'
+                else:
+                    other['knowledge'].append({'kind': 'reported', 'claim': claim,
+                                               'source': person_id, 'time': state['time'],
+                                               'visibility': 'shared'})
+                    detail = {'recipient': other['id'], 'claim': claim}
+                    outcome = 'delivered'
+                claim_record = None
+                request = None
             else:
-                other['knowledge'].append({'kind': 'reported', 'claim': claim,
-                                           'source': person_id, 'time': state['time'],
-                                           'visibility': 'shared'})
-                detail = {'recipient': other['id'], 'claim': claim}
-                outcome = 'delivered'
+                from .intentions import _claim_id
+                claim_record = next((item for item in person['knowledge']
+                                     if item.get('claim') == message.get('claim')
+                                     and item.get('topic') == message.get('topic')
+                                     and item.get('source') == message.get('claim_source')
+                                     and item.get('time') == message.get('claim_time')
+                                     and _claim_id(item) == message.get('claim_id')
+                                     and item.get('visibility') != 'private'), None)
+                request = next((item for item in person.get('communication_requests', [])
+                                if item.get('id') == message.get('request_id')
+                                and item.get('status') == 'pending'
+                                and item.get('source_event_id') == message.get('request_source_event_id')
+                                and item.get('topic') == message.get('topic')
+                                and item.get('recipient_id') == target), None)
+            if message:
+                detail = {'request_id': message.get('request_id'), 'claim_id': message.get('claim_id'),
+                          'requested_recipient_id': message.get('recipient_id')}
+                if (person.get('escaped') or person.get('hidden') or person.get('health') == 'dead'
+                        or person.get('infection', {}).get('status') in ('turned', 'inactive')
+                        or not other or other['location'] != person['location'] or other.get('escaped')
+                        or other.get('hidden') or other.get('health') == 'dead'
+                        or other.get('infection', {}).get('status') in ('turned', 'inactive')
+                        or not claim_record or not request):
+                    outcome = 'not_delivered'
+                else:
+                    claim = claim_record['claim']
+                    other['knowledge'].append({'kind': 'reported', 'topic': message['topic'],
+                                               'claim': claim, 'source': person_id,
+                                               'original_source': claim_record.get('source'),
+                                               'original_time': claim_record.get('time'),
+                                               'time': state['time'], 'visibility': 'shared'})
+                    request['status'] = 'answered'
+                    request['answered_at'] = state['time']
+                    person.setdefault('sent_messages', []).append({
+                        'request_id': message['request_id'], 'claim_id': message['claim_id'],
+                        'recipient_id': other['id'], 'sent_at': state['time'], 'outcome': 'delivered',
+                    })
+                    detail = {'recipient': other['id'], 'claim': claim, 'topic': message['topic'],
+                              'claim_id': message['claim_id'], 'request_id': message['request_id'],
+                              'request_source_event_id': message['request_source_event_id'],
+                              'source': claim_record.get('source'), 'source_time': claim_record.get('time')}
+                    outcome = 'delivered'
         elif kind == 'observe_outside':
             if person['location'] != 'car_park':
                 outcome = 'not_observable'
@@ -202,9 +268,11 @@ def complete_approach(state, person_id, rng=None):
         elif kind in ('stay_safe', 'wait'):
             outcome = 'completed'
         person['activity'] = None
-    attempt = {'intention_id': approach['intention_id'], 'approach': approach['kind'],
+    attempt = {'approach_id': approach.get('id'), 'intention_id': approach['intention_id'],
+               'approach': approach['kind'],
                'target': approach['target'], 'time': state['time'], 'outcome': outcome,
-               'observed_change': detail.get('claim') or detail.get('reason')}
+               'observed_change': detail.get('claim') or detail.get('reason'),
+               **({'inquiry_id': approach['inquiry_id']} if approach.get('inquiry_id') else {})}
     person['attempts'].append(attempt)
     person['last_approach_result'] = deepcopy(attempt)
     person['approach'] = None
@@ -213,21 +281,88 @@ def complete_approach(state, person_id, rng=None):
         person['intention']['status'] = 'completed'
         person['intention']['ended_at'] = state['time']
         person['intention']['end_reason'] = f"Approach {approach['kind']} completed"
-    if (outcome == 'delivered' and approach['kind'] == 'ask_reception'
-            and (person.get('intention') or {}).get('kind') == 'road_information'
-            and detail.get('topic') == 'road'
-            and detail.get('confirmed') is True):
-        person['intention'].update({'status': 'completed', 'ended_at': state['time'],
-                                    'end_reason': 'Received a confirmed road report'})
+    if (outcome == 'delivered' and approach.get('topic') == 'road'
+            and _confirmed_road_report(detail.get('claim'))):
+        inquiry_id = approach.get('inquiry_id')
+        if inquiry_id and person.get('road_inquiry', {}).get('id') == inquiry_id:
+            person['road_inquiry'].update({'status': 'answered', 'answered_at': state['time'],
+                                           'answer_event_id': f"event-{state['event_sequence'] + 1}"})
+            if (person.get('intention') or {}).get('kind') == 'road_information':
+                person['intention'].update({'status': 'completed', 'ended_at': state['time'],
+                                            'end_reason': 'Received a confirmed road report'})
+    if (outcome == 'delivered' and approach['kind'] == 'tell_person'
+            and approach.get('message', {}).get('topic') == 'road'
+            and _confirmed_road_report(detail.get('claim'))):
+        recipient = state['people'].get(detail.get('recipient'))
+        inquiry_id = approach.get('message', {}).get('inquiry_id')
+        if inquiry_id and recipient and recipient.get('road_inquiry', {}).get('id') == inquiry_id:
+            recipient['road_inquiry'].update({'status': 'answered', 'answered_at': state['time'],
+                                              'answer_event_id': f"event-{state['event_sequence'] + 1}"})
+            if (recipient.get('intention') or {}).get('kind') == 'road_information':
+                recipient['intention'].update({'status': 'completed', 'ended_at': state['time'],
+                                               'end_reason': 'Received a confirmed road report'})
     person['next_decision_at'] = state['time']
     event_kind = 'approach_completed' if outcome in ('delivered', 'completed') else 'approach_failed'
     actors = [person_id]
     if detail.get('recipient'):
         actors.append(detail['recipient'])
     event = make_event(state, event_kind, actors, person['location'],
-                       {'intention_id': attempt['intention_id'], 'approach': attempt['approach'],
+                       {'approach_id': attempt.get('approach_id'),
+                        'intention_id': attempt['intention_id'], 'approach': attempt['approach'],
                         'target': attempt['target'],
-                        'outcome': outcome, **detail})
+                        'outcome': outcome,
+                        **{field: deepcopy(approach[field]) for field in
+                           ('inquiry_id', 'inquiry_source_id', 'inquiry_created_at')
+                           if field in approach},
+                        **detail})
+    communication_events = []
+    if (approach['kind'] == 'ask_person' and approach.get('topic')
+            and outcome == 'unhelpful_answer' and approach['target'] in state['people']
+            and not any(item.get('status') == 'pending'
+                        and item.get('recipient_id') == person_id
+                        and item.get('topic') == approach['topic']
+                        and item.get('inquiry_id') == approach.get('inquiry_id')
+                        for item in state['people'][approach['target']].get('communication_requests', []))):
+        responder = state['people'][approach['target']]
+        inquiry_id = approach.get('inquiry_id')
+        request_event = make_event(state, 'information_requested', [person_id, responder['id']],
+                                   person['location'], {
+                                       'topic': approach['topic'],
+                                       'question': approach.get('inquiry_reason'),
+                                       'requester_id': person_id,
+                                       'source_event_id': approach.get('inquiry_source_id'),
+                                       'inquiry_id': inquiry_id,
+                                       'approach_event_id': event['id'],
+                                   })
+        request = {'id': f"communication-request:{request_event['id']}",
+                   'recipient_id': person_id, 'topic': approach['topic'],
+                   'question': approach.get('inquiry_reason'),
+                   'source_event_id': request_event['id'],
+                   'request_source_event_id': approach.get('inquiry_source_id'),
+                   'inquiry_id': inquiry_id,
+                   'created_at': state['time'], 'status': 'pending'}
+        responder.setdefault('communication_requests', []).append(request)
+        responder.setdefault('pending_observations', []).append({
+            'event_id': request_event['id'], 'kind': 'information_requested',
+            'time': state['time'], 'location': person['location'],
+            'actors': [person_id], 'description': f"{person['name']} asked about {approach['topic']}",
+        })
+        responder['decision_reasons'] = list(dict.fromkeys(
+            [*responder.get('decision_reasons', []), 'information_requested']))
+        responder['next_decision_at'] = state['time']
+        communication_events.append(request_event)
+        responder_activity = responder.get('activity')
+        if responder_activity and responder_activity.get('status') in ('travelling', 'active'):
+            if responder_activity.get('group_journey_id'):
+                from .travel import _interrupt_group_journey
+                communication_events.extend(_interrupt_group_journey(
+                    state, responder_activity['group_journey_id'], 'information_requested'))
+            else:
+                responder_activity['status'] = 'interrupted'
+                responder_activity['interrupted_at'] = state['time']
+                responder_activity['interruption_event_id'] = request_event['id']
+        from .history import record_person_history
+        record_person_history(responder, request_event, 'information_requested')
     if approach['kind'] == 'meet_companion':
         known = person.setdefault('known_person_locations', {}).get(approach['target'])
         if isinstance(known, dict):
@@ -250,16 +385,21 @@ def complete_approach(state, person_id, rng=None):
         recipient['next_decision_at'] = state['time']
         activity = recipient.get('activity')
         if activity and activity.get('status') in ('travelling', 'active'):
-            activity['status'] = 'interrupted'
-            activity['interrupted_at'] = state['time']
-            activity['interruption_event_id'] = event['id']
-            if activity.get('kind') == 'travel':
-                activity['progress_seconds'] = min(
-                    activity['ends_at'] - activity['started_at'],
-                    max(0, state['time'] - activity['started_at']))
+            if activity.get('group_journey_id'):
+                from .travel import _interrupt_group_journey
+                communication_events.extend(_interrupt_group_journey(
+                    state, activity['group_journey_id'], 'message_received'))
+            else:
+                activity['status'] = 'interrupted'
+                activity['interrupted_at'] = state['time']
+                activity['interruption_event_id'] = event['id']
+                if activity.get('kind') == 'travel':
+                    activity['progress_seconds'] = min(
+                        activity['ends_at'] - activity['started_at'],
+                        max(0, state['time'] - activity['started_at']))
     activity_events = []
     if person.get('intention') and person['intention'].get('status') == 'completed':
         person['approach'] = None
         state, activity_events = _start_activity(state, person_id, 'downtime',
                                                  state['configuration']['downtime_seconds'], rng)
-    return state, [event, *activity_events]
+    return state, [event, *communication_events, *activity_events]
