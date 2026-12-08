@@ -26,7 +26,7 @@ These user-accepted rules are recorded in Accepted ADR-0009 and the spec. Before
 - Keep simulation facts deterministic, persisted and replayable. No reissued Jev calls in playback or forks.
 - Knowing where a room is does not mean a person can enter. Never derive a guest's room knowledge or another person's consent from hidden world state.
 - A refusal, timeout, missing host, stale request or inaccessible door cannot become access. Emergency shelter never silently overrides refusal.
-- Staff access depends on the agreed role and purpose matrix; kitchen/restaurant staff do not receive routine room access.
+- Housekeeping and manager receive work access. Security's no-invitation entry requires a directly observed immediate safety threat and is blocked by an explicit capable-resident refusal. Kitchen, restaurant, maintenance and first-aid roles have no routine guest-room access; exceptional entry requires a separately valid invitation or emergency authority.
 - Requests, answers, scoped grants, crossings and exits identify their actors, room, purpose, source and time. Do not disclose unrelated room occupancy or visitor history.
 - Keep the existing Phaser marker encoding: dot fill identifies guest versus staff; outer ring identifies infection/health status. Put access details in the timeline and selected-person pane, with clear event wording.
 - Keep slow integration tests outside the regular backend test path. New behavior tests must fail for the relevant missing access check before its fix is restored.
@@ -69,7 +69,7 @@ Before coding, verify the plan still matches the current target branch and run `
 
 ### 4. Apply the staff-access matrix and emergency shelter rules
 
-- [ ] Remove any global master-key shortcut. Apply housekeeping, manager, security and no-routine-kitchen access independently of guest room knowledge.
+- [ ] Remove any global master-key shortcut. Apply housekeeping, manager, security and no-routine-access rules for kitchen, restaurant, maintenance and first-aid roles independently of guest room knowledge.
 - [ ] Require the observed purpose and refusal behavior accepted for security access. Do not infer an emergency from infection or occupancy hidden from the entrant.
 - [ ] Offer emergency shelter only from the visitor's perceived evidence; expose only the evidence the host can perceive or receive.
 - [ ] Preserve family travel responses: the group at the door must be the group that consented to travel; do not move a refusing child through an admitted adult's grant.
