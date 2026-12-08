@@ -13,7 +13,7 @@ This design follows the accepted family and temporary-care behavior in ADR-0007 
 - Room location knowledge does not grant entry. A visitor asks at a locatable door; a resident may admit or refuse them.
 - A refusal or lack of response does not grant access. The visitor remains outside and makes another decision.
 - Temporary-care reunion already requires real co-location and legal door access. Stage 5d must not infer that the missing guardian is inside or expose another person's actual location.
-- Staff role access is distinct from guest consent and navigation knowledge. The existing specification proposes housekeeping and manager work access, explicitly defined security access, and no routine kitchen access.
+- Staff role access is distinct from guest consent and navigation knowledge. Under Accepted ADR-0009, housekeeping and managers have work access, security may enter without invitation only for a directly observed immediate safety threat and cannot override an explicit resident refusal, and kitchen and restaurant roles have no routine guest-room access.
 - Immediate danger can make a shelter request relevant. It does not silently override a host's explicit refusal.
 
 ## Request and admission flow
