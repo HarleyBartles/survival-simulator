@@ -34,7 +34,7 @@ def _event_participants(event):
 
 def build_relationship_update_requests(snapshot, resolved_state, decisions, events):
     """Create one private update packet per decision owner with observed relational outcomes."""
-    if resolved_state.get('version') != 11:
+    if resolved_state.get('version') != 12:
         return []
     requests = []
     decisions_by_person = {decision.request['person_id']: decision for decision in decisions}

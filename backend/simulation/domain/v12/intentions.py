@@ -6,6 +6,7 @@ from ..v9.intentions import available_decisions_v9
 from ..v4.travel import _known_route
 from ..v8.family_travel import present_dependents
 from ..v8.intentions import _proposal, _request_for
+from .offerings import offering_choices
 
 
 def _known_sighting(person, target_id):
@@ -323,4 +324,13 @@ def available_decisions_v12(state, person_id):
                                 'purpose': 'emergency_shelter', 'source_id': current_threat.get('event_id'),
                                 'stated_reason': stated_reason})
 
+    def legacy_place_choice(option):
+        approach = (option.get('selected_approach')
+                    if option.get('kind') == 'family_travel_proposal'
+                    else option.get('approach'))
+        return (option.get('kind') in ('recreation', 'recreation_travel')
+                or approach in ('seek_food', 'rest_here', 'find_room'))
+
+    options = [option for option in options if not legacy_place_choice(option)]
+    options.extend(offering_choices(state, person))
     return options

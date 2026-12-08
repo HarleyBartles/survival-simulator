@@ -49,7 +49,8 @@ def start_approach(state, person_id, approach, target, rng, *, selected_option=N
     if approach == 'tell_person' and selected_option and selected_option.get('message'):
         person['approach']['message'] = deepcopy(selected_option['message'])
     if selected_option:
-        for field in ('topic', 'inquiry_id', 'inquiry_reason', 'inquiry_source_id', 'inquiry_created_at'):
+        for field in ('topic', 'inquiry_id', 'inquiry_reason', 'inquiry_source_id', 'inquiry_created_at',
+                      'offering_id', 'purpose'):
             if field in selected_option:
                 person['approach'][field] = deepcopy(selected_option[field])
     if target in state['people']:
@@ -87,6 +88,21 @@ def complete_approach(state, person_id, rng=None):
     if not approach:
         return state, []
     activity = person.get('activity') or {}
+    if activity.get('kind') == 'offering':
+        if activity['ends_at'] > state['time']:
+            return state, []
+        activity['status'] = 'completed'
+        person['activity'] = None
+        person['approach'] = None
+        person['next_decision_at'] = state['time']
+        person.setdefault('decision_reasons', []).append('offering_completed')
+        event = make_event(state, 'offering_completed', [person_id], person['location'],
+                           {'activity_id': activity['id'], 'offering_id': activity['offering_id'],
+                            'label': activity['label'], 'progress_seconds': activity['progress_seconds'],
+                            'effects': deepcopy(activity['benefit_applied'])})
+        from .history import record_person_history
+        record_person_history(person, event, 'offering_completed', activity['label'])
+        return state, [event]
     if activity.get('kind') == 'eating':
         if activity['ends_at'] > state['time']:
             return state, []

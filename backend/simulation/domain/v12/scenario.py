@@ -1,8 +1,8 @@
 """Seeded initial state for location offerings and leisure pressure."""
 
 from copy import deepcopy
+from random import Random
 
-from ..randomness import restore, snapshot
 from ..v11.scenario import generate_scenario_v11
 from .offerings import location_offerings
 from .person_state import CONTEXT_SEMANTICS_VERSION
@@ -30,7 +30,9 @@ def generate_scenario_v12(seed):
     by_location = {}
     for offering in state['location_offerings']:
         by_location.setdefault(offering['location_id'], []).append(offering)
-    rng = restore(state['random_state'])
+    # Needs are a second deterministic stream so adding their draws cannot
+    # perturb the scenario's established relationships, rooms or later events.
+    rng = Random(seed ^ 0x6B0FF3)
     for person in state['people'].values():
         person['needs'].update({
             'hunger': rng.randint(200, 450), 'thirst': rng.randint(100, 300),
@@ -46,5 +48,4 @@ def generate_scenario_v12(seed):
             for item, source in known
         ]
         person['offering_observations'] = {}
-    state['random_state'] = snapshot(rng)
     return deepcopy(state)

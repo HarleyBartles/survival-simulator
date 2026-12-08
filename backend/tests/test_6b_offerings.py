@@ -1,8 +1,16 @@
+from types import SimpleNamespace
+
 import pytest
 
 from simulation.domain.versions import (CURRENT_SIMULATION_VERSION,
                                         SUPPORTED_SIMULATION_VERSIONS,
                                         functions_for_version, scenario_for_version)
+from simulation.domain.v12.intentions import available_decisions_v12
+from simulation.domain.v8.family_travel import present_dependents
+from simulation.domain.v12.simulation import _start_offering, evolve_moment_v12
+from simulation.domain.v4.scheduler import eligible_options_v4
+from simulation.domain.v4.travel import advance_v4
+from simulation.domain.randomness import restore
 
 
 def test_v12_is_the_single_registered_snapshot_and_context_contract():
@@ -103,3 +111,501 @@ def test_v12_needs_have_bounded_seeded_values_and_an_explicit_normalized_scale()
     assert recreation['source_range'] == [0, 100]
     assert recreation['normalization'] == 'raw / 100'
     assert 'unmet leisure' in recreation['direction']
+
+
+def test_choices_use_known_offerings_and_need_thresholds_without_revealing_stock():
+    state = scenario_for_version(12, 21)
+    guest = state['people']['person_1']
+    guest['location'] = 'restaurant'
+    guest['needs'].update({'hunger': 150, 'thirst': 119, 'recreation': 29})
+    state['resources']['food'] = 0
+    state['resources']['water_litres'] = 0
+    state['resources']['power'] = False
+
+    options = available_decisions_v12(state, guest['id'])
+
+    meal = next(option for option in options if option.get('offering_id') == 'restaurant_meal')
+    assert meal['kind'] == 'offering_use'
+    assert meal['location_id'] == 'restaurant'
+    assert not any(option.get('offering_id') == 'restaurant_drink' for option in options)
+    assert not any(option.get('kind') in ('recreation', 'recreation_travel')
+                   or option.get('approach') in ('seek_food', 'rest_here', 'find_room')
+                   for option in options)
+
+
+def test_remote_offering_travel_is_route_and_age_bounded():
+    state = scenario_for_version(12, 21)
+    child, guardian = state['people']['person_4'], state['people']['person_3']
+    child['needs']['hunger'] = guardian['needs']['hunger'] = 500
+    child['location'] = guardian['location'] = 'bedroom_2'
+
+    child_options = available_decisions_v12(state, child['id'])
+    guardian_options = available_decisions_v12(state, guardian['id'])
+
+    assert child['age'] < 13
+    assert not any(option.get('kind') == 'offering_travel' for option in child_options)
+    proposal = next(option for option in guardian_options
+                    if option.get('kind') == 'family_travel_proposal'
+                    and option.get('offering_id') == 'restaurant_meal')
+    assert proposal['destination'] == 'restaurant'
+    assert proposal['purpose'] == 'offering'
+    assert proposal['selected_option']['offering_id'] == 'restaurant_meal'
+    assert proposal['alternate_destinations'] == []
+    assert child['id'] in present_dependents(state, guardian['id'])
+
+
+def test_person_specific_unavailability_suppresses_only_that_offering():
+    state = scenario_for_version(12, 22)
+    guest = state['people']['person_1']
+    guest['location'] = 'lounge'
+    guest['needs']['thirst'] = 400
+    guest['offering_observations']['lounge_drink'] = {
+        'status': 'unavailable', 'observed_at': 10, 'source_event_id': 'event-empty-lounge'}
+
+    options = available_decisions_v12(state, guest['id'])
+
+    assert not any(option.get('offering_id') == 'lounge_drink' for option in options)
+    assert any(option.get('offering_id') == 'restaurant_drink'
+               and option.get('kind') == 'offering_travel' for option in options)
+
+
+def test_offering_travel_requires_personal_place_and_route_knowledge():
+    state = scenario_for_version(12, 23)
+    guest = state['people']['person_1']
+    guest['needs']['thirst'] = 400
+    guest['location'] = 'lounge'
+    guest['known_offerings'] = [item for item in guest['known_offerings']
+                                if item['offering_id'] != 'restaurant_drink']
+
+    assert not any(option.get('offering_id') == 'restaurant_drink'
+                   for option in available_decisions_v12(state, guest['id']))
+    guest['known_offerings'].append({'offering_id': 'restaurant_drink',
+                                     'source': 'hotel_orientation', 'observed_at': 0})
+    guest['known_connections'] = []
+    assert not any(option.get('offering_id') == 'restaurant_drink'
+                   for option in available_decisions_v12(state, guest['id']))
+
+
+def test_offering_choice_competes_with_staff_duty_without_replacing_it():
+    state = scenario_for_version(12, 24)
+    staff = next(person for person in state['people'].values()
+                 if person['role'] == 'housekeeping')
+    staff['location'] = 'restaurant'
+    staff['intention'] = {'id': 'duty-1', 'kind': 'duty', 'status': 'active',
+                          'reason': 'Continue the scheduled hotel duty'}
+    staff['needs']['hunger'] = 500
+
+    options = available_decisions_v12(state, staff['id'])
+
+    assert any(option.get('offering_id') == 'restaurant_meal' for option in options)
+    assert staff['intention']['kind'] == 'duty'
+    assert any(option.get('intention_kind') == 'safety' for option in options)
+
+
+def test_staff_can_meet_a_need_then_reconsider_their_existing_duty():
+    state = scenario_for_version(12, 92)
+    staff = next(person for person in state['people'].values()
+                 if person['role'] == 'housekeeping')
+    staff['location'] = 'restaurant'
+    staff['needs']['hunger'] = 500
+    staff['intention'] = {'id': 'duty-92', 'kind': 'duty', 'status': 'active',
+                          'reason': 'Continue scheduled work'}
+    staff['next_decision_at'] = state['time']
+    for other in state['people'].values():
+        if other['id'] != staff['id']:
+            other['next_decision_at'] = 100000
+            other['pending_observations'] = []
+            other['hidden'] = True
+    meal = next(option for option in available_decisions_v12(state, staff['id'])
+                if option.get('offering_id') == 'restaurant_meal')
+
+    resolved, _ = evolve_moment_v12(state, [SimpleNamespace(
+        request_id=staff['id'], request={'person_id': staff['id']},
+        answer={'option_id': meal['id']})])
+
+    after = resolved['people'][staff['id']]
+    assert resolved['time'] == 1800
+    assert after['intention']['id'] == 'duty-92'
+    assert after['intention']['status'] == 'active'
+    assert after['activity'] is None
+    assert 'offering_completed' in after['decision_reasons']
+
+
+def test_family_offering_travel_carries_selected_offering_into_the_journey():
+    state = scenario_for_version(12, 21)
+    guardian, child = state['people']['person_3'], state['people']['person_4']
+    guardian['location'] = child['location'] = 'bedroom_2'
+    guardian['needs']['hunger'] = 500
+    proposal = next(option for option in available_decisions_v12(state, guardian['id'])
+                    if option.get('kind') == 'family_travel_proposal'
+                    and option.get('offering_id') == 'restaurant_meal')
+
+    state, events = evolve_moment_v12(state, [SimpleNamespace(
+        request_id=guardian['id'], request={'person_id': guardian['id']},
+        answer={'option_id': proposal['id']})])
+
+    journey = next(iter(state['family_journeys'].values()))
+    assert journey['destination'] == 'restaurant'
+    assert child['id'] in journey['member_ids']
+    assert state['people'][guardian['id']]['approach']['offering_id'] == 'restaurant_meal'
+    assert any(event['kind'] == 'family_travel_started' for event in events)
+
+
+def test_meal_choice_consumes_shared_food_and_completes_with_need_effect():
+    state = scenario_for_version(12, 83)
+    person = state['people']['person_1']
+    person['location'] = 'restaurant'
+    person['needs']['hunger'] = 500
+    person['next_decision_at'] = state['time']
+    for other in state['people'].values():
+        if other['id'] != person['id']:
+            other['next_decision_at'] = 100000
+            other['pending_observations'] = []
+            other['hidden'] = True
+    meal = next(option for option in available_decisions_v12(state, person['id'])
+                if option.get('offering_id') == 'restaurant_meal')
+
+    resolved, events = evolve_moment_v12(state, [SimpleNamespace(
+        request_id=person['id'], request={'person_id': person['id']},
+        answer={'option_id': meal['id']})])
+
+    assert resolved['time'] == 1800
+    assert resolved['resources']['food'] == state['resources']['food'] - 1
+    assert resolved['people'][person['id']]['needs']['hunger'] < 500
+    assert any(event['kind'] == 'offering_completed'
+               and event['data']['offering_id'] == 'restaurant_meal' for event in events)
+
+
+def test_remote_offering_choice_starts_travel_before_the_activity():
+    state = scenario_for_version(12, 86)
+    person = state['people']['person_1']
+    person['location'] = 'lounge'
+    person['needs']['hunger'] = 500
+    person['next_decision_at'] = state['time']
+    for other in state['people'].values():
+        if other['id'] != person['id']:
+            other['next_decision_at'] = 100000
+            other['pending_observations'] = []
+            other['hidden'] = True
+    trip = next(option for option in available_decisions_v12(state, person['id'])
+                if option.get('kind') == 'offering_travel'
+                and option.get('offering_id') == 'restaurant_meal')
+
+    resolved, events = evolve_moment_v12(state, [SimpleNamespace(
+        request_id=person['id'], request={'person_id': person['id']},
+        answer={'option_id': trip['id']})])
+
+    traveler = resolved['people'][person['id']]
+    assert traveler['activity']['kind'] == 'travel'
+    assert traveler['activity']['target'] == 'restaurant'
+    assert traveler['needs']['hunger'] == 500
+    assert not any(event['kind'] == 'offering_started' for event in events)
+
+    arrived, arrival_events = advance_v4(
+        resolved, traveler['activity']['ends_at'], restore(resolved['random_state']))
+
+    assert arrived['people'][person['id']]['location'] == 'restaurant'
+    assert any(event['kind'] == 'approach_completed' for event in arrival_events)
+    assert not any(event['kind'] == 'offering_started' for event in arrival_events)
+
+
+def test_public_offering_records_only_visible_co_present_observers():
+    state = scenario_for_version(12, 95)
+    user = state['people']['person_1']
+    witness = state['people']['person_2']
+    hidden = state['people']['person_3']
+    user['location'] = witness['location'] = hidden['location'] = 'restaurant'
+    user['needs']['hunger'] = 500
+    user['next_decision_at'] = state['time']
+    witness['next_decision_at'] = hidden['next_decision_at'] = 100000
+    hidden['hidden'] = True
+    for other in state['people'].values():
+        if other['id'] not in (user['id'], witness['id'], hidden['id']):
+            other['next_decision_at'] = 100000
+            other['pending_observations'] = []
+            other['hidden'] = True
+    meal = next(option for option in available_decisions_v12(state, user['id'])
+                if option.get('offering_id') == 'restaurant_meal')
+
+    resolved, events = evolve_moment_v12(state, [SimpleNamespace(
+        request_id=user['id'], request={'person_id': user['id']},
+        answer={'option_id': meal['id']})])
+
+    start = next(event for event in events if event['kind'] == 'offering_started')
+    observed = resolved['people'][witness['id']]['pending_observations']
+    witness_history = resolved['people'][witness['id']]['history']
+    assert start['data']['participant_ids'] == [user['id']]
+    assert start['data']['observed_by'] == [witness['id']]
+    assert not any(item.get('event_id') == start['id'] for item in observed)
+    assert eligible_options_v4(resolved, witness['id'], options_for=available_decisions_v12) is None
+    assert all(item.get('event_id') != start['id'] for item in observed)
+    assert any(item['event_id'] == start['id'] and start['id'] in item['evidence']
+               and item['participants'] == [user['id']] for item in witness_history)
+    assert resolved['people'][witness['id']]['next_decision_at'] == 100000
+    assert not any(item.get('event_id') == start['id']
+                   for item in resolved['people'][hidden['id']]['pending_observations'])
+
+
+def test_interrupted_person_is_not_offered_an_offering_while_one_is_active():
+    state = scenario_for_version(12, 96)
+    person = state['people']['person_1']
+    person['location'] = 'restaurant'
+    person['needs']['hunger'] = 600
+    person['next_decision_at'] = state['time']
+    for other in state['people'].values():
+        if other['id'] != person['id']:
+            other['next_decision_at'] = 100000
+            other['pending_observations'] = []
+            other['hidden'] = True
+    person['pending_observations'] = [{'event_id': 'urgent-hunger', 'kind': 'urgent_need',
+                                       'time': state['time'], 'needs': ['hunger']}]
+    active, _ = _start_offering(state, person['id'], 'restaurant_meal')
+    diner = active['people'][person['id']]
+    assert not any(item.get('event_id') == 'urgent-hunger'
+                   for item in diner['pending_observations'])
+    diner['next_decision_at'] = active['time']
+    diner['pending_observations'].append({'event_id': 'arrival-event', 'kind': 'person_arrived',
+                                          'time': active['time'], 'location': 'restaurant'})
+
+    options = available_decisions_v12(active, person['id'])
+
+    assert diner['activity']['status'] == 'active'
+    assert not any(option.get('offering_id') == 'restaurant_meal' for option in options)
+
+
+def test_frozen_meal_choice_fails_if_shared_food_was_taken_first():
+    state = scenario_for_version(12, 84)
+    person = state['people']['person_1']
+    person['location'] = 'restaurant'
+    person['needs']['hunger'] = 500
+    person['next_decision_at'] = state['time']
+    for other in state['people'].values():
+        if other['id'] != person['id']:
+            other['next_decision_at'] = 100000
+            other['pending_observations'] = []
+            other['hidden'] = True
+    meal = next(option for option in available_decisions_v12(state, person['id'])
+                if option.get('offering_id') == 'restaurant_meal')
+    state['resources']['food'] = 0
+
+    resolved, events = evolve_moment_v12(state, [SimpleNamespace(
+        request_id=person['id'], request={'person_id': person['id']},
+        answer={'option_id': meal['id']})])
+
+    failed = resolved['people'][person['id']]
+    assert resolved['resources']['food'] == 0
+    assert failed['needs']['hunger'] >= 500
+    assert failed['offering_observations']['restaurant_meal']['status'] == 'unavailable'
+    assert failed['attempts'][-1]['outcome'] == 'unavailable'
+    assert any(event['kind'] == 'offering_unavailable'
+               and event['data']['reason'] == 'resource' for event in events)
+
+
+def test_two_people_contesting_last_meal_cannot_overdraw_or_both_benefit():
+    from random import Random
+    from simulation.domain.v4.travel import advance_v4
+
+    state = scenario_for_version(12, 89)
+    decisions = []
+    for person_id in ('person_1', 'person_2'):
+        person = state['people'][person_id]
+        person['location'] = 'restaurant'
+        person['needs']['hunger'] = 500
+        person['next_decision_at'] = state['time']
+        option = next(item for item in available_decisions_v12(state, person_id)
+                      if item.get('offering_id') == 'restaurant_meal')
+        decisions.append(SimpleNamespace(request_id=person_id,
+                                         request={'person_id': person_id},
+                                         answer={'option_id': option['id']}))
+    state['resources']['food'] = 1
+
+    resolved, events = evolve_moment_v12(state, decisions)
+
+    assert resolved['resources']['food'] == 0
+    assert resolved['people']['person_1']['activity']['kind'] == 'offering'
+    assert resolved['people']['person_2']['needs']['hunger'] == 500
+    assert [event['kind'] for event in events].count('offering_unavailable') == 1
+    resolved['people']['person_2']['next_decision_at'] = 100000
+    resolved, completed = advance_v4(resolved, 1800, Random(89))
+    assert resolved['people']['person_1']['needs']['hunger'] < 500
+    assert resolved['people']['person_2']['needs']['hunger'] == 500
+    assert any(event['kind'] == 'offering_completed' for event in completed)
+
+
+def test_interrupted_meal_keeps_only_effect_earned_from_elapsed_progress():
+    from random import Random
+    from simulation.domain.v4.rules import _cancel_travel
+    from simulation.domain.v4.travel import advance_v4
+    from simulation.domain.v12.simulation import _start_offering
+
+    state = scenario_for_version(12, 91)
+    person = state['people']['person_1']
+    person['location'] = 'restaurant'
+    person['needs']['hunger'] = 500
+    _start_offering(state, person['id'], 'restaurant_meal')
+
+    partial, _ = advance_v4(state, 900, Random(91))
+    interrupted_events = _cancel_travel(partial, partial['people'][person['id']], 'urgent_safety')
+    after, later_events = advance_v4(partial, 1800, Random(92))
+
+    assert partial['people'][person['id']]['needs']['hunger'] == 250
+    assert any(event['kind'] == 'activity_interrupted'
+               and event['data']['activity']['progress_seconds'] == 900
+               for event in interrupted_events)
+    assert after['people'][person['id']]['needs']['hunger'] == 250
+    assert not any(event['kind'] == 'offering_completed' for event in later_events)
+
+
+def test_replaying_the_same_offering_decision_reproduces_state_and_events():
+    from copy import deepcopy
+
+    state = scenario_for_version(12, 93)
+    person = state['people']['person_1']
+    person['location'] = 'restaurant'
+    person['needs']['hunger'] = 500
+    person['need_elapsed'] = 0
+    person['next_decision_at'] = state['time']
+    for other in state['people'].values():
+        if other['id'] != person['id']:
+            other['next_decision_at'] = 100000
+            other['pending_observations'] = []
+            other['hidden'] = True
+    meal = next(option for option in available_decisions_v12(state, person['id'])
+                if option.get('offering_id') == 'restaurant_meal')
+    decision = SimpleNamespace(request_id=person['id'],
+                               request={'person_id': person['id']},
+                               answer={'option_id': meal['id']})
+
+    first_state, first_events = evolve_moment_v12(deepcopy(state), [decision])
+    replay_state, replay_events = evolve_moment_v12(deepcopy(state), [decision])
+
+    assert replay_state == first_state
+    assert replay_events == first_events
+
+
+def test_known_television_fails_at_use_when_power_is_unavailable():
+    state = scenario_for_version(12, 87)
+    person = state['people']['person_1']
+    person['location'] = 'lounge'
+    person['needs']['recreation'] = 40
+    person['next_decision_at'] = state['time']
+    for other in state['people'].values():
+        if other['id'] != person['id']:
+            other['next_decision_at'] = 100000
+            other['pending_observations'] = []
+            other['hidden'] = True
+    television = next(option for option in available_decisions_v12(state, person['id'])
+                      if option.get('offering_id') == 'lounge_television')
+    state['resources']['power'] = False
+
+    resolved, events = evolve_moment_v12(state, [SimpleNamespace(
+        request_id=person['id'], request={'person_id': person['id']},
+        answer={'option_id': television['id']})])
+
+    unavailable = resolved['people'][person['id']]
+    assert unavailable['activity'] is None
+    assert unavailable['needs']['recreation'] == 40
+    assert unavailable['offering_observations']['lounge_television']['status'] == 'unavailable'
+    assert any(event['kind'] == 'offering_unavailable'
+               and event['data']['reason'] == 'power' for event in events)
+
+
+def test_known_game_offering_fails_if_required_equipment_is_missing():
+    state = scenario_for_version(12, 90)
+    person = state['people']['person_1']
+    person['location'] = 'lounge'
+    person['needs']['recreation'] = 40
+    person['next_decision_at'] = state['time']
+    for other in state['people'].values():
+        if other['id'] != person['id']:
+            other['next_decision_at'] = 100000
+            other['pending_observations'] = []
+            other['hidden'] = True
+    games = next(option for option in available_decisions_v12(state, person['id'])
+                 if option.get('offering_id') == 'lounge_games')
+    state['locations']['lounge']['amenities'].remove('games')
+
+    resolved, events = evolve_moment_v12(state, [SimpleNamespace(
+        request_id=person['id'], request={'person_id': person['id']},
+        answer={'option_id': games['id']})])
+
+    unavailable = resolved['people'][person['id']]
+    assert unavailable['activity'] is None
+    assert unavailable['needs']['recreation'] == 40
+    assert any(event['kind'] == 'offering_unavailable'
+               and event['data']['reason'] == 'equipment' for event in events)
+
+
+@pytest.mark.parametrize(('offering_id', 'location_id', 'role', 'need', 'duration', 'effect', 'cost'), [
+    ('restaurant_meal', 'restaurant', 'guest', 'hunger', 1800, -500, {'food': 1}),
+    ('restaurant_drink', 'restaurant', 'guest', 'thirst', 300, -250, {'water_litres': 1}),
+    ('lounge_drink', 'lounge', 'guest', 'thirst', 300, -250, {'water_litres': 1}),
+    ('lounge_television', 'lounge', 'guest', 'recreation', 1800, -35, {}),
+    ('lounge_games', 'lounge', 'guest', 'recreation', 1800, -35, {}),
+    ('staff_rest', 'staff', 'housekeeping', 'fatigue', 1200, -25, {}),
+    ('bedroom_1_rest', 'bedroom_1', 'guest', 'fatigue', 1200, -25, {}),
+    ('bedroom_1_sleep', 'bedroom_1', 'guest', 'fatigue', 28800, -100, {}),
+    ('bedroom_1_reading', 'bedroom_1', 'guest', 'recreation', 1800, -35, {}),
+])
+def test_each_offering_applies_its_recorded_effect_over_its_duration(
+        offering_id, location_id, role, need, duration, effect, cost):
+    from simulation.domain.v12.simulation import _start_offering
+    from simulation.domain.v4.travel import _accrue_activity_progress
+
+    state = scenario_for_version(12, 88)
+    person = (state['people']['person_1'] if role == 'guest'
+              else next(item for item in state['people'].values() if item['role'] == role))
+    person['location'] = location_id
+    if need == 'recreation':
+        person['needs'][need] = 80
+    elif need == 'fatigue':
+        person['needs'][need] = 80
+    else:
+        person['needs'][need] = 800
+    before = person['needs'][need]
+    offering = next(item for item in state['location_offerings'] if item['id'] == offering_id)
+    assert offering['duration_seconds'] == duration
+    assert offering['effects'][need] == effect
+    assert offering['resource_costs'] == cost
+
+    _start_offering(state, person['id'], offering_id)
+    _accrue_activity_progress(state, state['time'] + offering['duration_seconds'])
+
+    expected = max(0, before + offering['effects'][need])
+    assert state['people'][person['id']]['needs'][need] == expected
+
+
+def test_need_rates_advance_configured_values_and_only_recreation_is_capped():
+    from random import Random
+    from simulation.domain.v4.travel import _advance_elapsed, advance_v4
+
+    state = scenario_for_version(12, 85)
+    person = state['people']['person_1']
+    person['needs'].update({'hunger': 500, 'thirst': 300, 'fatigue': 20, 'recreation': 99})
+    person['need_elapsed'] = 0
+    person['needs']['hunger'] = 490
+    for other in state['people'].values():
+        other['next_decision_at'] = 100000
+        other['decision_reasons'] = []
+
+    advanced, _ = _advance_elapsed(state, 3600)
+
+    assert {name: advanced['people'][person['id']]['needs'][name]
+            for name in ('hunger', 'thirst', 'fatigue', 'recreation')} == {
+        'hunger': 550, 'thirst': 335, 'fatigue': 25, 'recreation': 100}
+    advanced, events = advance_v4(state, 3600, Random(85))
+    crossings = [event for event in events if event['kind'] == 'urgent_need'
+                 and person['id'] in event['actors'] and 'hunger' in event['data']['needs']]
+    assert len(crossings) == 1
+    _, repeated = advance_v4(advanced, 7200, Random(86))
+    assert not any(event['kind'] == 'urgent_need' and person['id'] in event['actors']
+                   and 'hunger' in event['data']['needs'] for event in repeated)
+
+    quiet = scenario_for_version(12, 94)
+    for other in quiet['people'].values():
+        other['next_decision_at'] = 100000
+        other['needs']['hunger'] = 100
+        other['need_elapsed'] = 0
+    quiet, quiet_events = advance_v4(quiet, 3600, Random(94))
+    assert quiet['time'] == 3600
+    assert not any(event['kind'] == 'urgent_need' for event in quiet_events)

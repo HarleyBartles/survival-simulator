@@ -25,10 +25,10 @@ def _teach_room_route(state, person, room):
 
 
 def test_v10_snapshots_store_access_state_without_global_master_keys():
-    state = scenario_for_version(11, 1701)
+    state = scenario_for_version(12, 1701)
 
-    assert state['version'] == 11
-    assert state['configuration']['context_semantics_version'] == 'hotel-person-state-v9'
+    assert state['version'] == 12
+    assert state['configuration']['context_semantics_version'] == 'hotel-person-state-v10'
     assert state['room_access_requests'] == {}
     assert state['room_access_grants'] == {}
     assert all('master_key' not in person['possessions'] for person in state['people'].values())
@@ -41,20 +41,20 @@ def test_v9_snapshots_are_rejected_after_the_v10_cutover():
 
 
 def test_v10_jev_packet_explains_room_access_is_engine_enforced():
-    handlers = functions_for_version(11)
-    state = scenario_for_version(11, 1702)
+    handlers = functions_for_version(12)
+    state = scenario_for_version(12, 1702)
 
     request = handlers['prepare_decisions'](state)[0]
     contract = request['context']['decision_contract']
 
-    assert contract['id'] == 'hotel-person-state-v9'
+    assert contract['id'] == 'hotel-person-state-v10'
     assert 'room_access' in contract['fields']
     assert 'engine' in contract['fields']['room_access']['effect']
     assert 'Jev' in contract['fields']['room_access']['effect']
 
 
 def test_security_cannot_enter_a_guest_room_with_legacy_master_key_alone():
-    state = scenario_for_version(11, 1703)
+    state = scenario_for_version(12, 1703)
     security = next(person for person in state['people'].values() if person['role'] == 'security')
     room = next(person['bedroom'] for person in state['people'].values()
                 if person['role'] == 'guest' and person.get('bedroom') != security.get('bedroom'))
@@ -71,7 +71,7 @@ def test_security_cannot_enter_a_guest_room_with_legacy_master_key_alone():
 
 
 def test_room_location_knowledge_does_not_authorize_entry_through_an_unlocked_door():
-    state = scenario_for_version(11, 1704)
+    state = scenario_for_version(12, 1704)
     visitor = next(person for person in state['people'].values() if person['role'] == 'guest')
     room = next(person['bedroom'] for person in state['people'].values()
                 if person['role'] == 'guest' and person['bedroom'] != visitor['bedroom'])
@@ -91,7 +91,7 @@ def test_room_location_knowledge_does_not_authorize_entry_through_an_unlocked_do
 
 
 def test_assigned_resident_can_exit_a_locked_room_and_door_relocks_after_passage():
-    state = scenario_for_version(11, 1705)
+    state = scenario_for_version(12, 1705)
     resident = next(person for person in state['people'].values()
                     if person['role'] == 'guest' and person.get('bedroom'))
     room = resident['bedroom']
@@ -114,7 +114,7 @@ def test_assigned_resident_can_exit_a_locked_room_and_door_relocks_after_passage
 
 
 def test_assigned_resident_can_return_to_own_room_but_assignment_is_not_a_guest_pass():
-    state = scenario_for_version(11, 1709)
+    state = scenario_for_version(12, 1709)
     guests = [person for person in state['people'].values() if person['role'] == 'guest']
     resident, other = guests[0], next(person for person in guests if person['bedroom'] != guests[0]['bedroom'])
     room = resident['bedroom']
@@ -140,7 +140,7 @@ def test_assigned_resident_can_return_to_own_room_but_assignment_is_not_a_guest_
 
 
 def test_explicit_host_refusal_blocks_even_direct_observed_security_authority():
-    state = scenario_for_version(11, 1710)
+    state = scenario_for_version(12, 1710)
     host = next(person for person in state['people'].values() if person['role'] == 'guest')
     security = next(person for person in state['people'].values() if person['role'] == 'security')
     room = host['bedroom']
@@ -170,7 +170,7 @@ def test_explicit_host_refusal_blocks_even_direct_observed_security_authority():
     ('admitted', 'expired'),
 ])
 def test_absent_host_or_stale_grant_never_authorizes_a_known_room(request_status, grant_status):
-    state = scenario_for_version(11, 1711)
+    state = scenario_for_version(12, 1711)
     visitor = next(person for person in state['people'].values() if person['role'] == 'guest')
     host = next(person for person in state['people'].values()
                 if person['role'] == 'guest' and person['bedroom'] != visitor['bedroom'])
@@ -199,7 +199,7 @@ def test_absent_host_or_stale_grant_never_authorizes_a_known_room(request_status
 
 
 def test_companion_at_known_room_door_can_request_one_named_visit():
-    state = scenario_for_version(11, 1712)
+    state = scenario_for_version(12, 1712)
     guests = [person for person in state['people'].values()
               if person['role'] == 'guest' and person['age'] >= 18]
     visitor = guests[0]
@@ -214,7 +214,7 @@ def test_companion_at_known_room_door_can_request_one_named_visit():
                             'status': 'active', 'started_at': 0, 'reason': 'Spend time together'}
     visitor['location'] = corridor
 
-    options = functions_for_version(11)['available_actions'](state, visitor['id'])
+    options = functions_for_version(12)['available_actions'](state, visitor['id'])
 
     request = next(option for option in options if option['kind'] == 'room_access_request')
     assert request['room_id'] == host['bedroom']
@@ -222,7 +222,7 @@ def test_companion_at_known_room_door_can_request_one_named_visit():
 
 
 def test_child_does_not_receive_a_solo_route_or_request_into_a_private_room():
-    state = scenario_for_version(11, 1718)
+    state = scenario_for_version(12, 1718)
     visitor = next(person for person in state['people'].values()
                    if person['role'] == 'guest' and person['age'] < 13)
     host = next(person for person in state['people'].values()
@@ -236,7 +236,7 @@ def test_child_does_not_receive_a_solo_route_or_request_into_a_private_room():
     visitor['intention'] = {'id': 'visit-friend', 'kind': 'companionship', 'target': host['id'],
                             'status': 'active', 'started_at': 0, 'reason': 'Spend time together'}
 
-    options = functions_for_version(11)['available_actions'](state, visitor['id'])
+    options = functions_for_version(12)['available_actions'](state, visitor['id'])
 
     assert not any(option.get('kind') == 'room_access_request'
                    or (option.get('kind') == 'approach' and option.get('approach') == 'meet_companion')
@@ -244,7 +244,7 @@ def test_child_does_not_receive_a_solo_route_or_request_into_a_private_room():
 
 
 def test_only_an_adult_resident_present_at_the_door_gets_admit_or_refuse_choices():
-    state = scenario_for_version(11, 1713)
+    state = scenario_for_version(12, 1713)
     visitor = next(person for person in state['people'].values() if person['role'] == 'guest')
     host = next(person for person in state['people'].values()
                 if person['role'] == 'guest' and person['bedroom'] != visitor['bedroom']
@@ -259,14 +259,14 @@ def test_only_an_adult_resident_present_at_the_door_gets_admit_or_refuse_choices
     host['location'] = host['bedroom']
     host['pending_room_access_request_ids'].append(request_id)
 
-    options = functions_for_version(11)['available_actions'](state, host['id'])
+    options = functions_for_version(12)['available_actions'](state, host['id'])
 
     assert {option['id'] for option in options} >= {
         f'room_access:admit:{request_id}', f'room_access:refuse:{request_id}'
     }
     visitor['location'] = visitor['bedroom']
     assert not any(option['id'].startswith('room_access:')
-                   for option in functions_for_version(11)['available_actions'](state, visitor['id']))
+                   for option in functions_for_version(12)['available_actions'](state, visitor['id']))
 
 
 def _decision(person_id, option_id):
@@ -275,8 +275,8 @@ def _decision(person_id, option_id):
 
 
 def test_approved_room_visit_records_request_admission_and_named_entry():
-    handlers = functions_for_version(11)
-    state = scenario_for_version(11, 1714)
+    handlers = functions_for_version(12)
+    state = scenario_for_version(12, 1714)
     guests = [person for person in state['people'].values()
               if person['role'] == 'guest' and person['age'] >= 18]
     visitor = guests[0]
@@ -338,8 +338,8 @@ def test_approved_room_visit_records_request_admission_and_named_entry():
 
 
 def test_request_without_a_present_adult_expires_without_granting_entry():
-    handlers = functions_for_version(11)
-    state = scenario_for_version(11, 1715)
+    handlers = functions_for_version(12)
+    state = scenario_for_version(12, 1715)
     guests = [person for person in state['people'].values()
               if person['role'] == 'guest' and person['age'] >= 18]
     visitor = guests[0]
@@ -373,8 +373,8 @@ def test_request_without_a_present_adult_expires_without_granting_entry():
 
 
 def test_host_refusal_records_outcome_and_leaves_visitor_outside_without_a_grant():
-    handlers = functions_for_version(11)
-    state = scenario_for_version(11, 1716)
+    handlers = functions_for_version(12)
+    state = scenario_for_version(12, 1716)
     visitor = next(person for person in state['people'].values() if person['role'] == 'guest')
     host = next(person for person in state['people'].values()
                 if person['role'] == 'guest' and person['bedroom'] != visitor['bedroom']
@@ -402,8 +402,8 @@ def test_host_refusal_records_outcome_and_leaves_visitor_outside_without_a_grant
 
 
 def test_request_option_routes_to_known_door_and_creates_request_only_on_arrival():
-    handlers = functions_for_version(11)
-    state = scenario_for_version(11, 1717)
+    handlers = functions_for_version(12)
+    state = scenario_for_version(12, 1717)
     guests = [person for person in state['people'].values()
               if person['role'] == 'guest' and person['age'] >= 18]
     visitor = guests[0]
@@ -438,8 +438,8 @@ def test_request_option_routes_to_known_door_and_creates_request_only_on_arrival
 
 
 def test_guardian_travels_with_young_child_and_requests_access_for_both():
-    handlers = functions_for_version(11)
-    state = scenario_for_version(11, 1719)
+    handlers = functions_for_version(12)
+    state = scenario_for_version(12, 1719)
     guardian = next(person for person in state['people'].values()
                     if person['role'] == 'guest' and person.get('dependents'))
     child_id = next(child_id for child_id in guardian['dependents']
@@ -516,7 +516,7 @@ def test_guardian_travels_with_young_child_and_requests_access_for_both():
 
 
 def test_teenager_makes_an_independent_choice_before_joining_guardians_visit():
-    state = scenario_for_version(11, 1720)
+    state = scenario_for_version(12, 1720)
     guests = [person for person in state['people'].values() if person['role'] == 'guest']
     teen = next(person for person in guests if 13 <= person['age'] < 18)
     guardian = next(person for person in guests if person['id'] in teen.get('guardians', []))
@@ -537,7 +537,7 @@ def test_teenager_makes_an_independent_choice_before_joining_guardians_visit():
         'host_ids': [], 'responses': {}, 'status': 'pending',
     }
 
-    options = functions_for_version(11)['available_actions'](state, teen['id'])
+    options = functions_for_version(12)['available_actions'](state, teen['id'])
 
     join = next(option for option in options if option.get('kind') == 'room_access_request')
     assert join['visitor_ids'] == [teen['id']]
@@ -546,7 +546,7 @@ def test_teenager_makes_an_independent_choice_before_joining_guardians_visit():
 
 
 def test_housekeeping_on_duty_gets_work_access_choice_but_unrelated_staff_do_not():
-    state = scenario_for_version(11, 1721)
+    state = scenario_for_version(12, 1721)
     housekeeper = next(person for person in state['people'].values()
                        if person['role'] == 'housekeeping')
     room = next(room_id for room_id, location in state['locations'].items()
@@ -554,12 +554,12 @@ def test_housekeeping_on_duty_gets_work_access_choice_but_unrelated_staff_do_not
     housekeeper['intention'] = {'id': 'clean-rooms', 'kind': 'duty', 'target': None,
                                 'status': 'active', 'started_at': 0, 'reason': 'Clean guest rooms'}
     housekeeper['location'] = 'corridor_1'
-    work_choices = functions_for_version(11)['available_actions'](state, housekeeper['id'])
+    work_choices = functions_for_version(12)['available_actions'](state, housekeeper['id'])
 
     assert any(option.get('kind') == 'room_access_work' and option.get('room_id') == room
                for option in work_choices)
     work = next(option for option in work_choices if option.get('kind') == 'room_access_work')
-    state, _ = functions_for_version(11)['evolve_moment'](
+    state, _ = functions_for_version(12)['evolve_moment'](
         state, [_decision(housekeeper['id'], work['id'])])
     arrival_at = state['people'][housekeeper['id']]['activity']['ends_at']
     state, events = advance_v4(state, arrival_at, Random(48))
@@ -573,7 +573,7 @@ def test_housekeeping_on_duty_gets_work_access_choice_but_unrelated_staff_do_not
     kitchen['intention'] = {'id': 'kitchen-duty', 'kind': 'duty', 'target': None,
                             'status': 'active', 'started_at': 0, 'reason': 'Prepare food'}
     assert not any(option.get('kind') == 'room_access_work'
-                   for option in functions_for_version(11)['available_actions'](state, kitchen['id']))
+                   for option in functions_for_version(12)['available_actions'](state, kitchen['id']))
     travelling, _ = start_leg(state, kitchen['id'], room, route=[room])
     arrival_at = travelling['people'][kitchen['id']]['activity']['ends_at']
     blocked, events = advance_v4(travelling, arrival_at, Random(49))
@@ -583,7 +583,7 @@ def test_housekeeping_on_duty_gets_work_access_choice_but_unrelated_staff_do_not
 
 
 def test_security_needs_a_current_direct_observation_to_choose_emergency_entry():
-    state = scenario_for_version(11, 1722)
+    state = scenario_for_version(12, 1722)
     security = next(person for person in state['people'].values() if person['role'] == 'security')
     room = next(person['bedroom'] for person in state['people'].values()
                 if person['role'] == 'guest' and person['bedroom'])
@@ -592,19 +592,19 @@ def test_security_needs_a_current_direct_observation_to_choose_emergency_entry()
     security['intention'] = {'id': 'protect-guests', 'kind': 'safety', 'target': None,
                              'status': 'active', 'started_at': 0, 'reason': 'Keep people safe'}
 
-    no_evidence = functions_for_version(11)['available_actions'](state, security['id'])
+    no_evidence = functions_for_version(12)['available_actions'](state, security['id'])
     assert not any(option.get('kind') == 'security_room_entry' for option in no_evidence)
     source_id = 'observed-room-threat'
     security['pending_observations'].append({
         'event_id': source_id, 'kind': 'zombie_attack', 'time': state['time'],
         'location': room, 'actors': ['person_1'], 'description': 'A violent attack in the room',
     })
-    options = functions_for_version(11)['available_actions'](state, security['id'])
+    options = functions_for_version(12)['available_actions'](state, security['id'])
 
     entry = next(option for option in options if option.get('kind') == 'security_room_entry')
     assert entry['room_id'] == room
     assert entry['source_event_id'] == source_id
-    state, _ = functions_for_version(11)['evolve_moment'](
+    state, _ = functions_for_version(12)['evolve_moment'](
         state, [_decision(security['id'], entry['id'])])
     arrival_at = state['people'][security['id']]['activity']['ends_at']
     state, events = advance_v4(state, arrival_at, Random(50))
@@ -614,22 +614,22 @@ def test_security_needs_a_current_direct_observation_to_choose_emergency_entry()
 
 
 def test_manager_receives_room_work_choice_only_during_a_duty_intention():
-    state = scenario_for_version(11, 1724)
+    state = scenario_for_version(12, 1724)
     manager = next(person for person in state['people'].values() if person['role'] == 'manager')
     manager['location'] = 'reception'
-    choices = functions_for_version(11)['available_actions'](state, manager['id'])
+    choices = functions_for_version(12)['available_actions'](state, manager['id'])
     assert not any(option.get('kind') == 'room_access_work' for option in choices)
 
     manager['intention'] = {'id': 'inspect-rooms', 'kind': 'duty', 'target': None,
                             'status': 'active', 'started_at': 0, 'reason': 'Inspect guest rooms'}
-    choices = functions_for_version(11)['available_actions'](state, manager['id'])
+    choices = functions_for_version(12)['available_actions'](state, manager['id'])
 
     assert any(option.get('kind') == 'room_access_work' for option in choices)
 
 
 @pytest.mark.parametrize('role', ['kitchen', 'restaurant', 'maintenance', 'first_aid'])
 def test_roles_without_routine_room_access_cannot_use_a_legacy_key(role):
-    state = scenario_for_version(11, 1725)
+    state = scenario_for_version(12, 1725)
     worker = next(person for person in state['people'].values() if person['role'] == role)
     room = next(person['bedroom'] for person in state['people'].values()
                 if person['role'] == 'guest' and person['bedroom'] != worker.get('bedroom'))
@@ -649,8 +649,8 @@ def test_roles_without_routine_room_access_cannot_use_a_legacy_key(role):
 
 
 def test_emergency_shelter_request_requires_observed_threat_and_reports_only_what_visitor_saw():
-    handlers = functions_for_version(11)
-    state = scenario_for_version(11, 1723)
+    handlers = functions_for_version(12)
+    state = scenario_for_version(12, 1723)
     guests = [person for person in state['people'].values()
               if person['role'] == 'guest' and person['age'] >= 18]
     visitor = guests[0]
@@ -684,7 +684,7 @@ def test_emergency_shelter_request_requires_observed_threat_and_reports_only_wha
 
 
 def test_active_visit_grant_allows_only_named_guest_and_resecures_the_door():
-    state = scenario_for_version(11, 1706)
+    state = scenario_for_version(12, 1706)
     visitors = [person for person in state['people'].values() if person['role'] == 'guest']
     visitor, outsider = visitors[0], visitors[-1]
     room = next(person['bedroom'] for person in visitors if person['bedroom'] != visitor['bedroom'])

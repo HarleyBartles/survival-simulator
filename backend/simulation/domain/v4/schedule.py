@@ -29,11 +29,12 @@ def _event_is_current(state, event):
 
 def next_need_boundary(state):
     now = state['time']
-    rates = {'hunger': 10, 'thirst': 15, 'fatigue': 5}
+    rates = state['configuration'].get(
+        'need_rates_per_hour', {'hunger': 10, 'thirst': 15, 'fatigue': 5})
     boundaries = []
     thresholds = {need: [threshold] for need, threshold in
                   state['configuration'].get('urgent_need_thresholds', {}).items()}
-    for need in ('hunger', 'thirst'):
+    for need in ('hunger', 'thirst', 'fatigue', 'recreation'):
         fatal = state['configuration'].get(f'fatal_{need}')
         if fatal is not None:
             thresholds.setdefault(need, []).append(fatal)
@@ -42,6 +43,8 @@ def next_need_boundary(state):
             continue
         elapsed = person.get('need_elapsed', 0)
         for need, levels in thresholds.items():
+            if need not in rates or need not in person.get('needs', {}):
+                continue
             current = person['needs'][need]
             for threshold in levels:
                 if current < threshold:

@@ -6,22 +6,24 @@ from simulation.domain.versions import (CURRENT_SIMULATION_VERSION, functions_fo
 from simulation.domain.v4.approaches import complete_approach
 from simulation.domain.v9.family_care import reconcile_family_care, resolve_care_option
 from simulation.domain.v9.intentions import available_decisions_v9
+from simulation.domain.v12.intentions import available_decisions_v12
 from simulation.domain.v9.simulation import evolve_moment_v9
+from simulation.domain.v12.simulation import evolve_moment_v12
 from simulation.domain.v4.travel import _known_route
 from simulation.domain.v4.interruptions import capture_observations
 
 
 def test_v9_packets_keep_family_sightings_observer_owned_and_versioned():
-    state = scenario_for_version(11, 812)
+    state = scenario_for_version(12, 812)
     observer = state['people']['person_1']
     target_id = next(iter(observer['known_person_locations']))
     old_sighting = deepcopy(observer['known_person_locations'][target_id])
     state['people'][target_id]['location'] = 'car_park'
 
-    context = functions_for_version(11)['perceive'](state, observer['id'])
+    context = functions_for_version(12)['perceive'](state, observer['id'])
 
-    assert CURRENT_SIMULATION_VERSION == 11
-    assert state['configuration']['context_semantics_version'] == 'hotel-person-state-v9'
+    assert CURRENT_SIMULATION_VERSION == 12
+    assert state['configuration']['context_semantics_version'] == 'hotel-person-state-v10'
     assert context['known_person_locations'][target_id] == old_sighting
     assert context['known_person_locations'][target_id]['source_id']
     assert context['decision_contract']['fields']['known_person_locations']['effect'].startswith(
@@ -29,7 +31,7 @@ def test_v9_packets_keep_family_sightings_observer_owned_and_versioned():
 
 
 def test_child_acceptance_starts_attributed_temporary_care_without_replacing_guardians():
-    state = scenario_for_version(11, 991)
+    state = scenario_for_version(12, 991)
     child = next(person for person in state['people'].values()
                  if 7 <= person.get('age', 18) <= 12)
     guardian_ids = list(child['guardians'])
@@ -68,7 +70,7 @@ def test_child_acceptance_starts_attributed_temporary_care_without_replacing_gua
 
 
 def test_observed_guardian_departure_creates_child_only_age_appropriate_responses():
-    state = scenario_for_version(11, 431)
+    state = scenario_for_version(12, 431)
     child = next(person for person in state['people'].values()
                  if 7 <= person.get('age', 18) <= 12)
     guardian_id = child['guardians'][0]
@@ -91,7 +93,7 @@ def test_observed_guardian_departure_creates_child_only_age_appropriate_response
 
 
 def test_guardian_observes_dependent_child_departure_as_separation():
-    state = scenario_for_version(11, 432)
+    state = scenario_for_version(12, 432)
     child = next(person for person in state['people'].values()
                  if 7 <= person.get('age', 18) <= 12)
     guardian = state['people'][child['guardians'][0]]
@@ -110,7 +112,7 @@ def test_guardian_observes_dependent_child_departure_as_separation():
 
 
 def test_confirmed_reception_report_completes_road_goal_and_starts_downtime():
-    state = scenario_for_version(11, 35)
+    state = scenario_for_version(12, 35)
     guest = next(person for person in state['people'].values() if person['role'] == 'guest')
     receptionist = next(person for person in state['people'].values() if person['role'] == 'receptionist')
     guest['location'] = receptionist['location'] = 'reception'
@@ -139,7 +141,7 @@ def test_confirmed_reception_report_completes_road_goal_and_starts_downtime():
 
 
 def test_uncertain_reception_answer_does_not_complete_road_goal():
-    state = scenario_for_version(11, 36)
+    state = scenario_for_version(12, 36)
     guest = next(person for person in state['people'].values() if person['role'] == 'guest')
     receptionist = next(person for person in state['people'].values() if person['role'] == 'receptionist')
     guest['location'] = receptionist['location'] = 'reception'
@@ -160,7 +162,7 @@ def test_uncertain_reception_answer_does_not_complete_road_goal():
 
 
 def test_care_move_starts_one_group_journey_for_caregiver_and_child():
-    state = scenario_for_version(11, 992)
+    state = scenario_for_version(12, 992)
     child = next(person for person in state['people'].values()
                  if 7 <= person.get('age', 18) <= 12)
     caregiver = next(person for person in state['people'].values()
@@ -186,7 +188,7 @@ def test_care_move_starts_one_group_journey_for_caregiver_and_child():
 
 
 def test_care_search_travels_to_sourced_sighting_without_reading_hidden_guardian_location():
-    state = scenario_for_version(11, 1007)
+    state = scenario_for_version(12, 1007)
     child = next(person for person in state['people'].values()
                  if 7 <= person.get('age', 18) <= 12)
     caregiver = next(person for person in state['people'].values()
@@ -227,7 +229,7 @@ def test_care_search_travels_to_sourced_sighting_without_reading_hidden_guardian
 
 
 def test_temporary_care_trip_arrival_does_not_start_an_unrequested_rest():
-    state = scenario_for_version(11, 1006)
+    state = scenario_for_version(12, 1006)
     child = next(person for person in state['people'].values()
                  if 7 <= person.get('age', 18) <= 12)
     caregiver = next(person for person in state['people'].values()
@@ -265,7 +267,7 @@ def test_temporary_care_trip_arrival_does_not_start_an_unrequested_rest():
 
 
 def test_care_journey_advances_time_without_same_time_followup_decisions():
-    state = scenario_for_version(11, 1001)
+    state = scenario_for_version(12, 1001)
     child = next(person for person in state['people'].values()
                  if 7 <= person.get('age', 18) <= 12)
     caregiver = next(person for person in state['people'].values()
@@ -295,7 +297,7 @@ def test_care_journey_advances_time_without_same_time_followup_decisions():
 
 
 def test_temporary_caregiver_cannot_overwrite_their_responsibility_for_another_child():
-    state = scenario_for_version(11, 1002)
+    state = scenario_for_version(12, 1002)
     children = [person for person in state['people'].values()
                 if 7 <= person.get('age', 18) <= 12][:2]
     caregiver = next(person for person in state['people'].values()
@@ -324,7 +326,7 @@ def test_temporary_caregiver_cannot_overwrite_their_responsibility_for_another_c
 
 
 def test_moved_adult_offer_expires_instead_of_separating_child_from_caregiver():
-    state = scenario_for_version(11, 994)
+    state = scenario_for_version(12, 994)
     child = next(person for person in state['people'].values()
                  if 7 <= person.get('age', 18) <= 12)
     caregiver = next(person for person in state['people'].values()
@@ -346,7 +348,7 @@ def test_moved_adult_offer_expires_instead_of_separating_child_from_caregiver():
 
 
 def test_existing_care_and_pending_offer_block_another_caregiver():
-    state = scenario_for_version(11, 995)
+    state = scenario_for_version(12, 995)
     child = next(person for person in state['people'].values()
                  if 7 <= person.get('age', 18) <= 12)
     caregiver = next(person for person in state['people'].values()
@@ -371,7 +373,7 @@ def test_existing_care_and_pending_offer_block_another_caregiver():
 
 
 def test_accepting_one_offer_expires_other_frozen_offers_for_same_child():
-    state = scenario_for_version(11, 1000)
+    state = scenario_for_version(12, 1000)
     child = next(person for person in state['people'].values()
                  if 7 <= person.get('age', 18) <= 12)
     adults = [person for person in state['people'].values()
@@ -398,7 +400,7 @@ def test_accepting_one_offer_expires_other_frozen_offers_for_same_child():
 
 
 def test_adult_staff_can_offer_help_to_a_visible_unaccompanied_child():
-    state = scenario_for_version(11, 999)
+    state = scenario_for_version(12, 999)
     child = next(person for person in state['people'].values()
                  if 7 <= person.get('age', 18) <= 12)
     staff = next(person for person in state['people'].values() if person['role'] != 'guest')
@@ -410,7 +412,7 @@ def test_adult_staff_can_offer_help_to_a_visible_unaccompanied_child():
 
 
 def test_help_call_starts_purposeful_wait_and_is_not_reoffered_immediately():
-    state = scenario_for_version(11, 996)
+    state = scenario_for_version(12, 996)
     child = next(person for person in state['people'].values()
                  if 7 <= person.get('age', 18) <= 12)
     guardian_id = child['guardians'][0]
@@ -432,7 +434,7 @@ def test_help_call_starts_purposeful_wait_and_is_not_reoffered_immediately():
 
 
 def test_dead_separated_child_has_no_family_decisions():
-    state = scenario_for_version(11, 997)
+    state = scenario_for_version(12, 997)
     child = next(person for person in state['people'].values()
                  if 7 <= person.get('age', 18) <= 12)
     child['health'] = 'dead'
@@ -442,7 +444,7 @@ def test_dead_separated_child_has_no_family_decisions():
 
 
 def test_hidden_guardian_cannot_trigger_reunion_from_shared_coordinates():
-    state = scenario_for_version(11, 998)
+    state = scenario_for_version(12, 998)
     child = next(person for person in state['people'].values()
                  if 7 <= person.get('age', 18) <= 12)
     caregiver = next(person for person in state['people'].values()
@@ -464,7 +466,7 @@ def test_hidden_guardian_cannot_trigger_reunion_from_shared_coordinates():
 
 
 def test_deceased_child_closes_temporary_care_as_recorded_terminal_outcome():
-    state = scenario_for_version(11, 993)
+    state = scenario_for_version(12, 993)
     child = next(person for person in state['people'].values()
                  if person.get('age', 18) < 18 and person.get('guardians'))
     caregiver = next(person for person in state['people'].values()
@@ -487,24 +489,26 @@ def test_deceased_child_closes_temporary_care_as_recorded_terminal_outcome():
     assert events[0]['actors'] == [caregiver['id'], child['id']]
 
 
-def test_downtime_expiry_offers_only_amenity_and_power_supported_leisure():
-    state = scenario_for_version(11, 78)
+def test_leisure_choices_reflect_known_offerings_without_leaking_power_state():
+    state = scenario_for_version(12, 78)
     person = state['people']['person_1']
     person['location'] = 'lounge'
+    person['needs']['recreation'] = 40
+    person['needs']['thirst'] = 0
     person['decision_reasons'] = ['downtime_expired']
 
-    options = available_decisions_v9(state, person['id'])
-    assert {option['id'] for option in options if option.get('kind') == 'recreation'} == {
-        'recreation:read', 'recreation:watch_tv'}
+    options = available_decisions_v12(state, person['id'])
+    assert {option['offering_id'] for option in options if option.get('kind') == 'offering_use'} == {
+        'lounge_television', 'lounge_games'}
 
     state['resources']['power'] = False
-    options_without_power = available_decisions_v9(state, person['id'])
-    assert {option['id'] for option in options_without_power if option.get('kind') == 'recreation'} == {
-        'recreation:read'}
+    options_without_power = available_decisions_v12(state, person['id'])
+    assert {option['offering_id'] for option in options_without_power
+            if option.get('kind') == 'offering_use'} == {'lounge_television', 'lounge_games'}
 
 
 def test_reception_downtime_can_travel_to_known_lounge_for_leisure():
-    state = scenario_for_version(11, 79)
+    state = scenario_for_version(12, 79)
     person = next(person for person in state['people'].values() if person['role'] == 'guest')
     person['location'] = 'reception'
     person['decision_reasons'] = ['downtime_expired']
@@ -538,10 +542,12 @@ def test_reception_downtime_can_travel_to_known_lounge_for_leisure():
     assert not any(event['kind'] == 'rest_started' for event in events)
 
 
-def test_recreation_activity_advances_to_completion_without_same_time_jev_choice():
-    state = scenario_for_version(11, 80)
+def test_offering_activity_advances_to_completion_without_same_time_jev_choice():
+    state = scenario_for_version(12, 80)
     person = next(person for person in state['people'].values() if person['role'] == 'guest')
     person['location'] = 'lounge'
+    person['needs']['recreation'] = 40
+    person['needs']['thirst'] = 0
     person['next_decision_at'] = state['time']
     person['decision_reasons'] = ['downtime_expired']
     for other in state['people'].values():
@@ -549,22 +555,22 @@ def test_recreation_activity_advances_to_completion_without_same_time_jev_choice
             other['next_decision_at'] = 100000
             other['pending_observations'] = []
             other['hidden'] = True
-    recreation = next(option for option in available_decisions_v9(state, person['id'])
-                      if option['id'] == 'recreation:read')
+    recreation = next(option for option in available_decisions_v12(state, person['id'])
+                      if option.get('offering_id') == 'lounge_games')
     decision = SimpleNamespace(request={'person_id': person['id']},
                                answer={'option_id': recreation['id']}, request_id='recreation-choice')
 
-    state, events = evolve_moment_v9(state, [decision])
+    state, events = evolve_moment_v12(state, [decision])
 
     completed = state['people'][person['id']]
     assert state['time'] == 1800
     assert completed['activity'] is None
-    assert 'recreation_completed' in completed['decision_reasons']
-    assert any(event['kind'] == 'recreation_completed' for event in events)
+    assert 'offering_completed' in completed['decision_reasons']
+    assert any(event['kind'] == 'offering_completed' for event in events)
 
 
 def test_minor_cannot_take_a_solo_leisure_trip():
-    state = scenario_for_version(11, 1003)
+    state = scenario_for_version(12, 1003)
     child = next(person for person in state['people'].values()
                  if person['role'] == 'guest' and person.get('age', 18) < 18)
     child['location'] = 'reception'
@@ -575,7 +581,7 @@ def test_minor_cannot_take_a_solo_leisure_trip():
 
 
 def test_guardian_leisure_trip_uses_child_response_and_group_route():
-    state = scenario_for_version(11, 1004)
+    state = scenario_for_version(12, 1004)
     child = next(person for person in state['people'].values()
                  if person['role'] == 'guest' and 7 <= person.get('age', 18) <= 12)
     guardian = state['people'][child['guardians'][0]]
@@ -622,7 +628,7 @@ def test_guardian_leisure_trip_uses_child_response_and_group_route():
 
 
 def test_temporary_care_trip_keeps_caregivers_own_dependent_in_family_response():
-    state = scenario_for_version(11, 1005)
+    state = scenario_for_version(12, 1005)
     dependent = next(person for person in state['people'].values()
                      if person['role'] == 'guest' and 7 <= person.get('age', 18) <= 12)
     caregiver = state['people'][dependent['guardians'][0]]
@@ -679,7 +685,7 @@ def test_temporary_care_trip_keeps_caregivers_own_dependent_in_family_response()
 
 
 def test_pending_family_travel_request_suppresses_new_temporary_care_proposals():
-    state = scenario_for_version(11, 1008)
+    state = scenario_for_version(12, 1008)
     dependent = next(person for person in state['people'].values()
                      if person['role'] == 'guest' and 7 <= person.get('age', 18) <= 12)
     caregiver = state['people'][dependent['guardians'][0]]

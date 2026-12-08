@@ -2,6 +2,10 @@
 
 from copy import deepcopy
 
+from ..v4.travel import _known_route
+from ..v8.family_travel import present_dependents
+from ..v8.intentions import _proposal
+
 
 def _offering(offering_id, location_id, activity, purpose, duration_seconds,
               need_thresholds, effects, *, access='public', equipment=(),
@@ -46,3 +50,54 @@ def location_offerings(rooms):
                       equipment=('books',)),
         ])
     return deepcopy(offerings)
+
+
+def offering_choices(state, person):
+    known = {item.get('offering_id') for item in person.get('known_offerings', [])}
+    observations = person.get('offering_observations', {})
+    activity = person.get('activity') or {}
+    if (activity.get('status') == 'travelling'
+            or activity.get('kind') == 'offering'
+            and activity.get('status') in ('active', 'interrupted')):
+        return []
+    options = []
+    for offering in state.get('location_offerings', []):
+        offering_id = offering['id']
+        destination = offering['location_id']
+        if offering_id not in known:
+            continue
+        if observations.get(offering_id, {}).get('status') == 'unavailable':
+            continue
+        if any(person.get('needs', {}).get(need, 0) < threshold
+               for need, threshold in offering['need_thresholds'].items()):
+            continue
+        if (offering['access'] == 'assigned_room' and person.get('bedroom') != destination
+                or offering['access'] == 'staff_only' and person.get('role') == 'guest'):
+            continue
+        if destination == person.get('location'):
+            options.append({'id': f"offering:use:{offering_id}",
+                            'label': offering['activity'].capitalize(),
+                            'kind': 'offering_use', 'offering_id': offering_id,
+                            'location_id': destination, 'purpose': 'offering'})
+            continue
+        if person.get('age', 18) < 13 or destination not in person.get('known_locations', []):
+            continue
+        if _known_route(state, person, destination) is None:
+            continue
+        base = {'id': f'offering:travel:{offering_id}',
+                'label': f"Go to {destination.replace('_', ' ')} to {offering['activity']}",
+                'kind': 'approach', 'approach': 'use_offering', 'target': destination,
+                'offering_id': offering_id, 'purpose': 'offering'}
+        if present_dependents(state, person['id']):
+            proposal = _proposal(state, person, base, destination)
+            if proposal:
+                proposal.update({'offering_id': offering_id, 'purpose': 'offering',
+                                 'selected_option': {'offering_id': offering_id,
+                                                     'purpose': 'offering'},
+                                 'alternate_destinations': []})
+                options.append(proposal)
+        else:
+            options.append({'id': base['id'], 'label': base['label'],
+                            'kind': 'offering_travel', 'offering_id': offering_id,
+                            'destination': destination, 'purpose': 'offering'})
+    return options

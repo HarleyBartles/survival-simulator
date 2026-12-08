@@ -13,6 +13,77 @@ from .relationships import apply_recorded_updates
 from .intentions import available_decisions_v12
 
 
+def _start_offering(state, person_id, offering_id):
+    person = state['people'][person_id]
+    offering = next((item for item in state.get('location_offerings', [])
+                     if item['id'] == offering_id), None)
+    known = {item.get('offering_id') for item in person.get('known_offerings', [])}
+    if not offering or offering_id not in known or person['location'] != offering['location_id']:
+        raise ValueError('Offering is no longer known or available at this location')
+    if offering['access'] == 'assigned_room' and person.get('bedroom') != person['location']:
+        raise ValueError('Offering requires the assigned bedroom')
+    if offering['access'] == 'staff_only' and person.get('role') == 'guest':
+        raise ValueError('Offering is restricted to hotel staff')
+    resources = state['resources']
+    amenities = set(state['locations'][person['location']].get('amenities', []))
+    missing_equipment = set(offering.get('equipment_requirements', [])).difference(amenities)
+    missing = [name for name, amount in offering['resource_costs'].items()
+               if resources.get(name, 0) < amount]
+    if (offering.get('requires_power') and not resources.get('power')) or missing or missing_equipment:
+        reason = ('power' if offering.get('requires_power') and not resources.get('power')
+                  else 'resource' if missing else 'equipment')
+        person.setdefault('offering_observations', {})[offering_id] = {
+            'status': 'unavailable', 'observed_at': state['time']}
+        event = make_event(state, 'offering_unavailable', [person_id], person['location'],
+                           {'offering_id': offering_id, 'reason': reason})
+        attempt = {'intention_id': (person.get('intention') or {}).get('id'),
+                   'approach': 'use_offering', 'target': person['location'],
+                   'offering_id': offering_id, 'time': state['time'],
+                   'outcome': 'unavailable', 'observed_change': reason}
+        person.setdefault('attempts', []).append(attempt)
+        person['last_approach_result'] = deepcopy(attempt)
+        person.setdefault('pending_observations', []).append({
+            'event_id': event['id'], 'kind': 'offering_unavailable', 'time': state['time'],
+            'location': person['location'], 'offering_id': offering_id})
+        person['next_decision_at'] = state['time']
+        return state, [event]
+    for name, amount in offering['resource_costs'].items():
+        resources[name] -= amount
+    state, events = _start_activity(state, person_id, 'offering', offering['duration_seconds'])
+    addressed_needs = set(offering['effects'])
+    remaining_observations = []
+    for observation in person.get('pending_observations', []):
+        if observation.get('kind') != 'urgent_need' or not observation.get('needs'):
+            remaining_observations.append(observation)
+            continue
+        remaining_needs = [need for need in observation['needs'] if need not in addressed_needs]
+        if remaining_needs:
+            updated = deepcopy(observation)
+            updated['needs'] = remaining_needs
+            if isinstance(updated.get('values'), dict):
+                updated['values'] = {need: value for need, value in updated['values'].items()
+                                     if need in remaining_needs}
+            remaining_observations.append(updated)
+    person['pending_observations'] = remaining_observations
+    activity = person['activity']
+    activity.update({'offering_id': offering_id, 'label': offering['activity'],
+                     'purpose': offering['purpose'], 'effects': deepcopy(offering['effects']),
+                     'benefit_applied': {need: 0 for need in offering['effects']}})
+    person['approach'] = {'id': activity['id'], 'kind': 'use_offering',
+                          'intention_id': (person.get('intention') or {}).get('id'),
+                          'offering_id': offering_id, 'target': person['location']}
+    present = [other['id'] for other in state['people'].values()
+               if other['id'] != person_id and other.get('location') == person['location']
+               and not other.get('hidden') and not other.get('escaped')
+               and other.get('health') != 'dead'
+               and other.get('infection', {}).get('status') not in ('turned', 'inactive')]
+    events[0]['kind'] = 'offering_started'
+    events[0]['data'].update({'offering_id': offering_id, 'label': offering['activity'],
+                              'participant_ids': [person_id], 'observed_by': present,
+                              'outcome': 'started'})
+    return state, events
+
+
 def _review_delay(state, person):
     patience = person.get('traits', {}).get('patience', 5)
     base = state['configuration']['wait_review_base_seconds']['person']
@@ -277,6 +348,18 @@ def _expire_room_requests(state):
 def evolve_moment_v12(snapshot, decisions):
     def resolve_one_v12(state, person_id, option_id, rng, offered):
         option = next(item for item in offered if item['id'] == option_id)
+        if option.get('kind') == 'offering_use':
+            return _start_offering(state, person_id, option['offering_id'])
+        if option.get('kind') == 'offering_travel':
+            person = state['people'][person_id]
+            route = _known_route(state, person, option['destination'])
+            if route is None:
+                raise ValueError('Offering destination is no longer reachable on known routes')
+            person['approach'] = {'id': f"approach-{person_id}-{state['event_sequence'] + 1}",
+                                  'kind': 'use_offering', 'target': option['destination'],
+                                  'intention_id': (person.get('intention') or {}).get('id'),
+                                  'offering_id': option['offering_id'], 'purpose': 'offering'}
+            return start_leg(state, person_id, option['destination'], 'normal', rng, route=route)
         if option.get('kind') == 'family_travel_proposal' and option.get('purpose') == 'room_access':
             state, events = resolve_family_option(state, person_id, option, rng)
             proposed = next(event for event in events if event.get('kind') == 'family_travel_proposed')

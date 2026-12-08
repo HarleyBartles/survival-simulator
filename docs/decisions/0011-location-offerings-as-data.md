@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-08
 - Supersedes: None
-- Amends: ADR-0002
+- Amends: ADR-0002; amended by [ADR-0012](0012-record-observed-co-presence-as-causal-events.md)
 
 ## Context
 
@@ -18,6 +18,8 @@ People need to choose where and how to meet needs such as hunger, thirst, fatigu
 ## Decision
 
 Describe activities at locations as scenario data. Each offering has a stable identity, place, activity and purpose, duration, access and equipment requirements, resource cost, need thresholds and mechanical effects. Each person has a sourced, time-stamped record of which offerings they know. The engine generates choices from that personal knowledge, routes people, checks actual availability when they encounter the offering, advances activity time and applies effects. Jev receives the person's needs, known offerings, relevant personal history and typed feasible choices, and chooses among them. Jev does not invent offerings, determine availability, consume resources, or apply physical effects.
+
+An offering already in progress or interrupted cannot be started again as a new offering. Starting an offering consumes pending urgent-need observations for the needs it addresses, while preserving any other needs in a multi-need observation. A meaningful unrelated event may still wake the person for other feasible responses; the engine suppresses another offering start until the current activity is continued, cancelled or completed.
 
 An observed failure updates only the observing person's knowledge and attempt history. World inventory, power and access remain engine-owned facts and are not exposed in a choice before the person can know them. The first implementation includes hotel meals, drinks, rest, sleep and leisure; it does not introduce food preparation or staff work.
 

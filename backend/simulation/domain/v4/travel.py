@@ -123,7 +123,7 @@ def _blocked_edge(state, person, origin, destination):
     edge = _edge(state, origin, destination)
     if edge is None:
         return None
-    if state.get('version') == 11:
+    if state.get('version') in (11, 12):
         from ..v11.room_access import room_entry_denied
         denied = room_entry_denied(state, person['id'], origin, destination)
         if denied:
@@ -134,7 +134,7 @@ def _blocked_edge(state, person, origin, destination):
     door = state['doors'][door_id]
     if door.get('barricaded'):
         return door_id
-    if (state.get('version') == 11
+    if (state.get('version') in (11, 12)
             and state['locations'].get(destination, {}).get('kind') == 'bedroom'):
         return None
     if door.get('locked') and not door.get('open'):
@@ -235,6 +235,17 @@ def _accrue_activity_progress(state, boundary):
             duration = max(1, activity['ends_at'] - activity['started_at'])
             activity['progress_seconds'] = min(duration, max(0, boundary - activity['started_at']))
             continue
+        if activity.get('kind') == 'offering' and activity.get('status') == 'active':
+            duration = max(1, activity['ends_at'] - activity['started_at'])
+            progress = min(duration, max(0, boundary - activity['started_at']))
+            activity['progress_seconds'] = max(activity.get('progress_seconds', 0), progress)
+            for need, total in activity.get('effects', {}).items():
+                accrued = int(total * progress / duration)
+                previous = activity['benefit_applied'].get(need, 0)
+                delta = accrued - previous
+                person['needs'][need] = max(0, person['needs'][need] + delta)
+                activity['benefit_applied'][need] = accrued
+            continue
         if activity.get('kind') not in ('rest', 'eating') or activity.get('status') != 'active':
             continue
         duration = max(1, activity['ends_at'] - activity['started_at'])
@@ -259,8 +270,12 @@ def _advance_elapsed(state, until):
                 or person['infection']['status'] in ('turned', 'inactive')):
             continue
         hours, person['need_elapsed'] = divmod(person.get('need_elapsed', 0) + elapsed, 3600)
-        for need, hourly in [('hunger', 10), ('thirst', 15), ('fatigue', 5)]:
-            person['needs'][need] += hours * hourly
+        rates = result['configuration'].get(
+            'need_rates_per_hour', {'hunger': 10, 'thirst': 15, 'fatigue': 5})
+        for need, hourly in rates.items():
+            if need in person.get('needs', {}):
+                updated = person['needs'][need] + hours * hourly
+                person['needs'][need] = min(100, updated) if need == 'recreation' else updated
     if result['resources']['power']:
         result['resources']['fuel_seconds'] = max(0, result['resources']['fuel_seconds'] - elapsed)
         result['resources']['fuel_hours'] = (result['resources']['fuel_seconds'] + 3599) // 3600
@@ -325,13 +340,13 @@ def _resolve_arrival(state, person_id, rng):
         door_id in person['possessions'] or 'master_key' in person['possessions']
         or (state['locations'][origin]['kind'] == 'bedroom'
             and state['doors'][door_id].get('opens_from_inside'))))
-    if state.get('version') == 11 and door_id:
+    if state.get('version') in (11, 12) and door_id:
         if state['locations'].get(destination, {}).get('kind') == 'bedroom':
             from ..v11.room_access import can_enter_room
             can_open_door = can_enter_room(state, person_id, destination)
         if state['locations'].get(origin, {}).get('kind') == 'bedroom':
             can_open_door = True
-    secured_door_state = deepcopy(state['doors'][door_id]) if state.get('version') == 11 and door_id else None
+    secured_door_state = deepcopy(state['doors'][door_id]) if state.get('version') in (11, 12) and door_id else None
     if can_open_door:
         door = state['doors'][door_id]
         door['open'] = True
@@ -357,10 +372,10 @@ def _resolve_arrival(state, person_id, rng):
                         'pace': activity['pace'],
                         **({'door_id': door_id,
                             'door_state_after_passage': deepcopy(state['doors'][door_id])}
-                           if state.get('version') == 11 and door_id else {}),
+                           if state.get('version') in (11, 12) and door_id else {}),
                         **({'group_journey_id': group_journey_id} if group_journey_id else {})})
     access_event = None
-    if state.get('version') == 11 and door_id:
+    if state.get('version') in (11, 12) and door_id:
         origin_kind = state['locations'][origin]['kind']
         destination_kind = state['locations'][destination]['kind']
         authority = person.get('room_access_authority') or {}
@@ -509,7 +524,7 @@ def _advance_without_routine(state, until, rng):
                                          {'journey_id': journey_id, 'request_id': journey['request_id']}))
         due_activities = [(person_id, person) for person_id, person in sorted(result['people'].items())
                           if (person.get('activity')
-                              and person['activity'].get('kind') in ('wait', 'rest', 'interaction', 'eating', 'downtime', 'recreation')
+                              and person['activity'].get('kind') in ('wait', 'rest', 'interaction', 'eating', 'downtime', 'recreation', 'offering')
                               and person['activity']['ends_at'] == boundary)]
         competing_meals = [entry for entry in due_activities if entry[1]['activity'].get('kind') == 'eating']
         rng.shuffle(competing_meals)
