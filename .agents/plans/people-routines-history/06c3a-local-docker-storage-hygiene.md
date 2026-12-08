@@ -35,7 +35,7 @@ This implements [ADR-0014](../../../docs/decisions/0014-bound-local-mysql-logs-a
 ### Task 3: Bound future terminal-run accumulation
 
 - [x] Add a small retention operation that preserves the five most recent completed/stopped runs, never considers active/paused/failed runs, removes child runs before parents, and safely skips a parent that still has a retained child.
-- [x] Apply retention when a run is created and after it becomes completed or stopped. Schedule post-transition cleanup after commit so it does not hold the transitioning run's row lock while pruning. Add behavior tests proving over-cap history is reduced after stop, normal completion and stop-after-worker-failure, while cascades and retained-parent protection still work.
+- [x] Apply retention when a run is created and after it becomes completed or stopped. Schedule post-transition cleanup after commit so it does not hold the transitioning run's row lock while pruning; cleanup errors are logged without changing a committed run's status. Add behavior tests proving over-cap history is reduced after stop, normal completion and stop-after-worker-failure, while cascades and retained-parent protection still work.
 - [x] Document how to inspect and invoke retention without including data-dump receipts or credentials.
 
 ### Task 4: Move and validate Docker Desktop storage

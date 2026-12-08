@@ -222,6 +222,32 @@ def test_worker_completes_at_seven_day_boundary():
     assert run.checkpoint['time'] == state['configuration']['duration_seconds']
 
 
+def test_cleanup_error_after_commit_does_not_mark_completed_worker_run_failed():
+    run_id = services.create_run(17)
+    run = SimulationRun.objects.get(pk=run_id)
+    state = run.checkpoint
+    state['time'] = state['configuration']['duration_seconds'] - 10
+    state['schedule'] = []
+    state['work_tasks'] = {}
+    for person in state['people'].values():
+        person['next_decision_at'] = state['configuration']['duration_seconds'] + 1
+        person['decision_reasons'] = []
+    run.checkpoint = state
+    run.save(update_fields=['checkpoint'])
+    services.resume_run(run_id)
+
+    def fail_cleanup():
+        raise RuntimeError('cleanup failed')
+
+    with patch('simulation.services.prune_terminal_runs', new=fail_cleanup):
+        run_once(run_id, claim_run(run_id), ScriptedJev())
+
+    run.refresh_from_db()
+    assert run.status == 'completed'
+    assert run.next_moment == 1
+    assert run.moments.get(sequence=0).status == 'committed'
+
+
 def test_received_message_triggers_a_new_decision_before_routine_tick():
     run_id = services.create_run(17)
     run = SimulationRun.objects.get(pk=run_id)

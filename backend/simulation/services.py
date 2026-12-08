@@ -75,7 +75,7 @@ def prune_terminal_runs(max_runs=MAX_RETAINED_TERMINAL_RUNS):
 def prune_terminal_runs_after_commit(status):
     """Prune only after the status change releases its row lock."""
     if status in TERMINAL_RUN_STATUSES:
-        transaction.on_commit(prune_terminal_runs)
+        transaction.on_commit(prune_terminal_runs, robust=True)
 
 
 @transaction.atomic
