@@ -44,6 +44,9 @@ Likely owning files: `backend/simulation/domain/v4/intentions.py`, `approaches.p
 - [x] Make a valid recorded inquiry actionable from an ordinary active intention. Filter unsupported inherited road choices after family wrapping, offer a grounded family proposal when dependents are present, and preserve the inquiry fields through group-travel execution.
 - [x] Keep the family travel response/review menu exclusive while a child or guardian decision is pending. When a teen-selected alternate is accepted, execute that destination and its `travel_to` approach, not the replaced reception inquiry.
 - [x] Apply inquiry-scoped cooldowns to solo and family reception visits. A failed unchanged inquiry is not immediately reoffered; a new observation or a distinct inquiry can make it actionable again.
+- [x] Keep reception queries within role and age boundaries: front-desk staff cannot ask their own desk, and children under 13 cannot independently pursue an inquiry to reception or a companion.
+- [x] Retain inquiry identity and failure evidence when a route is blocked for a solo or family trip, so the same blocked approach is suppressed while a distinct inquiry remains eligible.
+- [x] Interrupt family travel as a group when an information request or delivered reply reaches a travelling member; link the interruption to the triggering observation so a dependent cannot continue alone.
 - [x] Assert the danger-dependent shelter choice exists only with a current observed threat; keep a no-observation negative case.
 - [x] Prove the tests fail when the initial goal remapping or inquiry option is removed, implement the v11 path, and run the focused tests. Confirm options contain no hidden road fact.
 
@@ -77,6 +80,7 @@ Likely owning files: `backend/simulation/domain/v4/intentions.py`, `approaches.p
 - [x] Preserve the inherited actor-eligibility gate before adding v11 choices, and revalidate sender health and infection status when a scheduled message completes.
 - [x] Close only the matching open road inquiry after a confirmed report is delivered by reception or a companion. Keep unrelated current intentions unchanged.
 - [x] Add the communication request and source events to the recipient's decision context. Include approach and intention identifiers in outcomes so later playback can connect the events.
+- [x] Keep group-travel interruptions consistent at both request creation and message delivery, including participant observations and an event link for the later causal trace.
 - [x] Prove the option test fails without the claim-specific builder, then run focused resolution, interruption, family and replay-related tests.
 
 ## Task 5: Run-level verification and handoff

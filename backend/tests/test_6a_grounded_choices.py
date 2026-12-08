@@ -3,8 +3,11 @@ from simulation.domain.v11.scenario import generate_scenario_v11
 from simulation.domain.v4.approaches import complete_approach, start_approach
 from simulation.domain.randomness import restore
 from simulation.domain.v4.rules import resolve_decisions_v4
+from simulation.domain.v4.travel import advance_v4, _known_route
 from simulation.domain.v8.family_travel import (begin_family_travel_request,
                                                  present_dependents, resolve_family_option)
+from simulation.domain.v11.simulation import evolve_moment_v11
+from types import SimpleNamespace
 import pytest
 
 
@@ -54,6 +57,169 @@ def test_front_desk_staff_are_not_offered_to_ask_their_own_reception_desk():
         person['intention'] = {'id': 'duty-1', 'kind': 'duty', 'status': 'active'}
         options = available_decisions_v11(state, person['id'])
         assert not any(option.get('approach') == 'ask_reception' for option in options)
+
+
+def test_reception_staff_do_not_get_self_query_option_for_actionable_inquiry():
+    state = generate_scenario_v11(21)
+    staff = next(person for person in state['people'].values() if person['role'] == 'receptionist')
+    staff['location'] = 'reception'
+    staff['intention'] = {'id': 'staff-duty', 'kind': 'duty', 'status': 'active'}
+    staff['knowledge'] = [item for item in staff['knowledge'] if item.get('topic') != 'road']
+    staff['road_inquiry'] = {'id': 'staff-inquiry', 'status': 'open',
+                             'reason': 'A guest asked whether they can travel',
+                             'source_id': 'guest-question', 'created_at': state['time']}
+
+    assert not any(option.get('approach') == 'ask_reception'
+                   for option in available_decisions_v11(state, staff['id']))
+
+
+def test_young_child_cannot_turn_a_grounded_inquiry_into_solo_reception_travel():
+    state = generate_scenario_v11(21)
+    child = next(person for person in state['people'].values()
+                 if person['role'] == 'guest' and person['age'] <= 6
+                 and person['location'] != 'reception' and _known_route(state, person, 'reception'))
+    child['road_inquiry'] = {'id': 'child-inquiry', 'status': 'open',
+                             'reason': 'A family member asked about travel',
+                             'source_id': 'question-event', 'created_at': state['time']}
+
+    assert not any(option.get('approach') == 'ask_reception'
+                   or option.get('selected_approach') == 'ask_reception'
+                   for option in available_decisions_v11(state, child['id']))
+
+
+def test_blocked_solo_inquiry_retains_identity_and_suppresses_same_retry():
+    state = generate_scenario_v11(21)
+    person = state['people']['person_1']
+    person['location'] = person['bedroom']
+    person['intention'] = {'id': 'ordinary-rest', 'kind': 'rest', 'status': 'active'}
+    person['road_inquiry'] = {'id': 'blocked-inquiry', 'status': 'open',
+                              'reason': 'A family member asked whether they can travel',
+                              'source_id': 'question-event', 'created_at': state['time']}
+    route = _known_route(state, person, 'reception')
+    edge = next(edge for edge in state['connections']
+                if edge['from'] == person['location'] and edge['to'] == route[0])
+    state['doors'][edge['door']]['barricaded'] = True
+    option = next(option for option in available_decisions_v11(state, person['id'])
+                  if option.get('inquiry_id') == 'blocked-inquiry')
+    decision = SimpleNamespace(request_id=person['id'], request={'person_id': person['id']},
+                               answer={'option_id': option['id']})
+
+    state, _ = evolve_moment_v11(state, [decision])
+    end = state['people'][person['id']]['activity']['ends_at']
+    state, events = advance_v4(state, end, restore(state['random_state']))
+
+    failed = next(event for event in events if event['kind'] == 'approach_failed')
+    assert failed['data']['inquiry_id'] == 'blocked-inquiry'
+    assert state['people'][person['id']]['attempts'][-1]['inquiry_id'] == 'blocked-inquiry'
+    assert not any(option.get('inquiry_id') == 'blocked-inquiry'
+                   and (option.get('approach') == 'ask_reception'
+                        or option.get('selected_approach') == 'ask_reception')
+                   for option in available_decisions_v11(state, person['id']))
+
+
+def test_information_request_interrupts_guardian_and_child_as_one_group():
+    state = generate_scenario_v11(21)
+    asker, guardian, child = (state['people'][f'person_{number}'] for number in (1, 3, 4))
+    for person in (asker, guardian, child):
+        person['location'] = 'bedroom_2'
+        person['known_locations'] = list(state['locations'])
+        person['known_connections'] = [{'from': edge['from'], 'to': edge['to']}
+                                       for edge in state['connections']]
+        person['intention'] = {'id': f"ordinary-rest-{person['id']}", 'kind': 'rest', 'status': 'active'}
+    asker['relationships'].append({'kind': 'companion', 'person_id': guardian['id'],
+                                   'trust': 8, 'importance': 0.5})
+    asker['road_inquiry'] = {'id': 'ask-guardian', 'status': 'open',
+                             'reason': 'Where is the road report?', 'source_id': 'event-ask',
+                             'created_at': state['time']}
+    guardian['road_inquiry'] = {'id': 'guardian-inquiry', 'status': 'open',
+                                'reason': 'A family member asked about travel',
+                                'source_id': 'event-family', 'created_at': state['time']}
+    ask = next(option for option in available_decisions_v11(state, asker['id'])
+               if option.get('approach') == 'ask_person' and option['target'] == guardian['id'])
+    travel = next(option for option in available_decisions_v11(state, guardian['id'])
+                  if option.get('selected_approach') == 'ask_reception')
+    state, _ = evolve_moment_v11(state, [SimpleNamespace(
+        request_id=asker['id'], request={'person_id': asker['id']},
+        answer={'option_id': ask['id']})])
+    state, _ = advance_v4(state, 25, restore(state['random_state']))
+    state, _ = evolve_moment_v11(state, [SimpleNamespace(
+        request_id=guardian['id'], request={'person_id': guardian['id']},
+        answer={'option_id': travel['id']})])
+    state, events = advance_v4(state, 30, restore(state['random_state']))
+
+    journey = next(iter(state['family_journeys'].values()))
+    assert journey['status'] == 'interrupted'
+    assert all(state['people'][person_id]['activity'] is None for person_id in (guardian['id'], child['id']))
+    assert any(event['kind'] == 'family_travel_interrupted' for event in events)
+
+
+def test_reply_delivery_interrupts_guardian_and_child_as_one_group():
+    state = generate_scenario_v11(21)
+    sender, guardian, child = (state['people'][f'person_{number}'] for number in (1, 3, 4))
+    for person in (sender, guardian, child):
+        person['location'] = 'bedroom_2'
+        person['known_locations'] = list(state['locations'])
+        person['known_connections'] = [{'from': edge['from'], 'to': edge['to']}
+                                       for edge in state['connections']]
+        person['intention'] = {'id': f"ordinary-rest-{person['id']}", 'kind': 'rest', 'status': 'active'}
+    guardian['road_inquiry'] = {'id': 'guardian-inquiry', 'status': 'open',
+                                'reason': 'A family member asked about travel',
+                                'source_id': 'event-family', 'created_at': state['time']}
+    sender['knowledge'].append({'id': 'road-report', 'kind': 'reported', 'topic': 'road',
+                                'claim': 'The road is closed.', 'source': 'receptionist-1',
+                                'time': state['time'], 'visibility': 'shareable'})
+    sender['communication_requests'] = [{
+        'id': 'reply-request', 'recipient_id': guardian['id'], 'topic': 'road',
+        'source_event_id': 'question-event', 'created_at': state['time'], 'status': 'pending'}]
+    travel = next(option for option in available_decisions_v11(state, guardian['id'])
+                  if option.get('selected_approach') == 'ask_reception')
+    state, _ = evolve_moment_v11(state, [SimpleNamespace(
+        request_id=guardian['id'], request={'person_id': guardian['id']},
+        answer={'option_id': travel['id']})])
+    tell = next(option for option in available_decisions_v11(state, sender['id'])
+                if option.get('message', {}).get('request_id') == 'reply-request')
+    state, _ = evolve_moment_v11(state, [SimpleNamespace(
+        request_id=sender['id'], request={'person_id': sender['id']},
+        answer={'option_id': tell['id']})])
+    end = state['people'][sender['id']]['activity']['ends_at']
+    state['time'] = end
+    state, events = complete_approach(state, sender['id'])
+
+    journey = next(iter(state['family_journeys'].values()))
+    assert journey['status'] == 'interrupted'
+    assert all(state['people'][person_id]['activity'] is None for person_id in (guardian['id'], child['id']))
+    assert any(event['kind'] == 'family_travel_interrupted'
+               and event['data']['reason'] == 'message_received' for event in events)
+
+
+def test_blocked_family_inquiry_records_identity_and_suppresses_same_retry():
+    state = generate_scenario_v11(21)
+    guardian, child = state['people']['person_3'], state['people']['person_4']
+    guardian['intention'] = {'id': 'ordinary-rest', 'kind': 'rest', 'status': 'active'}
+    guardian['road_inquiry'] = {'id': 'blocked-family-inquiry', 'status': 'open',
+                                'reason': 'A family member asked whether they can travel',
+                                'source_id': 'family-question', 'created_at': state['time']}
+    route = _known_route(state, guardian, 'reception')
+    edge = next(edge for edge in state['connections']
+                if edge['from'] == guardian['location'] and edge['to'] == route[0])
+    state['doors'][edge['door']]['barricaded'] = True
+    proposal = next(option for option in available_decisions_v11(state, guardian['id'])
+                    if option.get('inquiry_id') == 'blocked-family-inquiry')
+    state, _ = evolve_moment_v11(state, [SimpleNamespace(
+        request_id=guardian['id'], request={'person_id': guardian['id']},
+        answer={'option_id': proposal['id']})])
+    end = state['people'][guardian['id']]['activity']['ends_at']
+    state, events = advance_v4(state, end, restore(state['random_state']))
+
+    interrupted = next(event for event in events if event['kind'] == 'family_travel_interrupted')
+    assert interrupted['data']['inquiry_id'] == 'blocked-family-inquiry'
+    guardian, child = state['people'][guardian['id']], state['people'][child['id']]
+    assert guardian['attempts'][-1]['inquiry_id'] == 'blocked-family-inquiry'
+    assert child['activity'] is None
+    assert not any(option.get('inquiry_id') == 'blocked-family-inquiry'
+                   and (option.get('approach') == 'ask_reception'
+                        or option.get('selected_approach') == 'ask_reception')
+                   for option in available_decisions_v11(state, guardian['id']))
 
 
 def test_road_inquiry_requires_a_recorded_reason_and_unknown_answer():

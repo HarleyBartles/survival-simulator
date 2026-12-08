@@ -350,14 +350,19 @@ def complete_approach(state, person_id, rng=None):
         responder['decision_reasons'] = list(dict.fromkeys(
             [*responder.get('decision_reasons', []), 'information_requested']))
         responder['next_decision_at'] = state['time']
+        communication_events.append(request_event)
         responder_activity = responder.get('activity')
         if responder_activity and responder_activity.get('status') in ('travelling', 'active'):
-            responder_activity['status'] = 'interrupted'
-            responder_activity['interrupted_at'] = state['time']
-            responder_activity['interruption_event_id'] = request_event['id']
+            if responder_activity.get('group_journey_id'):
+                from .travel import _interrupt_group_journey
+                communication_events.extend(_interrupt_group_journey(
+                    state, responder_activity['group_journey_id'], 'information_requested'))
+            else:
+                responder_activity['status'] = 'interrupted'
+                responder_activity['interrupted_at'] = state['time']
+                responder_activity['interruption_event_id'] = request_event['id']
         from .history import record_person_history
         record_person_history(responder, request_event, 'information_requested')
-        communication_events.append(request_event)
     if approach['kind'] == 'meet_companion':
         known = person.setdefault('known_person_locations', {}).get(approach['target'])
         if isinstance(known, dict):
@@ -380,13 +385,18 @@ def complete_approach(state, person_id, rng=None):
         recipient['next_decision_at'] = state['time']
         activity = recipient.get('activity')
         if activity and activity.get('status') in ('travelling', 'active'):
-            activity['status'] = 'interrupted'
-            activity['interrupted_at'] = state['time']
-            activity['interruption_event_id'] = event['id']
-            if activity.get('kind') == 'travel':
-                activity['progress_seconds'] = min(
-                    activity['ends_at'] - activity['started_at'],
-                    max(0, state['time'] - activity['started_at']))
+            if activity.get('group_journey_id'):
+                from .travel import _interrupt_group_journey
+                communication_events.extend(_interrupt_group_journey(
+                    state, activity['group_journey_id'], 'message_received'))
+            else:
+                activity['status'] = 'interrupted'
+                activity['interrupted_at'] = state['time']
+                activity['interruption_event_id'] = event['id']
+                if activity.get('kind') == 'travel':
+                    activity['progress_seconds'] = min(
+                        activity['ends_at'] - activity['started_at'],
+                        max(0, state['time'] - activity['started_at']))
     activity_events = []
     if person.get('intention') and person['intention'].get('status') == 'completed':
         person['approach'] = None

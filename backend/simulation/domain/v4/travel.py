@@ -162,6 +162,8 @@ def _interrupt_group_journey(state, journey_id, reason, obstacle=None):
     if request:
         request['status'] = 'interrupted'
     events = []
+    guardian = state['people'][journey['guardian_id']]
+    approach = deepcopy(guardian.get('approach') or {})
     for person_id in journey['member_ids']:
         person = state['people'][person_id]
         activity = person.get('activity') or {}
@@ -173,10 +175,35 @@ def _interrupt_group_journey(state, journey_id, reason, obstacle=None):
             person.setdefault('pending_observations', []).append(
                 {'kind': 'family_travel_interrupted', 'time': state['time'],
                  'location': person['location'], 'actors': list(journey['member_ids'])})
-    events.append(make_event(state, 'family_travel_interrupted', journey['member_ids'],
-                             state['people'][journey['guardian_id']]['location'],
-                             {'journey_id': journey_id, 'request_id': journey['request_id'],
-                              'reason': reason, **({'obstacle': obstacle} if obstacle else {})}))
+    attempt = None
+    if reason == 'route_blocked' and approach:
+        attempt = {'approach_id': approach.get('id'), 'intention_id': approach.get('intention_id'),
+                   'approach': approach.get('kind'), 'target': approach.get('target'),
+                   'time': state['time'], 'outcome': 'blocked', 'observed_change': obstacle,
+                   **{key: deepcopy(approach[key]) for key in
+                      ('inquiry_id', 'inquiry_source_id', 'inquiry_created_at') if key in approach}}
+        guardian.setdefault('attempts', []).append(attempt)
+        guardian['last_approach_result'] = deepcopy(attempt)
+    event = make_event(state, 'family_travel_interrupted', journey['member_ids'],
+                       guardian['location'],
+                       {'journey_id': journey_id, 'request_id': journey['request_id'],
+                        'reason': reason, **({'obstacle': obstacle} if obstacle else {}),
+                        **({'approach': attempt['approach'], 'target': attempt['target'],
+                            'outcome': 'blocked',
+                            **{key: attempt[key] for key in
+                               ('inquiry_id', 'inquiry_source_id', 'inquiry_created_at') if key in attempt}}
+                           if attempt else {})})
+    for person_id in journey['member_ids']:
+        for observation in state['people'][person_id].get('pending_observations', []):
+            if (observation.get('kind') == 'family_travel_interrupted'
+                    and observation.get('time') == state['time']
+                    and observation.get('actors') == list(journey['member_ids'])
+                    and 'event_id' not in observation):
+                observation['event_id'] = event['id']
+    if attempt:
+        guardian['approach'] = None
+        guardian['next_decision_at'] = state['time']
+    events.append(event)
     return events
 
 
@@ -276,7 +303,9 @@ def _resolve_arrival(state, person_id, rng):
         if approach:
             attempt = {'intention_id': approach['intention_id'], 'approach': approach['kind'],
                        'target': approach['target'], 'time': state['time'], 'outcome': 'blocked',
-                       'observed_change': obstacle}
+                       'observed_change': obstacle,
+                       **{key: deepcopy(approach[key]) for key in
+                          ('inquiry_id', 'inquiry_source_id', 'inquiry_created_at') if key in approach}}
             person['attempts'].append(attempt)
             person['last_approach_result'] = deepcopy(attempt)
             person['approach'] = None
@@ -284,7 +313,10 @@ def _resolve_arrival(state, person_id, rng):
             failed = make_event(state, 'approach_failed', [person_id], origin,
                                 {'intention_id': attempt['intention_id'],
                                  'approach': attempt['approach'], 'target': attempt['target'],
-                                 'outcome': 'blocked', 'observed_obstacle': obstacle})
+                                 'outcome': 'blocked', 'observed_obstacle': obstacle,
+                                 **{key: attempt[key] for key in
+                                    ('inquiry_id', 'inquiry_source_id', 'inquiry_created_at')
+                                    if key in attempt}})
             return [event, failed]
         return [event]
     edge = _edge(state, origin, destination)

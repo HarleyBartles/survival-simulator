@@ -114,7 +114,9 @@ def available_decisions_v11(state, person_id):
 
     options = [option for option in options if not inherited_road_choice(option)]
     options = _message_options(state, person, options)
-    if (inquiry and not _inquiry_retry_suppressed(
+    if (inquiry and person.get('role') not in ('manager', 'receptionist')
+            and person.get('age', 18) >= 13
+            and not _inquiry_retry_suppressed(
                 state, person, 'ask_reception', 'reception', inquiry.get('id'))
             and 'reception' in person.get('known_locations', [])
             and _known_route(state, person, 'reception') is not None):
@@ -134,7 +136,7 @@ def available_decisions_v11(state, person_id):
             options.append(proposal)
         elif not dependents:
             options.append(base)
-    if inquiry:
+    if inquiry and person.get('age', 18) >= 13:
         companion_ids = {relation.get('person_id') for relation in person.get('relationships', [])
                          if relation.get('kind') == 'companion'}
         for other_id in sorted(companion_ids):
