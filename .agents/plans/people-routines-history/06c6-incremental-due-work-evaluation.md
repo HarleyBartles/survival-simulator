@@ -93,9 +93,9 @@
 
 The three unprofiled repeats produced a median wall time of **8.28 seconds in snapshot mode** and **0.97 seconds in owned mode** (8.6x faster). Each mode had 24 boundaries, 181 scripted choices and 735 events. A direct full-result comparison confirmed identical ordered decisions, events, final outcomes and RNG state.
 
-Across owned repeats, median decision collection was **181 ms**, next-boundary discovery **6.4 ms**, and engine evolution **493 ms**. Using the plan's gate, decision collection plus next-boundary discovery consumed **19.4%** of median owned run wall time. This crosses the 10% investigation threshold. The owned profile ranks `available_decisions_v13` and `prepare_decisions_v13` as the largest remaining discovery-related functions; next-boundary search itself is small. cProfile is used only to rank costs: the snapshot profile shows 24.3 million `deepcopy` calls (35.9 profiled seconds), while owned mode shows 973 thousand (1.39 profiled seconds).
+Across owned repeats, median outer decision collection was **181 ms**, next-boundary discovery **6.4 ms**, and engine evolution **493 ms**. Using the plan's gate, the measured outer `prepare_decisions_v13` collection plus `next_boundary` discovery consumed **19.4%** of median owned run wall time. This crosses the 10% investigation threshold for further study; it does not account for scheduler/readiness scans nested inside engine evolution. The owned profile ranks `available_decisions_v13` and `prepare_decisions_v13` as discovery-related functions; next-boundary search itself is small. cProfile is used only to rank costs: the snapshot profile shows 24.3 million `deepcopy` calls (35.9 profiled seconds), while owned mode shows 973 thousand (1.39 profiled seconds).
 
-The owned queue diagnostic matched scan readiness and scheduled boundaries at all 24 boundaries. The person scan considered all 100 people at each boundary (2,400 person-boundary checks); the rebuilt queue held 3,506 entries and produced 191 decision-candidate person checks across boundaries (181 choices; reasons can coalesce). Eight boundaries had no decisions. Rebuilding cost 33.9 ms and total diagnostic work 90.5 ms. Because this queue is reconstructed from snapshots, its timing is not evidence that an incrementally maintained queue will be faster. It is enough to justify a bounded evaluator-only incremental-queue prototype that measures update costs against the current person scan while retaining deterministic outcome parity; it does not justify changing the live worker or adopting a database/broker.
+The owned queue diagnostic matched scan readiness and scheduled boundaries at all 24 boundaries. The outer person scan considered all 100 people at each boundary (2,400 person-boundary checks); the rebuilt queue held 3,506 entries and produced 191 decision-candidate person checks across boundaries (181 choices; reasons can coalesce). Eight boundaries had no decisions. Rebuilding cost 33.9 ms and total diagnostic work 90.5 ms. Because this queue is reconstructed from snapshots, its timing is not evidence that an incrementally maintained queue will be faster. It is enough to justify a bounded evaluator-only incremental-queue prototype that measures update costs against the current person scan while retaining deterministic outcome parity; it does not justify changing the live worker or adopting a database/broker.
 
 These are scripted choices, not Jev provider calls; they do not measure network latency or decision quality. Findings are specific to seed 61308, this 100-person scenario and a 1,800-second horizon. Raw output and profiles remain in `Z:\_agent-scratch\survival-simulator`.
 
@@ -112,9 +112,9 @@ These are scripted choices, not Jev provider calls; they do not measure network 
 - Produces: stage 6c.6 status and the justified next stage, without claiming that a diagnostic rebuilt from the snapshot is incremental.
 
 - [x] Record a pending evaluator-only incremental-queue prototype after this stage because the measured scan crossed the materiality threshold; retain decision, event, outcome and RNG parity as its contracts, and leave the live worker unchanged.
-- [ ] Mark 6c.6 complete after this PR merges.
-- [ ] Obtain the required fresh exact-head subagent review, address findings and merge only on an explicit approval. Fast-forward `main` after merge.
-- [ ] Run `git diff --check`; leave the long 100-person evaluator and any other extended run outside the regular test path.
+- [x] Mark 6c.6 complete after this PR merges.
+- [x] Obtain the required fresh exact-head subagent review, address findings and merge only on an explicit approval. Fast-forward `main` after merge.
+- [x] Run `git diff --check`; leave the long 100-person evaluator and any other extended run outside the regular test path.
 
 ## Acceptance
 
