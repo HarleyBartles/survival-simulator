@@ -89,11 +89,12 @@ def test_mysql_entity_store_round_trips_independently_addressable_state():
         restored = store.load_state()
 
         assert restored == state
-        stale_owner = MySqlStateStore(
-            connection, run_id, lease_owner='superseded-worker', lease_token='stale',
+        replacement_owner = MySqlStateStore(
+            connection, run_id, lease_owner='timing-evaluator', lease_token='replacement-worker',
             event_stream_enabled=True)
+        replacement_owner.acquire_run_lease()
         with pytest.raises(RuntimeError, match='ownership/fencing token mismatch'):
-            stale_owner.freeze_boundary(1, 0, state['time'], [])
+            store.freeze_boundary(1, 0, state['time'], [])
         with connection.cursor() as cursor:
             cursor.execute('DELETE FROM timing_eval_person WHERE run_id=%s AND person_id=%s',
                            (run_id, 'person_1'))
@@ -239,6 +240,7 @@ def test_mysql_event_loop_recovers_frozen_decisions_and_matches_json_engine():
         stream_count_before = store._execute(
             'SELECT COUNT(*) AS n FROM timing_eval_stream WHERE run_id=%s',
             (run_id,), fetch=True)[0]['n']
+        store.acquire_run_lease()
         store.save_answers(first_saved['boundary_sequence'], {
             first_saved['person_id']: first_saved['answer_json']})
         stream_count_after = store._execute(

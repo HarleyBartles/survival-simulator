@@ -569,6 +569,24 @@ class MySqlStateStore:
         return bool(self._execute('SELECT run_id FROM timing_eval_run WHERE run_id=%s',
                                   (self.run_id,), fetch=True))
 
+    def acquire_run_lease(self):
+        """Fence prior workers before a restarted evaluator resumes this run."""
+        self.connection.begin()
+        self.metrics['transactions'] += 1
+        try:
+            rows = self._execute(
+                'SELECT entity_version FROM timing_eval_run WHERE run_id=%s FOR UPDATE',
+                (self.run_id,), fetch=True)
+            if not rows:
+                raise RuntimeError('Cannot acquire a lease for a missing run')
+            self._execute(
+                'UPDATE timing_eval_run SET lease_owner=%s, lease_token=%s WHERE run_id=%s',
+                (self.lease_owner, self.lease_token, self.run_id))
+            self.connection.commit()
+        except Exception:
+            self.connection.rollback()
+            raise
+
     def _check_run_fence(self, run_row):
         if (run_row['lease_owner'] != self.lease_owner
                 or run_row['lease_token'] != self.lease_token):
@@ -799,6 +817,14 @@ class MySqlStateStore:
         self.connection.begin()
         self.metrics['transactions'] += 1
         try:
+            lease_rows = self._execute(
+                'SELECT lease_owner, lease_token FROM timing_eval_run WHERE run_id=%s FOR UPDATE',
+                (self.run_id,), fetch=True)
+            if lease_rows:
+                run_row = latest.get(('timing_eval_run', (self.run_id,)))
+                if run_row:
+                    run_row['lease_owner'] = lease_rows[0]['lease_owner']
+                    run_row['lease_token'] = lease_rows[0]['lease_token']
             for table in ('timing_eval_run', *_STATE_TABLES):
                 self._execute(f'DELETE FROM {table} WHERE run_id=%s', (self.run_id,))
             self._execute('DELETE FROM timing_eval_boundary WHERE run_id=%s', (self.run_id,))

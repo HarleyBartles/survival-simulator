@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import tracemalloc
+from uuid import uuid4
 from time import perf_counter
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -28,7 +29,8 @@ _HANDLER_BY_PHASE = {
 
 def run_mysql_scenario(initial_state, connection, *, run_id, decision_policy,
                        horizon_seconds, interrupt_after=None, checkpoint_interval=5,
-                       stop_after_commits=None, event_stream_enabled=False):
+                       stop_after_commits=None, event_stream_enabled=False,
+                       lease_owner='timing-evaluator', lease_token=None):
     """Run the existing rules while MySQL owns current state and due-work dispatch.
 
     `interrupt_after` can be `freeze` or `answers` to exercise restart recovery.
@@ -40,12 +42,17 @@ def run_mysql_scenario(initial_state, connection, *, run_id, decision_policy,
     if not isinstance(horizon_seconds, int) or isinstance(horizon_seconds, bool) or horizon_seconds <= 0:
         raise ValueError('The evaluation horizon must be a positive integer')
 
-    store = MySqlStateStore(connection, run_id, event_stream_enabled=event_stream_enabled)
+    lease_token = lease_token or uuid4().hex
+    store = MySqlStateStore(connection, run_id, lease_owner=lease_owner,
+                            lease_token=lease_token,
+                            event_stream_enabled=event_stream_enabled)
     store.ensure_schema()
     if not store.run_exists():
         initial = deepcopy(initial_state)
         initial['configuration']['duration_seconds'] = horizon_seconds
         store.initialize(initial)
+    else:
+        store.acquire_run_lease()
 
     dispatches = []
     store.dispatches = dispatches
