@@ -36,7 +36,7 @@ The design recommends one capable adult resident may consent, security access re
 
 - Version registry and serializers: `backend/simulation/domain/versions.py`, `backend/simulation/domain/v9/scenario.py`, and the v9 person-state contract.
 - Timed movement/door checks: `backend/simulation/domain/v4/travel.py`; family-group requests and travel: `backend/simulation/domain/v8/family_travel.py` and `backend/simulation/domain/v9/family_care.py`.
-- Current intention/choice generation and execution: `backend/simulation/domain/v9/intentions.py`, `backend/simulation/domain/v9/rules.py`, plus the versioned wrappers discovered at execution.
+- Current intention/choice generation and execution: `backend/simulation/domain/v9/intentions.py` and `backend/simulation/domain/v9/simulation.py`, plus the versioned wrappers discovered at execution.
 - Persisted event, checkpoint and replay contracts: `backend/simulation/services.py`, `backend/simulation/api.py`, and existing run/event models.
 - Presentation: `frontend/src/components/Timeline.tsx`, `frontend/src/components/PersonDetail.tsx`, and `frontend/src/components/HotelPlayback.tsx`.
 - Tests: current domain tests under `backend/tests/`; refresh the exact modules during planning rather than preserving obsolete v9 assumptions.
@@ -53,8 +53,9 @@ The design recommends one capable adult resident may consent, security access re
 ### 2. Separate room knowledge from permission
 
 - [ ] Let a person route to a known room door using party knowledge, observation or a sourced report without granting entry.
-- [ ] Make every door crossing validate an explicit live visit grant or the accepted staff role-and-purpose rule. Ensure no travel route or arrival path bypasses the check.
+- [ ] Make every outside-to-room crossing validate an explicit live visit grant, an assigned resident's own room key, or the accepted staff role-and-purpose rule. Preserve normal egress from an occupied bedroom, including when its exterior door is locked. Ensure no travel route or arrival path bypasses these checks.
 - [ ] Add a failing-before-fix test: a guest who knows another room's location reaches the door but cannot cross without consent. Add negative cases for refusal, missing host and stale request.
+- [ ] Add positive tests that an assigned resident can return to their own room and an occupant can leave it, alongside negative cases proving those authorities do not grant access to another person's room.
 
 ### 3. Implement visitor requests and host consent
 
@@ -74,7 +75,7 @@ The design recommends one capable adult resident may consent, security access re
 ### 5. Expose the result in API and UI
 
 - [ ] Include request, response, entry, refusal and exit events in the current event/timeline contract with readable actors, purpose and outcome.
-- [ ] Show only the selected person's permitted visitor history; do not publish private room occupancy to other people or global tooltips.
+- [ ] Keep private occupancy and visitor history out of simulated characters' knowledge and Jev packets unless they observe or receive a sourced report. The human operator's existing playback/map remains a world-state view and may show actual locations and recorded access events, clearly distinguished from character knowledge.
 - [ ] Keep existing role fill/status ring semantics and legend intact. Check the selected-person pane and timeline distinguish permission from physical door state.
 
 ### 6. Validate, run and close out

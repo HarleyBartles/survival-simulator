@@ -57,7 +57,7 @@ Keep these facts distinct in snapshots and event history:
 - visit permission and its start, crossing and end state;
 - physical door state, including whether it is open, locked or barricaded.
 
-Record requests, host responses, entries, exits, refusals, expirations and staff entries with actor IDs, room, time, purpose, source and event IDs. Replay and forks consume recorded decisions and events; they do not issue new Jev calls. The timeline and person detail should explain who requested entry, who responded, who entered, and whether the permission remains active. Do not show unrelated people private room occupancy or visitor history.
+Record requests, host responses, entries, exits, refusals, expirations and staff entries with actor IDs, room, time, purpose, source and event IDs. Replay and forks consume recorded decisions and events; they do not issue new Jev calls. The timeline and person detail should explain who requested entry, who responded, who entered, and whether the permission remains active. These privacy limits govern autonomous people and Jev packets: the human operator's existing playback/map remains a world-state view and may show actual locations and recorded access events. Keep that distinction explicit in the UI; do not let observer-facing truth become character knowledge.
 
 The current Phaser map already uses dot fill for guest versus staff and the outer ring for infection/health status. Keep that encoding and its legend/hover status when adding room-access details; access history belongs in the selected-person detail and timeline rather than another ambiguous marker color.
 
@@ -71,6 +71,7 @@ The current Phaser map already uses dot fill for guest versus staff and the oute
 ## Acceptance criteria
 
 - A person who knows another room can reach its door without gaining entry permission.
+- An assigned resident can enter their own room, and an occupant can exit it, without a visitor grant; neither path permits entry to another room.
 - A visitor's request reaches only a resident who can perceive it; the packet does not reveal hidden occupancy.
 - Admission is limited to the named group, room and purpose; physical door security is restored after passage.
 - Refusal, no response, a stale request, or a missing host never permits movement through the door.
