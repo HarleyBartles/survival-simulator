@@ -35,6 +35,8 @@
 
 ### Task 1: Build a reproducible evaluation runner
 
+**Status:** in progress.
+
 **Files:**
 
 - Create: `backend/simulation/timing_eval/__init__.py`
