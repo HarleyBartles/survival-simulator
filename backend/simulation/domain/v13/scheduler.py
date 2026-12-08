@@ -12,7 +12,7 @@ def prepare_decisions_v13(state):
         request.update({'simulation_version': SIMULATION_VERSION,
                         'context_semantics_version': CONTEXT_SEMANTICS_VERSION,
                         'decision_context_mode': DECISION_CONTEXT_MODE,
-                        'context': perceive_v13(state, request['person_id'])})
+                        'context': perceive_v13(state, request['person_id'], request['options'])})
     return requests
 
 

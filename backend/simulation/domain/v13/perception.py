@@ -5,6 +5,7 @@ from copy import deepcopy
 from ..v4.perception import perceive_v4
 from ..v8.perception import _family_travel_context
 from ..v9.context_history import compact_history_for_context
+from .intentions import available_decisions_v13
 from .person_state import normalize_person_context
 
 
@@ -37,7 +38,24 @@ def _request_context(state, person_id):
                               for grant in own_grants]}
 
 
-def perceive_v13(state, person_id):
+def _work_task_context(state, person_id, options=None):
+    person = state['people'][person_id]
+    if person.get('role') != 'housekeeping':
+        return []
+    task_ids = {task_id for task_id in (person.get('active_work_task_id'),
+                                        person.get('paused_work_task_id')) if task_id}
+    offered = available_decisions_v13(state, person_id) if options is None else options
+    task_ids.update(option['task_id'] for option in offered
+                    if option.get('kind', '').startswith('work_task_') and option.get('task_id'))
+    fields = ('id', 'type', 'department', 'source', 'purpose', 'priority', 'room_id',
+              'due_at', 'review_at', 'status', 'owner_id', 'progress_seconds',
+              'duration_seconds')
+    return [{key: deepcopy(task[key]) for key in fields}
+            for task_id in sorted(task_ids)
+            if (task := state.get('work_tasks', {}).get(task_id))]
+
+
+def perceive_v13(state, person_id, options=None):
     context = perceive_v4(state, person_id)
     person = state['people'][person_id]
     context['person'].update({
@@ -71,6 +89,7 @@ def perceive_v13(state, person_id):
         if item.get('offering_id') in offering_definitions
     ]
     context['offering_observations'] = deepcopy(person.get('offering_observations', {}))
+    context['work_tasks'] = _work_task_context(state, person_id, options)
     context = normalize_person_context(context, state)
     context['decision_contract']['fields']['known_person_locations'] = {
         'source': 'this person\'s observations or named reports only',
@@ -94,6 +113,11 @@ def perceive_v13(state, person_id):
     context['decision_contract']['fields']['road_inquiry'] = {
         'source': 'a recorded unresolved question with its source event and time',
         'effect': 'Only an open inquiry without a confirmed personal road report enables a follow-up question.'}
+    context['decision_contract']['fields']['work_tasks'] = {
+        'source': 'housekeeping department work-list options and this worker\'s active or paused task',
+        'fields': 'purpose, room, priority, due and review times, owner, status, source and progress',
+        'priority_scale': 'normalized [0, 1]; 0 is lowest urgency and 1 is highest urgency',
+        'effect': 'Supports weighing work against other priorities; it is not a command and does not reveal room occupancy or danger.'}
     context['decision_contract']['fields']['communication_requests'] = {
         'source': 'a question directly asked of this person and recorded from the exchange',
         'effect': 'A pending request can be answered only from this person\'s shareable knowledge.'}

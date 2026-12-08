@@ -6,10 +6,12 @@ from simulation.domain.versions import (CURRENT_SIMULATION_VERSION,
                                         SUPPORTED_SIMULATION_VERSIONS,
                                         functions_for_version, scenario_for_version)
 from simulation.domain.v13.intentions import available_decisions_v13
-from simulation.domain.v13.simulation import (_start_cleaning_on_entry,
+from simulation.domain.v13.simulation import (_create_room_request,
+                                              _start_cleaning_on_entry,
                                               advance_v13,
                                               complete_approach_v13,
                                               evolve_moment_v13)
+from simulation.domain.v13.perception import perceive_v13
 from simulation.domain.v4.schedule import next_boundary
 from simulation.domain.v13.tasks import (TASK_REVIEW_DELAY_SECONDS, claim_task,
                                          defer_task, review_deferred_tasks)
@@ -242,6 +244,59 @@ def test_later_response_defers_the_owned_task_and_releases_the_housekeeper():
     assert resolved['people'][housekeeper['id']].get('active_work_task_id') is None
     assert any(event['kind'] == 'work_task_deferred'
                and event['data']['request_id'] == request['id'] for event in events)
+
+
+def test_shared_room_housekeeping_knock_selects_one_adult_responder():
+    state = scenario_for_version(13, 6111)
+    room_id = 'bedroom_1'
+    residents = sorted((person for person in state['people'].values()
+                        if person.get('role') == 'guest' and person.get('bedroom') == room_id
+                        and person.get('age', 18) >= 18), key=lambda person: person['id'])
+    assert len(residents) >= 2
+    for resident in residents:
+        resident.update({'location': room_id, 'hidden': False, 'activity': None})
+    housekeeper = next(person for person in state['people'].values()
+                       if person.get('role') == 'housekeeping')
+    corridor = next(edge['from'] for edge in state['connections'] if edge['to'] == room_id)
+    housekeeper['location'] = corridor
+
+    _create_room_request(state, housekeeper['id'], {
+        'room_id': room_id, 'corridor_id': corridor,
+        'visitor_ids': [housekeeper['id']], 'purpose': 'work_access',
+        'stated_reason': 'Clean the scheduled room',
+    })
+    request = next(iter(state['room_access_requests'].values()))
+    responders = [resident['id'] for resident in residents
+                  if any(option.get('kind') == 'room_access_response'
+                         and option.get('request_id') == request['id']
+                         for option in available_decisions_v13(state, resident['id']))]
+
+    assert request['host_ids'] == [residents[0]['id']]
+    assert responders == request['host_ids']
+
+
+def test_housekeeping_decision_context_includes_current_task_priority_and_ownership():
+    state = scenario_for_version(13, 6132)
+    worker = next(person for person in state['people'].values()
+                  if person.get('role') == 'housekeeping')
+    task = state['work_tasks']['clean-bedroom_1-1']
+    task.update({'status': 'claimed', 'owner_id': worker['id'], 'assignee_id': worker['id'],
+                 'progress_seconds': 900})
+    worker['active_work_task_id'] = task['id']
+
+    context = perceive_v13(state, worker['id'])
+
+    task_context = next(item for item in context['work_tasks'] if item['id'] == task['id'])
+    assert task_context == {
+        'id': task['id'], 'type': task['type'], 'department': task['department'],
+        'source': task['source'], 'purpose': task['purpose'], 'priority': task['priority'],
+        'room_id': task['room_id'], 'due_at': task['due_at'], 'review_at': task['review_at'],
+        'status': 'claimed', 'owner_id': worker['id'],
+        'progress_seconds': 900, 'duration_seconds': task['duration_seconds'],
+    }
+    guest = next(person for person in state['people'].values()
+                 if person.get('role') == 'guest')
+    assert perceive_v13(state, guest['id'])['work_tasks'] == []
 
 
 def test_silence_offers_the_housekeeper_a_key_choice_without_claiming_the_room_is_empty():

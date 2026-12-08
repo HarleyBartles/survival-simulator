@@ -197,7 +197,13 @@ def _create_room_request(state, person_id, option):
                          and not other.get('hidden') and other.get('health') != 'dead'
                          and other.get('infection', {}).get('status') not in ('turned', 'inactive')]
     adults = [other for other in residents_present if other.get('age', 18) >= 18]
-    hosts = sorted(other['id'] for other in (adults or residents_present))
+    eligible_hosts = sorted(other['id'] for other in (adults or residents_present))
+    requested_host = option.get('room_access_host_id')
+    if requested_host:
+        hosts = [requested_host] if any(other['id'] == requested_host
+                                        for other in residents_present) else []
+    else:
+        hosts = eligible_hosts[:1]
     request = {'id': request_id, 'room_id': room_id, 'requester_id': person_id,
                'visitor_ids': list(option.get('visitor_ids', [person_id])),
                'purpose': option.get('purpose', 'social_visit'), 'requested_at': state['time'],
