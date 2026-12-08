@@ -10,7 +10,8 @@ from simulation.domain.v4.scheduler import eligible_options_v4
 from simulation.domain.v13.intentions import available_decisions_v13
 
 
-_PHASE_ORDER = {'physical': 0, 'observation': 1, 'decision': 2}
+_PHASE_ORDER = {'task': 0, 'need': 1, 'activity': 2, 'world': 3,
+                'post_world': 4, 'observation': 5, 'decision': 6}
 
 
 class WorkQueue:
@@ -38,8 +39,9 @@ class WorkQueue:
             activity_id = payload.get('activity_id')
             if event.get('kind') == 'activity_end' and activity_id:
                 scheduled_activity_ids.add(activity_id)
+            phase = 'activity' if event.get('kind') == 'activity_end' else 'world'
             queue.schedule(
-                f"event:{event['id']}", event['time'], 'physical', event['kind'],
+                f"event:{event['id']}", event['time'], phase, event['kind'],
                 event.get('subject'), payload,
             )
 
@@ -49,7 +51,7 @@ class WorkQueue:
             if (isinstance(ends_at, int) and not isinstance(ends_at, bool)
                     and ends_at > queue.now and activity.get('id') not in scheduled_activity_ids):
                 activity_id = activity.get('id') or person_id
-                queue.schedule(f'activity:{person_id}:{activity_id}', ends_at, 'physical',
+                queue.schedule(f'activity:{person_id}:{activity_id}', ends_at, 'activity',
                                'activity_end', person_id, {'activity_id': activity_id})
             next_decision_at = person.get('next_decision_at', queue.now)
             if (isinstance(next_decision_at, int) and not isinstance(next_decision_at, bool)
@@ -74,20 +76,22 @@ class WorkQueue:
         for task_id, task in sorted(state.get('work_tasks', {}).items()):
             due_at = task.get('due_at')
             if task.get('status') == 'scheduled' and isinstance(due_at, int) and not isinstance(due_at, bool):
-                queue.schedule(f'task-due:{task_id}', max(queue.now, due_at), 'physical',
+                phase = 'task' if due_at <= queue.now else 'post_world'
+                queue.schedule(f'task-due:{task_id}', max(queue.now, due_at), phase,
                                'work_task_due', task.get('owner_id'), {'task_id': task_id})
             elif (task.get('status') == 'deferred' and isinstance(task.get('review_at'), int)
                   and not isinstance(task.get('review_at'), bool)):
+                phase = 'task' if task['review_at'] <= queue.now else 'post_world'
                 queue.schedule(f'task-review:{task_id}', max(queue.now, task['review_at']),
-                               'physical', 'work_task_review', task.get('owner_id'),
+                               phase, 'work_task_review', task.get('owner_id'),
                                {'task_id': task_id})
 
         need_at = next_need_boundary(state)
         if need_at is not None and need_at >= queue.now:
-            queue.schedule('needs:next-threshold', need_at, 'physical', 'need_threshold')
+            queue.schedule('needs:next-threshold', need_at, 'need', 'need_threshold')
         end = state.get('configuration', {}).get('duration_seconds')
         if isinstance(end, int) and not isinstance(end, bool) and end >= queue.now:
-            queue.schedule('scenario:end', end, 'physical', 'scenario_end')
+            queue.schedule('scenario:end', end, 'world', 'scenario_end')
         return queue
 
     def schedule(self, key, time, phase, kind, person_id=None, payload=None):
@@ -180,11 +184,11 @@ def _can_receive_decision(person, now):
     return True
 
 
-def compare_queue_with_scan(state, requests):
-    """Compare a rebuilt queue's next boundary and due people with the scan path."""
+def compare_queue_with_scan(state, requests, *, discovered_queue=None, queue_build_ms=0):
+    """Compare pre-scan queue candidates with scan readiness and scheduled time."""
     started = perf_counter()
-    queue = WorkQueue.from_snapshot(state)
-    build_ms = (perf_counter() - started) * 1000
+    queue = discovered_queue or WorkQueue.from_snapshot(state)
+    build_ms = queue_build_ms
     pending = queue.pending_items()
     filter_started = perf_counter()
     candidate_ids = sorted({item['person_id'] for item in pending
@@ -197,23 +201,29 @@ def compare_queue_with_scan(state, requests):
     candidate_filter_ms = (perf_counter() - filter_started) * 1000
     scan_ids = sorted({request['person_id'] for request in requests})
     boundary_check_started = perf_counter()
-    queue_boundary = state['time'] if eligible_ids else queue.next_time()
-    scan_boundary = state['time'] if scan_ids else next_boundary(state)
+    queue_boundary = min((item['time'] for item in pending
+                          if item['kind'] != 'decision_wakeup'), default=None)
+    scan_boundary = next_boundary(state)
     boundary_check_ms = (perf_counter() - boundary_check_started) * 1000
+    coalesced_reasons = sum(max(0, len(item['payload'].get('reasons', [])) - 1)
+                            for item in pending if item['kind'] == 'decision_wakeup')
+    comparison_ms = (perf_counter() - started) * 1000
     return {
         'queue_rebuild_ms': build_ms,
         'queue_candidate_filter_ms': candidate_filter_ms,
         'next_boundary_comparison_ms': boundary_check_ms,
-        'queue_comparison_total_ms': (perf_counter() - started) * 1000,
+        'queue_comparison_ms': comparison_ms,
+        'queue_diagnostic_total_ms': build_ms + comparison_ms,
         'queue_item_count': len(pending),
         'queue_due_work_count': sum(item['time'] == state['time'] for item in pending),
         'queue_decision_candidate_count': len(candidate_ids),
+        'coalesced_decision_reason_count': coalesced_reasons,
         'queue_due_people': eligible_ids,
         'scan_due_people': scan_ids,
-        'decision_people_match': eligible_ids == scan_ids,
-        'queue_next_boundary': queue_boundary,
-        'scan_next_boundary': scan_boundary,
-        'next_boundary_matches': queue_boundary == scan_boundary,
+        'decision_readiness_matches': eligible_ids == scan_ids,
+        'queue_next_scheduled_boundary': queue_boundary,
+        'scan_next_scheduled_boundary': scan_boundary,
+        'scheduled_boundary_matches': queue_boundary == scan_boundary,
     }
 
 
