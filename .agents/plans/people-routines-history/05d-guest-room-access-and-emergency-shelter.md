@@ -87,7 +87,7 @@ Before coding, verify the plan still matches the current target branch and run `
 - [x] Start one aligned API, worker and frontend instance; health reports compatible v10 rules. The run advanced with real Jev calls from time 0 to 175 seconds, then stopped at a committed boundary.
 - [x] Create a fresh seeded real-provider run to verify the v10 Choice path and time advancement. Validate guest request, refusal, admission, staff access and shelter branches through focused deterministic tests, since a random live run does not guarantee those events. Leave the stopped v10 run for playback inspection.
 - [x] Update ADR status/index, spec, this plan, roadmap and README for the implemented boundary. No new review invariant was needed.
-- [ ] Obtain a fresh subagent review of the exact final head. Merge only when required checks are green and the review has no unresolved findings, then fast-forward the main checkout.
+- [x] Fresh subagent review of exact PR head `617c0e6` found no actionable defects. Merged as PR #23 at `94d08ab` and fast-forwarded the main checkout.
 
 ## Completion evidence
 
