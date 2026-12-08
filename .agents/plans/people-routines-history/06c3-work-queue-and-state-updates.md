@@ -44,7 +44,7 @@
 
 **Interfaces:**
 
-- Extend `run_scenario(...)` boundary metrics with measured scheduler preparation, next-boundary discovery and engine-evolution durations; instrument counts must not alter state or ordering.
+- Extend `run_scenario(...)` boundary metrics with measured decision-scheduler preparation and engine-evolution durations; use opt-in cProfile statistics for the existing next-boundary discovery call rather than adding a duplicate scan or changing production engine signatures.
 - Add an opt-in diagnostic profile mode to the existing command that reports the most expensive simulation functions, deepcopy call count/cumulative time, and estimated serialization bytes. Preserve the normal bounded default model list and keep `fixed_1s` explicit-only.
 
 - [ ] Add a deterministic small-scenario test proving timing/profile instrumentation leaves ordered events, choices, outcomes and RNG state unchanged.
