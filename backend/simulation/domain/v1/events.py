@@ -14,6 +14,9 @@ def make_event(state, kind, actors, location, data):
         if person.get('escaped') or person['health'] == 'dead':
             continue
         involved = person['id'] in actors or person['id'] == data.get('recipient')
+        if (kind in ('travel_started', 'travel_arrived') and person['id'] not in actors
+                and (person.get('activity') or {}).get('status') == 'travelling'):
+            continue
         if kind in ('belief_formed', 'observed', 'message_not_delivered', 'help_contacted'):
             observed = person['id'] in actors
         elif kind == 'message_shared':

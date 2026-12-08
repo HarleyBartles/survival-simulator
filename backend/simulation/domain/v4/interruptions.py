@@ -19,7 +19,8 @@ def capture_observations(state, events):
             for person in state['people'].values():
                 if (not traveler or person['id'] == traveler or person.get('escaped')
                         or person['health'] == 'dead' or person.get('hidden')
-                        or person['location'] != event['location']):
+                        or person['location'] != event['location']
+                        or (person.get('activity') or {}).get('status') == 'travelling'):
                     continue
                 journey_id = (event.get('data') or {}).get('group_journey_id')
                 if (journey_id and
@@ -85,8 +86,10 @@ def capture_observations(state, events):
             continue
         for person in state['people'].values():
             if event['kind'] == 'travel_arrived':
+                activity = person.get('activity') or {}
                 if (person['id'] in event.get('actors', []) or person['location'] != event['location']
-                        or person['health'] == 'dead' or person.get('escaped') or person.get('hidden')):
+                        or person['health'] == 'dead' or person.get('escaped') or person.get('hidden')
+                        or activity.get('status') == 'travelling'):
                     continue
                 journey_id = (event.get('data') or {}).get('group_journey_id')
                 if (journey_id and

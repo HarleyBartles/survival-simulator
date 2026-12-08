@@ -339,6 +339,57 @@ def test_newly_observed_threat_interrupts_the_whole_family_journey():
                and event['data']['reason'] == 'member_observed_event' for event in events)
 
 
+@pytest.mark.parametrize('event_kind', ['travel_started', 'travel_arrived'])
+def test_arrival_or_departure_at_departed_location_does_not_interrupt_travelling_family(event_kind):
+    from simulation.domain.versions import scenario_for_version
+
+    state = scenario_for_version(9, 812)
+    guardian = next(person for person in state['people'].values() if person['dependents'])
+    child = state['people'][guardian['dependents'][0]]
+    child['age'] = 10
+    origin = 'lobby'
+    destination = 'reception'
+    child['location'] = guardian['location'] = origin
+    family = _family_travel_api()
+    state, request = family.begin_family_travel_request(
+        state, guardian['id'], destination, 'seek_food')
+    state['family_travel_requests'][request['id']]['selected_target'] = destination
+    state, _ = family.resolve_family_option(
+        state, child['id'], {'id': 'family_travel:follow', 'kind': 'family_travel_response',
+                             'request_id': request['id']}, random.Random(812))
+    journey = next(iter(state['family_journeys'].values()))
+    guardian = state['people'][guardian['id']]
+    arrival_person = next(person for person in state['people'].values()
+                          if person['id'] not in journey['member_ids'])
+    arrival_person['location'] = origin
+    if event_kind == 'travel_started':
+        guardian.setdefault('relationships', []).append(
+            {'person_id': arrival_person['id'], 'kind': 'companion'})
+        guardian.setdefault('knowledge', []).append(
+            {'kind': 'companion_expectation', 'person_id': arrival_person['id'], 'place': origin})
+
+    from simulation.domain.v1.events import make_event
+    from simulation.domain.v4.interruptions import capture_observations
+    movement = make_event(state, event_kind, [arrival_person['id']], origin,
+                          {'destination': origin, 'group_journey_id': 'unrelated-journey'})
+    events = [movement]
+    capture_observations(state, events)
+    from simulation.domain.versions import functions_for_version
+    decision_context = functions_for_version(9)['perceive'](state, guardian['id'])
+
+    assert state['family_journeys'][journey['id']]['status'] == 'travelling'
+    assert state['family_travel_requests'][request['id']]['status'] == 'travelling'
+    assert all(state['people'][person_id]['activity']['status'] == 'travelling'
+               for person_id in journey['member_ids'])
+    assert not any(item.get('event_id') == movement['id']
+                   for item in guardian['history'])
+    assert not any(item.get('event_id') == movement['id']
+                   for item in decision_context['history'])
+    assert not any(item.get('event_id') == movement['id']
+                   for item in guardian.get('pending_observations', []))
+    assert not any(event['kind'] == 'family_travel_interrupted' for event in events)
+
+
 def test_member_becoming_unable_to_travel_interrupts_the_whole_group():
     state = generate_scenario_v8(812)
     guardian = next(person for person in state['people'].values() if person['dependents'])
