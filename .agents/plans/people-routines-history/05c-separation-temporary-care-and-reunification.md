@@ -89,8 +89,8 @@
 - [x] Remove or update all v8-only assumptions and report one version across API and worker before starting a run.
 - [x] Clear incompatible disposable runs only after v9 guards and scenario generation are aligned; start and stop one scripted v9 run if the local services are healthy.
 - [x] Perform implementation verification as requested; the regular backend path excludes the slow integration-marked population test.
-- [ ] Review the whole diff against ADR/spec/plan, commit and push one PR, request a fresh exact-head review, and merge only after that review has no actionable findings and required checks are green.
-- [ ] Fast-forward the main checkout and bring up one aligned local API/worker/frontend instance after merge.
+- [x] Review the whole diff against ADR/spec/plan, commit and push one PR, request a fresh exact-head review, and merge only after that review has no actionable findings and required checks are green. PR #20 merged after clean exact-head review.
+- [x] Fast-forward the main checkout and bring up one aligned local API/worker/frontend instance after merge. Main is at merge commit `eada259`; API, worker and frontend are each running once.
 
 ## Acceptance criteria
 
