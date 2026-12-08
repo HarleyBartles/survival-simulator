@@ -47,16 +47,18 @@ The merged main checkout is snapshot v11. `v11.intentions` extends v9 recreation
 - Create: `backend/simulation/domain/v12/intentions.py`
 - Create: `backend/tests/test_6b_offerings.py`
 - Modify: `backend/simulation/domain/versions.py`
+- Modify: `backend/tests/test_v9_person_state.py` (refresh the former current-contract tests to v12)
+- Modify: `backend/tests/test_versioned_rules.py` (refresh the active snapshot expectation to v12)
 
-**Consumes:** v11 scenario, v11 person context, current location/connection and room-access data. **Produces:** `generate_scenario_v12(seed)`, `LOCATION_OFFERINGS`, person `known_offerings`, v12 contract validation and the registered v12 handler.
+**Consumes:** v11 scenario, v11 person context, current location/connection and room-access data. **Produces:** `generate_scenario_v12(seed)`, `location_offerings(rooms)`, person `known_offerings`, v12 contract validation and the registered v12 handler.
 
-- [ ] Add a failing registry test showing that v12 is the only current version and its scenario, choices, context and evolution dispatch together.
-- [ ] Add scenario tests for stable offerings at the restaurant (meal and drink), lounge (drink, television, games), each guest's own bedroom (rest, sleep, reading) and staff room (short rest). Check stable IDs, duration, needs threshold, requirement, resource cost and effect fields.
-- [ ] Add person knowledge tests: all people know the public restaurant and lounge offerings at start; a guest knows only their assigned bedroom offerings; staff know the staff-room rest offer; no one gains another guest's bedroom offering. Each entry records `offering_id`, source and observed time. Do not copy actual stock or power into personal knowledge.
-- [ ] Add seeded initial needs using the existing independent scenario RNG: hunger 200-450, thirst 100-300, fatigue 0-15, and recreation 0-10. Add configuration rates of hunger 60/hour, thirst 35/hour, fatigue 5/hour and recreation 3/hour; set urgent need thresholds to hunger 500, thirst 400, fatigue 100, recreation 30. Preserve the seven-day duration and 18:00 start.
-- [ ] Add v12 state/context semantics with recreation normalized from raw 0-100 into Jev's 0-1 range and a definition that says higher means more unmet leisure. Keep all other needs normalized using the configured fatal or travel thresholds and declare the effect of every scale.
-- [ ] Implement v12 as the only version registry entry; fork v11 perception and scheduler, add known offerings and the activity/need contract, and test unsupported v11 snapshots are rejected on the active path.
-- [ ] Run `pytest -q backend/tests/test_6b_offerings.py backend/tests/test_versioned_rules.py backend/tests/test_v9_person_state.py` from `backend`; check that tests fail when the known-offering projection or version registration is temporarily removed, then restore and rerun.
+- [x] Add a failing registry test showing that v12 is the only current version and its scenario, choices, context and evolution dispatch together.
+- [x] Add scenario tests for stable offerings at the restaurant (meal and drink), lounge (drink, television, games), each guest's own bedroom (rest, sleep, reading) and staff room (short rest). Check stable IDs, duration, needs threshold, requirement, resource cost and effect fields.
+- [x] Add person knowledge tests: all people know the public restaurant and lounge offerings at start; a guest knows only their assigned bedroom offerings; staff know the staff-room rest offer; no one gains another guest's bedroom offering. Each entry records `offering_id`, source and observed time. Do not copy actual stock or power into personal knowledge.
+- [x] Add seeded initial needs using the existing independent scenario RNG: hunger 200-450, thirst 100-300, fatigue 0-15, and recreation 0-10. Add configuration rates of hunger 60/hour, thirst 35/hour, fatigue 5/hour and recreation 3/hour; set urgent need thresholds to hunger 500, thirst 400, fatigue 100, recreation 30. Preserve the seven-day duration and 18:00 start.
+- [x] Add v12 state/context semantics with recreation normalized from raw 0-100 into Jev's 0-1 range and a definition that says higher means more unmet leisure. Keep all other needs normalized using the configured fatal or travel thresholds and declare the effect of every scale.
+- [x] Implement v12 as the only version registry entry; fork v11 perception and scheduler, add known offerings and the activity/need contract, and test unsupported v11 snapshots are rejected on the active path.
+- [x] Run `pytest -q backend/tests/test_6b_offerings.py backend/tests/test_versioned_rules.py backend/tests/test_v9_person_state.py` from `backend`; check that tests fail when the known-offering projection or version registration is temporarily removed, then restore and rerun.
 
 ## Task 2: Generate typed choices from known offerings
 
