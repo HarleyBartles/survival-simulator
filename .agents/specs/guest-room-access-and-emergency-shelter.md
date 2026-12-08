@@ -59,6 +59,8 @@ Keep these facts distinct in snapshots and event history:
 
 Record requests, host responses, entries, exits, refusals, expirations and staff entries with actor IDs, room, time, purpose, source and event IDs. Replay and forks consume recorded decisions and events; they do not issue new Jev calls. The timeline and person detail should explain who requested entry, who responded, who entered, and whether the permission remains active. Do not show unrelated people private room occupancy or visitor history.
 
+The current Phaser map already uses dot fill for guest versus staff and the outer ring for infection/health status. Keep that encoding and its legend/hover status when adding room-access details; access history belongs in the selected-person detail and timeline rather than another ambiguous marker color.
+
 ## Open design choices
 
 1. **Who may consent for a shared room?** Options include one deterministic adult household representative, any one capable adult resident, or requiring agreement from all capable adult residents. A chosen rule must state how guardians and teenagers affect the decision.
