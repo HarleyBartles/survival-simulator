@@ -42,6 +42,8 @@ def _model_summary(name, repeat, result, reference=None):
     return {
         'model': name,
         'repeat': repeat,
+        'state_ownership_mode': result['state_ownership']['mode'],
+        'full_world_copy_elisions': result['state_ownership']['full_world_copy_elisions'],
         'clock_model': result['clock_model'],
         'step_seconds': result['step_seconds'],
         'horizon_seconds': result['horizon_seconds'],
@@ -52,6 +54,7 @@ def _model_summary(name, repeat, result, reference=None):
         'event_count': len(result['events']),
         'event_order_sha256': _event_digest(result['events']),
         'wall_seconds': result['wall_seconds'],
+        'next_boundary_total_ms': result['next_boundary_total_ms'],
         'boundary_gap_distribution': result['boundary_gap_distribution'],
         'decision_batch_distribution': result['decision_batch_distribution'],
         'boundary_time_windows': result['boundary_time_windows'],
@@ -101,6 +104,8 @@ class Command(BaseCommand):
         parser.add_argument('--output-dir', type=Path)
         parser.add_argument('--model', action='append', choices=sorted(MODEL_SETTINGS),
                             help='Limit calm-hotel runs to selected models; may be repeated.')
+        parser.add_argument('--state-ownership', choices=('snapshot', 'owned'), default='snapshot',
+                            help='Select the working-state mode for evaluator runs (default: snapshot).')
         parser.add_argument('--profile', action='store_true',
                             help='Profile one event-driven 30-minute run; requires --model event_driven and --repeats 1.')
         parser.add_argument('--compare-queue', action='store_true',
@@ -132,7 +137,9 @@ class Command(BaseCommand):
                 if options['profile']:
                     result, profile = profile_scenario(
                         initial, clock_model=clock_model, step_seconds=step_seconds,
-                        decision_policy=calm_hotel_choice, horizon_seconds=horizon)
+                        decision_policy=calm_hotel_choice, horizon_seconds=horizon,
+                        state_ownership=options['state_ownership'])
+                    profile['state_ownership_mode'] = options['state_ownership']
                     (output_dir / 'profile.json').write_text(
                         json.dumps(profile, indent=2, sort_keys=True), encoding='utf-8')
                 else:
@@ -140,7 +147,8 @@ class Command(BaseCommand):
                                           step_seconds=step_seconds,
                                           decision_policy=calm_hotel_choice,
                                           horizon_seconds=horizon,
-                                          queue_diagnostics=options['compare_queue'])
+                                          queue_diagnostics=options['compare_queue'],
+                                          state_ownership=options['state_ownership'])
                 reference = baseline_by_repeat.get(repeat)
                 summary = _model_summary(model_name, repeat, result, reference)
                 _append_jsonl(results_path, summary)
@@ -157,17 +165,20 @@ class Command(BaseCommand):
         encounter_initial = build_encounter_scenario(seed=seed, horizon_seconds=60)
         encounter_baseline = run_scenario(
             encounter_initial, clock_model='event_driven', step_seconds=None,
-            decision_policy=_continue_encounter, horizon_seconds=60)
+            decision_policy=_continue_encounter, horizon_seconds=60,
+            state_ownership=options['state_ownership'])
         encounter_models = {'event_driven': (encounter_baseline, None)}
         for step_seconds in (1, 5, 10):
             encounter_models[f'fixed_{step_seconds}s'] = (
                 run_scenario(encounter_initial, clock_model='fixed_step',
                              step_seconds=step_seconds, decision_policy=_continue_encounter,
-                             horizon_seconds=60), encounter_baseline)
+                             horizon_seconds=60, state_ownership=options['state_ownership']),
+                encounter_baseline)
             encounter_models[f'hybrid_{step_seconds}s'] = (
                 run_scenario(encounter_initial, clock_model='hybrid',
                              step_seconds=step_seconds, decision_policy=_continue_encounter,
-                             horizon_seconds=60), encounter_baseline)
+                             horizon_seconds=60, state_ownership=options['state_ownership']),
+                encounter_baseline)
         for model_name, (result, reference) in encounter_models.items():
             summary = _model_summary(model_name, 1, result, reference)
             summary['scenario'] = 'tight_encounter'

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from simulation.domain.v4 import rules as rules_v4
+from simulation.domain.v4.schedule import next_boundary as schedule_next_boundary
 from simulation.domain.v13 import simulation as simulation_v13
 from simulation.domain.v13.scheduler import prepare_decisions_v13
 from simulation.domain.v13.simulation import evolve_moment_v13
@@ -201,7 +202,8 @@ def _boundary_profiles(boundaries, window_seconds=1800):
                                              'decision_collection_ms': 0.0,
                                              'scripted_choice_ms': 0.0,
                                              'engine_evolve_ms': 0.0,
-                                             'boundary_total_ms': 0.0})
+                                             'boundary_total_ms': 0.0,
+                                             'next_boundary_ms': 0.0})
         gap = item['elapsed_simulated_seconds']
         window['boundary_count'] += 1
         window['zero_second_gaps'] += gap == 0
@@ -212,7 +214,7 @@ def _boundary_profiles(boundaries, window_seconds=1800):
             window['max_decisions_per_boundary'], item['decision_count'])
         window['events'] += item['event_count']
         for key in ('decision_collection_ms', 'scripted_choice_ms',
-                    'engine_evolve_ms', 'boundary_total_ms'):
+                    'engine_evolve_ms', 'boundary_total_ms', 'next_boundary_ms'):
             window[key] += item[key]
         for key in ('motion_observations', 'passive_motion_observations',
                     'motion_observation_wakeups'):
@@ -258,6 +260,7 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
     stepped_boundary_count = 0
     boundary_metrics = []
     queue_comparisons = []
+    next_boundary_total_ms = 0.0
     started = perf_counter()
 
     while state['time'] < horizon_seconds:
@@ -295,6 +298,7 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
 
         previous_time = state['time']
         engine_started = perf_counter()
+        next_boundary_before = next_boundary_total_ms
         use_fixed_step = (clock_model == 'fixed_step'
                           or clock_model == 'hybrid' and _encounter_is_active(state))
         if use_fixed_step:
@@ -305,7 +309,17 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
                 state, boundary_events = evolve_moment_v13(state, answers)
             stepped_boundary_count += 1
         else:
-            state, boundary_events = evolve_moment_v13(state, answers)
+            def timed_next_boundary(candidate_state):
+                nonlocal next_boundary_total_ms
+                scan_started = perf_counter()
+                try:
+                    return schedule_next_boundary(candidate_state)
+                finally:
+                    next_boundary_total_ms += (perf_counter() - scan_started) * 1000
+
+            with patch.object(rules_v4, 'next_boundary', timed_next_boundary):
+                state, boundary_events = evolve_moment_v13(state, answers)
+        boundary_next_boundary_ms = next_boundary_total_ms - next_boundary_before
         if owned_state is not None and state is not owned_state:
             raise RuntimeError('The owned working-state root was replaced during evolution')
         engine_evolve_ms = (perf_counter() - engine_started) * 1000
@@ -323,6 +337,7 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             'scripted_choice_ms': scripted_choice_ms,
             'engine_evolve_ms': engine_evolve_ms,
             'boundary_total_ms': boundary_total_ms,
+            'next_boundary_ms': boundary_next_boundary_ms,
             'event_count': len(boundary_events),
             'decision_count': len(requests),
             'decision_reasons': reasons,
@@ -370,6 +385,7 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             'boundary_count': boundary_count, 'decision_count': len(decisions),
             'decisions': decisions, 'events': events, 'outcomes': _outcomes(state),
             'wall_seconds': perf_counter() - started,
+            'next_boundary_total_ms': next_boundary_total_ms,
             'checkpoint_payload_bytes': checkpoint_payload_bytes,
             'event_payload_bytes': event_payload_bytes,
             'stepped_boundary_count': stepped_boundary_count,

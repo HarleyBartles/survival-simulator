@@ -2,6 +2,7 @@ from copy import deepcopy
 import json
 
 import pytest
+from django.core.management import call_command
 
 from simulation.timing_eval.runner import _boundary_profiles, compare_clock_results, run_scenario
 from simulation.timing_eval.scenarios import (build_calm_hotel_scenario,
@@ -23,12 +24,12 @@ def test_gap_and_decision_medians_average_the_middle_pair():
     profile = _boundary_profiles([
         {'elapsed_simulated_seconds': 1, 'decision_count': 0, 'time_before': 0,
          'event_count': 0, 'decision_collection_ms': 0, 'scripted_choice_ms': 0,
-         'engine_evolve_ms': 0, 'boundary_total_ms': 0,
+         'engine_evolve_ms': 0, 'boundary_total_ms': 0, 'next_boundary_ms': 0,
          'motion_observations': 0, 'passive_motion_observations': 0,
          'motion_observation_wakeups': 0},
         {'elapsed_simulated_seconds': 2, 'decision_count': 3, 'time_before': 1,
          'event_count': 0, 'decision_collection_ms': 0, 'scripted_choice_ms': 0,
-         'engine_evolve_ms': 0, 'boundary_total_ms': 0,
+         'engine_evolve_ms': 0, 'boundary_total_ms': 0, 'next_boundary_ms': 0,
          'motion_observations': 0, 'passive_motion_observations': 0,
          'motion_observation_wakeups': 0},
     ])
@@ -63,6 +64,30 @@ def test_profiled_evaluation_preserves_decisions_events_outcomes_and_rng():
     assert profile['deepcopy']['calls'] > 0
     assert profile['next_boundary']['calls'] > 0
     assert profile['top_functions']
+
+
+def test_timing_command_reports_requested_owned_state_mode(tmp_path):
+    output_dir = tmp_path / 'owned-evaluation'
+
+    call_command('evaluate_timing_models', '--seed', '61308', '--horizon-seconds', '20',
+                 '--repeats', '1', '--model', 'event_driven', '--state-ownership', 'owned',
+                 '--profile', '--output-dir', str(output_dir), verbosity=0)
+
+    summary = json.loads((output_dir / 'runs.jsonl').read_text(encoding='utf-8').splitlines()[0])
+    assert summary['state_ownership_mode'] == 'owned'
+    assert summary['full_world_copy_elisions'] > 0
+    assert summary['next_boundary_total_ms'] > 0
+    profile = json.loads((output_dir / 'profile.json').read_text(encoding='utf-8'))
+    assert profile['state_ownership_mode'] == 'owned'
+
+    snapshot_dir = tmp_path / 'snapshot-evaluation'
+    call_command('evaluate_timing_models', '--seed', '61308', '--horizon-seconds', '20',
+                 '--repeats', '1', '--model', 'event_driven',
+                 '--output-dir', str(snapshot_dir), verbosity=0)
+    snapshot_summary = json.loads(
+        (snapshot_dir / 'runs.jsonl').read_text(encoding='utf-8').splitlines()[0])
+    assert snapshot_summary['state_ownership_mode'] == 'snapshot'
+    assert snapshot_summary['full_world_copy_elisions'] == 0
 
 
 def test_owned_working_state_removes_root_clones_without_changing_run_behavior():
@@ -109,21 +134,33 @@ def test_work_queue_coalesces_reasons_and_orders_same_time_phases():
 
 def test_work_queue_same_time_travel_arrival_precedes_world_turn_like_engine():
     initial = deepcopy(build_encounter_scenario(seed=61308))
-    initial['time'] = 23
+    turn_event = next(item for item in initial['schedule'] if item['kind'] == 'turn')
+    turn_event['time'] = 27
+    initial['people']['person_1']['infection']['turn_at'] = 27
+    initial['people']['person_1']['location'] = 'reception'
     activity = initial['people']['person_2']['activity']
-    activity['ends_at'] = 23
-    initial['schedule'].append({
-        'id': 'event-000000000002', 'time': 23, 'kind': 'activity_end',
-        'subject': 'person_2', 'payload': {'activity_id': activity['id']},
-    })
+    activity['ends_at'] = 27
 
     queued = WorkQueue.from_snapshot(initial).pop_boundary()
     _, events = evolve_moment_v13(initial, [])
 
-    assert queued['time'] == 23
+    assert queued['time'] == 27
     assert [item['kind'] for item in queued['items'] if item['kind'] in ('activity_end', 'turn')] == [
         'activity_end', 'turn']
     assert [event['kind'] for event in events] == ['travel_arrived', 'turned']
+
+    baseline = run_scenario(initial, clock_model='event_driven', step_seconds=None,
+                            decision_policy=_continue_encounter, horizon_seconds=60)
+    with_queue = run_scenario(initial, clock_model='event_driven', step_seconds=None,
+                              decision_policy=_continue_encounter, horizon_seconds=60,
+                              queue_diagnostics=True, state_ownership='owned')
+
+    assert with_queue['decisions'] == baseline['decisions']
+    assert with_queue['events'] == baseline['events']
+    assert with_queue['outcomes'] == baseline['outcomes']
+    assert with_queue['final_random_state'] == baseline['final_random_state']
+    assert with_queue['work_queue_summary']['decision_readiness_mismatch_boundaries'] == 0
+    assert with_queue['work_queue_summary']['scheduled_boundary_mismatch_boundaries'] == 0
 
 
 def test_work_queue_same_phase_enumeration_uses_stable_work_key():
@@ -265,7 +302,7 @@ def test_rebuilt_work_queue_matches_scan_for_a_complete_small_run():
 
     queued = run_scenario(initial, clock_model='event_driven', step_seconds=None,
                           decision_policy=_first_offered_choice, horizon_seconds=horizon,
-                          queue_diagnostics=True)
+                          queue_diagnostics=True, state_ownership='owned')
 
     assert queued['decisions'] == baseline['decisions']
     assert queued['events'] == baseline['events']
