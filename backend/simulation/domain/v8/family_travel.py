@@ -155,6 +155,15 @@ def _start_group_journey(state, request, member_ids, rng):
     origin, destination = request['origin'], request['destination']
     if any(state['people'][person_id]['location'] != origin for person_id in member_ids):
         raise ValueError('Every group member must still be at the request origin')
+    moving_members = [person_id for person_id in member_ids if person_id != guardian_id
+                      and (state['people'][person_id].get('activity') or {}).get('status') == 'travelling']
+    member_ids = [person_id for person_id in member_ids if person_id not in moving_members]
+    guardian = state['people'][guardian_id]
+    if (guardian.get('activity') or {}).get('status') == 'travelling':
+        from ..v4.rules import _cancel_travel
+        state_events = _cancel_travel(state, guardian, 'family_travel_selected_during_travel')
+    else:
+        state_events = []
     route = _known_route(state, state['people'][guardian_id], destination)
     if route is None:
         raise ValueError('Guardian must know a route to the destination')
@@ -165,6 +174,7 @@ def _start_group_journey(state, request, member_ids, rng):
               'target': request.get('selected_target', destination)}
     state, events = start_approach(state, guardian_id, option['approach'], option['target'], rng,
                                    selected_option=option)
+    events = [*state_events, *events]
     # start_approach returns a copied state, so reacquire the request before
     # persisting journey status into that copy.
     request = state['family_travel_requests'][request['id']]
@@ -199,6 +209,16 @@ def _start_group_journey(state, request, member_ids, rng):
     state.setdefault('family_journeys', {})[journey_id] = journey
     request['status'] = 'travelling'
     request['journey_id'] = journey_id
+    request['not_joining_ids'] = sorted(set(request.get('not_joining_ids', []))
+                                        | set(moving_members))
+    for person_id in moving_members:
+        activity = state['people'][person_id].get('activity') or {}
+        events.append(make_event(
+            state, 'family_travel_member_not_joining', [guardian_id, person_id], origin,
+            {'request_id': request['id'], 'journey_id': journey_id,
+             'person_id': person_id, 'reason': 'already_travelling',
+             'existing_activity_id': activity.get('id'),
+             'existing_destination': activity.get('target')}))
     events.append(make_event(state, 'family_travel_started', member_ids, origin,
                              {'request_id': request['id'], 'journey_id': journey_id,
                               'destination': destination, 'route': journey['route']}))

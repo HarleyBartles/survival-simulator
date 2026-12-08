@@ -8,7 +8,7 @@
 
 **Tech Stack:** Django, Python, MySQL, React, Phaser, Jev Choice, pytest.
 
-**Spec:** `.agents/specs/staff-duties-and-tasks.md` sections `Shared task model`, `Housekeeping`, and `Inspection and acceptance`; `.agents/plans/people-routines-history/roadmap.md` stage 6c; ADR-0002, ADR-0009 and ADR-0010.
+**Spec:** `.agents/specs/staff-duties-and-tasks.md` sections `Shared task model`, `Housekeeping`, and `Inspection and acceptance`; `.agents/plans/people-routines-history/roadmap.md` stage 6c; ADR-0002, ADR-0006, ADR-0009 and ADR-0010.
 
 **Execution Strategy:** `executing-plans` inline. Task state, decision choices, room-access flow, timed activity and replay versioning are tightly coupled at one simulation boundary; a single implementation context minimizes contract drift. Request a fresh exact-head subagent review before merge.
 
@@ -21,6 +21,7 @@
 - Door refusals, physical locks and barricades block work entry. A silent door may be entered only by a worker with current housekeeping authority under ADR-0010; entry may reveal occupants and danger, but never before arrival.
 - Build from the v12 activity and relationship state; do not implement reception, manager delegation, other staff roles, staff hierarchy, communication failures, infection progression or the future social-coordination roadmap.
 - Preserve participant, personal observation, trigger, task and outcome links as events occur. Do not infer task progress from animation or location.
+- When another same-boundary decision has already started a family member travelling independently, preserve that trip and record that the person did not join a new group journey. If the guardian chooses group travel while already travelling, record the interruption before starting the chosen journey. Follow ADR-0006.
 - Add no long population test to the regular test path. If a useful-duration calm hotel run is expensive, mark it `integration` and keep a small falsifiable scenario in the default suite.
 - For each behavior test, first demonstrate the expected failure against the old or deliberately broken path, restore it, then rerun the focused test. Avoid tautological and code-shape-only tests.
 
@@ -32,7 +33,8 @@
 4. Admit, refuse, request-later, silence, key entry, danger and physical barriers lead to distinct recorded outcomes. A refusal is not overridden by the silent-room authority.
 5. Cleaning consumes time, records progress and completes once; interruption preserves the agreed progress and does not award completion effects.
 6. Staff can choose personal needs or respond to perceived danger instead of being mechanically forced to continue duty.
-7. The task's trigger, owner, progress, participants, individual observations and outcomes replay deterministically and can be inspected in the selected-person panel.
+7. Same-boundary family and individual travel cannot start two trips for one person; the existing trip or the guardian's selected group trip resolves deterministically with an event.
+8. The task's trigger, owner, progress, participants, individual observations and outcomes replay deterministically and can be inspected in the selected-person panel.
 
 ## Current Seams at Execution
 
@@ -51,13 +53,13 @@ Merged main is snapshot v12. `backend/simulation/domain/v12/intentions.py` offer
 
 **Consumes:** v12 generated scenario, staff roles, guest-room assignments, configuration, RNG and version registry. **Produces:** v13 scenario with `work_tasks`, task sequence/configuration and deterministic housekeeping task generation.
 
-- [ ] Add a falsifiable registry test proving new runs use v13 scenario, options, context and evolution, and incompatible v12 snapshots are rejected by the active path.
-- [ ] Add a deterministic housekeeping schedule: create one cleaning task per guest room, first due at 09:00 on Day 2 (elapsed 15 hours from the 18:00 start), then at 09:00 each subsequent day after completion. Give stable IDs, source, department, purpose, room, priority, due/review times, status, owner, progress, duration and attributed updates.
-- [ ] Keep future scheduled occurrences unavailable until due. Deferral retains the same task and makes it eligible at its review time; completion schedules exactly one later occurrence. An overdue task never produces duplicates.
-- [ ] Define the initial lifecycle and legal transitions: available, claimed, in_progress, paused, deferred, completed and cancelled. Track claim/acceptance separately from task status; one owner per task and one active plus one paused task per person.
-- [ ] Resolve simultaneous claims deterministically by recorded decision-boundary order then person ID. Release losing claims with a task event and a decision reason; never silently assign the task to the first iterated dictionary item.
-- [ ] Fork the v12 scenario/context modules into v13 and register only v13. Refresh version assertions and prove removing v13 registration fails the registry test for the expected reason.
-- [ ] Run focused scenario, task-transition and version tests from `backend`; demonstrate the new scheduling and collision tests fail against the pre-v13 implementation.
+- [x] Add a falsifiable registry test proving new runs use v13 scenario, options, context and evolution, and incompatible v12 snapshots are rejected by the active path.
+- [x] Add a deterministic housekeeping schedule: create one cleaning task per guest room, first due at 09:00 on Day 2 (elapsed 15 hours from the 18:00 start), then at 09:00 each subsequent day after completion. Give stable IDs, source, department, purpose, room, priority, due/review times, status, owner, progress, duration and attributed updates.
+- [x] Keep future scheduled occurrences unavailable until due. Deferral retains the same task and makes it eligible at its review time; completion schedules exactly one later occurrence. An overdue task never produces duplicates.
+- [x] Define the Stage 6c lifecycle and legal transitions: scheduled, available, claimed, in_progress, paused, deferred and completed. Record claim acceptance as an attributed transition; owner_id enforces one owner per task, with one active plus one paused task per person. Defer task cancellation until a later stage introduces invalidation conditions.
+- [x] Resolve simultaneous claims deterministically by recorded decision-boundary order then person ID. Release losing claims with a task event and a decision reason; never silently assign the task to the first iterated dictionary item.
+- [x] Fork the v12 scenario/context modules into v13 and register only v13. Refresh version assertions and prove removing v13 registration fails the registry test for the expected reason.
+- [x] Run focused scenario, task-transition and version tests from `backend`; demonstrate the new scheduling and collision tests fail against the pre-v13 implementation.
 
 ## Task 2: Generate choices and execute task claims
 
@@ -73,13 +75,13 @@ Merged main is snapshot v12. `backend/simulation/domain/v12/intentions.py` offer
 
 **Consumes:** due department tasks, worker role, current intention, knowledge, routes, needs and perceived observations. **Produces:** person-specific typed claim/continue/defer/release choices, task events and v13 decisions without exposing hidden room occupancy or global danger.
 
-- [ ] Preserve all v12 choices and family, relationship, Jev weight and offering behavior while replacing the `room_access_work` nearest-room menu with choices for due available tasks known through the housekeeping work list.
-- [ ] Offer only tasks feasible for an available housekeeper with a known route. Keep task purpose, room, due time, expected duration, priority, source and ownership status in the person's decision context; include duty as information, not a command.
-- [ ] On a claim choice, atomically establish the owner and accepted task, create a durable work intention, emit causal task events and begin travel to the task's room corridor. Do not allow two owners or claim execution without a valid option at resolution.
-- [ ] Add decisions to continue, defer with reason and review time, pause, or release/abandon an owned task at meaningful boundaries. Need changes alone do not create extra calls; urgent needs, perceived danger, meaningful task events and task review/completion do.
-- [ ] Return declined or abandoned tasks to the shared available pool with the recorded transition. Preserve progress on pause/release for a subsequent worker; never imply reassignment without an event.
-- [ ] Add falsifiable tests for task-derived choices, absence of arbitrary nearest-room work, privacy of occupancy/danger, legal ownership transitions, invalid stale claim, and deterministic concurrent claims.
-- [ ] Run focused v13 task and v12 offering/family/replay tests; demonstrate the tests fail when ownership validation or the task-known projection is removed.
+- [x] Preserve all v12 choices and family, relationship, Jev weight and offering behavior while replacing the `room_access_work` nearest-room menu with choices for due available tasks known through the housekeeping work list.
+- [x] Offer only tasks feasible for an available housekeeper with a known route. Keep task purpose, room, due time, expected duration, priority, source and ownership status in the person's decision context; include duty as information, not a command.
+- [x] On a claim choice, atomically establish the owner and accepted task, create a durable work intention, emit causal task events and begin travel to the task's room corridor. Do not allow two owners or claim execution without a valid option at resolution.
+- [x] Add decisions to continue, defer with reason and review time, pause, or release/abandon an owned task at meaningful boundaries. Need changes alone do not create extra calls; urgent needs, perceived danger, meaningful task events and task review/completion do.
+- [x] Return declined or abandoned tasks to the shared available pool with the recorded transition. Preserve progress on pause/release for a subsequent worker; never imply reassignment without an event.
+- [x] Add falsifiable tests for task-derived choices, absence of arbitrary nearest-room work, privacy of occupancy/danger, legal ownership transitions, invalid stale claim, and deterministic concurrent claims.
+- [x] Run focused v13 task and v12 offering/family/replay tests; demonstrate the tests fail when ownership validation or the task-known projection is removed.
 
 ## Task 3: Connect tasks to room access, cleaning and interruption
 
@@ -94,14 +96,15 @@ Merged main is snapshot v12. `backend/simulation/domain/v12/intentions.py` offer
 
 **Consumes:** an owned housekeeping task, existing room travel and request/response flow, door state and timed activity clock. **Produces:** knock, response or bounded silence, authorized entry, timed cleaning progress, task completion/deferral/interruption and recorded observations.
 
-- [ ] Carry task ID and owner through corridor travel. On arrival, issue a knock and wait for a bounded response period using existing patience/review mechanics; create no observation of room contents merely from the assignment or route.
-- [ ] Route occupant responses through existing age/guardian eligibility: one available adult responder for a shared room, or a capable teen when alone. Admit opens a one-visit work grant, refusal blocks and defers the task, and request-later defers it to the requested bounded review time.
-- [ ] On silence expiry, let the worker choose among other feasible choices and use the existing ADR-0010 silent-room key authority only if they choose to enter. Verify actual physical lock/barricade and known refusal still block entry. Do not query or expose hidden residents before the worker enters.
-- [ ] When an occupant is discovered, record the housekeeper's observation and each eligible visible occupant's own observation with causal links. Offer no response to people who could not observe the entry.
-- [ ] Start a bounded cleaning activity only after valid entry. Advance task progress from elapsed simulation time, complete only at required duration, and record start/progress/completion exactly once. A room visit or arrival never completes the task.
-- [ ] Make immediate perceived danger an interruption of incompatible cleaning before Jev chooses an available response; pause and retain task ownership/progress, or release only when the person chooses to abandon. Apply existing movement and access constraints.
-- [ ] Test calm empty-room cleaning, admitted occupied room, refused request, request-later, silent occupied room with no prior occupancy knowledge, known refusal, physical barrier, danger interruption, completion/no-repeat, retained progress and replay determinism. Prove each behavior test fails against the prior path or a targeted break.
-- [ ] Run focused room-access, task, interruption, timed-travel and replay tests; run the regular backend focused suite required by repository guidance.
+- [x] Carry task ID and owner through corridor travel. On arrival, issue a knock and wait for a bounded response period using existing patience/review mechanics; create no observation of room contents merely from the assignment or route.
+- [x] Route occupant responses through existing age/guardian eligibility: one available adult responder for a shared room, or a capable teen when alone. Admit opens a one-visit work grant, refusal blocks and defers the task, and request-later defers it to the requested bounded review time.
+- [x] On silence expiry, let the worker choose among other feasible choices and use the existing ADR-0010 silent-room key authority only if they choose to enter. Verify actual physical lock/barricade and known refusal still block entry. Do not query or expose hidden residents before the worker enters.
+- [x] When an occupant is discovered, record the housekeeper's observation and each eligible visible occupant's own observation with causal links. Offer no response to people who could not observe the entry.
+- [x] Start a bounded cleaning activity only after valid entry. Advance task progress from elapsed simulation time, complete only at required duration, and record start/progress/completion exactly once. A room visit or arrival never completes the task.
+- [x] Make immediate perceived danger an interruption of incompatible cleaning before Jev chooses an available response; pause and retain task ownership/progress, or release only when the person chooses to abandon. Apply existing movement and access constraints.
+- [x] Test calm empty-room cleaning, admitted occupied room, refused request, request-later, silent occupied room with no prior occupancy knowledge, known refusal, physical barrier, danger interruption, completion/no-repeat, retained progress and replay determinism. Prove each behavior test fails against the prior path or a targeted break.
+- [x] Cover same-boundary independent and family movement: preserve an independently travelling member's route, record that they did not join, and complete the group journey without failing the run. Demonstrate the test fails when the guard is removed.
+- [x] Run focused room-access, task, interruption, timed-travel and replay tests; run the regular backend focused suite required by repository guidance.
 
 ## Task 4: Expose task state and complete the calm-hotel checkpoint
 
@@ -114,9 +117,13 @@ Merged main is snapshot v12. `backend/simulation/domain/v12/intentions.py` offer
 
 **Consumes:** persisted task and causal event state from v13. **Produces:** selected-moment task ownership/progress/outcome inspection and a completed stage checkpoint.
 
-- [ ] Expose selected-moment active or paused task, owner, room/destination, progress, status, waiting reason and last outcome in the person panel. Distinguish the selected replay moment from latest checkpoint state.
-- [ ] Preserve existing staff-vs-guest dot colors and status rings. Show task target/progress in tooltips or the person details without implying movement through walls or inferring progress from map position.
-- [ ] Test historical task details at a prior moment separately from the latest checkpoint, including an unfinished/interrupted task; ensure omitted task data does not masquerade as completion.
+**Calm-hotel run recipe:** confirm API and worker both report v13, create a seeded run in the local UI, start it with the normal provider, and let the hotel run for 48-72 simulation hours. Stop after the current decision boundary. Inspect several guest and staff timelines plus the Phaser board for meals, rest, a scheduled room task, room responses, cleaning completion, interruptions and choices between duty and personal needs. This is a manual checkpoint, not a regular test. The existing `integration` marker is excluded by default in `backend/pytest.ini`; keep any future long population test behind that marker.
+
+**Checkpoint feasibility finding:** a bounded normal-provider trial on seed `61308` advanced to 105 simulated seconds across 15 recorded moments and 312 individual decisions. It confirmed that time advances and stop completes cleanly, but ended well before the first housekeeping task is due at 15 simulated hours. At this observed pace, the full live-provider checkpoint is not practical. Keep the checkpoint and stage 6d gated; before continuing, use a bounded, explicitly marked integration run or address run pacing, then inspect the resulting task and person histories.
+
+- [x] Expose selected-moment active or paused task, owner, room/destination, progress, status, waiting reason and last outcome in the person panel. Distinguish the selected replay moment from latest checkpoint state.
+- [x] Preserve existing staff-vs-guest dot colors and status rings. Show task target/progress in tooltips or the person details without implying movement through walls or inferring progress from map position.
+- [x] Test historical task details at a prior moment separately from the latest checkpoint, including an unfinished/interrupted task; ensure omitted task data does not masquerade as completion.
 - [ ] Create one bounded calm-hotel `integration` test/run recipe for 48-72 simulated hours, outside the normal test path. Use it to inspect multiple guests and staff for meals/rest, scheduled cleaning, task completion, refusals/deferrals, interruption and sensible changes between duty and personal needs. Record behavioral findings in the plan/PR discussion, not as a committed test receipt.
 - [ ] Update this plan's checklist and roadmap row/checkpoint to reflect actual completion and merge metadata. Keep 6d delegation as the next JIT plan after the calm-hotel evidence is inspected.
 - [ ] Run focused frontend playback tests and production build, backend replay/API tests, `git diff --check`, and the documented integration checkpoint separately; confirm long-duration tests remain excluded from the normal suite.

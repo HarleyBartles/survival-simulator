@@ -12,6 +12,8 @@ The engine owns schedules, physical state, task progress, travel, access and out
 
 A choice starts or resumes a durable intention and task; travel and work progress mechanically without repeated calls. Arrival, a response, completion, a meaningful request or perceived danger may create a decision. Numeric changes alone do not. Provider failure retains the existing bounded retry and pause behavior, without inventing a choice or applying a partial boundary.
 
+Same-boundary travel choices can overlap: a person already travelling independently is not started on a second family trip and stays on their existing route. The family request records that they did not join. A guardian who selects the family trip while already travelling has that trip interrupted and proceeds with the chosen group journey.
+
 ## Shared task model
 
 A task has an identifier, type, source, department, location or subject, purpose, priority, creation and due times, lifecycle status, current assignee and owner, progress, expected duration or completion condition, and attributed updates. An assignment is a request; it is not ownership until accepted. At most one person owns a task, and one person has one active task and at most one paused task. Resolve simultaneous claims at a boundary deterministically and tell unsuccessful claimants so they can choose again. Task state and events are persisted for replay; progress is never inferred from map animation.

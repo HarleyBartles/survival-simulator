@@ -181,9 +181,46 @@ def playback(request, run_id):
         functions_for_version(state.get('version'))
     except ValueError as error:
         return Response({'error': str(error)}, status=409)
+    def playback_task(person):
+        task_id = person.get('active_work_task_id') or person.get('paused_work_task_id')
+        task = state.get('work_tasks', {}).get(task_id) if task_id else None
+        if not task:
+            related = []
+            for candidate in state.get('work_tasks', {}).values():
+                updates = candidate.get('updates', [])
+                if (candidate.get('owner_id') == person['id']
+                        or candidate.get('completed_by') == person['id']
+                        or any(update.get('actor_id') == person['id']
+                               or update.get('released_owner_id') == person['id']
+                               for update in updates)):
+                    related.append(candidate)
+            task = max(related, key=lambda item: (item.get('updated_at', -1), item['id']),
+                       default=None)
+        if not task:
+            return None
+        updates = task.get('updates', [])
+        request = next((item for item in reversed(list(state.get('room_access_requests', {}).values()))
+                        if item.get('work_task_id') == task['id']
+                        and item.get('requester_id') == person['id']), None)
+        waiting_reason = ({'pending': 'Waiting for the room occupant to respond',
+                           'expired': 'Nobody responded to the knock',
+                           'refused': 'The occupant refused entry',
+                           'deferred': 'The occupant asked housekeeping to return later'}
+                          .get(request.get('status')) if request else None)
+        projected = {key: task.get(key) for key in
+                     ('id', 'type', 'purpose', 'room_id', 'status', 'owner_id',
+                      'progress_seconds', 'duration_seconds', 'due_at', 'review_at')}
+        projected['waiting_reason'] = waiting_reason
+        projected['last_outcome'] = ({'status': updates[-1].get('to'),
+                                      'reason': updates[-1].get('reason'),
+                                      'time': updates[-1].get('time')}
+                                     if updates else None)
+        return projected
+
     people = [{'id': p['id'], 'name': p['name'], 'role': p['role'], 'location': p['location'],
                'health': p['health'], 'infection': p['infection']['status'], 'escaped': p.get('escaped', False),
                'relationships': p['relationships'], 'activity': p.get('activity'),
+               'work_task': playback_task(p),
                'panic': p.get('panic', 0), 'traits': p.get('traits', {}),
                'concerns': p.get('concerns', []), 'history': p.get('history', []),
                'intention': p.get('intention'), 'attempts': p.get('attempts', []),

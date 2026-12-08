@@ -11,8 +11,8 @@ def test_new_runs_start_with_registered_clocked_event_schedule():
 
     assert state['version'] == CURRENT_SIMULATION_VERSION
     assert CURRENT_SIMULATION_VERSION == max(SUPPORTED_SIMULATION_VERSIONS)
-    assert CURRENT_SIMULATION_VERSION == 12
-    assert SUPPORTED_SIMULATION_VERSIONS == (12,)
+    assert CURRENT_SIMULATION_VERSION == 13
+    assert SUPPORTED_SIMULATION_VERSIONS == (13,)
     assert state['schedule']
     assert state['configuration']['repeat_wait_seconds'] == 900
     assert state['configuration']['rest_seconds'] == 3600

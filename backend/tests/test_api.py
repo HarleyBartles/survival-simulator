@@ -2,7 +2,7 @@ import pytest
 
 from django.utils import timezone
 
-from simulation.models import Decision, Moment, SimulationRun, WorkerHeartbeat, WorldEvent
+from simulation.models import Checkpoint, Decision, Moment, SimulationRun, WorkerHeartbeat, WorldEvent
 from simulation import services
 from simulation.domain.versions import CURRENT_SIMULATION_VERSION, SUPPORTED_SIMULATION_VERSIONS
 
@@ -30,7 +30,7 @@ def test_roadmap_dashboard_endpoint_is_available_to_the_local_ui(client):
 def test_create_run_and_inspect_hotel_and_person(client):
     created = client.post('/api/runs/', {'seed': 17}, content_type='application/json')
     assert created.status_code == 201
-    assert created.json()['version'] == CURRENT_SIMULATION_VERSION == 12
+    assert created.json()['version'] == CURRENT_SIMULATION_VERSION == 13
     assert WorkerHeartbeat.objects.get(worker='simulation').supported_snapshot_versions == [CURRENT_SIMULATION_VERSION]
     run_id = created.json()['id']
     run = client.get(f'/api/runs/{run_id}/').json()
@@ -302,7 +302,7 @@ def test_playback_exposes_version_and_only_recorded_travel_activity(client):
     run.save(update_fields=['initial_state', 'checkpoint'])
     current = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
     traveler = next(person for person in current['people'] if person['id'] == 'person_1')
-    assert current['version'] == 12
+    assert current['version'] == 13
     assert current['start_time_seconds'] == 18 * 60 * 60
     assert traveler['activity']['kind'] == 'travel'
     assert traveler['activity']['origin'] == 'bedroom_1'
@@ -311,6 +311,64 @@ def test_playback_exposes_version_and_only_recorded_travel_activity(client):
     assert traveler['activity']['ends_at'] == 20
     assert traveler['activity']['status'] == 'travelling'
     assert 'jev_api_key' not in str(current).lower()
+
+
+def test_playback_exposes_the_selected_persons_owned_work_task(client):
+    from copy import deepcopy
+
+    run_id = services.create_run(19)
+    run = SimulationRun.objects.get(pk=run_id)
+    state = deepcopy(run.checkpoint)
+    worker = next(person for person in state['people'].values()
+                  if person.get('role') == 'housekeeping')
+    task_id, task = next(iter(state['work_tasks'].items()))
+    worker['active_work_task_id'] = task_id
+    task['owner_id'] = worker['id']
+    task = state['work_tasks'][task_id]
+    task.update({'status': 'in_progress', 'progress_seconds': 420})
+    state['room_access_requests']['cleaning-knock'] = {
+        'id': 'cleaning-knock', 'work_task_id': task_id,
+        'requester_id': worker['id'], 'status': 'pending'}
+    run.initial_state = state
+    run.checkpoint = state
+    run.save(update_fields=['initial_state', 'checkpoint'])
+    moment = Moment.objects.create(run=run, sequence=0, time=state['time'], status='committed',
+                                   snapshot=deepcopy(state))
+    Checkpoint.objects.create(run=run, moment=moment, snapshot=deepcopy(state))
+
+    playback = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
+    projected = next(person for person in playback['people'] if person['id'] == worker['id'])
+
+    assert projected['work_task'] == {
+        key: task.get(key) for key in
+        ('id', 'type', 'purpose', 'room_id', 'status', 'owner_id',
+         'progress_seconds', 'duration_seconds', 'due_at', 'review_at')
+    } | {'waiting_reason': 'Waiting for the room occupant to respond', 'last_outcome': None}
+    guest = next(person for person in playback['people'] if person['role'] == 'guest')
+    assert guest['work_task'] is None
+
+    completed_state = deepcopy(state)
+    completed_worker = completed_state['people'][worker['id']]
+    completed_task = completed_state['work_tasks'][task_id]
+    completed_worker.pop('active_work_task_id')
+    completed_task.update({'status': 'completed', 'completed_by': worker['id'], 'updated_at': 100})
+    completed_state['room_access_requests']['cleaning-knock']['status'] = 'expired'
+    completed_task['updates'].append({'time': 100, 'actor_id': worker['id'], 'from': 'in_progress',
+                                      'to': 'completed', 'reason': 'duration_elapsed'})
+    later_moment = Moment.objects.create(run=run, sequence=1, time=100, status='committed',
+                                         snapshot=deepcopy(completed_state))
+    Checkpoint.objects.create(run=run, moment=later_moment, snapshot=deepcopy(completed_state))
+    completed = client.get(f'/api/runs/{run_id}/playback/?sequence=1').json()
+    former_worker = next(person for person in completed['people'] if person['id'] == worker['id'])
+    historical = client.get(f'/api/runs/{run_id}/playback/?sequence=0').json()
+    earlier_worker = next(person for person in historical['people'] if person['id'] == worker['id'])
+
+    assert former_worker['work_task']['status'] == 'completed'
+    assert former_worker['work_task']['last_outcome'] == {
+        'status': 'completed', 'reason': 'duration_elapsed', 'time': 100}
+    assert former_worker['work_task']['waiting_reason'] == 'Nobody responded to the knock'
+    assert earlier_worker['work_task']['status'] == 'in_progress'
+    assert earlier_worker['work_task']['progress_seconds'] == 420
 
 
 def test_playback_exposes_offering_needs_and_completion_events_without_private_knowledge(client):

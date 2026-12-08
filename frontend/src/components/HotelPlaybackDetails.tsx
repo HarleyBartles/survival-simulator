@@ -1,6 +1,9 @@
 import {scenarioClockWithSeconds} from '../clock';
 
 type Activity = {kind:string; label?:string; activity?:string; origin?:string; destination?:string; status:string; ends_at:number} | null;
+type WorkTask = {id:string; type:string; purpose:string; room_id:string; status:string;
+  owner_id:string|null; progress_seconds:number; duration_seconds:number; due_at:number; review_at:number|null;
+  waiting_reason?:string|null; last_outcome?:{status?:string; reason?:string|null; time?:number}|null} | null;
 
 export function NeedDetails({needs}: {needs?:Record<string, number>}) {
   if (!needs) return null;
@@ -16,4 +19,15 @@ export function ActivityDetails({activity, startTime}: {activity:Activity; start
       ? String(activity.activity ?? 'leisure activity').replaceAll('_',' ')
       : activity.kind.replaceAll('_',' '));
   return <><h4>Activity</h4><p>{label}<br/><small>{activity.status} · until {scenarioClockWithSeconds(startTime, activity.ends_at)}</small></p></>;
+}
+
+export function WorkTaskDetails({task}: {task:WorkTask}) {
+  if (!task) return null;
+  const progress = Math.max(0, Math.min(task.duration_seconds, task.progress_seconds));
+  return <><h4>Work task</h4><p>{task.purpose}<br/>
+    <small>{task.status.replaceAll('_',' ')} · {task.room_id.replaceAll('_',' ')} · {progress} / {task.duration_seconds} seconds</small></p>
+    {task.waiting_reason&&<p><small>{task.waiting_reason}</small></p>}
+    {task.last_outcome&&<p><small>Last outcome: {task.last_outcome.status?.replaceAll('_',' ')}
+      {task.last_outcome.reason?` · ${task.last_outcome.reason.replaceAll('_',' ')}`:''}</small></p>}
+    <progress aria-label="Cleaning progress" max={task.duration_seconds} value={progress}/></>;
 }
