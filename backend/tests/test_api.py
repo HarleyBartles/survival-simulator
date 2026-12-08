@@ -20,7 +20,7 @@ def worker_is_online():
 def test_create_run_and_inspect_hotel_and_person(client):
     created = client.post('/api/runs/', {'seed': 17}, content_type='application/json')
     assert created.status_code == 201
-    assert created.json()['version'] == CURRENT_SIMULATION_VERSION == 9
+    assert created.json()['version'] == CURRENT_SIMULATION_VERSION == 10
     assert WorkerHeartbeat.objects.get(worker='simulation').supported_snapshot_versions == [CURRENT_SIMULATION_VERSION]
     run_id = created.json()['id']
     run = client.get(f'/api/runs/{run_id}/').json()
@@ -284,7 +284,7 @@ def test_playback_exposes_version_and_only_recorded_travel_activity(client):
     run.save(update_fields=['initial_state', 'checkpoint'])
     current = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
     traveler = next(person for person in current['people'] if person['id'] == 'person_1')
-    assert current['version'] == 9
+    assert current['version'] == 10
     assert current['start_time_seconds'] == 18 * 60 * 60
     assert traveler['activity']['kind'] == 'travel'
     assert traveler['activity']['origin'] == 'bedroom_1'

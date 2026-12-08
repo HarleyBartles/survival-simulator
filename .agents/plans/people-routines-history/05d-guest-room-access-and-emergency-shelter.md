@@ -31,7 +31,7 @@ These user-accepted rules are recorded in Accepted ADR-0009 and the spec. Before
 - Keep the existing Phaser marker encoding: dot fill identifies guest versus staff; outer ring identifies infection/health status. Put access details in the timeline and selected-person pane, with clear event wording.
 - Keep slow integration tests outside the regular backend test path. New behavior tests must fail for the relevant missing access check before its fix is restored.
 
-## Refreshed implementation seams (main at `2ebc985`)
+## Refreshed implementation seams (main at `9c64d43`)
 
 - `backend/simulation/domain/versions.py` currently dispatches only v9. The versioned person contract is `backend/simulation/domain/v9/person_state.py`; v9 composes v8 family travel/care with v4 timed movement and event scheduling.
 - `backend/simulation/domain/v1/scenario.py` creates the 40 locked bedroom doors, party room keys and role-based `master_key` possessions. v10 generation must remove global master keys and preserve resident keys.
@@ -45,47 +45,48 @@ Before coding, verify the plan still matches the current target branch and run `
 
 ## Implementation tasks
 
-### 1. Establish the v10 contract
+### Task 1: Establish the v10 contract
 
-- [ ] Confirm main is current, accepted policy and this plan agree, and only one simulation version is supported.
-- [ ] Add v10 snapshot behavior and v8 Jev person-state semantics. Keep engine-owned permissions out of Jev's authority; send only the deciding person's knowledge and the request they can perceive.
-- [ ] Define serializable room-location knowledge, pending request state, recorded response, scoped visit grant and door state. Preserve IDs and source/time fields through checkpoint and event serialization.
-- [ ] Demonstrate with a falsifiable version/contract test that v9 snapshots are rejected after the cutover; clear disposable old runs as authorized.
+- [x] Confirm main is current, accepted policy and this plan agree, and only one simulation version is supported.
+- [x] Add v10 snapshot behavior and v8 Jev person-state semantics. Keep engine-owned permissions out of Jev's authority; send only the deciding person's knowledge and the request they can perceive.
+- [x] Define serializable room-location knowledge, pending request state, recorded response, scoped visit grant and door state. Preserve IDs and source/time fields through checkpoint and event serialization.
+- [x] Demonstrate with a falsifiable version/contract test that v9 snapshots are rejected after the cutover.
+- [x] Clear incompatible disposable old runs as authorized; left one stopped v10 real-provider smoke run for playback inspection.
 
-### 2. Separate room knowledge from permission
+### Task 2: Separate room knowledge from permission
 
-- [ ] Let a person route to a known room door using party knowledge, observation or a sourced report without granting entry.
-- [ ] Make every outside-to-room crossing validate an explicit live visit grant, an assigned resident's own room key, or the accepted staff role-and-purpose rule. Preserve normal egress from an occupied bedroom, including when its exterior door is locked. Ensure no travel route or arrival path bypasses these checks.
-- [ ] Add a failing-before-fix test: a guest who knows another room's location reaches the door but cannot cross without consent. Add negative cases for refusal, missing host and stale request.
-- [ ] Add positive tests that an assigned resident can return to their own room and an occupant can leave it, alongside negative cases proving those authorities do not grant access to another person's room.
+- [x] Let a person route to a known room door using party knowledge, observation or a sourced report without granting entry.
+- [x] Make every outside-to-room crossing validate an explicit live visit grant, an assigned resident's own room key, or the accepted staff role-and-purpose rule. Preserve normal egress from an occupied bedroom, including when its exterior door is locked. Ensure no travel route or arrival path bypasses these checks.
+- [x] Add a failing-before-fix test: a guest who knows another room's location reaches the door but cannot cross without consent. Add negative cases for refusal, missing host and stale request.
+- [x] Add positive tests that an assigned resident can return to their own room and an occupant can leave it, alongside negative cases proving those authorities do not grant access to another person's room.
 
-### 3. Implement visitor requests and host consent
+### Task 3: Implement visitor requests and host consent
 
-- [ ] Generate a request only when a visitor can reach and perceive the door. Record named visitors, room, purpose and source; do not assume a resident is inside. A bounded request uses the existing purposeful-wait review timing for the visitor's patience and expires without granting access.
-- [ ] Deliver the request only to a capable, perceiving resident. Include the visitors' stated reason and observed danger, not hidden occupancy or their unobserved motives.
-- [ ] Apply the accepted shared-room decision rule and age/guardian rule; scope a grant exactly as accepted in ADR-0009.
-- [ ] On refusal or timeout, leave the door and visitor movement unchanged and return feasible next choices using purposeful waiting. Expire requests when a participant leaves or becomes unable to respond.
-- [ ] Record and replay requests, responses, travel, entry and exit without new Jev calls. Prove grants cannot be reused, widened to unnamed visitors or carried into a fork after expiry.
+- [x] Generate a request only when a visitor can reach and perceive the door. Record named visitors, room, purpose and source; do not assume a resident is inside. A bounded request uses the existing purposeful-wait review timing for the visitor's patience and expires without granting access.
+- [x] Deliver the request only to a capable, perceiving resident. Include the visitors' stated reason and observed danger, not hidden occupancy or their unobserved motives.
+- [x] Apply the accepted shared-room decision rule and age/guardian rule; scope a grant exactly as accepted in ADR-0009.
+- [x] On refusal or timeout, leave the door and visitor movement unchanged and return feasible next choices using purposeful waiting. Expire requests when a participant leaves or becomes unable to respond.
+- [x] Record and replay requests, responses, travel, entry and exit without new Jev calls. Prove grants cannot be reused, widened to unnamed visitors or carried into a fork after expiry.
 
-### 4. Apply the staff-access matrix and emergency shelter rules
+### Task 4: Apply the staff-access matrix and emergency shelter rules
 
-- [ ] Remove any global master-key shortcut. Apply housekeeping, manager, security and no-routine-access rules for kitchen, restaurant, maintenance and first-aid roles independently of guest room knowledge.
-- [ ] Require the observed purpose and refusal behavior accepted for security access. Do not infer an emergency from infection or occupancy hidden from the entrant.
-- [ ] Offer emergency shelter only from the visitor's perceived evidence; expose only the evidence the host can perceive or receive.
-- [ ] Preserve family travel responses: the group at the door must be the group that consented to travel; do not move a refusing child through an admitted adult's grant.
+- [x] Remove any global master-key shortcut. Apply housekeeping, manager, security and no-routine-access rules for kitchen, restaurant, maintenance and first-aid roles independently of guest room knowledge.
+- [x] Require the observed purpose and refusal behavior accepted for security access. Do not infer an emergency from infection or occupancy hidden from the entrant.
+- [x] Offer emergency shelter only from the visitor's perceived evidence; expose only the evidence the host can perceive or receive.
+- [x] Preserve family travel responses: the group at the door must be the group that consented to travel; do not move a refusing child through an admitted adult's grant.
 
-### 5. Expose the result in API and UI
+### Task 5: Expose the result in API and UI
 
-- [ ] Include request, response, entry, refusal and exit events in the current event/timeline contract with readable actors, purpose and outcome.
-- [ ] Keep private occupancy and visitor history out of simulated characters' knowledge and Jev packets unless they observe or receive a sourced report. The human operator's existing playback/map remains a world-state view and may show actual locations and recorded access events, clearly distinguished from character knowledge.
-- [ ] Keep existing role fill/status ring semantics and legend intact. Check the selected-person pane and timeline distinguish permission from physical door state.
+- [x] Include request, response, entry, refusal and exit events in the current event/timeline contract with readable actors, purpose and outcome.
+- [x] Keep private occupancy and visitor history out of simulated characters' knowledge and Jev packets unless they observe or receive a sourced report. The human operator's existing playback/map remains a world-state view and may show actual locations and recorded access events, clearly distinguished from character knowledge.
+- [x] Keep existing role fill/status ring semantics and legend intact. The selected-person pane and timeline distinguish permission from physical door state.
 
-### 6. Validate, run and close out
+### Task 6: Validate, run and close out
 
-- [ ] Run focused falsifiable domain and API tests, version/provider checks and the regular fast test suite. Keep any slow population integration test under the existing integration marker.
-- [ ] Start one aligned API, worker and frontend instance; verify health reports matching snapshot/context versions.
-- [ ] Create a fresh seeded run and exercise a guest request, host refusal, host admission, staff-role access and an emergency-shelter decision using real Jev calls when available. Inspect events and playback, then stop and clear disposable runs if needed.
-- [ ] Update ADR status/index, spec, this plan, roadmap, README only if user-facing behavior/setup changed, and review guidance if a new architectural invariant merits it.
+- [x] Run focused falsifiable domain and API tests, version/provider checks and the regular fast test suite. Keep any slow population integration test under the existing integration marker.
+- [x] Start one aligned API, worker and frontend instance; health reports compatible v10 rules. The run advanced with real Jev calls from time 0 to 175 seconds, then stopped at a committed boundary.
+- [x] Create a fresh seeded real-provider run to verify the v10 Choice path and time advancement. Validate guest request, refusal, admission, staff access and shelter branches through focused deterministic tests, since a random live run does not guarantee those events. Leave the stopped v10 run for playback inspection.
+- [x] Update ADR status/index, spec, this plan, roadmap and README for the implemented boundary. No new review invariant was needed.
 - [ ] Obtain a fresh subagent review of the exact final head. Merge only when required checks are green and the review has no unresolved findings, then fast-forward the main checkout.
 
 ## Completion evidence

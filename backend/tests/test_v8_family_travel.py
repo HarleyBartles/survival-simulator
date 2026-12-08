@@ -343,7 +343,7 @@ def test_newly_observed_threat_interrupts_the_whole_family_journey():
 def test_arrival_or_departure_at_departed_location_does_not_interrupt_travelling_family(event_kind):
     from simulation.domain.versions import scenario_for_version
 
-    state = scenario_for_version(9, 812)
+    state = scenario_for_version(10, 812)
     guardian = next(person for person in state['people'].values() if person['dependents'])
     child = state['people'][guardian['dependents'][0]]
     child['age'] = 10
@@ -375,7 +375,7 @@ def test_arrival_or_departure_at_departed_location_does_not_interrupt_travelling
     events = [movement]
     capture_observations(state, events)
     from simulation.domain.versions import functions_for_version
-    decision_context = functions_for_version(9)['perceive'](state, guardian['id'])
+    decision_context = functions_for_version(10)['perceive'](state, guardian['id'])
 
     assert state['family_journeys'][journey['id']]['status'] == 'travelling'
     assert state['family_travel_requests'][request['id']]['status'] == 'travelling'

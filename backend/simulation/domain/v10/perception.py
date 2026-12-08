@@ -1,0 +1,70 @@
+"""Version-ten family and owner-scoped room access context."""
+
+from copy import deepcopy
+
+from ..v4.perception import perceive_v4
+from ..v8.perception import _family_travel_context
+from ..v9.context_history import compact_history_for_context
+from .person_state import normalize_person_context
+
+
+def _request_context(state, person_id):
+    person = state['people'][person_id]
+    visible = []
+    relevant_requests = {
+        request_id for request_id in person.get('pending_room_access_request_ids', [])
+    }
+    relevant_requests.update(
+        request['id'] for request in state.get('room_access_requests', {}).values()
+        if (request.get('requester_id') == person_id
+            or person_id in request.get('family_member_ids', [])))
+    for request_id in sorted(relevant_requests):
+        request = state.get('room_access_requests', {}).get(request_id)
+        if not request or request.get('status') not in ('pending', 'admitted', 'refused', 'expired'):
+            continue
+        visitors = [{'person_id': visitor_id, 'name': state['people'][visitor_id]['name']}
+                    for visitor_id in request.get('visitor_ids', [])
+                    if visitor_id in state['people']]
+        visible.append({'request_id': request['id'], 'room_id': request['room_id'],
+                        'purpose': request['purpose'], 'visitors': visitors,
+                        'stated_reason': request.get('stated_reason'),
+                        'requested_at': request['requested_at'], 'status': request['status']})
+    own_grants = [grant for grant in state.get('room_access_grants', {}).values()
+                  if person_id in grant.get('visitor_ids', []) and grant.get('status') == 'active']
+    return {'requests': visible,
+            'active_visits': [{'room_id': grant['room_id'], 'purpose': grant['purpose'],
+                               'started_at': grant['started_at']}
+                              for grant in own_grants]}
+
+
+def perceive_v10(state, person_id):
+    context = perceive_v4(state, person_id)
+    person = state['people'][person_id]
+    context['person'].update({
+        'given_name': person.get('given_name'), 'surname': person.get('surname'),
+        'family_role': person.get('family_role'), 'guardians': deepcopy(person.get('guardians', [])),
+        'dependents': deepcopy(person.get('dependents', [])),
+    })
+    context['history'] = compact_history_for_context(context.get('history', []))
+    family_context = _family_travel_context(state, person_id)
+    if family_context is not None:
+        context['family_travel'] = family_context
+    context['known_person_locations'] = deepcopy(person.get('known_person_locations', {}))
+    context['known_room_locations'] = deepcopy(person.get('known_room_locations', {}))
+    context['temporary_care'] = deepcopy(person.get('temporary_care'))
+    context['family_separations'] = deepcopy(person.get('family_separations', {}))
+    context['care_offers'] = [deepcopy(offer) for offer in person.get('care_offers', [])
+                              if offer.get('status') == 'pending']
+    context['room_access'] = _request_context(state, person_id)
+    context = normalize_person_context(context, state)
+    context['decision_contract']['fields']['known_person_locations'] = {
+        'source': 'this person\'s observations or named reports only',
+        'shape': '{person_id, location, observed_at, source_id, source_kind}',
+        'effect': 'The location is a last sighting, not a claim about current world location.'}
+    context['decision_contract']['fields']['temporary_care'] = {
+        'source': 'recorded accepted temporary-care transfer',
+        'effect': 'Does not replace the original guardian relationship.'}
+    context['decision_contract']['fields']['known_room_locations'] = {
+        'source': 'assigned room, role knowledge, personal observation or named report',
+        'effect': 'Room location supports navigation only; it does not authorize entry.'}
+    return context
