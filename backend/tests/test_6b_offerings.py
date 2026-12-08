@@ -7,9 +7,9 @@ from simulation.domain.versions import (CURRENT_SIMULATION_VERSION,
                                         functions_for_version, scenario_for_version)
 from simulation.domain.v12.intentions import available_decisions_v12
 from simulation.domain.v8.family_travel import present_dependents
-from simulation.domain.v12.simulation import _start_offering, evolve_moment_v12
+from simulation.domain.v12.simulation import (_start_offering, advance_v12,
+                                              evolve_moment_v12)
 from simulation.domain.v4.scheduler import eligible_options_v4
-from simulation.domain.v4.travel import advance_v4
 from simulation.domain.randomness import restore
 
 
@@ -250,6 +250,23 @@ def test_family_offering_travel_carries_selected_offering_into_the_journey():
     assert state['people'][guardian['id']]['approach']['offering_id'] == 'restaurant_meal'
     assert any(event['kind'] == 'family_travel_started' for event in events)
 
+    arrived = state
+    arrival_events = []
+    for _ in range(5):
+        if arrived['people'][guardian['id']]['location'] == 'restaurant':
+            break
+        guardian_activity = arrived['people'][guardian['id']]['activity']
+        arrived, segment_events = advance_v12(
+            arrived, guardian_activity['ends_at'], restore(arrived['random_state']))
+        arrival_events.extend(segment_events)
+    arrived_guardian = arrived['people'][guardian['id']]
+    assert arrived_guardian['location'] == 'restaurant'
+    assert arrived_guardian['activity']['kind'] == 'offering'
+    assert arrived_guardian['activity']['offering_id'] == 'restaurant_meal'
+    assert any(event['kind'] == 'offering_started'
+               and event['actors'] == [guardian['id']]
+               for event in arrival_events)
+
 
 def test_meal_choice_consumes_shared_food_and_completes_with_need_effect():
     state = scenario_for_version(12, 83)
@@ -301,12 +318,21 @@ def test_remote_offering_choice_starts_travel_before_the_activity():
     assert traveler['needs']['hunger'] == 500
     assert not any(event['kind'] == 'offering_started' for event in events)
 
-    arrived, arrival_events = advance_v4(
+    arrived, arrival_events = advance_v12(
         resolved, traveler['activity']['ends_at'], restore(resolved['random_state']))
 
     assert arrived['people'][person['id']]['location'] == 'restaurant'
-    assert any(event['kind'] == 'approach_completed' for event in arrival_events)
-    assert not any(event['kind'] == 'offering_started' for event in arrival_events)
+    assert arrived['people'][person['id']]['activity']['kind'] == 'offering'
+    assert any(event['kind'] == 'offering_started'
+               and event['data']['offering_id'] == 'restaurant_meal'
+               for event in arrival_events)
+    completed, completion_events = advance_v12(
+        arrived, arrived['people'][person['id']]['activity']['ends_at'],
+        restore(arrived['random_state']))
+    assert completed['people'][person['id']]['needs']['hunger'] < 500
+    assert any(event['kind'] == 'offering_completed'
+               and event['data']['offering_id'] == 'restaurant_meal'
+               for event in completion_events)
 
 
 def test_public_offering_records_only_visible_co_present_observers():

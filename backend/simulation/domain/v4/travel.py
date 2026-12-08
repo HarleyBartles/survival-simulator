@@ -459,9 +459,11 @@ def _resolve_arrival(state, person_id, rng):
     return [*([injury] if injury else []), event, *([access_event] if access_event else [])]
 
 
-def _advance_without_routine(state, until, rng):
+def _advance_without_routine(state, until, rng, *, complete_approach_fn=None):
     if until < state['time']:
         raise ValueError('Cannot advance backwards')
+    if complete_approach_fn is None:
+        from .approaches import complete_approach as complete_approach_fn
     result = deepcopy(state)
     events = _reschedule_changed_travel(result)
     while result['time'] < until or any(item['time'] <= result['time'] for item in result['scheduled_events']):
@@ -564,18 +566,16 @@ def _advance_without_routine(state, until, rng):
                                               'started_at': activity.get('started_at'),
                                               'ends_at': activity.get('ends_at')}))
                 else:
-                    from .approaches import complete_approach
-                    result, completed = complete_approach(result, person_id, rng)
+                    result, completed = complete_approach_fn(result, person_id, rng)
                     events.extend(completed)
         result['scheduled_events'].extend(due_world)
         result, world_events = advance_world(result, boundary, rng)
         capture_observations(result, world_events)
         events.extend(physical)
         events.extend(world_events)
-        from .approaches import complete_approach
         for person_id, person in sorted(result['people'].items()):
             if person.get('approach') and not person.get('activity') and _valid_traveller(person):
-                result, completed = complete_approach(result, person_id, rng)
+                result, completed = complete_approach_fn(result, person_id, rng)
                 events.extend(completed)
         result['random_state'] = snapshot(rng)
         from .scheduler import prepare_decisions_v2
@@ -586,11 +586,12 @@ def _advance_without_routine(state, until, rng):
     return result, events
 
 
-def advance_v2(state, until, rng):
-    return _advance_without_routine(state, until, rng)
+def advance_v2(state, until, rng, *, complete_approach_fn=None):
+    return _advance_without_routine(state, until, rng,
+                                    complete_approach_fn=complete_approach_fn)
 
 
-def advance_v4(state, until, rng):
+def advance_v4(state, until, rng, *, complete_approach_fn=None):
     """Advance through scheduled boundaries without the version-two routine tick."""
     from .schedule import schedule_event
 
@@ -604,7 +605,8 @@ def advance_v4(state, until, rng):
                                            **deepcopy(event.get('payload', {})),
                                            '_schedule_id': event['id']})
     result['configuration']['routine_step_seconds'] = max(1, until - result['time'])
-    result, events = advance_v2(result, until, rng)
+    result, events = advance_v2(result, until, rng,
+                                complete_approach_fn=complete_approach_fn)
     legacy = result.pop('scheduled_events', [])
     result['schedule'] = []
     for event in legacy:

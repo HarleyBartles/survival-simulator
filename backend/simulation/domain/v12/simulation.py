@@ -2,9 +2,9 @@
 
 from copy import deepcopy
 
-from ..v4.approaches import _start_activity
+from ..v4.approaches import _start_activity, complete_approach as complete_approach_v4
 from ..v4.rules import _resolve_one, evolve_moment_v4
-from ..v4.travel import _known_route, start_leg
+from ..v4.travel import _known_route, advance_v4, start_leg
 from ..v1.events import make_event
 from ..v8.family_travel import resolve_family_option
 from ..v8.intentions import cancel_invalid_family_travel_requests
@@ -82,6 +82,19 @@ def _start_offering(state, person_id, offering_id):
                               'participant_ids': [person_id], 'observed_by': present,
                               'outcome': 'started'})
     return state, events
+
+
+def complete_approach_v12(state, person_id, rng=None):
+    person = state['people'][person_id]
+    approach = person.get('approach') or {}
+    activity = person.get('activity') or {}
+    if approach.get('kind') == 'use_offering' and activity.get('kind') != 'offering':
+        return _start_offering(state, person_id, approach['offering_id'])
+    return complete_approach_v4(state, person_id, rng)
+
+
+def advance_v12(state, until, rng):
+    return advance_v4(state, until, rng, complete_approach_fn=complete_approach_v12)
 
 
 def _review_delay(state, person):
@@ -414,7 +427,7 @@ def evolve_moment_v12(snapshot, decisions):
 
     snapshot, cancellation_events = cancel_invalid_family_travel_requests(snapshot)
     state, events = evolve_moment_v4(snapshot, decisions, options_for=available_decisions_v12,
-                                     resolve_one=resolve_one_v12)
+                                     resolve_one=resolve_one_v12, advance=advance_v12)
     events = [*cancellation_events, *events]
     care_events = []
     for event in events:
