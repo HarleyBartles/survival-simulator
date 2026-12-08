@@ -145,39 +145,68 @@ def test_mysql_event_loop_recovers_frozen_decisions_and_matches_json_engine():
     try:
         provider_attempts = []
 
-        def record_decision(request):
+        def fail_after_one_answer(request):
             assert second_connection.server_status & 1 == 0
-            provider_attempts.append((request['moment'], request['person_id']))
+            key = (request['moment'], request['person_id'])
+            provider_attempts.append(key)
+            if len(provider_attempts) == 2:
+                raise RuntimeError('simulated decision provider failure')
             return calm_hotel_choice(request)
 
-        saved_answers = run_mysql_scenario(
-            initial, second_connection, run_id=run_id,
-            decision_policy=record_decision,
-            horizon_seconds=horizon, interrupt_after='answers', checkpoint_interval=1,
-            event_stream_enabled=True)
-        assert saved_answers['interrupted'] is True
-        assert provider_attempts
+        with pytest.raises(RuntimeError, match='simulated decision provider failure'):
+            run_mysql_scenario(
+                initial, second_connection, run_id=run_id,
+                decision_policy=fail_after_one_answer,
+                horizon_seconds=horizon, checkpoint_interval=1,
+                event_stream_enabled=True)
+        assert len(provider_attempts) == 2
+        frozen = MySqlStateStore(second_connection, run_id, event_stream_enabled=True).open_boundary()
+        answers_by_person = {row['person_id']: row['answer_json'] for row in frozen['decisions']}
+        successful_person = provider_attempts[0][1]
+        assert answers_by_person[successful_person] is not None
+        assert answers_by_person[provider_attempts[1][1]] is None
     finally:
         second_connection.close()
 
     third_connection = connect()
     try:
-        def reject_provider_replay(_request):
-            raise AssertionError('The persisted decision answer was requested again')
+        recovered_attempts = []
 
-        replayed_batch = run_mysql_scenario(
+        def retry_missing_decisions(request):
+            assert third_connection.server_status & 1 == 0
+            key = (request['moment'], request['person_id'])
+            assert key[1] != successful_person, 'A previously saved decision was requested again'
+            recovered_attempts.append(key)
+            return calm_hotel_choice(request)
+
+        saved_answers = run_mysql_scenario(
             initial, third_connection, run_id=run_id,
-            decision_policy=reject_provider_replay,
-            horizon_seconds=horizon, checkpoint_interval=1,
-            stop_after_commits=1, event_stream_enabled=True)
-        assert replayed_batch['interrupted'] is True
+            decision_policy=retry_missing_decisions,
+            horizon_seconds=horizon, interrupt_after='answers', checkpoint_interval=1,
+            event_stream_enabled=True)
+        assert saved_answers['interrupted'] is True
+        assert recovered_attempts
     finally:
         third_connection.close()
 
     fourth_connection = connect()
     try:
-        resumed = run_mysql_scenario(
+        def reject_provider_replay(_request):
+            raise AssertionError('The persisted decision answer was requested again')
+
+        replayed_batch = run_mysql_scenario(
             initial, fourth_connection, run_id=run_id,
+            decision_policy=reject_provider_replay,
+            horizon_seconds=horizon, checkpoint_interval=1,
+            stop_after_commits=1, event_stream_enabled=True)
+        assert replayed_batch['interrupted'] is True
+    finally:
+        fourth_connection.close()
+
+    fifth_connection = connect()
+    try:
+        resumed = run_mysql_scenario(
+            initial, fifth_connection, run_id=run_id,
             decision_policy=calm_hotel_choice,
             horizon_seconds=horizon, checkpoint_interval=1,
             event_stream_enabled=True)
@@ -196,7 +225,7 @@ def test_mysql_event_loop_recovers_frozen_decisions_and_matches_json_engine():
                    for group in dispatch['groups'])
         assert resumed['mysql']['transactions'] > 0
         assert resumed['peak_python_memory_bytes'] > 0
-        store = MySqlStateStore(fourth_connection, run_id, event_stream_enabled=True)
+        store = MySqlStateStore(fifth_connection, run_id, event_stream_enabled=True)
         assert store.load_checkpoint(1) is not None
         assert store.explain_paths(horizon)['due_work']
         store.rebuild_entity_projections_from_stream()
@@ -221,7 +250,7 @@ def test_mysql_event_loop_recovers_frozen_decisions_and_matches_json_engine():
             store.save_answers(first_saved['boundary_sequence'], {
                 first_saved['person_id']: conflicting_answer})
         stale_owner = MySqlStateStore(
-            fourth_connection, run_id, lease_owner='superseded-worker', lease_token='stale')
+            fifth_connection, run_id, lease_owner='superseded-worker', lease_token='stale')
         with pytest.raises(RuntimeError, match='ownership/fencing token mismatch'):
             stale_owner.save_answers(first_saved['boundary_sequence'], {
                 first_saved['person_id']: first_saved['answer_json']})
@@ -232,5 +261,5 @@ def test_mysql_event_loop_recovers_frozen_decisions_and_matches_json_engine():
         assert _stable_digest(store.load_state()) == _stable_digest(final_state)
         assert _stable_digest(store.load_events()) == _stable_digest(final_events)
     finally:
-        fourth_connection.close()
+        fifth_connection.close()
     assert initial == initial_before

@@ -83,20 +83,23 @@ def run_mysql_scenario(initial_state, connection, *, run_id, decision_policy,
         frozen = boundary['decisions']
         saved_answers = {row['person_id']: (_loads(row['answer_json']) if row['answer_json'] else None)
                          for row in frozen}
-        new_answers = {}
         for request in requests:
             person_id = request['person_id']
             if saved_answers.get(person_id) is not None:
                 continue
             if connection.server_status & 1:
                 raise RuntimeError('A database transaction is open during decision evaluation')
-            option_id = decision_policy(request)
+            try:
+                option_id = decision_policy(request)
+            except Exception:
+                tracemalloc.stop()
+                raise
             if not any(option['id'] == option_id for option in request['options']):
                 raise ValueError(f'Script selected an unoffered option for {person_id}: {option_id}')
-            new_answers[person_id] = {'option_id': option_id}
-        if new_answers:
-            store.save_answers(sequence, new_answers)
-        elif not frozen:
+            answer = {'option_id': option_id}
+            store.save_answers(sequence, {person_id: answer})
+            saved_answers[person_id] = answer
+        if not frozen:
             store.save_answers(sequence, {})
         if interrupt_after == 'answers':
             interrupted = True
