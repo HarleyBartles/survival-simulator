@@ -222,7 +222,7 @@ def test_rebuilt_work_queue_matches_scan_for_a_complete_small_run():
     baseline = run_scenario(deepcopy(initial), clock_model='event_driven', step_seconds=None,
                             decision_policy=_first_offered_choice, horizon_seconds=horizon)
 
-    queued = run_scenario(deepcopy(initial), clock_model='event_driven', step_seconds=None,
+    queued = run_scenario(initial, clock_model='event_driven', step_seconds=None,
                           decision_policy=_first_offered_choice, horizon_seconds=horizon,
                           queue_diagnostics=True)
 

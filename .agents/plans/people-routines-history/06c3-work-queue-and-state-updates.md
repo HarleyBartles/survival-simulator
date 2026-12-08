@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Keep long population measurements opt-in.
 
-**Goal:** Determine whether a deduplicated local work queue and safer state-update/copy strategy improve simulation processing while preserving event order, decisions, recovery and replay.
+**Goal:** Measure local work discovery and full-state copy costs, then define what further evidence a production scheduling or state-ownership change would need.
 
 **Architecture:** Keep snapshot v13 and the production worker unchanged. Extend the isolated timing evaluator with a bounded work-queue candidate that separates scheduled events, activity/deadline completion and decision wakeups, merges multiple reasons per person, and supports cancellation/rescheduling and deterministic rebuild. Compare its discovery/dispatch cost with the current all-person scans, and use the same frozen states and scripted choices for behavior checks. Profile state copying separately; prototype fewer full-state copies only behind an evaluation seam and reject any variant that lets a trial mutate its source snapshot or changes event, decision, RNG or replay results. This is an exploratory measurement, not an accepted production architecture.
 
@@ -17,19 +17,18 @@
 - Snapshot v13 remains the only current version; do not edit production scheduler, clock, worker or persistence behavior in this spike.
 - Tick/work-pass means a unit of engine work, not one simulated second or real-time interval. Multiple passes can occur at one game second; provider latency never advances game time.
 - Compare alternatives from the same immutable seeded snapshot, event-driven clock, scripted decisions and deterministic RNG stream. Do not contact Jev.
-- Preserve physical-event, observation and decision phases; freeze all due Jev-equivalent requests before applying any selected choice; apply choices in stable order.
+- For the evaluator index, verify deterministic phase/key enumeration and freeze due Jev-equivalent requests before applying any selected choice in the underlying engine. Do not infer engine same-phase event order or RNG contention from index order.
 - Enqueue only people whose decision eligibility is meaningfully changed. Passive observations remain records, not decisions. Coalesce multiple pending reasons per person without dropping their provenance.
-- Scheduled work must be rebuildable from persisted canonical state after restart. Cancellation, rescheduling, stale events and duplicate delivery must not cause duplicate effects.
+- Scheduled work must be reconstructible from canonical snapshot data. Cancellation, rescheduling, stale events and duplicate delivery must not duplicate queue entries; a future queue-driven engine must also prove they cannot duplicate effects after recovery.
 - Report per-boundary and total wall time, scan/queue work, deepcopy count and duration, decision requests, same-time passes, events, observer notices, task/movement outcomes and payload sizes. Separate measured algorithm work from profiler overhead.
 - Generated outputs stay outside Git. Any long simulation is marked `integration` and excluded from the regular test path.
 - Do not add Celery or choose a durable queue/copy architecture in the measurement PR. Celery remains a separate deployment/throughput option, not a synonym for the local simulation work queue.
 
 ## Review Focus
 
-- Two or more same-time events for one person must create one pending decision with every meaningful reason retained; passive notices must not make the person decision-due.
+- Two or more same-time reasons for one person must create one pending decision with each reason/source pair retained; passive notices must not make the person decision-due.
 - A cancelled or rescheduled activity must not fire its old completion, including after queue reconstruction.
-- Queue ordering must match the documented event phase and stable tie-break order; a decision batch must use one frozen pre-application snapshot.
-- Rebuilding from a saved checkpoint must yield the same next work items and replayed outcomes as the original queue; duplicate insertion must not duplicate physical effects.
+- Queue discovery must follow the documented phase and stable work-key order. A future queue-driven executor must separately prove within-phase event order, frozen decision batches, recovery and replay against the engine, including duplicate physical-effect prevention.
 - A copy-optimized candidate must not mutate its source or share mutable nested person, event, schedule, RNG or task data across trial clones.
 
 ---
@@ -47,10 +46,10 @@
 - Extend `run_scenario(...)` boundary metrics with measured decision-scheduler preparation and engine-evolution durations; use opt-in cProfile statistics for the existing next-boundary discovery call rather than adding a duplicate scan or changing production engine signatures.
 - Add an opt-in diagnostic profile mode to the existing command that reports the most expensive simulation functions, deepcopy call count/cumulative time, and estimated serialization bytes. Preserve the normal bounded default model list and keep `fixed_1s` explicit-only.
 
-- [x] Add a deterministic small-scenario test proving timing/profile instrumentation leaves ordered events, choices, outcomes and RNG state unchanged; the test passed after cProfile was added.
+- [x] Add a deterministic small-scenario test proving timing/profile instrumentation leaves ordered events, choices, outcomes and RNG state unchanged.
 - [x] Record the existing scan-and-copy baseline for the same 100-person seed and 30-minute event-driven scenario used in 6c.2; report actual per-phase work and profiler caveats.
 - [x] Measure an opening wave and a later low-decision boundary separately so queue setup cost is not hidden by the initial 100-person decision wave.
-- [x] Run `pytest -q tests/test_timing_eval.py` and `git diff --check` (10 tests passed; diff check clean).
+- [x] Run `pytest -q tests/test_timing_eval.py` and `git diff --check`.
 
 ### Task 2: Prototype deterministic local work discovery
 
