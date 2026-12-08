@@ -3,10 +3,15 @@
 from copy import deepcopy
 
 from django.db import transaction
+from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 
 from .domain.versions import CURRENT_SIMULATION_VERSION, functions_for_version, scenario_for_version
+from .domain.ownership import OwnedSimulationState
 from .models import Checkpoint, Decision, Moment, SimulationRun, WorldEvent
+
+MAX_RETAINED_TERMINAL_RUNS = 5
+TERMINAL_RUN_STATUSES = ('completed', 'stopped')
 
 
 class RunStateError(ValueError):
@@ -40,7 +45,30 @@ def create_run(seed, version=None):
         state = scenario_for_version(version, seed)
     except ValueError as error:
         raise RunStateError(str(error)) from error
-    return SimulationRun.objects.create(initial_state=state, checkpoint=deepcopy(state)).pk
+    with transaction.atomic():
+        prune_terminal_runs()
+        return SimulationRun.objects.create(initial_state=state, checkpoint=deepcopy(state)).pk
+
+
+def prune_terminal_runs(max_runs=MAX_RETAINED_TERMINAL_RUNS):
+    """Keep the newest terminal runs without deleting nonterminal runs or retained parents."""
+    if max_runs < 0:
+        raise ValueError('max_runs must be non-negative')
+
+    with transaction.atomic():
+        terminal_runs = list(
+            SimulationRun.objects.select_for_update()
+            .filter(status__in=TERMINAL_RUN_STATUSES)
+            .order_by('-created_at', '-pk'))
+        deleted = 0
+        for run in terminal_runs[max_runs:]:
+            try:
+                run.delete()
+            except ProtectedError:
+                # A newer retained fork still references this run as its parent.
+                continue
+            deleted += 1
+        return deleted
 
 
 @transaction.atomic
@@ -163,6 +191,11 @@ def evolve_moment(snapshot, decisions):
     return domain['evolve_moment'](snapshot, decisions)
 
 
+def evolve_owned_moment(snapshot, decisions):
+    """Evolve from a frozen snapshot using a detached, exclusively owned root."""
+    return evolve_moment(OwnedSimulationState.from_snapshot(snapshot), decisions)
+
+
 def has_eligible_actor(snapshot):
     version = snapshot.get('version')
     try:
@@ -184,7 +217,7 @@ def commit_moment(run_id, lease_token=None):
     decisions = list(moment.decisions.order_by('request_id'))
     if sorted(moment.expected_requests) != sorted(decision.request_id for decision in decisions) or any(decision.answer is None for decision in decisions):
         raise IncompleteMoment('A required decision has no valid answer')
-    state, events = evolve_moment(moment.snapshot, decisions)
+    state, events = evolve_owned_moment(moment.snapshot, decisions)
     duration = state['configuration']['duration_seconds']
     for event in events:
         WorldEvent.objects.create(run=run, moment=moment, sequence=int(event['id'].removeprefix('event-')), payload=event)

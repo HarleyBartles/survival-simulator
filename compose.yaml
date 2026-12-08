@@ -1,6 +1,7 @@
 services:
   mysql:
     image: mysql:8.4
+    command: ['--skip-log-bin']
     environment:
       MYSQL_DATABASE: survival
       MYSQL_USER: survival

@@ -10,6 +10,7 @@ from .interruptions import capture_observations
 from .travel import advance_v4
 from .schedule import next_boundary
 from .schedule import remove_events, schedule_event
+from ..ownership import OwnedSimulationState, transition_state
 
 INTENTION_REASONS = {
     'rest': 'Rest and recover', 'food_water': 'Find food or water',
@@ -301,11 +302,13 @@ def resolve_decisions_v4(snapshot, answers, rng, *, options_for=available_decisi
                          resolve_one=_resolve_one):
     offered = {person_id: options_for(snapshot, person_id)
                for person_id in snapshot['people']}
+    if isinstance(snapshot, OwnedSimulationState):
+        offered = deepcopy(offered)
     for answer in answers:
         if not any(item['id'] == answer['option_id']
                    for item in offered.get(answer['person_id'], [])):
             raise ValueError('Decision was not offered for this frozen person state')
-    state = deepcopy(snapshot)
+    state = transition_state(snapshot)
     events = []
     for answer in sorted(answers, key=lambda item: item['person_id']):
         person_id, option_id = answer['person_id'], answer['option_id']
@@ -319,6 +322,13 @@ def resolve_decisions_v4(snapshot, answers, rng, *, options_for=available_decisi
 
 def evolve_moment_v4(snapshot, decisions, *, options_for=available_decisions_v4,
                      resolve_one=_resolve_one, advance=advance_v4):
+    previous_time = snapshot['time']
+    previous_same_time_count = snapshot.get('same_time_boundary_count', 0)
+    previous_due_reasons = None
+    if isinstance(snapshot, OwnedSimulationState):
+        previous_due_reasons = sorted({reason for person in snapshot['people'].values()
+                                       if person.get('next_decision_at', 0) <= previous_time
+                                       for reason in person.get('decision_reasons', [])})
     rng = restore(snapshot['random_state'])
     state, events = resolve_decisions_v4(snapshot, [
         {'person_id': decision.request['person_id'], 'option_id': decision.answer['option_id']}
@@ -328,14 +338,17 @@ def evolve_moment_v4(snapshot, decisions, *, options_for=available_decisions_v4,
     boundary = state['time'] if immediate_follow_up else next_boundary(state)
     state, world_events = advance(state, boundary, rng)
     events.extend(world_events)
-    if state['time'] == snapshot['time']:
-        count = snapshot.get('same_time_boundary_count', 0) + 1
+    if state['time'] == previous_time:
+        count = previous_same_time_count + 1
         limit = state['configuration'].get('same_time_boundary_limit', 100)
         if count > limit:
-            reasons = sorted({reason for person in snapshot['people'].values()
-                              if person.get('next_decision_at', 0) <= state['time']
-                              for reason in person.get('decision_reasons', [])})
-            raise ValueError(f"same-time decision cycle at t={state['time']} exceeded {limit}; reasons={reasons}")
+            reasons = previous_due_reasons
+            if reasons is None:
+                reasons = sorted({reason for person in snapshot['people'].values()
+                                  if person.get('next_decision_at', 0) <= state['time']
+                                  for reason in person.get('decision_reasons', [])})
+            raise ValueError(f"same-time decision cycle at t={state['time']} exceeded {limit}; "
+                             f"reasons={reasons}")
         state['same_time_boundary_count'] = count
     else:
         state['same_time_boundary_count'] = 0

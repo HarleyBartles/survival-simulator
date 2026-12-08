@@ -21,6 +21,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0011](0011-location-offerings-as-data.md) | Define place activities as scenario data | Accepted |
 | [0012](0012-record-observed-co-presence-as-causal-events.md) | Record visible co-presence as person-specific event observations | Accepted |
 | [0013](0013-use-exclusively-owned-run-state.md) | Use exclusively owned mutable state within a simulation run | Accepted |
+| [0014](0014-bound-local-mysql-logs-and-run-history.md) | Bound disposable local MySQL and simulation history | Accepted |
 
 ## Writing and changing decisions
 
