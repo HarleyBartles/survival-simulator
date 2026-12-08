@@ -3,8 +3,36 @@
 from copy import deepcopy
 from hashlib import sha256
 
+from ..v1.events import make_event
+
 MATERIAL_EVENTS = {'turned', 'bitten', 'zombie_moved', 'died', 'power_lost', 'restraint_released',
                    'attacker_stopped', 'attacker_restrained', 'defence_failed', 'restraint_failed'}
+IMMEDIATE_DANGER_EVENTS = {'turned', 'bitten', 'zombie_moved', 'died', 'restraint_released',
+                           'defence_failed', 'restraint_failed'}
+
+
+def _power_dependent_offering(state, observer):
+    activity = observer.get('activity') or {}
+    if activity.get('kind') != 'offering' or activity.get('status') != 'active':
+        return None
+    return next((offering for offering in state.get('location_offerings', [])
+                 if offering.get('id') == activity.get('offering_id')
+                 and offering.get('requires_power')), None)
+
+
+def _material_event_is_decision_relevant(state, observer, event):
+    kind = event['kind']
+    if kind in IMMEDIATE_DANGER_EVENTS:
+        return True
+    if kind == 'power_lost':
+        return _power_dependent_offering(state, observer) is not None
+    if kind not in ('attacker_stopped', 'attacker_restrained'):
+        return False
+    target = (event.get('data') or {}).get('target')
+    return any(concern.get('kind') == 'local_threat'
+               and concern.get('status') == 'active'
+               and concern.get('subject') == target
+               for concern in observer.get('concerns', []))
 
 
 def _person_waits_for(observer, other, location):
@@ -166,7 +194,6 @@ def capture_observations(state, events):
                         'person_id': traveler, 'last_seen_at': event['moment'],
                         'last_seen_location': event['location'], 'source_id': event['id'],
                         'source_kind': 'observed_family_departure'}
-                    from ..v1.events import make_event
                     events.append(make_event(state, 'family_member_separated', [person['id'], traveler],
                                              event['location'], {'source_event_id': event['id'],
                                                                  'person_id': traveler,
@@ -258,6 +285,8 @@ def capture_observations(state, events):
             if any(item.get('event_id') == event['id'] for item in person['history']):
                 from .history import record_person_history
                 record_person_history(person, event, event['kind'], event.get('data', {}).get('outcome'))
+                if not _material_event_is_decision_relevant(state, person, event):
+                    continue
                 observation = {
                     'event_id': event['id'], 'kind': event['kind'], 'time': event['moment'],
                     'location': event['location'], 'actors': list(event['actors']),
@@ -266,6 +295,21 @@ def capture_observations(state, events):
                     **({'destination': event['data']['destination']} if event.get('data', {}).get('destination') else {}),
                 }
                 person.setdefault('pending_observations', []).append(observation)
+                person['next_decision_at'] = event['moment']
+                if event['kind'] == 'power_lost':
+                    offering = _power_dependent_offering(state, person)
+                    if offering:
+                        activity = person['activity']
+                        activity.update({'status': 'interrupted', 'interrupted_at': event['moment'],
+                                         'end_reason': 'power_lost'})
+                        person['activity'] = None
+                        person['approach'] = None
+                        events.append(make_event(
+                            state, 'offering_interrupted', [person['id']], person['location'],
+                            {'activity_id': activity['id'], 'offering_id': offering['id'],
+                             'source_event_id': event['id'], 'reason': 'power_lost',
+                             'progress_seconds': activity.get('progress_seconds', 0),
+                             'benefit_applied': deepcopy(activity.get('benefit_applied', {}))}))
                 activity = person.get('activity')
                 if activity and activity.get('status') in ('travelling', 'active'):
                     if activity.get('group_journey_id'):

@@ -49,7 +49,7 @@ Initial post-implementation check: the same 90-second workload completed in 4.53
 
 - [x] **Compare the paths and validate behavior.** Run three repeated 100-person, seed-61308, 30-minute scripted comparisons against the existing snapshot path. Report median wall time, full-world copies, peak Python memory, decision/event counts and exact outcome/RNG parity. Recheck the initial 90-second case. Keep the long evaluator opt-in under the `integration` pytest marker and out of the regular suite. The owned path was 7.95x faster at the median with exact decision/event/outcome/RNG parity; details are in the adoption-gate results below.
 - [x] **Run focused checks after storage changes.** With the moved Docker database restored, run the focused ownership, worker/replay, retention, lifecycle and API selection; confirm Compose configuration, migration state and `git diff --check`. After terminal-transition retention and cleanup-failure fixes, 64 tests passed in 54.95 seconds; migration and Compose checks passed.
-- [ ] **Commit and close out.** Run the repository pre-commit gate at commit time; update the roadmap/plan statuses and create the iteration PR after the gate passes. Obtain the required fresh exact-head review before merge.
+- [x] **Commit and close out.** The repository pre-commit gate passed; PR #32 received a fresh exact-head review and merged to main as `a52062b`. The checkout is fast-forwarded to that merge. Stage 6c.4 is complete.
 
 ## Falsifiable verification
 

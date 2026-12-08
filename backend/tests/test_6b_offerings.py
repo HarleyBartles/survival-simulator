@@ -13,6 +13,7 @@ from simulation.domain.v4.scheduler import eligible_options_v4
 from simulation.domain.v4.interruptions import capture_observations
 from simulation.domain.v1.events import make_event
 from simulation.domain.randomness import restore
+from simulation.domain.v13.scheduler import prepare_decisions_v13
 
 
 def test_v13_is_the_single_registered_snapshot_and_context_contract():
@@ -233,6 +234,119 @@ def test_arrival_of_family_member_without_existing_separation_is_passive():
     assert observer['pending_observations'] == []
     assert observer['next_decision_at'] == 1800
     assert observer['activity']['status'] == 'active'
+
+
+def test_passive_material_event_is_recorded_without_interrupting_rest_or_waking_jev():
+    state = scenario_for_version(13, 948)
+    observer = state['people']['person_1']
+    observer['location'] = 'lounge'
+    observer['activity'] = {'id': 'rest-passive', 'kind': 'rest', 'status': 'active',
+                            'started_at': 0, 'ends_at': 3600}
+    observer['next_decision_at'] = 3600
+    observer['pending_observations'] = []
+    state['time'] = 30
+    event = make_event(state, 'power_lost', [], 'lounge', {})
+
+    resolved = capture_observations(state, [event])
+    requests = prepare_decisions_v13(resolved)
+
+    person = resolved['people'][observer['id']]
+    assert any(item['event_id'] == event['id'] for item in person['history'])
+    assert all(item.get('event_id') != event['id'] for item in person['pending_observations'])
+    assert person['activity']['status'] == 'active'
+    assert person['next_decision_at'] == 3600
+    assert observer['id'] not in {request['person_id'] for request in requests}
+
+
+def test_power_loss_stops_only_an_active_power_dependent_offering():
+    state = scenario_for_version(13, 951)
+    watcher = next(person for person in state['people'].values() if person['role'] == 'guest')
+    watcher['location'] = 'lounge'
+    started, _ = _start_offering(state, watcher['id'], 'lounge_television')
+    state = started
+    watcher = state['people'][watcher['id']]
+    watcher['next_decision_at'] = watcher['activity']['ends_at']
+    state['time'] = 30
+    state['resources']['power'] = False
+    event = make_event(state, 'power_lost', [], 'lounge', {})
+    events = [event]
+
+    resolved = capture_observations(state, events)
+    requests = prepare_decisions_v13(resolved)
+
+    person = resolved['people'][watcher['id']]
+    request = next(item for item in requests if item['person_id'] == watcher['id'])
+    assert person['activity'] is None
+    assert person.get('approach') is None
+    assert person['next_decision_at'] == state['time']
+    assert any(item['event_id'] == event['id'] for item in person['pending_observations'])
+    assert any(item['kind'] == 'offering_interrupted'
+               and item['data']['source_event_id'] == event['id']
+               and item['data']['offering_id'] == 'lounge_television'
+               for item in events)
+    assert not any(option.get('offering_id') == 'lounge_television'
+                   for option in request['options'])
+
+
+def test_witnessed_immediate_threat_interrupts_rest_with_source_linked_response_choices():
+    state = scenario_for_version(13, 950)
+    observer, target = state['people']['person_1'], state['people']['person_2']
+    observer['location'] = target['location'] = 'lounge'
+    observer['intention'] = {'id': 'intent-safety', 'kind': 'safety', 'target': 'room_1',
+                             'status': 'active', 'started_at': 0, 'reason': 'seeking shelter'}
+    observer['activity'] = {'id': 'rest-threat', 'kind': 'rest', 'status': 'active',
+                            'started_at': 0, 'ends_at': 3600}
+    observer['next_decision_at'] = 3600
+    observer['pending_observations'] = []
+    target['infection'] = {'status': 'turned', 'turn_at': 20}
+    state['time'] = 40
+    event = make_event(state, 'turned', [target['id']], 'lounge', {})
+
+    resolved = capture_observations(state, [event])
+    request = next(item for item in prepare_decisions_v13(resolved)
+                   if item['person_id'] == observer['id'])
+    person = resolved['people'][observer['id']]
+
+    assert any(item['event_id'] == event['id'] for item in person['history'])
+    assert any(item['event_id'] == event['id'] for item in person['pending_observations'])
+    assert person['activity']['status'] == 'interrupted'
+    assert person['next_decision_at'] == state['time']
+    assert any(option['id'] == 'continue' for option in request['options'])
+    assert any(option['id'] == 'hide' for option in request['options'])
+
+
+def test_threat_resolution_wakes_only_observer_with_matching_active_concern():
+    state = scenario_for_version(13, 949)
+    concerned, unconcerned, target = (state['people'][person_id]
+                                      for person_id in ('person_1', 'person_2', 'person_3'))
+    for person in (concerned, unconcerned):
+        person['location'] = 'lounge'
+        person['activity'] = {'id': f"rest-{person['id']}", 'kind': 'rest', 'status': 'active',
+                              'started_at': 0, 'ends_at': 3600}
+        person['next_decision_at'] = 3600
+        person['pending_observations'] = []
+    target['location'] = 'lounge'
+    concerned['concerns'] = [{'id': f"local_threat:{target['id']}", 'kind': 'local_threat',
+                              'subject': target['id'], 'status': 'active', 'started_at': 10,
+                              'evidence': ['event-threat']}]
+    unconcerned['concerns'] = []
+    state['time'] = 40
+    event = make_event(state, 'attacker_stopped', [target['id']], 'lounge',
+                       {'target': target['id']})
+
+    resolved = capture_observations(state, [event])
+    requests = prepare_decisions_v13(resolved)
+    requested_ids = {request['person_id'] for request in requests}
+
+    for observer in (concerned, unconcerned):
+        person = resolved['people'][observer['id']]
+        assert any(item['event_id'] == event['id'] for item in person['history'])
+    assert any(item['event_id'] == event['id']
+               for item in resolved['people'][concerned['id']]['pending_observations'])
+    assert not any(item.get('event_id') == event['id']
+                   for item in resolved['people'][unconcerned['id']]['pending_observations'])
+    assert concerned['id'] in requested_ids
+    assert unconcerned['id'] not in requested_ids
 
 
 def test_same_boundary_motion_attention_is_independent_of_event_order(monkeypatch):
