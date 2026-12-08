@@ -143,7 +143,7 @@ def _start_cleaning_on_entry(state, events):
 
 def _pause_owned_task_for_other_choice(state, person_id, option):
     if option.get('kind') in {'work_task_claim', 'work_task_key_entry',
-                              'work_task_resume', 'work_task_release'}:
+                              'work_task_resume', 'work_task_release', 'work_task_defer'}:
         return
     person = state['people'][person_id]
     task_id = person.get('active_work_task_id')
@@ -538,6 +538,37 @@ def evolve_moment_v13(snapshot, decisions):
                 'intention_id': (person.get('intention') or {}).get('id')}
             started[0]['data'].update({'task_id': task['id'], 'purpose': task['purpose']})
             return state, [transition, *started]
+        if option.get('kind') == 'work_task_defer':
+            person = state['people'][person_id]
+            task = state.get('work_tasks', {}).get(option['task_id'])
+            if (not task or task.get('owner_id') != person_id
+                    or task['id'] not in (person.get('active_work_task_id'),
+                                          person.get('paused_work_task_id'))
+                    or option.get('review_at', 0) <= state['time']
+                    or not option.get('reason')):
+                raise ValueError('Only the task owner may defer work to a future review time')
+            cancelled = []
+            request_events = []
+            if person.get('active_work_task_id') == task['id']:
+                cancelled = _cancel_travel(state, person, 'work_task_deferred')
+            for request in state.get('room_access_requests', {}).values():
+                if (request.get('work_task_id') == task['id']
+                        and request.get('status') == 'pending'):
+                    request['status'] = 'cancelled'
+                    request['cancelled_at'] = state['time']
+                    request_events.append(make_event(
+                        state, 'room_access_cancelled', [person_id], request['room_id'],
+                        {'request_id': request['id'], 'work_task_id': task['id'],
+                         'reason': 'worker_deferred_task'}))
+            trip = person.get('room_access_trip') or {}
+            if trip.get('work_task_id') == task['id']:
+                person.pop('room_access_trip', None)
+            if person.get('room_access_entry_task_id') == task['id']:
+                person.pop('room_access_entry_task_id', None)
+                person.pop('room_access_authority', None)
+            state, deferred = defer_task(state, task['id'], option['reason'],
+                                         option['review_at'], actor_id=person_id)
+            return state, [*cancelled, *request_events, *deferred]
         if option.get('kind') == 'work_task_release':
             task = state.get('work_tasks', {}).get(option['task_id'])
             if (not task or task.get('owner_id') != person_id

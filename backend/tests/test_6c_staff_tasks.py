@@ -11,7 +11,8 @@ from simulation.domain.v13.simulation import (_start_cleaning_on_entry,
                                               complete_approach_v13,
                                               evolve_moment_v13)
 from simulation.domain.v4.schedule import next_boundary
-from simulation.domain.v13.tasks import claim_task, defer_task, review_deferred_tasks
+from simulation.domain.v13.tasks import (TASK_REVIEW_DELAY_SECONDS, claim_task,
+                                         defer_task, review_deferred_tasks)
 from simulation.domain.v4.travel import _accrue_activity_progress, _known_route, start_leg
 
 
@@ -94,6 +95,65 @@ def test_claiming_a_task_records_owner_and_starts_travel_to_its_corridor():
     assert any(event['kind'] == 'work_task_claimed' for event in events)
 
 
+def test_housekeeper_with_a_paused_task_must_resume_or_release_it_before_claiming_another():
+    state = scenario_for_version(13, 6130)
+    state['time'] = 15 * 60 * 60
+    worker = next(person for person in state['people'].values()
+                  if person.get('role') == 'housekeeping')
+    paused_task = state['work_tasks']['clean-bedroom_1-1']
+    paused_task.update({'status': 'paused', 'owner_id': worker['id'],
+                        'assignee_id': worker['id'], 'progress_seconds': 900})
+    worker['paused_work_task_id'] = paused_task['id']
+    for task in state['work_tasks'].values():
+        if task['id'] != paused_task['id']:
+            task['status'] = 'available'
+    another_task = next(task for task in state['work_tasks'].values()
+                        if task['id'] != paused_task['id'])
+
+    with pytest.raises(ValueError, match='Resume, defer or release the paused task'):
+        claim_task(state, another_task['id'], worker['id'])
+
+    options = available_decisions_v13(state, worker['id'])
+
+    assert not any(option.get('kind') == 'work_task_claim' for option in options)
+    assert any(option.get('kind') == 'work_task_resume'
+               and option.get('task_id') == paused_task['id'] for option in options)
+    assert any(option.get('kind') == 'work_task_release'
+               and option.get('task_id') == paused_task['id'] for option in options)
+
+
+def test_housekeeper_can_defer_owned_task_with_reason_and_review_time():
+    state = scenario_for_version(13, 6131)
+    state['time'] = 15 * 60 * 60
+    state['schedule'] = []
+    for person in state['people'].values():
+        person['next_decision_at'] = state['time']
+    worker = next(person for person in state['people'].values()
+                  if person.get('role') == 'housekeeping')
+    task = state['work_tasks']['clean-bedroom_1-1']
+    task.update({'status': 'claimed', 'owner_id': worker['id'],
+                 'assignee_id': worker['id']})
+    worker['active_work_task_id'] = task['id']
+
+    option = next(item for item in available_decisions_v13(state, worker['id'])
+                  if item.get('kind') == 'work_task_defer'
+                  and item.get('task_id') == task['id'])
+    decision = SimpleNamespace(request={'person_id': worker['id']}, request_id='defer-cleaning',
+                               answer={'option_id': option['id']})
+
+    resolved, events = evolve_moment_v13(state, [decision])
+
+    deferred = resolved['work_tasks'][task['id']]
+    assert deferred['status'] == 'deferred'
+    assert deferred['owner_id'] is None
+    assert deferred['review_at'] == state['time'] + TASK_REVIEW_DELAY_SECONDS
+    assert deferred['updates'][-1]['reason'] == option['reason']
+    assert resolved['people'][worker['id']].get('active_work_task_id') is None
+    assert any(event['kind'] == 'work_task_deferred'
+               and event['data']['task_id'] == task['id']
+               and event['data']['review_at'] == deferred['review_at'] for event in events)
+
+
 def test_due_cleaning_tasks_activate_at_the_scheduled_simulation_boundary():
     state = scenario_for_version(13, 6109)
     due_at = 15 * 60 * 60
@@ -108,14 +168,17 @@ def test_due_cleaning_tasks_activate_at_the_scheduled_simulation_boundary():
 
 def test_deferred_cleaning_task_releases_owner_and_returns_same_task_at_review():
     state = scenario_for_version(13, 6110)
+    owner = state['people']['person_92']
     task = next(iter(state['work_tasks'].values()))
-    task.update({'status': 'claimed', 'owner_id': 'person_92', 'assignee_id': 'person_92'})
+    task.update({'status': 'paused', 'owner_id': 'person_92', 'assignee_id': 'person_92'})
+    owner['paused_work_task_id'] = task['id']
 
     state, events = defer_task(state, task['id'], 'occupant_requested_later', 4 * 60 * 60,
                                actor_id='person_92')
 
     assert state['work_tasks'][task['id']]['owner_id'] is None
     assert state['work_tasks'][task['id']]['status'] == 'deferred'
+    assert owner.get('paused_work_task_id') is None
     assert events[0]['data']['task_id'] == task['id']
     assert len(state['work_tasks']) == 40
 

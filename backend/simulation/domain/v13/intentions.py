@@ -9,7 +9,7 @@ from ..v4.travel import _known_route
 from ..v8.family_travel import present_dependents
 from ..v8.intentions import _proposal, _request_for
 from .offerings import offering_choices
-from .tasks import available_tasks
+from .tasks import TASK_REVIEW_DELAY_SECONDS, available_tasks
 
 
 def _known_sighting(person, target_id):
@@ -21,6 +21,15 @@ def _room_corridor(state, room_id):
     return next((edge['from'] for edge in state['connections']
                  if edge['to'] == room_id
                  and state['locations'][edge['from']]['kind'].startswith('corridor')), None)
+
+
+def _defer_work_task_option(state, task):
+    review_at = state['time'] + TASK_REVIEW_DELAY_SECONDS
+    return {'id': f"work_task:defer:{task['id']}:{review_at}",
+            'label': 'Return this task to the work list for review in four hours',
+            'kind': 'work_task_defer', 'task_id': task['id'],
+            'reason': 'worker_prioritized_another_need_or_priority',
+            'review_at': review_at}
 
 
 def _confirmed_road_answer(person):
@@ -258,7 +267,8 @@ def available_decisions_v13(state, person_id):
                             'stated_reason': intention.get('reason', 'Would like to visit')})
 
     if (person.get('role') == 'housekeeping' and intention.get('kind') == 'duty'
-            and not person.get('active_work_task_id')):
+            and not person.get('active_work_task_id')
+            and not person.get('paused_work_task_id')):
         candidates = []
         for task in available_tasks(state, 'housekeeping'):
             room_id = task.get('room_id')
@@ -290,6 +300,9 @@ def available_decisions_v13(state, person_id):
         options.append({'id': f'work_task:release:{active_task_id}',
                         'label': 'Stop this task and release it for another worker',
                         'kind': 'work_task_release', 'task_id': active_task_id})
+    if (active_task and active_task.get('owner_id') == person_id
+            and active_task.get('status') in ('claimed', 'in_progress')):
+        options.append(_defer_work_task_option(state, active_task))
     paused_task_id = person.get('paused_work_task_id')
     paused_task = state.get('work_tasks', {}).get(paused_task_id)
     if (paused_task and paused_task.get('owner_id') == person_id
@@ -301,6 +314,7 @@ def available_decisions_v13(state, person_id):
         options.append({'id': f'work_task:release:{paused_task_id}',
                         'label': 'Release the paused task for another worker',
                         'kind': 'work_task_release', 'task_id': paused_task_id})
+        options.append(_defer_work_task_option(state, paused_task))
     if (person.get('role') == 'housekeeping' and intention.get('kind') == 'duty'
             and active_task and active_task.get('owner_id') == person_id
             and active_task.get('status') == 'claimed'):

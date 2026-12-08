@@ -72,6 +72,9 @@ def _transition(state, task, status, kind, actor_id, details):
 
 
 def claim_task(state, task_id, person_id):
+    person = state['people'][person_id]
+    if person.get('paused_work_task_id'):
+        raise ValueError('Resume, defer or release the paused task before claiming another')
     task = state.get('work_tasks', {}).get(task_id)
     if task and task.get('owner_id') and task.get('owner_id') != person_id:
         event = make_event(state, 'work_task_claim_lost', [person_id], task.get('room_id'),
@@ -159,6 +162,8 @@ def pause_task(state, task_id, person_id, reason):
         raise ValueError('Only the owner of active work may pause it')
     previous = task['status']
     person = state['people'][person_id]
+    if person.get('paused_work_task_id') not in (None, task_id):
+        raise ValueError('Resolve the existing paused task before pausing another')
     person.pop('active_work_task_id', None)
     person['paused_work_task_id'] = task_id
     return _transition(state, task, 'paused', 'work_task_paused', person_id,
@@ -213,8 +218,9 @@ def defer_task(state, task_id, reason, review_at, actor_id=None, *, requested_by
     for released_id in (former_owner, requested_by):
         if released_id in state['people']:
             person = state['people'][released_id]
-            if person.get('active_work_task_id') == task_id:
+            if task_id in (person.get('active_work_task_id'), person.get('paused_work_task_id')):
                 person.pop('active_work_task_id', None)
+                person.pop('paused_work_task_id', None)
     return state, [event]
 
 
