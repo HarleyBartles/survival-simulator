@@ -15,6 +15,7 @@ This design follows the accepted family and temporary-care behavior in ADR-0007 
 - Temporary-care reunion already requires real co-location and legal door access. Stage 5d must not infer that the missing guardian is inside or expose another person's actual location.
 - Staff role access is distinct from guest consent and navigation knowledge. Under Accepted ADR-0009, housekeeping and managers have work access, security may enter without invitation only for a directly observed immediate safety threat and cannot override an explicit resident refusal, and kitchen and restaurant roles have no routine guest-room access.
 - Immediate danger can make a shelter request relevant. It does not silently override a host's explicit refusal.
+- A security worker's direct observation stays eligible for five simulation minutes and must still be present in that worker's observations when entry is offered and checked. An emergency-shelter host sees the visitor's stated account, not an unobserved world fact.
 
 ## Request and admission flow
 
@@ -64,7 +65,7 @@ The current Phaser map already uses dot fill for guest versus staff and the oute
 ## Settled design rules
 
 - One capable adult resident may consent to a named visit into the shared room. Guardians decide for children younger than 13. Teenagers aged 13-17 decide whether they personally participate; consent for the shared room does not compel their involvement.
-- Security may enter without ordinary invitation only when the worker directly observes an immediate safety threat at the room. An explicit refusal by a capable resident blocks entry. The engine offers other feasible responses rather than forcing the door.
+- Security may enter without ordinary invitation only when the worker directly observes an immediate safety threat at the room within the five-minute observation window. An explicit refusal by a capable resident blocks entry. The engine offers other feasible responses rather than forcing the door.
 - A grant covers only the named visitors for one visit and ends when they leave. Re-entry needs a new request and grant.
 - A pending request expires after a bounded response period. The visitor then makes a new decision; waiting is offered only when tied to a concrete expected event.
 

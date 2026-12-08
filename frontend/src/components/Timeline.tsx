@@ -8,6 +8,25 @@ function familySummary(event: SimEvent, people: Map<string, string>) {
     : '';
   const actorNames = names(event.actors);
   const destination = value('destination').replaceAll('_', ' ');
+  const room = value('room_id').replaceAll('_', ' ');
+  const visitors = names(event.data.visitor_ids);
+  const hosts = names(event.actors.filter(id => !Array.isArray(event.data.visitor_ids)
+    || !event.data.visitor_ids.includes(id)));
+  const purpose = value('purpose').replaceAll('_', ' ');
+  const statedReason = value('stated_reason');
+  if (event.kind === 'room_access_requested') {
+    const action = purpose === 'emergency shelter' ? 'asked for emergency shelter' : 'asked to visit';
+    return `${visitors || actorNames} ${action} in ${room}.`
+      + (statedReason ? ` They reported: ${statedReason}` : '');
+  }
+  if (event.kind === 'room_access_admitted') return `${hosts || 'A resident'} admitted ${visitors} to ${room} for ${purpose}.`;
+  if (event.kind === 'room_access_refused') return `${hosts || 'A resident'} refused ${visitors} entry to ${room}.`;
+  if (event.kind === 'room_access_expired') return `The request to enter ${room} expired without access.`;
+  if (event.kind === 'room_access_entered') return `${actorNames} entered ${room} for ${purpose}.`;
+  if (event.kind === 'room_access_exited') return `${actorNames} left ${room}.`
+    + (event.data.visit_closed === true ? ' The visit permission ended.' : '');
+  if (event.kind === 'staff_room_entered') return `${actorNames} entered ${room} for assigned ${purpose}.`;
+  if (event.kind === 'security_room_entered') return `${actorNames} entered ${room} after observing an immediate threat.`;
   if (event.kind === 'family_travel_proposed') return `Family trip proposed to ${destination}.`;
   if (event.kind === 'family_child_response') {
     const response = value('response');

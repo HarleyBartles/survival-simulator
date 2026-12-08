@@ -10,7 +10,7 @@ from simulation.domain.versions import scenario_for_version
 
 
 def test_two_guardians_cannot_start_the_same_dependent_in_two_journeys():
-    state = scenario_for_version(9, 62103)
+    state = scenario_for_version(10, 62103)
     child = next(person for person in state['people'].values()
                  if person.get('age') == 6 and len(person.get('guardians', [])) == 2)
     guardians = [state['people'][person_id] for person_id in child['guardians']]
@@ -46,7 +46,7 @@ def test_two_guardians_cannot_start_the_same_dependent_in_two_journeys():
 
 @pytest.mark.parametrize('journey_status', ['arrived', 'interrupted', 'cancelled'])
 def test_finished_family_journey_releases_child_reservation(journey_status):
-    state = scenario_for_version(9, 62104)
+    state = scenario_for_version(10, 62104)
     child = next(person for person in state['people'].values()
                  if person.get('age') == 6 and person.get('guardians'))
     guardian = state['people'][child['guardians'][0]]
@@ -63,7 +63,7 @@ def test_finished_family_journey_releases_child_reservation(journey_status):
 
 
 def test_only_actual_members_of_an_active_journey_are_reserved():
-    state = scenario_for_version(9, 62105)
+    state = scenario_for_version(10, 62105)
     child = next(person for person in state['people'].values()
                  if person.get('age') == 6 and person.get('guardians'))
     guardian = state['people'][child['guardians'][0]]
@@ -80,7 +80,7 @@ def test_only_actual_members_of_an_active_journey_are_reserved():
 
 
 def test_invalidated_family_request_does_not_change_frozen_guardian_options():
-    state = scenario_for_version(9, 62100)
+    state = scenario_for_version(10, 62100)
     guardian = state['people']['person_31']
     younger, older = (state['people'][person_id] for person_id in guardian['dependents'])
     guardian['location'] = younger['location'] = older['location'] = 'lobby'

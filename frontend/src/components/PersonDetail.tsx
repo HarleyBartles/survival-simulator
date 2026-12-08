@@ -7,7 +7,8 @@ export default function PersonDetail({details, close, onLoadEarlier}: {details: 
   const background = history.filter(item => item.provenance === 'generated_background');
   const liveHistory = history.filter(item => item.provenance !== 'generated_background');
   const profileFields = ['traits', 'panic', 'concerns', 'priorities', 'skills', 'health', 'infection', 'needs',
-    'knowledge', 'attempts', 'possessions', 'activity', 'known_person_locations', 'family_separations', 'temporary_care'];
+    'knowledge', 'attempts', 'possessions', 'activity', 'known_person_locations', 'known_room_locations',
+    'pending_room_access_request_ids', 'room_access_authority', 'family_separations', 'temporary_care'];
   return <section><div className="heading"><h2>{person.name}</h2><button onClick={close}>Close</button></div>
     <p>{person.role}{typeof person.age === 'number' ? ` · age ${person.age}` : ''}{person.gender ? ` · ${String(person.gender)}` : ''}</p>
     {typeof person.family_role === 'string' && <p>Family role: {person.family_role}</p>}

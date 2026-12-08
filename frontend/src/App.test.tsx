@@ -84,6 +84,29 @@ test('family travel timeline names willing travelers and children left behind', 
   expect(screen.getByText(/Family travel to lobby started with Alex\./)).toBeInTheDocument();
 });
 
+test('room access timeline explains requests, refusals, entry and security response', async () => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    if (String(input) === '/api/runs/run-1/events/') return new Response(JSON.stringify({events: [
+      {id:'room-request',moment:30,kind:'room_access_requested',actors:['person_1'],location:'corridor_1',
+        data:{room_id:'bedroom_2',purpose:'emergency_shelter',visitor_ids:['person_1'],
+          stated_reason:'I saw a violent attack in the corridor'}},
+      {id:'room-refusal',moment:60,kind:'room_access_refused',actors:['person_3','person_1'],location:'bedroom_2',
+        data:{room_id:'bedroom_2',purpose:'emergency_shelter',visitor_ids:['person_1']}},
+      {id:'staff-entry',moment:90,kind:'security_room_entered',actors:['person_3'],location:'bedroom_2',
+        data:{room_id:'bedroom_2',purpose:'observed_immediate_threat'}}
+    ],next_cursor:null}), {status:200,headers:{'Content-Type':'application/json'}});
+    return original(input, init);
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole('button', {name:'Create run'}));
+  expect(await screen.findByText(/Alex asked for emergency shelter in bedroom 2/)).toBeInTheDocument();
+  expect(screen.getByText(/They reported: I saw a violent attack in the corridor/)).toBeInTheDocument();
+  expect(screen.getByText(/Morgan refused Alex entry to bedroom 2/)).toBeInTheDocument();
+  expect(screen.getAllByText(/Morgan entered bedroom 2 after observing an immediate threat/)[0]).toBeInTheDocument();
+});
+
 test('does not replace the selected person when an earlier-history request finishes late', async () => {
   const original = vi.mocked(fetch).getMockImplementation()!;
   const secondRun = {...run, id: 'run-2'};

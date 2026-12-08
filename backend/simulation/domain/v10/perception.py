@@ -11,12 +11,23 @@ from .person_state import normalize_person_context
 def _request_context(state, person_id):
     person = state['people'][person_id]
     visible = []
-    for request_id in person.get('pending_room_access_request_ids', []):
+    relevant_requests = {
+        request_id for request_id in person.get('pending_room_access_request_ids', [])
+    }
+    relevant_requests.update(
+        request['id'] for request in state.get('room_access_requests', {}).values()
+        if (request.get('requester_id') == person_id
+            or person_id in request.get('family_member_ids', [])))
+    for request_id in sorted(relevant_requests):
         request = state.get('room_access_requests', {}).get(request_id)
         if not request or request.get('status') not in ('pending', 'admitted', 'refused', 'expired'):
             continue
+        visitors = [{'person_id': visitor_id, 'name': state['people'][visitor_id]['name']}
+                    for visitor_id in request.get('visitor_ids', [])
+                    if visitor_id in state['people']]
         visible.append({'request_id': request['id'], 'room_id': request['room_id'],
-                        'purpose': request['purpose'], 'visitor_ids': list(request['visitor_ids']),
+                        'purpose': request['purpose'], 'visitors': visitors,
+                        'stated_reason': request.get('stated_reason'),
                         'requested_at': request['requested_at'], 'status': request['status']})
     own_grants = [grant for grant in state.get('room_access_grants', {}).values()
                   if person_id in grant.get('visitor_ids', []) and grant.get('status') == 'active']

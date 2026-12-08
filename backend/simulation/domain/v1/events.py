@@ -9,7 +9,15 @@ def make_event(state, kind, actors, location, data):
     descriptions = {'turned': 'A person suddenly became violent and unresponsive',
                     'bitten': 'A person was bitten', 'died': 'A person died',
                     'zombie_moved': 'A violent person moved into the area',
-                    'power_lost': 'The power went out'}
+                    'power_lost': 'The power went out',
+                    'room_access_requested': 'Asked to enter a guest room',
+                    'room_access_admitted': 'A resident admitted a visitor to a guest room',
+                    'room_access_refused': 'A resident refused entry to a guest room',
+                    'room_access_expired': 'A guest room request expired without entry',
+                    'room_access_entered': 'Entered a guest room for an agreed visit',
+                    'room_access_exited': 'Left a guest room and ended or continued the visit',
+                    'staff_room_entered': 'Entered a guest room for assigned work',
+                    'security_room_entered': 'Entered a guest room after observing an immediate threat'}
     for person in state['people'].values():
         if person.get('escaped') or person['health'] == 'dead':
             continue

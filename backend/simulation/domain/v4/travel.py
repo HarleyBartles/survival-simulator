@@ -327,6 +327,64 @@ def _resolve_arrival(state, person_id, rng):
                             'door_state_after_passage': deepcopy(state['doors'][door_id])}
                            if state.get('version') == 10 and door_id else {}),
                         **({'group_journey_id': group_journey_id} if group_journey_id else {})})
+    access_event = None
+    if state.get('version') == 10 and door_id:
+        origin_kind = state['locations'][origin]['kind']
+        destination_kind = state['locations'][destination]['kind']
+        authority = person.get('room_access_authority') or {}
+        if (destination_kind == 'bedroom' and origin_kind != 'bedroom'
+                and authority.get('room_id') == destination):
+            if authority.get('kind') == 'work_access':
+                event_kind = 'staff_room_entered'
+            else:
+                event_kind = 'security_room_entered'
+            access_event = make_event(state, event_kind, [person_id], destination,
+                                      {'room_id': destination, 'purpose': authority['kind'],
+                                       'source_event_id': authority.get('source_event_id'),
+                                       'role': person.get('role')})
+            source_id = authority.get('source_event_id')
+            if authority.get('kind') == 'observed_immediate_threat':
+                person['pending_observations'] = [item for item in person.get('pending_observations', [])
+                                                  if item.get('event_id') != source_id]
+            person.pop('room_access_authority', None)
+        elif destination_kind == 'bedroom' and origin_kind != 'bedroom':
+            request_id = person.pop('room_access_entry_request_id', None)
+            request = state.get('room_access_requests', {}).get(request_id)
+            if request and person_id in request.get('visitor_ids', []):
+                grant = state.get('room_access_grants', {}).get(request.get('grant_id'))
+                if grant:
+                    grant.setdefault('entered_visitor_ids', [])
+                    if person_id not in grant['entered_visitor_ids']:
+                        grant['entered_visitor_ids'].append(person_id)
+                access_event = make_event(state, 'room_access_entered', [person_id], destination,
+                                          {'request_id': request_id, 'room_id': destination,
+                                           'purpose': request['purpose']})
+        elif origin_kind == 'bedroom' and destination_kind != 'bedroom':
+            grant = next((item for item in state.get('room_access_grants', {}).values()
+                          if item.get('status') == 'active' and item.get('room_id') == origin
+                          and person_id in item.get('visitor_ids', [])), None)
+            if grant:
+                grant.setdefault('exited_visitor_ids', [])
+                if person_id not in grant['exited_visitor_ids']:
+                    grant['exited_visitor_ids'].append(person_id)
+                still_entering_or_inside = any(
+                    visitor_id not in grant['exited_visitor_ids']
+                    and (state['people'][visitor_id]['location'] == origin
+                         or ((state['people'][visitor_id].get('activity') or {}).get('status') == 'travelling'
+                             and (state['people'][visitor_id].get('activity') or {}).get('target') == origin))
+                    for visitor_id in grant.get('visitor_ids', []) if visitor_id in state['people'])
+                grant_closed = not still_entering_or_inside
+                if grant_closed:
+                    grant['status'] = 'expired'
+                    grant['ended_at'] = state['time']
+                request = state.get('room_access_requests', {}).get(grant.get('request_id'))
+                if request and grant_closed:
+                    request['status'] = 'completed'
+                    request['completed_at'] = state['time']
+                access_event = make_event(state, 'room_access_exited', [person_id], origin,
+                                          {'request_id': grant.get('request_id'),
+                                           'room_id': origin, 'purpose': grant['purpose'],
+                                           'visit_closed': grant_closed})
     remaining = activity.get('route_remaining', [])
     if destination == 'boundary' and target == 'boundary':
         person['escaped'] = True
@@ -335,7 +393,7 @@ def _resolve_arrival(state, person_id, rng):
         if person.get('approach'):
             from .approaches import complete_approach
             state, completed = complete_approach(state, person_id, rng)
-            return [*([injury] if injury else []), event, *completed]
+            return [*([injury] if injury else []), event, *([access_event] if access_event else []), *completed]
     elif destination == target:
         person['activity'] = None
     else:
@@ -350,8 +408,8 @@ def _resolve_arrival(state, person_id, rng):
                     next_event['data']['group_journey_id'] = group_journey_id
         if person.get('approach'):
             person['activity']['approach_id'] = person['approach']['id']
-        return [*([injury] if injury else []), event, *next_events]
-    return [*([injury] if injury else []), event]
+        return [*([injury] if injury else []), event, *([access_event] if access_event else []), *next_events]
+    return [*([injury] if injury else []), event, *([access_event] if access_event else [])]
 
 
 def _advance_without_routine(state, until, rng):

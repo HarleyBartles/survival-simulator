@@ -250,7 +250,9 @@ def resolve_family_option(state, person_id, option, rng):
         request['participant_ids'] = [*request['participant_ids'], *additional_ids]
         request['automatically_included_ids'] = sorted(set(request['automatically_included_ids'])
                                                         | set(additional_ids))
-        for key in ('purpose', 'care_id', 'care_child_id', 'care_search_destination'):
+        for key in ('purpose', 'care_id', 'care_child_id', 'care_search_destination',
+                    'room_access_room_id', 'room_access_host_id',
+                    'room_access_purpose', 'stated_reason'):
             if key in option:
                 request[key] = option[key]
         events = [make_event(state, 'family_travel_proposed', [person_id], request['origin'],

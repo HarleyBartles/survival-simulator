@@ -13,7 +13,17 @@ def generate_scenario_v10(seed):
     state['room_access_requests'] = {}
     state['room_access_grants'] = {}
     state['room_access_sequence'] = 0
+    bedrooms = sorted(room_id for room_id, location in state['locations'].items()
+                      if location.get('kind') == 'bedroom')
     for person in state['people'].values():
+        if person.get('role') == 'manager':
+            person['known_locations'] = sorted(set(person.get('known_locations', [])) | set(bedrooms))
+            known = set(person['known_locations'])
+            person['known_connections'] = [
+                {'from': edge['from'], 'to': edge['to']}
+                for edge in state['connections']
+                if edge['from'] in known and edge['to'] in known
+            ]
         person['known_room_locations'] = {}
         for room in person.get('known_locations', []):
             if state['locations'].get(room, {}).get('kind') != 'bedroom':
