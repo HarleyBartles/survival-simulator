@@ -35,7 +35,6 @@
 
 **Files:**
 
-- Test: `backend/tests/test_intention_lifecycle.py`
 - Test: `backend/tests/test_6b_offerings.py`
 
 **Interfaces:**
@@ -43,29 +42,29 @@
 - Consumes: `simulation.domain.v4.interruptions.capture_observations(state, events)`, `simulation.domain.v13.scheduler.prepare_decisions_v13(state)`, and the current event constructors.
 - Produces: observable test contracts for passive witnessed events, immediate threats, and resolution of an active local threat concern.
 
-- [ ] Add a test that gives a resting observer a witnessed `power_lost` event and a matching history source, calls `capture_observations`, and asserts: the event remains in history, no matching pending observation exists, the rest remains active, `next_decision_at` remains unchanged, and v13 prepares no request for that observer.
-- [ ] Run the new passive-event test and confirm it fails because the current capture path queues the event and interrupts the activity.
-- [ ] Add a paired test for a witnessed `turned` event that asserts the event is queued, rest is interrupted, `next_decision_at` is the event time, and the prepared request contains the source-linked event plus feasible threat choices.
-- [ ] Add a paired concern test: `attacker_stopped` is decision-relevant when the observer has an active `local_threat` concern for its target, and passive when an observer has no such concern. Assert history and scheduler behavior for both.
-- [ ] Run only the new tests and record the failure reasons before changing production code.
+- [x] Add a test that gives a resting observer a witnessed `power_lost` event and a matching history source, calls `capture_observations`, and asserts: the event remains in history, no matching pending observation exists, the rest remains active, `next_decision_at` remains unchanged, and v13 prepares no request for that observer.
+- [x] Run the new passive-event test and confirm it fails because the current capture path queues the event and interrupts the activity.
+- [x] Add a paired test for a witnessed `turned` event that asserts the event is queued, rest is interrupted, `next_decision_at` is the event time, and the prepared request contains the source-linked event plus feasible threat choices.
+- [x] Add a paired concern test: `attacker_stopped` is decision-relevant when the observer has an active `local_threat` concern for its target, and passive when an observer has no such concern. Assert history and scheduler behavior for both.
+- [x] Run only the new tests and record the failure reasons before changing production code.
 
 ### Task 2: Classify witnessed events at the observation boundary
 
 **Files:**
 
 - Modify: `backend/simulation/domain/v4/interruptions.py`
-- Test: `backend/tests/test_intention_lifecycle.py`
+- Test: `backend/tests/test_6b_offerings.py`
 
 **Interfaces:**
 
 - Consumes: Task 1's failing behavior tests; `MATERIAL_EVENTS`; each person's `concerns`, `history`, `pending_observations`, and current `activity`.
 - Produces: a private pure helper in `interruptions.py` that answers whether an already witnessed event changes immediate danger or a recorded personal concern; `capture_observations` queues and interrupts only when that helper says it is decision-relevant.
 
-- [ ] Implement the smallest explicit classifier at the capture boundary. Treat witnessed `turned`, `bitten`, `zombie_moved`, `died`, `restraint_released`, `defence_failed`, and `restraint_failed` as immediate danger. Treat `attacker_stopped` and `attacker_restrained` as decision-relevant only when the observer has an active `local_threat` concern whose subject matches the event target. Treat unrelated witnessed `power_lost` as a passive notice in this iteration; do not infer a power dependency from room co-presence.
-- [ ] Preserve source-linked personal history for every witnessed event. For a passive event, do not append to `pending_observations`, set a decision deadline, or change activity status.
-- [ ] For decision-relevant events, preserve the existing pending-observation payload and interruption behavior, including group travel interruption and wait interruption metadata.
-- [ ] Run the Task 1 tests and confirm all expected paths pass.
-- [ ] Re-run each new test with its classifier condition temporarily inverted; confirm the test fails for the behavior it covers, then restore the implementation.
+- [x] Implement the smallest explicit classifier at the capture boundary. Treat witnessed `turned`, `bitten`, `zombie_moved`, `died`, `restraint_released`, `defence_failed`, and `restraint_failed` as immediate danger. Treat `attacker_stopped` and `attacker_restrained` as decision-relevant only when the observer has an active `local_threat` concern whose subject matches the event target. Treat unrelated witnessed `power_lost` as a passive notice in this iteration; do not infer a power dependency from room co-presence.
+- [x] Preserve source-linked personal history for every witnessed event. For a passive event, do not append to `pending_observations`, set a decision deadline, or change activity status.
+- [x] For decision-relevant events, preserve the existing pending-observation payload and interruption behavior, including group travel interruption and wait interruption metadata.
+- [x] Run the Task 1 tests and confirm all expected paths pass.
+- [x] Re-run each new test with its classifier condition temporarily inverted; confirm the test fails for the behavior it covers, then restore the implementation.
 
 ### Task 3: Protect established motion and announcement behavior
 
@@ -80,11 +79,11 @@
 - Consumes: Task 2's explicit distinction between observation history and decision-relevant interruption.
 - Produces: coverage proving that established explicit relevance paths remain active while unrelated history records stay passive.
 
-- [ ] Keep and run the existing family-separation, expected-arrival, non-separated-family-arrival, and routine-neighbor-motion tests; strengthen assertions only where they establish history-versus-pending behavior rather than implementation shape.
-- [ ] Keep and run the public-announcement and person-to-person message delivery tests, confirming these explicit information events still produce owner-scoped knowledge and a decision wakeup.
-- [ ] Add no duplicate regression test if existing tests already prove the behavior and fail when its path is removed.
-- [ ] Run the focused selection: `pytest -q tests/test_intention_lifecycle.py tests/test_6b_offerings.py tests/test_worker.py` from `backend/`.
-- [ ] Inspect failures for changed archived-version behavior; current production runs use v13, and do not add old-snapshot compatibility paths.
+- [x] Keep and run the existing family-separation, expected-arrival, non-separated-family-arrival, and routine-neighbor-motion tests; strengthen assertions only where they establish history-versus-pending behavior rather than implementation shape.
+- [x] Keep and run the public-announcement and person-to-person message delivery tests, confirming these explicit information events still produce owner-scoped knowledge and a decision wakeup.
+- [x] Add no duplicate regression test if existing tests already prove the behavior and fail when its path is removed.
+- [x] Run the focused selection: `pytest -q tests/test_intention_lifecycle.py tests/test_6b_offerings.py tests/test_worker.py` from `backend/`.
+- [x] Inspect failures for changed archived-version behavior; current production runs use v13, and do not add old-snapshot compatibility paths.
 
 ### Task 4: Record the corrected contract and re-plan queue optimization from evidence
 
@@ -99,11 +98,11 @@
 - Consumes: Task 2's implemented behavior and Task 3's focused validation.
 - Produces: a clear separation of completed observation correctness work from the still-open incremental scheduling investigation.
 
-- [ ] Update the event-driven simulation specification to state that witnessed history and pending decision observations are distinct; only explicit danger, relevant concern changes, and meaningful information enter the interruption queue.
-- [ ] Add roadmap stage 6c.6, `Incremental due-work scheduling`, as pending after 6c.5. Its JIT plan must profile the merged v13 path after owned-state adoption, compare targeted discovery with scanning on identical state transitions, preserve same-time phases and stable application order, and avoid claiming a speedup from rebuilding an index.
-- [ ] Keep 6d dependent on completion of 6c.6 and the calm-hotel checkpoint; do not expand staff delegation in this iteration.
+- [x] Update the event-driven simulation specification to state that witnessed history and pending decision observations are distinct; only explicit danger, relevant concern changes, and meaningful information enter the interruption queue.
+- [x] Add roadmap stage 6c.6, `Incremental due-work scheduling`, as pending after 6c.5. Its JIT plan must profile the merged v13 path after owned-state adoption, compare targeted discovery with scanning on identical state transitions, preserve same-time phases and stable application order, and avoid claiming a speedup from rebuilding an index.
+- [x] Keep 6d dependent on completion of 6c.6 and the calm-hotel checkpoint; do not expand staff delegation in this iteration.
 - [ ] Mark stage 6c.5 complete only after the focused checks pass and the PR merges. Keep plan checkboxes accurate through review and merge.
-- [ ] Run `git diff --check`; do not run the repository's full gate locally because the commit hook owns it.
+- [x] Run `git diff --check`; do not run the repository's full gate locally because the commit hook owns it.
 
 ## Acceptance
 

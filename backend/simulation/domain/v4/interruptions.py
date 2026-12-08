@@ -5,6 +5,21 @@ from hashlib import sha256
 
 MATERIAL_EVENTS = {'turned', 'bitten', 'zombie_moved', 'died', 'power_lost', 'restraint_released',
                    'attacker_stopped', 'attacker_restrained', 'defence_failed', 'restraint_failed'}
+IMMEDIATE_DANGER_EVENTS = {'turned', 'bitten', 'zombie_moved', 'died', 'restraint_released',
+                           'defence_failed', 'restraint_failed'}
+
+
+def _material_event_changes_concern(observer, event):
+    kind = event['kind']
+    if kind in IMMEDIATE_DANGER_EVENTS:
+        return True
+    if kind not in ('attacker_stopped', 'attacker_restrained'):
+        return False
+    target = (event.get('data') or {}).get('target')
+    return any(concern.get('kind') == 'local_threat'
+               and concern.get('status') == 'active'
+               and concern.get('subject') == target
+               for concern in observer.get('concerns', []))
 
 
 def _person_waits_for(observer, other, location):
@@ -258,6 +273,8 @@ def capture_observations(state, events):
             if any(item.get('event_id') == event['id'] for item in person['history']):
                 from .history import record_person_history
                 record_person_history(person, event, event['kind'], event.get('data', {}).get('outcome'))
+                if not _material_event_changes_concern(person, event):
+                    continue
                 observation = {
                     'event_id': event['id'], 'kind': event['kind'], 'time': event['moment'],
                     'location': event['location'], 'actors': list(event['actors']),
@@ -266,6 +283,7 @@ def capture_observations(state, events):
                     **({'destination': event['data']['destination']} if event.get('data', {}).get('destination') else {}),
                 }
                 person.setdefault('pending_observations', []).append(observation)
+                person['next_decision_at'] = event['moment']
                 activity = person.get('activity')
                 if activity and activity.get('status') in ('travelling', 'active'):
                     if activity.get('group_journey_id'):
