@@ -10,7 +10,7 @@ from .domain.versions import CURRENT_SIMULATION_VERSION, functions_for_version, 
 from .domain.ownership import OwnedSimulationState
 from .models import Checkpoint, Decision, Moment, SimulationRun, WorldEvent
 
-MAX_RETAINED_TERMINAL_RUNS = 5
+TERMINAL_RUN_RETENTION_TARGET = 5
 TERMINAL_RUN_STATUSES = ('completed', 'stopped')
 
 
@@ -50,10 +50,10 @@ def create_run(seed, version=None):
         return SimulationRun.objects.create(initial_state=state, checkpoint=deepcopy(state)).pk
 
 
-def prune_terminal_runs(max_runs=MAX_RETAINED_TERMINAL_RUNS):
+def prune_terminal_runs(target_runs=TERMINAL_RUN_RETENTION_TARGET):
     """Keep the newest terminal runs without deleting nonterminal runs or retained parents."""
-    if max_runs < 0:
-        raise ValueError('max_runs must be non-negative')
+    if target_runs < 0:
+        raise ValueError('target_runs must be non-negative')
 
     with transaction.atomic():
         terminal_runs = list(
@@ -62,7 +62,7 @@ def prune_terminal_runs(max_runs=MAX_RETAINED_TERMINAL_RUNS):
             .only('id', 'parent_id', 'created_at')
             .order_by('-created_at', '-pk'))
         deleted = 0
-        for run in terminal_runs[max_runs:]:
+        for run in terminal_runs[target_runs:]:
             try:
                 run.delete()
             except ProtectedError:

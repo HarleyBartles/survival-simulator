@@ -98,17 +98,22 @@ class TerminalRunRetentionTests(TestCase):
         assert all(SimulationRun.objects.filter(pk=run.pk).exists() for run in nonterminal)
 
     @patch('simulation.services.scenario_for_version', return_value={'time': 0})
-    def test_run_retention_keeps_parent_of_a_retained_child(self, _scenario):
-        parent = self.create_run(age_days=10)
-        child = self.create_run(parent=parent)
+    def test_run_retention_keeps_deep_ancestors_of_a_retained_fork(self, _scenario):
+        parent = self.create_run(age_days=12)
+        child = self.create_run(parent=parent, age_days=11)
+        grandchild = self.create_run(parent=child, age_days=10)
+        retained_child = self.create_run(parent=grandchild)
         other_terminal = [self.create_run(age_days=1) for _ in range(3)]
         newest = self.create_run(age_days=0)
-        expired = self.create_run(age_days=11)
+        expired = self.create_run(age_days=13)
 
         services.create_run(seed=2)
 
         assert SimulationRun.objects.filter(pk=parent.pk).exists()
         assert SimulationRun.objects.filter(pk=child.pk, parent=parent).exists()
+        assert SimulationRun.objects.filter(pk=grandchild.pk, parent=child).exists()
+        assert SimulationRun.objects.filter(pk=retained_child.pk, parent=grandchild).exists()
         assert not SimulationRun.objects.filter(pk=expired.pk).exists()
         assert all(SimulationRun.objects.filter(pk=run.pk).exists()
                    for run in other_terminal + [newest])
+        assert SimulationRun.objects.filter(status__in=('completed', 'stopped')).count() == 8
