@@ -35,7 +35,7 @@
 
 ### Task 1: Build a reproducible evaluation runner
 
-**Status:** in progress.
+**Status:** complete.
 
 **Files:**
 
@@ -50,11 +50,11 @@
 - The scenario builder returns a fresh deep copy of a seeded v13 snapshot for every trial.
 - The script policy selects only offered option IDs using fixed, documented per-person rules and records its selections; it never contacts Jev.
 
-- [ ] Write tests that prove repeated event-driven trials with the same snapshot and policy produce identical event and outcome records.
-- [ ] Verify the scenario fixture has 100 people, one initial infection and a two-hour bounded horizon.
-- [ ] Implement the event-driven baseline by advancing to the next meaningful event/activity/need boundary through the current v13/v4 engine seams.
-- [ ] Record boundaries, policy decisions, outcomes and compact serialized payload byte estimates without writing benchmark output into the repository.
-- [ ] Run `pytest -q tests/test_timing_eval.py` and confirm all focused tests pass.
+- [x] Write tests that prove repeated event-driven trials with the same snapshot and policy produce identical event and outcome records.
+- [x] Verify the scenario fixture has 100 people, one initial infection and a two-hour bounded horizon.
+- [x] Implement the event-driven baseline by advancing to the next meaningful event/activity/need boundary through the current v13/v4 engine seams.
+- [x] Record boundaries, policy decisions, outcomes and compact serialized payload byte estimates without writing benchmark output into the repository.
+- [x] Run `pytest -q tests/test_timing_eval.py` and confirm all focused tests pass.
 
 ### Task 2: Add fixed-step and hybrid evaluation prototypes
 
