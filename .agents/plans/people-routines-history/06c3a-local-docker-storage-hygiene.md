@@ -52,7 +52,7 @@ This implements [ADR-0014](../../../docs/decisions/0014-bound-local-mysql-logs-a
 - [x] Keep the disk image on D: only while the drive remains connected with a stable letter; document the HDD performance and availability trade-off.
 - [x] Run the focused retention/API/lifecycle/worker/replay/ownership tests after the database move and terminal-transition retention fix; confirm Compose configuration, migration state and `git diff --check`.
 - [x] Update this plan and the roadmap with measured outcomes and checkbox progress.
-- [ ] Obtain the fresh PR review and merge the repository changes. The old pre-cleanup VHDX deletion remains separately blocked by automatic approval review.
+- [x] Obtain the fresh PR review and merge the repository changes in PR #32. The old pre-cleanup VHDX deletion remains separately blocked by automatic approval review.
 
 ## Acceptance
 
