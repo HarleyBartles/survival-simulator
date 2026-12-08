@@ -26,7 +26,7 @@ export default function RoadmapDashboard() {
         <div className="roadmap-plan-title"><strong>{plan.id} · {plan.title}</strong><span>{plan.status.replaceAll('_',' ')}</span></div>
         {plan.path&&plan.task_total>0&&<Progress done={plan.task_complete} total={plan.task_total}/>}
         {plan.path&&plan.task_total===0&&<small>Plan saved; task checklist has no items yet.</small>}
-        {plan.plan_file_status==='missing'&&<small>Plan file missing.</small>}
+        {plan.missing_paths.length>0&&<small>Missing plan file(s): {plan.missing_paths.join(', ')}</small>}
       </li>)}</ol>
       <small>Counts come from roadmap statuses and plan checkboxes. Updated {updated?.toLocaleTimeString()}.</small>
     </>}
