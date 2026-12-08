@@ -1,0 +1,35 @@
+"""Version-ten scenario with explicit room knowledge and visit state."""
+
+from copy import deepcopy
+
+from ..v9.scenario import generate_scenario_v9
+from .person_state import CONTEXT_SEMANTICS_VERSION
+
+
+def generate_scenario_v10(seed):
+    state = generate_scenario_v9(seed)
+    state['version'] = 10
+    state['configuration']['context_semantics_version'] = CONTEXT_SEMANTICS_VERSION
+    state['room_access_requests'] = {}
+    state['room_access_grants'] = {}
+    state['room_access_sequence'] = 0
+    for person in state['people'].values():
+        person['known_room_locations'] = {}
+        for room in person.get('known_locations', []):
+            if state['locations'].get(room, {}).get('kind') != 'bedroom':
+                continue
+            person['known_room_locations'][room] = {
+                'room_id': room,
+                'source_id': 'initial-role-or-party-knowledge',
+                'source_kind': 'assigned_room' if room == person.get('bedroom') else 'role_knowledge',
+                'observed_at': 0,
+            }
+        person['known_room_locations'].update({
+            room: {'room_id': room, 'source_id': 'initial-party-placement',
+                   'source_kind': 'assigned_room', 'observed_at': 0}
+            for room in [person.get('bedroom')] if room
+        })
+        person.setdefault('pending_room_access_request_ids', [])
+        person['possessions'] = [item for item in person.get('possessions', [])
+                                 if item != 'master_key']
+    return deepcopy(state)
