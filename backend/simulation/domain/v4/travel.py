@@ -123,12 +123,20 @@ def _blocked_edge(state, person, origin, destination):
     edge = _edge(state, origin, destination)
     if edge is None:
         return None
+    if state.get('version') == 10:
+        from ..v10.room_access import room_entry_denied
+        denied = room_entry_denied(state, person['id'], origin, destination)
+        if denied:
+            return denied
     door_id = edge.get('door')
     if not door_id:
         return None
     door = state['doors'][door_id]
     if door.get('barricaded'):
         return door_id
+    if (state.get('version') == 10
+            and state['locations'].get(destination, {}).get('kind') == 'bedroom'):
+        return None
     if door.get('locked') and not door.get('open'):
         inside = state['locations'][origin]['kind'] == 'bedroom'
         if not (inside and door.get('opens_from_inside')) and door_id not in person['possessions'] and 'master_key' not in person['possessions']:
@@ -250,7 +258,9 @@ def _resolve_arrival(state, person_id, rng):
             return _interrupt_group_journey(state, group_journey_id, 'route_blocked', obstacle)
         activity['status'] = 'interrupted'
         event = make_event(state, 'travel_interrupted', [person_id], origin,
-                           {'activity_id': activity['id'], 'reason': 'route_blocked',
+                           {'activity_id': activity['id'],
+                            'reason': ('room_access_denied' if obstacle == 'room_access_denied'
+                                       else 'route_blocked'),
                             'observed_obstacle': obstacle, 'destination': destination})
         excluded = [tuple(edge) for edge in activity.get('blocked_edges', [])] + [(origin, destination)]
         route = _known_route(state, person, target, excluded)
@@ -279,13 +289,25 @@ def _resolve_arrival(state, person_id, rng):
         return [event]
     edge = _edge(state, origin, destination)
     door_id = edge.get('door') if edge else None
-    if door_id and (door_id in person['possessions'] or 'master_key' in person['possessions']
-                    or (state['locations'][origin]['kind'] == 'bedroom'
-                        and state['doors'][door_id].get('opens_from_inside'))):
+    can_open_door = bool(door_id and (
+        door_id in person['possessions'] or 'master_key' in person['possessions']
+        or (state['locations'][origin]['kind'] == 'bedroom'
+            and state['doors'][door_id].get('opens_from_inside'))))
+    if state.get('version') == 10 and door_id:
+        if state['locations'].get(destination, {}).get('kind') == 'bedroom':
+            from ..v10.room_access import can_enter_room
+            can_open_door = can_enter_room(state, person_id, destination)
+        if state['locations'].get(origin, {}).get('kind') == 'bedroom':
+            can_open_door = True
+    secured_door_state = deepcopy(state['doors'][door_id]) if state.get('version') == 10 and door_id else None
+    if can_open_door:
         door = state['doors'][door_id]
         door['open'] = True
         door['locked'] = False
     person['location'] = destination
+    if secured_door_state is not None:
+        state['doors'][door_id].clear()
+        state['doors'][door_id].update(secured_door_state)
     if destination in ('car_park', 'road') and state['outside']['storm'] and rng.randrange(100) < state['configuration']['storm_travel_injury_percent']:
         person['health'] = 'injured'
         injury = make_event(state, 'storm_injury', [person_id], destination, {})
@@ -301,6 +323,9 @@ def _resolve_arrival(state, person_id, rng):
                         'destination': destination, 'target': target,
                         'started_at': activity['started_at'], 'arrived_at': state['time'],
                         'pace': activity['pace'],
+                        **({'door_id': door_id,
+                            'door_state_after_passage': deepcopy(state['doors'][door_id])}
+                           if state.get('version') == 10 and door_id else {}),
                         **({'group_journey_id': group_journey_id} if group_journey_id else {})})
     remaining = activity.get('route_remaining', [])
     if destination == 'boundary' and target == 'boundary':

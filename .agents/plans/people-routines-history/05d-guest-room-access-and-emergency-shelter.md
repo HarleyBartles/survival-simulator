@@ -55,10 +55,10 @@ Before coding, verify the plan still matches the current target branch and run `
 
 ### Task 2: Separate room knowledge from permission
 
-- [ ] Let a person route to a known room door using party knowledge, observation or a sourced report without granting entry.
-- [ ] Make every outside-to-room crossing validate an explicit live visit grant, an assigned resident's own room key, or the accepted staff role-and-purpose rule. Preserve normal egress from an occupied bedroom, including when its exterior door is locked. Ensure no travel route or arrival path bypasses these checks.
-- [ ] Add a failing-before-fix test: a guest who knows another room's location reaches the door but cannot cross without consent. Add negative cases for refusal, missing host and stale request.
-- [ ] Add positive tests that an assigned resident can return to their own room and an occupant can leave it, alongside negative cases proving those authorities do not grant access to another person's room.
+- [x] Let a person route to a known room door using party knowledge, observation or a sourced report without granting entry.
+- [x] Make every outside-to-room crossing validate an explicit live visit grant, an assigned resident's own room key, or the accepted staff role-and-purpose rule. Preserve normal egress from an occupied bedroom, including when its exterior door is locked. Ensure no travel route or arrival path bypasses these checks.
+- [x] Add a failing-before-fix test: a guest who knows another room's location reaches the door but cannot cross without consent. Add negative cases for refusal, missing host and stale request.
+- [x] Add positive tests that an assigned resident can return to their own room and an occupant can leave it, alongside negative cases proving those authorities do not grant access to another person's room.
 
 ### Task 3: Implement visitor requests and host consent
 
