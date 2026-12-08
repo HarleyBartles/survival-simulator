@@ -71,6 +71,7 @@ def test_work_queue_coalesces_reasons_and_orders_same_time_phases():
     queue.schedule('event:a', 12, 'world', 'turn', 'person_1')
     queue.enqueue_decision('person_3', 'arrival_noticed', 'event-arrival')
     queue.enqueue_decision('person_3', 'message_received', 'event-message')
+    queue.enqueue_decision('person_3', 'arrival_noticed', 'event-arrival-2')
     queue.enqueue_decision('person_3', 'arrival_noticed', 'event-arrival')
 
     boundary = queue.pop_boundary()
@@ -80,8 +81,11 @@ def test_work_queue_coalesces_reasons_and_orders_same_time_phases():
         ('activity_end', 'person_2'), ('turn', 'person_1'),
         ('decision_wakeup', 'person_3')]
     decision = boundary['items'][-1]
-    assert decision['payload']['reasons'] == ['arrival_noticed', 'message_received']
-    assert decision['payload']['source_event_ids'] == ['event-arrival', 'event-message']
+    assert decision['payload']['reason_sources'] == [
+        {'reason': 'arrival_noticed', 'source_event_id': 'event-arrival'},
+        {'reason': 'message_received', 'source_event_id': 'event-message'},
+        {'reason': 'arrival_noticed', 'source_event_id': 'event-arrival-2'},
+    ]
 
 
 def test_work_queue_same_time_travel_arrival_precedes_world_turn_like_engine():
@@ -101,6 +105,16 @@ def test_work_queue_same_time_travel_arrival_precedes_world_turn_like_engine():
     assert [item['kind'] for item in queued['items'] if item['kind'] in ('activity_end', 'turn')] == [
         'activity_end', 'turn']
     assert [event['kind'] for event in events] == ['travel_arrived', 'turned']
+
+
+def test_work_queue_same_phase_enumeration_uses_stable_work_key():
+    queue = WorkQueue(now=12)
+    queue.schedule('activity:z', 12, 'activity', 'activity_end', 'person_1')
+    queue.schedule('activity:a', 12, 'activity', 'activity_end', 'person_2')
+
+    boundary = queue.pop_boundary()
+
+    assert [item['key'] for item in boundary['items']] == ['activity:a', 'activity:z']
 
 
 def test_work_queue_rebuild_ignores_passive_notices_and_discards_stale_activity_events():
@@ -188,23 +202,15 @@ def test_opening_decision_discovery_uses_snapshot_before_scan_writes_reasons():
     assert len(comparison['scan_due_people']) == 100
 
 
-def test_work_queue_cancellation_reschedule_and_snapshot_rebuild_are_deterministic():
-    initial = build_calm_hotel_scenario(seed=61308, horizon_seconds=20)
-    initial['schedule'] = []
-    first = WorkQueue(now=initial['time'])
-    first.schedule('activity:person_1:one', 8, 'activity', 'activity_end', 'person_1')
-    first.schedule('activity:person_1:one', 11, 'activity', 'activity_end', 'person_1')
-    first.schedule('activity:person_2:cancelled', 9, 'activity', 'activity_end', 'person_2')
-    first.cancel('activity:person_2:cancelled')
+def test_work_queue_cancellation_reschedule_discards_stale_generation():
+    queue = WorkQueue(now=0)
+    queue.schedule('activity:person_1:one', 8, 'activity', 'activity_end', 'person_1')
+    queue.schedule('activity:person_1:one', 11, 'activity', 'activity_end', 'person_1')
+    queue.schedule('activity:person_2:cancelled', 9, 'activity', 'activity_end', 'person_2')
+    queue.cancel('activity:person_2:cancelled')
 
-    rebuilt = WorkQueue(now=initial['time'])
-    rebuilt.schedule('activity:person_1:one', 8, 'activity', 'activity_end', 'person_1')
-    rebuilt.schedule('activity:person_1:one', 11, 'activity', 'activity_end', 'person_1')
-    rebuilt.schedule('activity:person_2:cancelled', 9, 'activity', 'activity_end', 'person_2')
-    rebuilt.cancel('activity:person_2:cancelled')
-
-    assert first.pending_items() == rebuilt.pending_items()
-    boundary = first.pop_boundary()
+    assert queue.next_time() == 11
+    boundary = queue.pop_boundary()
     assert boundary['time'] == 11
     assert [item['key'] for item in boundary['items']] == ['activity:person_1:one']
 

@@ -122,16 +122,14 @@ class WorkQueue:
         key = f'decision:{self.now}:{person_id}'
         existing = self._items.get(key)
         if existing:
-            reasons = existing['payload']['reasons']
-            if reason not in reasons:
-                reasons.append(reason)
-            source_ids = existing['payload']['source_event_ids']
-            if source_event_id and source_event_id not in source_ids:
-                source_ids.append(source_event_id)
+            provenance = {'reason': reason, 'source_event_id': source_event_id}
+            reason_sources = existing['payload']['reason_sources']
+            if provenance not in reason_sources:
+                reason_sources.append(provenance)
             return deepcopy(existing)
         return self.schedule(key, self.now, 'decision', 'decision_wakeup', person_id,
-                             {'reasons': [reason],
-                              'source_event_ids': [source_event_id] if source_event_id else []})
+                             {'reason_sources': [{'reason': reason,
+                                                  'source_event_id': source_event_id}]})
 
     def cancel(self, key):
         self._items.pop(key, None)
@@ -150,6 +148,11 @@ class WorkQueue:
         return self._heap[0][0] if self._heap else None
 
     def pop_boundary(self):
+        """Return due items in deterministic phase/key order for discovery only.
+
+        Same-phase ordering is an index order, not a promise to reproduce the
+        simulation engine's event-resolution or random contention order.
+        """
         boundary_time = self.next_time()
         if boundary_time is None:
             return None
@@ -205,7 +208,8 @@ def compare_queue_with_scan(state, requests, *, discovered_queue=None, queue_bui
                           if item['kind'] != 'decision_wakeup'), default=None)
     scan_boundary = next_boundary(state)
     boundary_check_ms = (perf_counter() - boundary_check_started) * 1000
-    coalesced_reasons = sum(max(0, len(item['payload'].get('reasons', [])) - 1)
+    coalesced_reasons = sum(max(0, len({source['reason'] for source in
+                                        item['payload'].get('reason_sources', [])}) - 1)
                             for item in pending if item['kind'] == 'decision_wakeup')
     comparison_ms = (perf_counter() - started) * 1000
     return {
@@ -225,5 +229,3 @@ def compare_queue_with_scan(state, requests, *, discovered_queue=None, queue_bui
         'scan_next_scheduled_boundary': scan_boundary,
         'scheduled_boundary_matches': queue_boundary == scan_boundary,
     }
-
-
