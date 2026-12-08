@@ -1,9 +1,95 @@
 """Record perceived, local interruptions and version-2 public announcements."""
 
 from copy import deepcopy
+from hashlib import sha256
 
 MATERIAL_EVENTS = {'turned', 'bitten', 'zombie_moved', 'died', 'power_lost', 'restraint_released',
                    'attacker_stopped', 'attacker_restrained', 'defence_failed', 'restraint_failed'}
+
+
+def _person_waits_for(observer, other, location):
+    activity = observer.get('activity') or {}
+    if (activity.get('kind') != 'wait' or activity.get('wait_kind') != 'person'
+            or activity.get('place') != location):
+        return False
+    expected = activity.get('target')
+    return (expected is None or expected == other['id']
+            or (expected == 'receptionist' and other.get('role') in ('manager', 'receptionist')))
+
+
+def _family_related(observer, other):
+    return (other['id'] in observer.get('guardians', [])
+            or other['id'] in observer.get('dependents', [])
+            or observer['id'] in other.get('guardians', [])
+            or observer['id'] in other.get('dependents', []))
+
+
+def _motion_relevance(observer, other, event):
+    if (event['kind'] == 'travel_arrived'
+            and _person_waits_for(observer, other, event['location'])):
+        return 'expected_arrival'
+    activity = observer.get('activity') or {}
+    if (event['kind'] == 'travel_started' and activity.get('kind') == 'wait'
+            and activity.get('wait_kind') == 'person'
+            and activity.get('place') == event['location']
+            and activity.get('target') == other['id']):
+        return 'expected_departure'
+    intention = observer.get('intention') or {}
+    if (intention.get('status') == 'active' and intention.get('kind') == 'companionship'
+            and intention.get('target') == other['id']):
+        return 'companionship_intention'
+    if other['id'] in observer.get('family_separations', {}):
+        return 'family_reunion'
+    if _family_related(observer, other):
+        return 'family_member_motion'
+    if any(item.get('kind') == 'companion_expectation'
+           and item.get('person_id') == other['id']
+           and item.get('place') == event['location']
+           for item in observer.get('knowledge', [])):
+        return 'companion_expectation'
+    return None
+
+
+def _motion_notice_chance(observer, observer_count, relevance, configuration):
+    if relevance in ('expected_arrival', 'expected_departure'):
+        return 1.0
+    activity = observer.get('activity') or {}
+    attention_fraction = (configuration.get('motion_active_attention_fraction', 0.5)
+                          if activity.get('status') == 'active' else 1.0)
+    base_salience = configuration.get('motion_observation_base_salience', 1.0)
+    multiplier = configuration.get('motion_relevant_salience_multiplier', 3.0)
+    event_salience = base_salience * (multiplier if relevance else 1.0)
+    return min(1.0, event_salience * attention_fraction / max(1, observer_count))
+
+
+def _motion_notice_roll(state, event, person_id):
+    key = f"{state.get('seed', 0)}:{event['id']}:{person_id}".encode()
+    return int.from_bytes(sha256(key).digest()[:8], 'big') / 2**64
+
+
+def _observers_for_motion(state, event):
+    data = event.setdefault('data', {})
+    if isinstance(data.get('observed_by'), list):
+        return set(data['observed_by'])
+    actors = set(event.get('actors', []))
+    candidates = [person for person in state['people'].values()
+                  if person['id'] not in actors and not person.get('escaped')
+                  and person['health'] != 'dead' and not person.get('hidden')
+                  and person['location'] == event['location']
+                  and person.get('infection', {}).get('status') not in ('turned', 'inactive')
+                  and (person.get('activity') or {}).get('status') != 'travelling']
+    observer_count = len(candidates)
+    observed_by = []
+    other_id = next(iter(actors), None)
+    other = state['people'].get(other_id)
+    for observer in candidates:
+        relevance = _motion_relevance(observer, other, event) if other else None
+        chance = _motion_notice_chance(observer, observer_count, relevance,
+                                       state.get('configuration', {}))
+        if _motion_notice_roll(state, event, observer['id']) < chance:
+            observed_by.append(observer['id'])
+    data['observed_by'] = sorted(observed_by)
+    return set(observed_by)
 
 
 def capture_observations(state, events):
@@ -33,10 +119,13 @@ def capture_observations(state, events):
                     item['visibility'] = 'private'
         if event['kind'] == 'travel_started':
             traveler = next(iter(event.get('actors', [])), None)
+            other = state['people'].get(traveler)
+            observed_by = _observers_for_motion(state, event)
             for person in state['people'].values():
                 if (not traveler or person['id'] == traveler or person.get('escaped')
                         or person['health'] == 'dead' or person.get('hidden')
                         or person['location'] != event['location']
+                        or person['id'] not in observed_by
                         or (person.get('activity') or {}).get('status') == 'travelling'):
                     continue
                 journey_id = (event.get('data') or {}).get('group_journey_id')
@@ -45,23 +134,18 @@ def capture_observations(state, events):
                     continue
                 relation = any(item.get('person_id') == traveler and item.get('kind') == 'companion'
                                for item in person.get('relationships', []))
-                family_relation = (
-                    isinstance(person.get('known_person_locations', {}).get(traveler), dict)
-                    and (traveler in person.get('guardians', [])
-                         or traveler in person.get('dependents', [])))
-                if relation:
+                family_relation = bool(other and _family_related(person, other))
+                from .history import record_person_history
+                record_person_history(person, event, 'observed_departure')
+                if relation or family_relation:
                     known = person.setdefault('known_person_locations', {})
                     if isinstance(known.get(traveler), dict):
                         known[traveler] = {'person_id': traveler, 'location': event['location'],
                                            'observed_at': event['moment'], 'source_id': event['id'],
                                            'source_kind': 'observed_departure'}
-                    else:
+                    elif relation:
                         known[traveler] = event['location']
-                if family_relation and isinstance(person.get('known_person_locations', {}).get(traveler), dict):
-                    person['known_person_locations'][traveler] = {
-                        'person_id': traveler, 'location': event['location'],
-                        'observed_at': event['moment'], 'source_id': event['id'],
-                        'source_kind': 'observed_family_departure'}
+                if family_relation:
                     person.setdefault('family_separations', {})[traveler] = {
                         'person_id': traveler, 'last_seen_at': event['moment'],
                         'last_seen_location': event['location'], 'source_id': event['id'],
@@ -71,14 +155,9 @@ def capture_observations(state, events):
                                              event['location'], {'source_event_id': event['id'],
                                                                  'person_id': traveler,
                                                                  'last_seen_location': event['location']}))
-                expected = any(item.get('kind') == 'companion_expectation'
-                               and item.get('person_id') == traveler
-                               and item.get('place') == person['location']
-                               for item in person.get('knowledge', []))
-                if not ((expected and relation) or family_relation):
+                relevance = _motion_relevance(person, other, event) if other else None
+                if relevance is None:
                     continue
-                from .history import record_person_history
-                record_person_history(person, event, 'companion_departed')
                 observation = {'event_id': event['id'], 'kind': 'travel_started',
                                'time': event['moment'], 'location': event['location'],
                                'actors': list(event.get('actors', [])),
@@ -101,11 +180,14 @@ def capture_observations(state, events):
             continue
         if event['kind'] not in MATERIAL_EVENTS and event['kind'] != 'travel_arrived':
             continue
+        observed_by = (_observers_for_motion(state, event)
+                       if event['kind'] == 'travel_arrived' else set())
         for person in state['people'].values():
             if event['kind'] == 'travel_arrived':
                 activity = person.get('activity') or {}
                 if (person['id'] in event.get('actors', []) or person['location'] != event['location']
                         or person['health'] == 'dead' or person.get('escaped') or person.get('hidden')
+                        or person['id'] not in observed_by
                         or activity.get('status') == 'travelling'):
                     continue
                 journey_id = (event.get('data') or {}).get('group_journey_id')
@@ -113,41 +195,38 @@ def capture_observations(state, events):
                         (person.get('activity') or {}).get('group_journey_id') == journey_id):
                     continue
                 arriving_id = event.get('actors', [None])[0]
-                if any(item.get('person_id') == arriving_id and item.get('kind') == 'companion'
-                       for item in person.get('relationships', [])):
+                arriving_person = state['people'].get(arriving_id)
+                if not arriving_person:
+                    continue
+                relation = any(item.get('person_id') == arriving_id and item.get('kind') == 'companion'
+                               for item in person.get('relationships', []))
+                family_relation = _family_related(person, arriving_person)
+                from .history import record_person_history
+                record_person_history(person, event, 'observed_arrival')
+                if relation or family_relation:
                     known = person.setdefault('known_person_locations', {})
                     if isinstance(known.get(arriving_id), dict):
                         known[arriving_id] = {'person_id': arriving_id, 'location': event['location'],
                                               'observed_at': event['moment'], 'source_id': event['id'],
                                               'source_kind': 'observed_arrival'}
-                    else:
+                    elif relation:
                         known[arriving_id] = event['location']
+                if family_relation:
                     person.setdefault('family_separations', {}).pop(arriving_id, None)
-                wait = person.get('activity') or {}
-                arriving_person = state['people'].get(event.get('actors', [None])[0])
-                expected = wait.get('target')
-                eligible = (expected == arriving_person.get('id') if arriving_person and expected not in
-                            ('receptionist', None) else bool(arriving_person and
-                            (expected is None or (expected == 'receptionist'
-                             and arriving_person.get('role') in ('manager', 'receptionist')))))
-                if wait.get('kind') == 'wait' and wait.get('wait_kind') == 'person' and not eligible:
-                    # An unrelated arrival remains observable, but does not fulfil this wait condition.
-                    pass
+                relevance = _motion_relevance(person, arriving_person, event)
+                if relevance is None:
+                    continue
                 observation = {'event_id': event['id'], 'kind': 'person_arrived',
                                'time': event['moment'], 'location': event['location'],
                                'actors': list(event.get('actors', [])),
                                'description': 'Someone arrived here'}
-                from .history import record_person_history
-                record_person_history(person, event, 'person_arrived')
                 person.setdefault('pending_observations', []).append(observation)
                 person['next_decision_at'] = event['moment']
-                activity = person.get('activity')
-                if (activity and activity.get('kind') == 'wait' and activity.get('wait_kind') == 'person'
-                        and eligible):
+                if relevance == 'expected_arrival':
                     if activity.get('place') == event['location']:
                         activity['condition_observed_at'] = event['moment']
                         activity['end_reason'] = 'condition_observed'
-                elif activity and activity.get('status') in ('travelling', 'active'):
+                elif activity.get('status') in ('travelling', 'active'):
                     if activity.get('group_journey_id'):
                         from .travel import _interrupt_group_journey
                         events.extend(_interrupt_group_journey(

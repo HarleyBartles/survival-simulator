@@ -78,7 +78,7 @@ def test_observed_guardian_departure_creates_child_only_age_appropriate_response
     child['location'] = guardian['location'] = 'lobby'
     event = {'id': 'departure-observed', 'moment': 20, 'kind': 'travel_started',
              'actors': [guardian_id], 'location': 'lobby',
-             'data': {'destination': 'restaurant'}}
+             'data': {'destination': 'restaurant', 'observed_by': [child['id']]}}
     child['history'].append({'event_id': event['id'], 'time': 20})
 
     events = [event]
@@ -100,7 +100,7 @@ def test_guardian_observes_dependent_child_departure_as_separation():
     child['location'] = guardian['location'] = 'lobby'
     event = {'id': 'child-departure', 'moment': 20, 'kind': 'travel_started',
              'actors': [child['id']], 'location': 'lobby',
-             'data': {'destination': 'restaurant'}}
+             'data': {'destination': 'restaurant', 'observed_by': [guardian['id']]}}
 
     events = [event]
     capture_observations(state, events)
