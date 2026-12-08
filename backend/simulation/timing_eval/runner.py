@@ -1,7 +1,9 @@
 """In-memory timing evaluation against the current event-driven v13 engine."""
 
 import json
+from collections import Counter
 from copy import deepcopy
+from statistics import median
 from time import perf_counter
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -124,6 +126,100 @@ def compare_clock_results(reference, candidate):
     return {'changed': bool(differences), 'first_differences': differences}
 
 
+def _percentile(values, percentile):
+    if not values:
+        return None
+    ordered = sorted(values)
+    index = max(0, min(len(ordered) - 1, int((len(ordered) * percentile + 0.999999)) - 1))
+    return ordered[index]
+
+
+def _decision_reasons(state, requests):
+    counts = Counter()
+    for request in requests:
+        reasons = state['people'][request['person_id']].get('decision_reasons') or ['unspecified']
+        counts.update(reasons)
+    return dict(sorted(counts.items()))
+
+
+def _motion_observation_counts(events, state):
+    observed = passive = wakeups = 0
+    for event in events:
+        if event.get('kind') not in ('travel_started', 'travel_arrived'):
+            continue
+        event_id = event.get('id')
+        for person_id in event.get('data', {}).get('observed_by', []):
+            observed += 1
+            person = state.get('people', {}).get(person_id) or {}
+            pending = any(item.get('event_id') == event_id
+                          for item in person.get('pending_observations', []))
+            if pending:
+                wakeups += 1
+            elif any(item.get('event_id') == event_id for item in person.get('history', [])):
+                passive += 1
+    return {'motion_observations': observed,
+            'passive_motion_observations': passive,
+            'motion_observation_wakeups': wakeups}
+
+
+def _boundary_profiles(boundaries, window_seconds=1800):
+    gaps = [item['elapsed_simulated_seconds'] for item in boundaries]
+    decision_counts = [item['decision_count'] for item in boundaries]
+    gap_distribution = {
+        'boundary_count': len(boundaries),
+        'zero_second_gaps': sum(gap == 0 for gap in gaps),
+        'one_second_gaps': sum(gap == 1 for gap in gaps),
+        'longer_gaps': sum(gap > 1 for gap in gaps),
+        'min_gap_seconds': min(gaps) if gaps else None,
+        'median_gap_seconds': median(gaps) if gaps else None,
+        'p95_gap_seconds': _percentile(gaps, 0.95),
+        'max_gap_seconds': max(gaps) if gaps else None,
+    }
+    decision_distribution = {
+        'total_decisions': sum(decision_counts),
+        'boundaries_with_no_decisions': sum(count == 0 for count in decision_counts),
+        'boundaries_with_decisions': sum(count > 0 for count in decision_counts),
+        'mean_decisions_per_boundary': (sum(decision_counts) / len(decision_counts)
+                                        if decision_counts else 0),
+        'median_decisions_per_boundary': median(decision_counts) if decision_counts else None,
+        'p95_decisions_per_boundary': _percentile(decision_counts, 0.95),
+        'max_decisions_per_boundary': max(decision_counts) if decision_counts else 0,
+    }
+    windows = {}
+    for item in boundaries:
+        start = item['time_before'] // window_seconds * window_seconds
+        window = windows.setdefault(start, {'start_seconds': start,
+                                             'end_seconds': start + window_seconds,
+                                             'boundary_count': 0, 'zero_second_gaps': 0,
+                                             'one_second_gaps': 0, 'longer_gaps': 0,
+                                             'decisions': 0, 'max_decisions_per_boundary': 0,
+                                             'events': 0, 'motion_observations': 0,
+                                             'passive_motion_observations': 0,
+                                             'motion_observation_wakeups': 0,
+                                             'decision_collection_ms': 0.0,
+                                             'scripted_choice_ms': 0.0,
+                                             'engine_evolve_ms': 0.0,
+                                             'boundary_total_ms': 0.0})
+        gap = item['elapsed_simulated_seconds']
+        window['boundary_count'] += 1
+        window['zero_second_gaps'] += gap == 0
+        window['one_second_gaps'] += gap == 1
+        window['longer_gaps'] += gap > 1
+        window['decisions'] += item['decision_count']
+        window['max_decisions_per_boundary'] = max(
+            window['max_decisions_per_boundary'], item['decision_count'])
+        window['events'] += item['event_count']
+        for key in ('decision_collection_ms', 'scripted_choice_ms',
+                    'engine_evolve_ms', 'boundary_total_ms'):
+            window[key] += item[key]
+        for key in ('motion_observations', 'passive_motion_observations',
+                    'motion_observation_wakeups'):
+            window[key] += item[key]
+    return {'gap_distribution': gap_distribution,
+            'decision_distribution': decision_distribution,
+            'time_windows': [windows[key] for key in sorted(windows)]}
+
+
 def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, horizon_seconds):
     if clock_model not in ('event_driven', 'fixed_step', 'hybrid'):
         raise ValueError(f'Unknown clock model: {clock_model}')
@@ -150,11 +246,18 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
     activity_lateness = []
     other_deadline_lateness = []
     stepped_boundary_count = 0
+    boundary_metrics = []
     started = perf_counter()
 
     while state['time'] < horizon_seconds:
+        boundary_started = perf_counter()
+        boundary_time = state['time']
+        decision_collection_started = perf_counter()
         requests = prepare_decisions_v13(state)
+        decision_collection_ms = (perf_counter() - decision_collection_started) * 1000
+        reasons = _decision_reasons(state, requests)
         answers = []
+        scripted_choice_started = perf_counter()
         for request in requests:
             option_id = decision_policy(request)
             if not any(option['id'] == option_id for option in request['options']):
@@ -165,8 +268,10 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
                                            answer={'option_id': option_id}))
             decisions.append({'time': request['moment'], 'person_id': request['person_id'],
                               'option_id': option_id})
+        scripted_choice_ms = (perf_counter() - scripted_choice_started) * 1000
 
         previous_time = state['time']
+        engine_started = perf_counter()
         use_fixed_step = (clock_model == 'fixed_step'
                           or clock_model == 'hybrid' and _encounter_is_active(state))
         if use_fixed_step:
@@ -178,16 +283,33 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             stepped_boundary_count += 1
         else:
             state, boundary_events = evolve_moment_v13(state, answers)
+        engine_evolve_ms = (perf_counter() - engine_started) * 1000
+        boundary_total_ms = (perf_counter() - boundary_started) * 1000
         boundary_count += 1
         events.extend(boundary_events)
         checkpoint_payload_bytes += _payload_size(state)
         event_payload_bytes += sum(_payload_size(event) for event in boundary_events)
+        boundary_metrics.append({
+            'index': boundary_count,
+            'time_before': boundary_time,
+            'time_after': state['time'],
+            'elapsed_simulated_seconds': state['time'] - boundary_time,
+            'decision_collection_ms': decision_collection_ms,
+            'scripted_choice_ms': scripted_choice_ms,
+            'engine_evolve_ms': engine_evolve_ms,
+            'boundary_total_ms': boundary_total_ms,
+            'event_count': len(boundary_events),
+            'decision_count': len(requests),
+            'decision_reasons': reasons,
+            **_motion_observation_counts(boundary_events, state),
+        })
 
         if boundary_count > MAX_EVALUATION_BOUNDARIES:
             raise RuntimeError(f'Timing evaluation exceeded {MAX_EVALUATION_BOUNDARIES} boundaries')
         if state['time'] == previous_time and not answers:
             raise RuntimeError(f'Event-driven clock made no progress at t={state["time"]} without decisions')
 
+    profile = _boundary_profiles(boundary_metrics)
     return {'clock_model': clock_model, 'step_seconds': step_seconds,
             'horizon_seconds': horizon_seconds, 'simulated_seconds': state['time'],
             'boundary_count': boundary_count, 'decision_count': len(decisions),
@@ -200,4 +322,8 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             'activity_lateness_seconds': activity_lateness,
             'other_deadline_lateness_seconds': other_deadline_lateness,
             'max_event_lateness_seconds': max(
-                (item['lateness_seconds'] for item in scheduled_event_lateness), default=0)}
+                (item['lateness_seconds'] for item in scheduled_event_lateness), default=0),
+            'boundary_metrics': boundary_metrics,
+            'boundary_gap_distribution': profile['gap_distribution'],
+            'decision_batch_distribution': profile['decision_distribution'],
+            'boundary_time_windows': profile['time_windows']}

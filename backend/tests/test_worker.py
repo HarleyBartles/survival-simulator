@@ -1,3 +1,4 @@
+import json
 import pytest
 from datetime import timedelta
 from threading import Barrier, Event, Lock
@@ -89,6 +90,37 @@ def test_worker_calls_decisions_concurrently_from_the_same_frozen_snapshot():
                for request in observed)
 
 
+def test_worker_logs_boundary_phase_and_provider_latency_metrics(caplog):
+    run_id = services.create_run(17)
+    run = SimulationRun.objects.get(pk=run_id)
+    state = run.checkpoint
+    for person in state['people'].values():
+        person['next_decision_at'] = 999999
+    state['people']['person_1']['next_decision_at'] = 0
+    run.checkpoint = state
+    run.save(update_fields=['checkpoint'])
+    services.resume_run(run_id)
+
+    run_once(run_id, claim_run(run_id), ScriptedJev())
+
+    records = [record for record in caplog.records
+               if record.name == 'simulation.worker'
+               and 'simulation_boundary_timing ' in record.getMessage()]
+    assert len(records) == 1
+    metrics = json.loads(records[0].getMessage().split('simulation_boundary_timing ', 1)[1])
+    assert metrics['status'] == 'committed'
+    assert metrics['moment_sequence'] == 0
+    assert metrics['choice_request_count'] == 1
+    assert metrics['choice_call_latency']['count'] == 1
+    assert metrics['choice_provider_wave_count'] == 1
+    assert metrics['choice_largest_wave_size'] == 1
+    assert metrics['choice_attempt_count'] == 1
+    assert metrics['choice_retry_count'] == 0
+    assert metrics['configured_provider_concurrency'] == 8
+    assert metrics['commit_seconds'] >= 0
+    assert metrics['total_seconds'] >= metrics['commit_seconds']
+
+
 def test_worker_does_not_allow_a_second_owner_while_lease_is_active():
     run_id = services.create_run(17)
     services.resume_run(run_id)
@@ -123,6 +155,7 @@ def test_worker_completes_at_seven_day_boundary():
     state = run.checkpoint
     state['time'] = state['configuration']['duration_seconds'] - 10
     state['schedule'] = []
+    state['work_tasks'] = {}
     for person in state['people'].values():
         person['next_decision_at'] = state['configuration']['duration_seconds'] + 1
         person['decision_reasons'] = []
@@ -144,17 +177,22 @@ def test_received_message_triggers_a_new_decision_before_routine_tick():
         person['next_decision_at'] = 999999
         person['decision_reasons'] = []
     sender['location'] = receiver['location'] = 'lobby'
-    sender['next_decision_at'] = receiver['next_decision_at'] = 0
-    sender['knowledge'].append({'kind': 'observation', 'claim': 'The east door is blocked.',
-                                'source': 'witnessed', 'time': 0})
+    sender['next_decision_at'] = 0
+    sender['knowledge'].append({'id': 'road-report', 'kind': 'reported', 'topic': 'road',
+                                'claim': 'The east door is blocked.', 'source': 'witnessed',
+                                'time': 0, 'visibility': 'shareable'})
+    sender['communication_requests'] = [{
+        'id': 'road-question', 'recipient_id': receiver['id'], 'topic': 'road',
+        'source_event_id': 'road-question-event', 'created_at': 0, 'status': 'pending'}]
     run.initial_state = state
     run.checkpoint = state
     run.save(update_fields=['initial_state', 'checkpoint'])
     services.resume_run(run_id)
-    moment = services.prepare_moment(run_id, person_ids=['person_1', 'person_2'])
+    moment = services.prepare_moment(run_id, person_ids=['person_1'])
     for decision in moment.decisions.all():
-        option = ('approach:tell_person:person_2' if decision.request['person_id'] == 'person_1'
-                  else decision.request['options'][0]['id'])
+        option = next(option['id'] for option in decision.request['options']
+                      if option.get('approach') == 'tell_person'
+                      and option.get('target') == 'person_2')
         services.record_answer(run_id, {'request_id': decision.request_id, 'option_id': option, 'evidence': {}})
     services.commit_moment(run_id)
     run = SimulationRun.objects.get(pk=run_id)
@@ -190,6 +228,7 @@ def test_turning_interrupts_a_witness_before_their_routine_decision_time():
     state = run.checkpoint
     turn_time = state['people']['person_1']['infection']['turn_at']
     state['time'] = turn_time - 10
+    state['work_tasks'] = {}
     for person in state['people'].values():
         person['next_decision_at'] = turn_time + 3600
     run.checkpoint = state

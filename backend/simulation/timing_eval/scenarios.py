@@ -10,7 +10,7 @@ from simulation.domain.v4.travel import start_leg
 
 SIMULATION_VERSION = 13
 DEFAULT_SEED = 61308
-DEFAULT_HORIZON_SECONDS = 2 * 60 * 60
+DEFAULT_HORIZON_SECONDS = 30 * 60
 
 
 def build_calm_hotel_scenario(seed=DEFAULT_SEED, horizon_seconds=DEFAULT_HORIZON_SECONDS):

@@ -11,3 +11,15 @@ DATABASES = {'default': {'ENGINE': 'django.db.backends.mysql', 'NAME': os.enviro
 DATABASES['default']['TEST'] = {'NAME': os.environ.get('MYSQL_TEST_DATABASE', 'test_survival')}
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 USE_TZ = True
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'handlers': {'simulation_console': {'class': 'logging.StreamHandler'}},
+    'loggers': {
+        'simulation.worker': {
+            'handlers': ['simulation_console'],
+            'level': 'INFO',
+            'propagate': True,
+        },
+    },
+}
