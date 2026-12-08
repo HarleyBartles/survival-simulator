@@ -98,8 +98,9 @@ def available_decisions_v9(state, person_id):
                                   if person.get('role') == 'guest' else [])
                     if dependents:
                         proposal = _proposal(state, person, base, destination)
-                        proposal['purpose'] = 'leisure'
-                        options.append(proposal)
+                        if proposal is not None:
+                            proposal['purpose'] = 'leisure'
+                            options.append(proposal)
                     else:
                         options.append({'id': f'recreation:travel:{destination}',
                                         'label': base['label'], 'kind': 'recreation_travel',
@@ -136,11 +137,12 @@ def available_decisions_v9(state, person_id):
                             'label': f"Take {child['name']} to their guardian's last known location",
                             'kind': 'approach', 'approach': 'travel_to', 'target': sighting}
                     proposal = _proposal(state, person, base, sighting)
-                    proposal.update({'purpose': 'temporary_care', 'care_id': care['id'],
-                                     'care_child_id': child['id'],
-                                     'additional_participant_ids': [child['id']],
-                                     'care_search_destination': sighting})
-                    options.append(proposal)
+                    if proposal is not None:
+                        proposal.update({'purpose': 'temporary_care', 'care_id': care['id'],
+                                         'care_child_id': child['id'],
+                                         'additional_participant_ids': [child['id']],
+                                         'care_search_destination': sighting})
+                        options.append(proposal)
                 else:
                     options.append({'id': f"care:search:{child['id']}:{sighting}",
                                     'label': f"Take {child['name']} to their guardian's last known location",
@@ -153,10 +155,11 @@ def available_decisions_v9(state, person_id):
                             'label': f"Take {child['name']} to {destination.replace('_', ' ')}",
                             'kind': 'approach', 'approach': 'travel_to', 'target': destination}
                     proposal = _proposal(state, person, base, destination)
-                    proposal.update({'purpose': 'temporary_care', 'care_id': care['id'],
-                                     'care_child_id': child['id'],
-                                     'additional_participant_ids': [child['id']]})
-                    options.append(proposal)
+                    if proposal is not None:
+                        proposal.update({'purpose': 'temporary_care', 'care_id': care['id'],
+                                         'care_child_id': child['id'],
+                                         'additional_participant_ids': [child['id']]})
+                        options.append(proposal)
                 else:
                     options.append({'id': f"care:move:{child['id']}:{destination}",
                                     'label': f"Take {child['name']} to {destination.replace('_', ' ')}",
