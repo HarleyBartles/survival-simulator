@@ -109,7 +109,7 @@ def child_travel_options(person, request):
     return options
 
 
-def begin_family_travel_request(state, guardian_id, destination, selected_approach):
+def begin_family_travel_request(state, guardian_id, destination, selected_approach, selected_option=None):
     """Persist a deterministic travel request without moving people or using RNG."""
     guardian = state['people'][guardian_id]
     if destination not in guardian.get('known_locations', []):
@@ -131,6 +131,7 @@ def begin_family_travel_request(state, guardian_id, destination, selected_approa
         'destination': destination,
         'origin': guardian['location'],
         'selected_approach': selected_approach,
+        'selected_option': deepcopy(selected_option or {}),
         'participant_ids': [guardian_id, *dependent_ids],
         'automatically_included_ids': automatic_ids,
         'response_ids': response_ids,
@@ -157,8 +158,10 @@ def _start_group_journey(state, request, member_ids, rng):
 
     from ..v4.approaches import start_approach
     option = {'approach': request['selected_approach'],
-              'target': request.get('selected_target', destination)}
-    state, events = start_approach(state, guardian_id, option['approach'], option['target'], rng)
+              'target': request.get('selected_target', destination),
+              **deepcopy(request.get('selected_option') or {})}
+    state, events = start_approach(state, guardian_id, option['approach'], option['target'], rng,
+                                   selected_option=option)
     # start_approach returns a copied state, so reacquire the request before
     # persisting journey status into that copy.
     request = state['family_travel_requests'][request['id']]
@@ -234,7 +237,8 @@ def resolve_family_option(state, person_id, option, rng):
     option_id = option['id']
     if option.get('kind') == 'family_travel_proposal':
         state, request = begin_family_travel_request(
-            state, person_id, option['destination'], option['selected_approach'])
+            state, person_id, option['destination'], option['selected_approach'],
+            selected_option=option.get('selected_option'))
         request = state['family_travel_requests'][request['id']]
         request['selected_target'] = option['selected_target']
         request['alternate_destinations'] = sorted(set(option.get('alternate_destinations', [])))

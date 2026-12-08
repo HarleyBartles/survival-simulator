@@ -3,6 +3,8 @@ from simulation.domain.v11.scenario import generate_scenario_v11
 from simulation.domain.v4.approaches import complete_approach, start_approach
 from simulation.domain.randomness import restore
 from simulation.domain.v4.rules import resolve_decisions_v4
+from simulation.domain.v8.family_travel import present_dependents
+from simulation.domain.v8.family_travel import resolve_family_option
 import pytest
 
 
@@ -35,6 +37,8 @@ def test_opening_world_keeps_road_report_with_front_desk_and_has_no_escape_goals
                 rest_paths.extend(option.get('approach') in ('rest_here', 'find_room') for option in choices)
             if person['role'] == 'guest' and person['intention']['kind'] == 'food_water':
                 food_paths.extend(option.get('approach') == 'seek_food' for option in choices)
+        assert not any(option.get('approach') == 'ask_reception' for person in guests
+                       for option in available_decisions_v11(state, person['id']))
         assert any(rest_paths)
         assert any(food_paths)
 
@@ -55,7 +59,7 @@ def test_front_desk_staff_are_not_offered_to_ask_their_own_reception_desk():
 def test_road_inquiry_requires_a_recorded_reason_and_unknown_answer():
     state = generate_scenario_v11(21)
     person = next(person for person in state['people'].values() if person['role'] == 'guest')
-    person['intention'] = {'id': 'road-check', 'kind': 'road_information', 'status': 'active'}
+    person['intention'] = {'id': 'ordinary-rest', 'kind': 'rest', 'status': 'active'}
     person['road_inquiry'] = {'id': 'inquiry-1', 'status': 'open',
                               'reason': 'A family member asked whether they can travel',
                               'source_id': 'question-event-1', 'created_at': 0}
@@ -66,6 +70,8 @@ def test_road_inquiry_requires_a_recorded_reason_and_unknown_answer():
     assert inquiry['approach'] == 'ask_reception'
     assert inquiry['inquiry_source_id'] == 'question-event-1'
     assert inquiry['inquiry_created_at'] == 0
+    assert not any(option.get('approach') == 'ask_reception'
+                   and not option.get('inquiry_id') for option in options)
     person['road_inquiry'].pop('created_at')
     assert not any(option.get('inquiry_id') == 'inquiry-1'
                    for option in available_decisions_v11(state, person['id']))
@@ -79,18 +85,55 @@ def test_road_inquiry_requires_a_recorded_reason_and_unknown_answer():
 
 def test_perceived_local_danger_keeps_personal_shelter_choice_without_escape():
     state = generate_scenario_v11(22)
-    guest = next(person for person in state['people'].values() if person['role'] == 'guest')
-    guest['intention'] = {'id': 'safety-1', 'kind': 'safety', 'status': 'active'}
+    guest = next(person for person in state['people'].values()
+                 if person['role'] == 'guest' and not present_dependents(state, person['id']))
+    guest['intention'] = {'id': 'ordinary-rest', 'kind': 'rest', 'status': 'active'}
+    known_room = next(person['bedroom'] for person in state['people'].values()
+                      if person['role'] == 'guest' and person['bedroom'] != guest['bedroom'])
+    guest['location'] = 'lobby'
+    guest['known_locations'] = sorted(set(guest['known_locations']) | {known_room})
+    guest['known_room_locations'][known_room] = {'room_id': known_room,
+                                                  'source_id': 'previous-visit',
+                                                  'source_kind': 'observed', 'observed_at': 0}
+    guest['known_connections'] = [{'from': edge['from'], 'to': edge['to']}
+                                  for edge in state['connections']]
     guest['pending_observations'] = [{'event_id': 'threat-1', 'kind': 'zombie_attack',
                                       'time': state['time'], 'location': guest['location'],
                                       'description': 'A nearby person was attacked'}]
 
     options = available_decisions_v11(state, guest['id'])
 
-    assert any(option.get('approach') == 'find_room' and option.get('target') == guest['bedroom']
-               for option in options)
+    shelter = [option for option in options if option.get('purpose') == 'emergency_shelter']
+    assert shelter
+    guest['pending_observations'] = []
+    assert not any(option.get('purpose') == 'emergency_shelter'
+                   for option in available_decisions_v11(state, guest['id']))
     assert not any(option.get('approach') == 'start_escape'
                    or option.get('intention_kind') == 'leave' for option in options)
+
+
+def test_family_grounded_road_inquiry_keeps_children_in_the_proposal():
+    state = generate_scenario_v11(21)
+    guardian = state['people']['person_3']
+    guardian['intention'] = {'id': 'ordinary-rest', 'kind': 'rest', 'status': 'active'}
+    guardian['road_inquiry'] = {'id': 'family-inquiry', 'status': 'open',
+                                'reason': 'A family member asked whether they can travel',
+                                'source_id': 'family-question', 'created_at': state['time']}
+
+    options = available_decisions_v11(state, guardian['id'])
+    proposal = next(option for option in options if option.get('inquiry_id') == 'family-inquiry')
+
+    assert proposal['kind'] == 'family_travel_proposal'
+    assert proposal['selected_approach'] == 'ask_reception'
+    assert proposal['destination'] == 'reception'
+    assert proposal['selected_option']['inquiry_source_id'] == 'family-question'
+    assert not any(option.get('approach') == 'ask_reception' for option in options)
+    state, _ = resolve_family_option(state, guardian['id'], proposal,
+                                     restore(state['random_state']))
+    approach = state['people'][guardian['id']]['approach']
+    assert approach['kind'] == 'ask_reception'
+    assert approach['inquiry_id'] == 'family-inquiry'
+    assert approach['inquiry_source_id'] == 'family-question'
 
 
 def test_reception_delivers_its_sourced_closed_road_report_only_when_staff_is_present():
@@ -98,6 +141,9 @@ def test_reception_delivers_its_sourced_closed_road_report_only_when_staff_is_pr
     guest = next(person for person in state['people'].values() if person['role'] == 'guest')
     guest['location'] = 'reception'
     guest['intention'] = {'id': 'road-question', 'kind': 'road_information', 'status': 'active'}
+    guest['road_inquiry'] = {'id': 'road-inquiry-1', 'status': 'open',
+                             'reason': 'A companion asked about travel',
+                             'source_id': 'question-event-1', 'created_at': state['time']}
     for person in state['people'].values():
         if person['role'] in ('manager', 'receptionist'):
             person['location'] = 'lounge'
@@ -105,7 +151,12 @@ def test_reception_delivers_its_sourced_closed_road_report_only_when_staff_is_pr
                         if person['role'] == 'receptionist')
     receptionist['location'] = 'reception'
 
-    state, _ = start_approach(state, guest['id'], 'ask_reception', 'reception', None)
+    selected = {'topic': 'road', 'inquiry_id': 'road-inquiry-1',
+                'inquiry_reason': guest['road_inquiry']['reason'],
+                'inquiry_source_id': 'question-event-1',
+                'inquiry_created_at': state['time']}
+    state, _ = start_approach(state, guest['id'], 'ask_reception', 'reception', None,
+                              selected_option=selected)
     ends_at = state['people'][guest['id']]['activity']['ends_at']
     assert not any(item.get('topic') == 'road' for item in guest['knowledge'])
     state['time'] = ends_at - 1
@@ -120,6 +171,8 @@ def test_reception_delivers_its_sourced_closed_road_report_only_when_staff_is_pr
     assert report['source'] == receptionist['id']
     assert events[0]['data']['confirmed'] is True
     assert state['outside']['road_blocked'] is True
+    assert guest['road_inquiry']['status'] == 'answered'
+    assert guest['intention']['status'] == 'completed'
 
     unattended = generate_scenario_v11(35)
     asker = next(person for person in unattended['people'].values() if person['role'] == 'guest')
@@ -247,6 +300,9 @@ def test_failed_message_delivery_keeps_request_open_and_records_no_receipt():
     state, events = complete_approach(state, sender['id'])
 
     assert events[0]['data']['outcome'] == 'not_delivered'
+    assert events[0]['data']['request_id'] == 'request-1'
+    assert events[0]['data']['claim_id'] == 'report-1'
+    assert events[0]['data']['requested_recipient_id'] == recipient['id']
     assert sender['communication_requests'][0]['status'] == 'pending'
     assert sender['sent_messages'] == []
     assert not any(item.get('claim') == 'The road is closed.'
@@ -254,6 +310,59 @@ def test_failed_message_delivery_keeps_request_open_and_records_no_receipt():
     state['people'][recipient['id']]['location'] = 'lobby'
     assert any(option.get('message', {}).get('request_id') == 'request-1'
                for option in available_decisions_v11(state, sender['id']))
+
+
+def test_message_selected_before_recipient_dies_is_not_delivered():
+    state = generate_scenario_v11(47)
+    sender, recipient = state['people']['person_1'], state['people']['person_2']
+    sender['location'] = recipient['location'] = 'lobby'
+    sender['knowledge'].append({'id': 'report-2', 'kind': 'reported', 'topic': 'road',
+                                'claim': 'The road is closed.', 'source': 'receptionist-1',
+                                'time': 0, 'visibility': 'shareable'})
+    sender['communication_requests'] = [{'id': 'request-2', 'recipient_id': recipient['id'],
+                                         'topic': 'road', 'source_event_id': 'question-event-3',
+                                         'created_at': 0, 'status': 'pending'}]
+    option = next(item for item in available_decisions_v11(state, sender['id'])
+                  if item.get('approach') == 'tell_person')
+    state, _ = start_approach(state, sender['id'], 'tell_person', recipient['id'], None,
+                              selected_option=option)
+    state['people'][recipient['id']]['infection']['status'] = 'turned'
+    state['time'] = state['people'][sender['id']]['activity']['ends_at']
+    state, events = complete_approach(state, sender['id'])
+
+    assert events[0]['data']['outcome'] == 'not_delivered'
+    assert events[0]['data']['request_id'] == 'request-2'
+    assert events[0]['data']['claim_id'] == 'report-2'
+    assert events[0]['data']['requested_recipient_id'] == recipient['id']
+    assert sender['communication_requests'][0]['status'] == 'pending'
+    assert sender['sent_messages'] == []
+    assert not any(item.get('claim') == 'The road is closed.'
+                   for item in state['people'][recipient['id']]['knowledge'])
+
+
+def test_topic_specific_ask_does_not_request_information_from_turned_companion():
+    state = generate_scenario_v11(48)
+    asker = next(person for person in state['people'].values()
+                 if person['role'] == 'guest' and person.get('relationships'))
+    companion_id = next(item['person_id'] for item in asker['relationships']
+                        if item.get('kind') == 'companion')
+    responder = state['people'][companion_id]
+    asker['location'] = responder['location'] = 'lobby'
+    asker['road_inquiry'] = {'id': 'inquiry-turned', 'status': 'open',
+                             'reason': 'A companion asked about travel',
+                             'source_id': 'question-event-turned', 'created_at': state['time']}
+    option = next(item for item in available_decisions_v11(state, asker['id'])
+                  if item.get('inquiry_id') == 'inquiry-turned'
+                  and item.get('target') == companion_id)
+    state, _ = resolve_decisions_v4(
+        state, [{'person_id': asker['id'], 'option_id': option['id']}],
+        restore(state['random_state']), options_for=available_decisions_v11)
+    state['people'][companion_id]['infection']['status'] = 'turned'
+    state['time'] = state['people'][asker['id']]['activity']['ends_at']
+    state, events = complete_approach(state, asker['id'])
+
+    assert events[0]['data']['outcome'] == 'unattended'
+    assert not state['people'][companion_id]['communication_requests']
 
 
 def test_companion_question_creates_a_replyable_request_that_uses_later_knowledge():
@@ -282,9 +391,35 @@ def test_companion_question_creates_a_replyable_request_that_uses_later_knowledg
     request = responder['communication_requests'][0]
     assert request['recipient_id'] == asker['id']
     assert request['source_event_id'] == events[1]['id']
+    assert request['inquiry_id'] == 'inquiry-from-family'
     assert any(observation['event_id'] == events[1]['id']
                for observation in responder['pending_observations'])
+    assert not any(option.get('inquiry_id') == 'inquiry-from-family'
+                   and option.get('target') == responder['id']
+                   for option in available_decisions_v11(state, asker['id']))
+    asker['pending_observations'].append({'event_id': 'new-event', 'kind': 'conversation',
+                                          'time': state['time'] + 1})
+    state['time'] += 1
+    new_option = next(option for option in available_decisions_v11(state, asker['id'])
+                      if option.get('inquiry_id') == 'inquiry-from-family'
+                      and option.get('target') == responder['id'])
+    state, _ = resolve_decisions_v4(
+        state, [{'person_id': asker['id'], 'option_id': new_option['id']}],
+        restore(state['random_state']), options_for=available_decisions_v11)
+    asker = state['people'][asker['id']]
+    state['time'] = asker['activity']['ends_at']
+    state, retry_events = complete_approach(state, asker['id'])
+    assert retry_events[0]['data']['outcome'] == 'unhelpful_answer'
+    assert len(state['people'][responder['id']]['communication_requests']) == 1
+    asker['road_inquiry'] = {**asker['road_inquiry'], 'id': 'new-inquiry',
+                             'source_id': 'new-question-event'}
+    assert any(option.get('inquiry_id') == 'new-inquiry'
+               and option.get('target') == responder['id']
+               for option in available_decisions_v11(state, asker['id']))
+    asker['road_inquiry'] = {**asker['road_inquiry'], 'id': 'inquiry-from-family',
+                             'source_id': 'family-question-event'}
 
+    responder = state['people'][responder['id']]
     responder['knowledge'].append({'id': 'later-road-report', 'kind': 'reported', 'topic': 'road',
                                    'claim': 'The road is closed.', 'source': 'receptionist-1',
                                    'time': state['time'], 'visibility': 'shareable'})
@@ -301,3 +436,5 @@ def test_companion_question_creates_a_replyable_request_that_uses_later_knowledg
     assert delivered_events[0]['data']['outcome'] == 'delivered'
     assert state['people'][asker['id']]['knowledge'][-1]['claim'] == 'The road is closed.'
     assert responder['communication_requests'][0]['status'] == 'answered'
+    assert state['people'][asker['id']]['road_inquiry']['status'] == 'answered'
+    assert state['people'][asker['id']]['intention']['status'] == 'completed'

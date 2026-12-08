@@ -37,13 +37,27 @@ def _road_inquiry_reason(state, person):
     return inquiry
 
 
+def _inquiry_retry_suppressed(state, person, target_id, inquiry_id):
+    attempts = [item for item in person.get('attempts', [])
+                if item.get('approach') == 'ask_person' and item.get('target') == target_id
+                and item.get('inquiry_id') == inquiry_id]
+    if not attempts:
+        return False
+    last_time = attempts[-1].get('time', 0)
+    changed = (any(item.get('time', -1) > last_time for item in person.get('knowledge', []))
+               or any(item.get('time', -1) > last_time
+                      for item in person.get('pending_observations', [])))
+    return state['time'] - last_time < state['configuration']['repeat_wait_seconds'] and not changed
+
+
 def _message_options(state, person, options):
     options = [option for option in options
                if not (option.get('kind') == 'approach' and option.get('approach') == 'tell_person')]
     visible_people = {other['id']: other for other in state['people'].values()
                       if other['id'] != person['id'] and other['location'] == person['location']
                       and not other.get('escaped') and not other.get('hidden')
-                      and other.get('health') != 'dead'}
+                      and other.get('health') != 'dead'
+                      and other.get('infection', {}).get('status') not in ('turned', 'inactive')}
     sent = {(item.get('request_id'), item.get('claim_id'), item.get('recipient_id'))
             for item in person.get('sent_messages', []) if item.get('outcome') == 'delivered'}
     claims = [claim for claim in person.get('knowledge', [])
@@ -67,6 +81,7 @@ def _message_options(state, person, options):
                 'kind': 'approach', 'approach': 'tell_person', 'target': recipient_id,
                 'message': {'request_id': request['id'], 'request_source_event_id': request['source_event_id'],
                             'topic': request['topic'], 'claim_id': claim_id,
+                            'inquiry_id': request.get('inquiry_id'),
                             'claim': claim['claim'], 'claim_source': claim.get('source'),
                             'claim_time': claim.get('time'), 'recipient_id': recipient_id},
             })
@@ -83,48 +98,53 @@ def available_decisions_v11(state, person_id):
     options = available_decisions_v9(state, person_id)
     intention = person.get('intention') or {}
     inquiry = _road_inquiry_reason(state, person)
-    options = [option for option in options
-               if not (option.get('kind') == 'approach'
-                       and option.get('approach') == 'start_escape')
-               and not (option.get('kind') == 'intention_change'
-                        and option.get('intention_kind') in ('leave', 'road_information'))
-               and not (option.get('kind') == 'approach'
-                        and option.get('approach') in ('ask_person', 'observe_outside')
-                        and intention.get('kind') == 'road_information')
-               and not (option.get('kind') == 'approach'
-                        and option.get('approach') == 'ask_reception'
-                        and intention.get('kind') == 'road_information')]
-    if person.get('role') in ('manager', 'receptionist'):
-        options = [option for option in options
-                   if not (option.get('kind') == 'approach'
-                           and option.get('approach') == 'ask_reception')]
+    def inherited_road_choice(option):
+        approach = (option.get('selected_approach') if option.get('kind') == 'family_travel_proposal'
+                    else option.get('approach'))
+        return (approach in ('start_escape', 'ask_reception', 'observe_outside')
+                or (approach == 'ask_person'
+                    and (intention.get('kind') == 'road_information' or inquiry is not None))
+                or (option.get('kind') == 'intention_change'
+                    and option.get('intention_kind') in ('leave', 'road_information')))
+
+    options = [option for option in options if not inherited_road_choice(option)]
     options = _message_options(state, person, options)
-    if (intention.get('kind') == 'road_information' and inquiry
+    if (inquiry
             and 'reception' in person.get('known_locations', [])
             and _known_route(state, person, 'reception') is not None):
-        options.append({'id': 'approach:ask_reception:reception',
-                        'label': f"Ask reception about {inquiry['reason']}",
-                        'kind': 'approach', 'approach': 'ask_reception',
-                        'target': 'reception', 'topic': 'road',
-                        'inquiry_id': inquiry.get('id'),
-                        'inquiry_reason': inquiry['reason'],
-                        'inquiry_source_id': inquiry['source_id'],
-                        'inquiry_created_at': inquiry['created_at']})
-    if intention.get('kind') == 'road_information' and inquiry:
+        base = {'id': f"approach:ask_reception:reception:{inquiry['id']}",
+                'label': f"Ask reception about {inquiry['reason']}",
+                'kind': 'approach', 'approach': 'ask_reception',
+                'target': 'reception', 'topic': 'road', 'inquiry_id': inquiry.get('id'),
+                'inquiry_reason': inquiry['reason'], 'inquiry_source_id': inquiry['source_id'],
+                'inquiry_created_at': inquiry['created_at']}
+        dependents = present_dependents(state, person_id)
+        proposal = _proposal(state, person, base, 'reception') if dependents else None
+        if proposal:
+            proposal.update({'selected_option': base, **{key: base[key] for key in
+                             ('topic', 'inquiry_id', 'inquiry_reason', 'inquiry_source_id',
+                              'inquiry_created_at')}})
+            options.append(proposal)
+        elif not dependents:
+            options.append(base)
+    if inquiry:
         companion_ids = {relation.get('person_id') for relation in person.get('relationships', [])
                          if relation.get('kind') == 'companion'}
         for other_id in sorted(companion_ids):
             other = state['people'].get(other_id)
             if (not other or other.get('location') != person.get('location')
-                    or other.get('hidden') or other.get('escaped') or other.get('health') == 'dead'):
+                    or other.get('hidden') or other.get('escaped') or other.get('health') == 'dead'
+                    or other.get('infection', {}).get('status') in ('turned', 'inactive')
+                    or _inquiry_retry_suppressed(state, person, other_id, inquiry.get('id'))):
                 continue
-            options.append({'id': f'approach:ask_person:{other_id}:road:{inquiry["id"]}',
-                            'label': f"Ask {other['name']} about {inquiry['reason']}",
-                            'kind': 'approach', 'approach': 'ask_person', 'target': other_id,
-                            'topic': 'road', 'inquiry_id': inquiry.get('id'),
-                            'inquiry_reason': inquiry['reason'],
-                            'inquiry_source_id': inquiry['source_id'],
-                            'inquiry_created_at': inquiry['created_at']})
+            ask = {'id': f'approach:ask_person:{other_id}:road:{inquiry["id"]}',
+                   'label': f"Ask {other['name']} about {inquiry['reason']}",
+                   'kind': 'approach', 'approach': 'ask_person', 'target': other_id,
+                   'topic': 'road', 'inquiry_id': inquiry.get('id'),
+                   'inquiry_reason': inquiry['reason'],
+                   'inquiry_source_id': inquiry['source_id'],
+                   'inquiry_created_at': inquiry['created_at']}
+            options.append(ask)
     for option in options:
         if (option.get('kind') == 'family_travel_proposal'
                 and option.get('selected_approach') == 'meet_companion'

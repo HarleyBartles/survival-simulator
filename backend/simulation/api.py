@@ -38,14 +38,18 @@ def build_roadmap_progress(root):
                          else roadmap_path.parent / relative_plan)
         else:
             plan_path = None
+        plan_file_status = ('not_planned' if plan_path is None
+                            else 'present' if plan_path.is_file() else 'missing')
         tasks = []
-        if plan_path and plan_path.is_file():
+        if plan_file_status == 'present':
             for task_line in plan_path.read_text(encoding='utf-8-sig').splitlines():
                 stripped = task_line.strip()
-                if stripped.startswith('- [x]') or stripped.startswith('- [ ]'):
-                    tasks.append({'text': stripped[5:].strip(), 'complete': stripped[3].lower() == 'x'})
+                marker = stripped[:5].lower()
+                if marker in ('- [x]', '- [ ]'):
+                    tasks.append({'text': stripped[5:].strip(), 'complete': marker == '- [x]'})
         plans.append({'id': cells[0], 'title': cells[1], 'status': cells[2],
-                      'path': cells[3] if plan_path else None, 'tasks': tasks,
+                      'path': cells[3] if plan_file_status == 'present' else None,
+                      'plan_file_status': plan_file_status, 'tasks': tasks,
                       'task_complete': sum(task['complete'] for task in tasks),
                       'task_total': len(tasks)})
     done = sum(plan['status'] in ('complete', 'done', 'merged') for plan in plans)

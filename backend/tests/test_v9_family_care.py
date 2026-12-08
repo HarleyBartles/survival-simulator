@@ -119,7 +119,13 @@ def test_confirmed_reception_report_completes_road_goal_and_starts_downtime():
             person['knowledge'] = [item for item in person['knowledge'] if item.get('topic') != 'road']
     guest['intention'] = {'id': 'road-goal', 'kind': 'road_information', 'status': 'active'}
     guest['approach'] = {'id': 'ask-road', 'kind': 'ask_reception', 'target': 'reception',
-                         'intention_id': 'road-goal'}
+                         'intention_id': 'road-goal', 'topic': 'road',
+                         'inquiry_id': 'road-inquiry-v11',
+                         'inquiry_source_id': 'road-question-event',
+                         'inquiry_created_at': 5}
+    guest['road_inquiry'] = {'id': 'road-inquiry-v11', 'status': 'open',
+                             'reason': 'A companion asked about travel',
+                             'source_id': 'road-question-event', 'created_at': 5}
     guest['knowledge'].append({'kind': 'known', 'claim': 'The road is blocked by the storm.',
                                'topic': 'road', 'source': 'witness', 'time': 5})
     receptionist['knowledge'].append({'kind': 'known', 'claim': "The road isn't open because of the storm.",
