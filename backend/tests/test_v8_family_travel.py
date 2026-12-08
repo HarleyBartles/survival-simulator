@@ -341,7 +341,9 @@ def test_newly_observed_threat_interrupts_the_whole_family_journey():
 
 @pytest.mark.parametrize('event_kind', ['travel_started', 'travel_arrived'])
 def test_arrival_or_departure_at_departed_location_does_not_interrupt_travelling_family(event_kind):
-    state = generate_scenario_v8(812)
+    from simulation.domain.versions import scenario_for_version
+
+    state = scenario_for_version(9, 812)
     guardian = next(person for person in state['people'].values() if person['dependents'])
     child = state['people'][guardian['dependents'][0]]
     child['age'] = 10
@@ -372,11 +374,19 @@ def test_arrival_or_departure_at_departed_location_does_not_interrupt_travelling
                           {'destination': origin, 'group_journey_id': 'unrelated-journey'})
     events = [movement]
     capture_observations(state, events)
+    from simulation.domain.versions import functions_for_version
+    decision_context = functions_for_version(9)['perceive'](state, guardian['id'])
 
     assert state['family_journeys'][journey['id']]['status'] == 'travelling'
     assert state['family_travel_requests'][request['id']]['status'] == 'travelling'
     assert all(state['people'][person_id]['activity']['status'] == 'travelling'
                for person_id in journey['member_ids'])
+    assert not any(item.get('event_id') == movement['id']
+                   for item in guardian['history'])
+    assert not any(item.get('event_id') == movement['id']
+                   for item in decision_context['history'])
+    assert not any(item.get('event_id') == movement['id']
+                   for item in guardian.get('pending_observations', []))
     assert not any(event['kind'] == 'family_travel_interrupted' for event in events)
 
 
