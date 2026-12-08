@@ -47,10 +47,10 @@
 - Extend `run_scenario(...)` boundary metrics with measured decision-scheduler preparation and engine-evolution durations; use opt-in cProfile statistics for the existing next-boundary discovery call rather than adding a duplicate scan or changing production engine signatures.
 - Add an opt-in diagnostic profile mode to the existing command that reports the most expensive simulation functions, deepcopy call count/cumulative time, and estimated serialization bytes. Preserve the normal bounded default model list and keep `fixed_1s` explicit-only.
 
-- [ ] Add a deterministic small-scenario test proving timing/profile instrumentation leaves ordered events, choices, outcomes and RNG state unchanged.
-- [ ] Record the existing scan-and-copy baseline for the same 100-person seed and 30-minute event-driven scenario used in 6c.2; report actual per-phase work and profiler caveats.
-- [ ] Measure an opening wave and a later low-decision boundary separately so queue setup cost is not hidden by the initial 100-person decision wave.
-- [ ] Run `pytest -q tests/test_timing_eval.py` and `git diff --check`.
+- [x] Add a deterministic small-scenario test proving timing/profile instrumentation leaves ordered events, choices, outcomes and RNG state unchanged; the test passed after cProfile was added.
+- [x] Record the existing scan-and-copy baseline for the same 100-person seed and 30-minute event-driven scenario used in 6c.2; report actual per-phase work and profiler caveats.
+- [x] Measure an opening wave and a later low-decision boundary separately so queue setup cost is not hidden by the initial 100-person decision wave.
+- [x] Run `pytest -q tests/test_timing_eval.py` and `git diff --check` (10 tests passed; diff check clean).
 
 ### Task 2: Prototype deterministic local work discovery
 
@@ -105,3 +105,5 @@
 ## Execution evidence
 
 The 6c.2 baseline found scheduler/context collection at roughly 0.19 seconds over 24 boundaries, versus about 7.97 seconds in engine evolution for one seed and horizon. Profiling showed nested `deepcopy` dominates the profiled call tree, while the live worker's separate Jev wait benefits from bounded in-process concurrency. These measurements suggest state copying is a stronger first target than replacing 100-person scans, but they are seed- and scenario-specific. This plan tests both dimensions independently and may conclude that a queue is premature at the current population size.
+
+Task 1 refresh, same seed/horizon/policy: the opt-in cProfile run took 38.94 wall seconds and reported 24 boundaries and 181 choices; the unprofiled 6c.2 baseline was 8.48 seconds. The first boundary gathered 100 decisions with 304 ms in scheduler/context preparation and 5.36 seconds in engine evolution under profile. A later boundary with one choice used 4.95 ms for preparation and 668 ms for evolution; a zero-choice boundary used 0.26 ms for preparation and 701 ms for evolution. Across the profile, `next_boundary` ran 21 times for 22 ms cumulative, `deepcopy` had 41,519 primitive calls and 36.81 seconds cumulative (inclusive recursive call count 24.26 million), and total profiled time was 39.02 seconds. cProfile materially inflates elapsed times; these measurements rank costs and distinguish opening from low-decision work, they are not a new unprofiled runtime estimate.

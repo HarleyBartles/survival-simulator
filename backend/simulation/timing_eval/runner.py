@@ -318,6 +318,7 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             'checkpoint_payload_bytes': checkpoint_payload_bytes,
             'event_payload_bytes': event_payload_bytes,
             'stepped_boundary_count': stepped_boundary_count,
+            'final_random_state': state['random_state'],
             'scheduled_event_lateness_seconds': scheduled_event_lateness,
             'activity_lateness_seconds': activity_lateness,
             'other_deadline_lateness_seconds': other_deadline_lateness,

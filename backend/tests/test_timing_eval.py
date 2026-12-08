@@ -7,6 +7,7 @@ from simulation.timing_eval.scenarios import (build_calm_hotel_scenario,
                                               build_encounter_scenario)
 from simulation.management.commands.evaluate_timing_models import (
     DEFAULT_MODEL_NAMES, MODEL_SETTINGS, selected_model_names)
+from simulation.timing_eval.profiling import profile_scenario
 
 
 def _first_offered_choice(request):
@@ -36,6 +37,27 @@ def test_one_second_fixed_clock_is_available_but_not_in_default_timing_matrix():
     assert 'fixed_1s' not in selected_model_names(None)
     assert selected_model_names(['fixed_1s']) == ('fixed_1s',)
     assert MODEL_SETTINGS['fixed_1s'] == ('fixed_step', 1)
+
+
+def test_profiled_evaluation_preserves_decisions_events_outcomes_and_rng():
+    horizon = 20
+    initial = build_calm_hotel_scenario(seed=61308, horizon_seconds=horizon)
+    initial_before = deepcopy(initial)
+    baseline = run_scenario(deepcopy(initial), clock_model='event_driven', step_seconds=None,
+                            decision_policy=_first_offered_choice, horizon_seconds=horizon)
+
+    measured, profile = profile_scenario(
+        initial, clock_model='event_driven', step_seconds=None,
+        decision_policy=_first_offered_choice, horizon_seconds=horizon)
+
+    assert measured['decisions'] == baseline['decisions']
+    assert measured['events'] == baseline['events']
+    assert measured['outcomes'] == baseline['outcomes']
+    assert measured['final_random_state'] == baseline['final_random_state']
+    assert initial == initial_before
+    assert profile['deepcopy']['calls'] > 0
+    assert profile['next_boundary']['calls'] > 0
+    assert profile['top_functions']
 
 
 def test_calm_hotel_scenario_is_bounded_and_has_one_initial_bitten_person():
