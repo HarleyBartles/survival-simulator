@@ -65,6 +65,25 @@ def test_profiled_evaluation_preserves_decisions_events_outcomes_and_rng():
     assert profile['top_functions']
 
 
+def test_owned_working_state_removes_root_clones_without_changing_run_behavior():
+    horizon = 20
+    initial = build_calm_hotel_scenario(seed=61308, horizon_seconds=horizon)
+    initial_before = deepcopy(initial)
+    baseline = run_scenario(deepcopy(initial), clock_model='event_driven', step_seconds=None,
+                            decision_policy=_first_offered_choice, horizon_seconds=horizon)
+
+    owned = run_scenario(initial, clock_model='event_driven', step_seconds=None,
+                         decision_policy=_first_offered_choice, horizon_seconds=horizon,
+                         state_ownership='owned')
+
+    assert owned['decisions'] == baseline['decisions']
+    assert owned['events'] == baseline['events']
+    assert owned['outcomes'] == baseline['outcomes']
+    assert owned['final_random_state'] == baseline['final_random_state']
+    assert owned['state_ownership']['full_world_copy_elisions'] > 0
+    assert initial == initial_before
+
+
 def test_work_queue_coalesces_reasons_and_orders_same_time_phases():
     queue = WorkQueue(now=12)
     queue.schedule('event:z', 12, 'activity', 'activity_end', 'person_2')

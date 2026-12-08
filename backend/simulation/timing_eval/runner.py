@@ -13,6 +13,7 @@ from simulation.domain.v13 import simulation as simulation_v13
 from simulation.domain.v13.scheduler import prepare_decisions_v13
 from simulation.domain.v13.simulation import evolve_moment_v13
 from .work_queue import WorkQueue, compare_queue_with_scan
+from .owned_state import OwnedWorkingState
 
 
 MAX_EVALUATION_BOUNDARIES = 20_000
@@ -222,7 +223,7 @@ def _boundary_profiles(boundaries, window_seconds=1800):
 
 
 def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, horizon_seconds,
-                 queue_diagnostics=False):
+                 queue_diagnostics=False, state_ownership='snapshot'):
     if clock_model not in ('event_driven', 'fixed_step', 'hybrid'):
         raise ValueError(f'Unknown clock model: {clock_model}')
     if clock_model == 'event_driven' and step_seconds is not None:
@@ -234,8 +235,14 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
         raise TypeError('decision_policy must be callable')
     if not isinstance(horizon_seconds, int) or isinstance(horizon_seconds, bool) or horizon_seconds <= 0:
         raise ValueError('The timing evaluation horizon must be a positive integer number of seconds')
+    if state_ownership not in ('snapshot', 'owned'):
+        raise ValueError(f'Unknown state ownership mode: {state_ownership}')
 
     state = deepcopy(initial_state)
+    owned_state = None
+    if state_ownership == 'owned':
+        owned_state = OwnedWorkingState(state)
+        state = owned_state
     if horizon_seconds <= state['time']:
         raise ValueError('The evaluation horizon must be after the initial simulation time')
     state['configuration']['duration_seconds'] = horizon_seconds
@@ -298,6 +305,8 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             stepped_boundary_count += 1
         else:
             state, boundary_events = evolve_moment_v13(state, answers)
+        if owned_state is not None and state is not owned_state:
+            raise RuntimeError('The owned working-state root was replaced during evolution')
         engine_evolve_ms = (perf_counter() - engine_started) * 1000
         boundary_total_ms = (perf_counter() - boundary_started) * 1000
         boundary_count += 1
@@ -370,6 +379,11 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             'other_deadline_lateness_seconds': other_deadline_lateness,
             'max_event_lateness_seconds': max(
                 (item['lateness_seconds'] for item in scheduled_event_lateness), default=0),
+            'state_ownership': {
+                'mode': state_ownership,
+                'full_world_copy_elisions': (owned_state.full_world_copy_elisions
+                                             if owned_state is not None else 0),
+            },
             'boundary_metrics': boundary_metrics,
             'boundary_gap_distribution': profile['gap_distribution'],
             'decision_batch_distribution': profile['decision_distribution'],
