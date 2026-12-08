@@ -6,7 +6,7 @@ from simulation.domain.v4.scenario import generate_scenario_v4
 
 
 def test_version_8_builds_the_declared_guest_parties_and_age_bands():
-    state = scenario_for_version(12, 812)
+    state = scenario_for_version(13, 812)
     people = state['people']
     guests = [person for person in people.values() if person['role'] == 'guest']
     staff = [person for person in people.values() if person['role'] != 'guest']
@@ -36,7 +36,7 @@ def test_version_8_builds_the_declared_guest_parties_and_age_bands():
         other_guest_rooms = guest_rooms - {person['bedroom']}
         assert person['bedroom'] in person['known_locations']
         assert not other_guest_rooms.intersection(person['known_locations'])
-    guest_requests = [request for request in functions_for_version(12)['prepare_decisions'](state)
+    guest_requests = [request for request in functions_for_version(13)['prepare_decisions'](state)
                       if people[request['person_id']]['role'] == 'guest']
     for request in guest_requests:
         other_guest_rooms = guest_rooms - {people[request['person_id']]['bedroom']}
@@ -60,7 +60,7 @@ def test_version_8_builds_the_declared_guest_parties_and_age_bands():
 
 
 def test_version_8_keeps_infection_pair_together_and_limits_shared_surnames_to_relatives():
-    state = scenario_for_version(12, 812)
+    state = scenario_for_version(13, 812)
     people = state['people']
     infected, companion = people['person_1'], people['person_2']
 
@@ -95,9 +95,9 @@ def test_version_8_keeps_infection_pair_together_and_limits_shared_surnames_to_r
 
 
 def test_version_8_seed_replays_population_and_background_without_advancing_world_randomness():
-    first = scenario_for_version(12, 812)
-    second = scenario_for_version(12, 812)
-    another_seed = scenario_for_version(12, 813)
+    first = scenario_for_version(13, 812)
+    second = scenario_for_version(13, 812)
+    another_seed = scenario_for_version(13, 813)
     legacy = generate_scenario_v4(812)
 
     assert first == second
@@ -109,7 +109,7 @@ def test_version_8_seed_replays_population_and_background_without_advancing_worl
 
 
 def test_version_8_stores_owner_scoped_background_with_shared_ids_and_prestart_times():
-    state = scenario_for_version(12, 812)
+    state = scenario_for_version(13, 812)
     people = state['people']
     shared = defaultdict(list)
 

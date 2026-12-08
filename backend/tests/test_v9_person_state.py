@@ -6,7 +6,7 @@ import pytest
 
 from simulation import services
 from simulation.domain.versions import CURRENT_SIMULATION_VERSION, functions_for_version, scenario_for_version
-from simulation.domain.v12.scheduler import prepare_decisions_v12
+from simulation.domain.v13.scheduler import prepare_decisions_v13
 from simulation.jev import JevClient
 from simulation.models import Decision, SimulationRun
 
@@ -15,18 +15,18 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 
 def test_v12_is_the_current_registered_person_state_contract():
-    state = scenario_for_version(12, 17)
-    domain = functions_for_version(12)
+    state = scenario_for_version(13, 17)
+    domain = functions_for_version(13)
 
-    assert CURRENT_SIMULATION_VERSION == 12
-    assert state['version'] == 12
-    assert state['configuration']['context_semantics_version'] == 'hotel-person-state-v10'
-    assert domain['context_semantics_version'] == 'hotel-person-state-v10'
+    assert CURRENT_SIMULATION_VERSION == 13
+    assert state['version'] == 13
+    assert state['configuration']['context_semantics_version'] == 'hotel-person-state-v13'
+    assert domain['context_semantics_version'] == 'hotel-person-state-v13'
     assert domain['decision_context_mode'] == 'jev_choice_v2'
 
 
 def test_v12_projection_normalizes_modeled_values_and_preserves_engine_state():
-    state = scenario_for_version(12, 17)
+    state = scenario_for_version(13, 17)
     person = state['people']['person_1']
     person['traits'] = {'risk_tolerance': 1, 'trust': 10, 'assertiveness': 5,
                         'patience': 1, 'composure': 10}
@@ -36,7 +36,7 @@ def test_v12_projection_normalizes_modeled_values_and_preserves_engine_state():
                                 'importance': 0.75}]
     raw = copy.deepcopy(person)
 
-    context = functions_for_version(12)['perceive'](state, 'person_1')
+    context = functions_for_version(13)['perceive'](state, 'person_1')
 
     assert context['person']['traits'] == {
         'risk_tolerance': 0.0, 'trust': 1.0, 'assertiveness': 0.444,
@@ -47,7 +47,7 @@ def test_v12_projection_normalizes_modeled_values_and_preserves_engine_state():
     assert context['relationships'] == [{'person_id': 'person_2', 'kind': 'companion',
                                          'trust': 0.667, 'importance': 0.75,
                                          'owner_person_id': 'person_1'}]
-    assert context['decision_contract']['id'] == 'hotel-person-state-v10'
+    assert context['decision_contract']['id'] == 'hotel-person-state-v13'
     assert context['decision_contract']['thresholds'] == {
         'urgent_need': {'hunger': 500, 'thirst': 400, 'fatigue': 100, 'recreation': 30},
         'fatal_need': {'hunger': 2000, 'thirst': 1500}, 'travel_fatigue': 100,
@@ -69,7 +69,7 @@ def test_v12_projection_normalizes_modeled_values_and_preserves_engine_state():
     ('thirst', -1), ('fatigue', float('nan')),
 ])
 def test_v12_projection_rejects_invalid_dimensionless_source_values(field, value):
-    state = scenario_for_version(12, 17)
+    state = scenario_for_version(13, 17)
     person = state['people']['person_1']
     if field in ('patience',):
         person['traits'][field] = value
@@ -79,23 +79,23 @@ def test_v12_projection_rejects_invalid_dimensionless_source_values(field, value
         person['needs'][field] = value
 
     with pytest.raises(ValueError):
-        functions_for_version(12)['perceive'](state, 'person_1')
+        functions_for_version(13)['perceive'](state, 'person_1')
 
 
 @pytest.mark.parametrize(('field', 'value'), [
     ('age', True), ('age', -1), ('gender', 'unknown'), ('family_role', 'unrelated'),
 ])
 def test_v12_projection_rejects_undefined_family_profile_values(field, value):
-    state = scenario_for_version(12, 17)
+    state = scenario_for_version(13, 17)
     state['people']['person_1'][field] = value
 
     with pytest.raises(ValueError):
-        functions_for_version(12)['perceive'](state, 'person_1')
+        functions_for_version(13)['perceive'](state, 'person_1')
 
 
 def test_person_context_contains_only_background_for_its_owner_and_known_party():
-    state = scenario_for_version(12, 812)
-    context = functions_for_version(12)['perceive'](state, 'person_1')
+    state = scenario_for_version(13, 812)
+    context = functions_for_version(13)['perceive'](state, 'person_1')
     unrelated = state['people']['person_3']
     unrelated_event_ids = {item['event_id'] for item in unrelated['history']}
 
@@ -105,8 +105,8 @@ def test_person_context_contains_only_background_for_its_owner_and_known_party()
 
 
 def test_person_context_contains_only_background_for_its_owner_and_known_party():
-    state = scenario_for_version(12, 812)
-    context = functions_for_version(12)['perceive'](state, 'person_1')
+    state = scenario_for_version(13, 812)
+    context = functions_for_version(13)['perceive'](state, 'person_1')
     unrelated = state['people']['person_3']
     unrelated_event_ids = {item['event_id'] for item in unrelated['history']}
 
@@ -116,37 +116,37 @@ def test_person_context_contains_only_background_for_its_owner_and_known_party()
 
 
 def test_v12_projection_caps_fatigue_after_travel_slowdown_threshold():
-    state = scenario_for_version(12, 17)
+    state = scenario_for_version(13, 17)
     state['people']['person_1']['needs']['fatigue'] = 160
 
-    context = functions_for_version(12)['perceive'](state, 'person_1')
+    context = functions_for_version(13)['perceive'](state, 'person_1')
 
     assert context['person']['needs']['fatigue'] == 1.0
 
 
 def test_v12_projection_rejects_a_stale_context_semantics_tag_in_snapshot():
-    state = scenario_for_version(12, 17)
+    state = scenario_for_version(13, 17)
     state['configuration']['context_semantics_version'] = 'hotel-person-state-v1'
 
     with pytest.raises(ValueError, match='context semantics'):
-        functions_for_version(12)['perceive'](state, 'person_1')
+        functions_for_version(13)['perceive'](state, 'person_1')
 
 
 def test_v12_projection_rejects_undefined_dimensionless_traits():
-    state = scenario_for_version(12, 17)
+    state = scenario_for_version(13, 17)
     state['people']['person_1']['traits']['charisma'] = 8
 
     with pytest.raises(ValueError, match='unsupported person traits'):
-        functions_for_version(12)['perceive'](state, 'person_1')
+        functions_for_version(13)['perceive'](state, 'person_1')
 
 
 @pytest.mark.parametrize('importance', [True, -0.01, 1.01, float('nan')])
 def test_v12_projection_rejects_invalid_relationship_importance(importance):
-    state = scenario_for_version(12, 17)
+    state = scenario_for_version(13, 17)
     state['people']['person_1']['relationships'][0]['importance'] = importance
 
     with pytest.raises(ValueError, match='relationship importance'):
-        functions_for_version(12)['perceive'](state, 'person_1')
+        functions_for_version(13)['perceive'](state, 'person_1')
 
 
 def test_live_v8_request_uses_one_direct_choice_with_relationship_scale_contract():
@@ -170,11 +170,11 @@ def test_live_v8_request_uses_one_direct_choice_with_relationship_scale_contract
 
     JevClient(route='openrouter', api_key='test', transport=transport).decide(request)
 
-    assert run.initial_state['version'] == run.checkpoint['version'] == 12
-    assert run.initial_state['configuration']['context_semantics_version'] == 'hotel-person-state-v10'
-    assert request['simulation_version'] == 12
-    assert request['context_semantics_version'] == 'hotel-person-state-v10'
-    assert request['context']['decision_contract']['id'] == 'hotel-person-state-v10'
+    assert run.initial_state['version'] == run.checkpoint['version'] == 13
+    assert run.initial_state['configuration']['context_semantics_version'] == 'hotel-person-state-v13'
+    assert request['simulation_version'] == 13
+    assert request['context_semantics_version'] == 'hotel-person-state-v13'
+    assert request['context']['decision_contract']['id'] == 'hotel-person-state-v13'
     assert len(bodies) == 1
     assert [question['type'] for question in bodies[0]['questions'].values()] == ['choice']
     assert bodies[0]['questions'][request['id']]['criteria'] == {
@@ -187,14 +187,14 @@ def test_live_v8_request_uses_one_direct_choice_with_relationship_scale_contract
 
 
 def test_v12_summarizes_old_history_and_keeps_recent_events_exact():
-    state = scenario_for_version(12, 17)
+    state = scenario_for_version(13, 17)
     person = state['people']['person_1']
     person['history'] = [{'id': f'history-{index}', 'event_id': f'event-{index}', 'time': index,
                           'kind': 'heard_noise', 'description': 'Heard a noise',
                           'participants': ['person_2'], 'provenance': 'simulation'}
                          for index in range(1, 36)]
 
-    context = functions_for_version(12)['perceive'](state, 'person_1')
+    context = functions_for_version(13)['perceive'](state, 'person_1')
 
     summaries = [item for item in context['history'] if item['kind'] == 'history_summary']
     assert len(summaries) == 1
@@ -208,7 +208,7 @@ def test_v12_summarizes_old_history_and_keeps_recent_events_exact():
 
 
 def test_live_choice_with_large_history_fits_the_provider_request_limit():
-    state = scenario_for_version(12, 317)
+    state = scenario_for_version(13, 317)
     person = state['people']['person_1']
     original = [{'id': f'history-{index}', 'event_id': f'event-{index}', 'time': index,
                  'kind': f'observed_kind_{index % 20}', 'outcome': f'outcome_{index % 3}',
@@ -218,7 +218,7 @@ def test_live_choice_with_large_history_fits_the_provider_request_limit():
                 for index in range(700)]
     expected_history = deepcopy(original)
     person['history'] = original
-    request = next(item for item in prepare_decisions_v12(state)
+    request = next(item for item in prepare_decisions_v13(state)
                    if item['person_id'] == person['id'])
     request['id'] = 'context-size-test'
     bodies = []

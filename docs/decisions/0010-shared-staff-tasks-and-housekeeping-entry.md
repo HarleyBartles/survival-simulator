@@ -16,10 +16,10 @@ Staff need duties that persist, take time and respond to changing circumstances.
 
 ## Decision
 
-Use shared, recorded task ownership, progress, assignment and handover semantics across roles. The engine offers feasible work and resolves time, access and physical outcomes; Jev chooses from the person's perspective when a meaningful decision is due. Staff may accept, decline, pause or abandon work. Department work lists are a reliable initial abstraction; event knowledge and requests still require a plausible source or delivery.
+Use shared, recorded task ownership, progress, assignment and handover semantics across roles. The engine offers feasible work and resolves time, access and physical outcomes; Jev chooses from the person's perspective when a meaningful decision is due. Staff may accept, decline, pause, defer or abandon work. Each person owns at most one task at a time, active or paused; a paused task must be resumed, deferred or released before another claim. This keeps ownership visible through the single paused-task reference. Department work lists are a reliable initial abstraction; event knowledge and requests still require a plausible source or delivery.
 
 Amend ADR-0009 for authorised housekeeping cleaning visits: staff knock and wait, then may choose to use their work key after no answer. Silence is not evidence of vacancy. An observed refusal still blocks entry, and physical barriers remain effective. Guest visits and security access retain ADR-0009's existing rules.
 
 ## Consequences
 
-Tasks and their transitions must be recorded, replayable and scoped to what staff know. Scheduling, claims, communication and concurrent decisions need explicit resolution. This adds state and design work but enables multiple roles to use shared mechanics and makes duty decisions inspectable. Later communication failures can replace the reliable work-list assumption.
+Tasks and their transitions must be recorded, replayable and scoped to what staff know. Scheduling, claims, deferral reviews, communication and concurrent decisions need explicit resolution. This adds state and design work but enables multiple roles to use shared mechanics and makes duty decisions inspectable. Later communication failures can replace the reliable work-list assumption.

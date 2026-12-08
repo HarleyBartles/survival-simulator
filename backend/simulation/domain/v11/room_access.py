@@ -60,7 +60,7 @@ def can_enter_room(state, person_id, room_id):
 
 
 def room_entry_denied(state, person_id, origin, destination):
-    if (state.get('version') not in (11, 12)
+    if (state.get('version') not in (11, 12, 13)
             or state['locations'].get(destination, {}).get('kind') != 'bedroom'
             or state['locations'].get(origin, {}).get('kind') == 'bedroom'):
         return None

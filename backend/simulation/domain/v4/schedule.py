@@ -58,6 +58,12 @@ def next_boundary(state):
     now = state['time']
     valid = [event['time'] for event in state.get('schedule', ())
              if event['time'] >= now and _event_is_current(state, event)]
+    if state.get('version') == 13:
+        for task in state.get('work_tasks', {}).values():
+            if task.get('status') == 'scheduled':
+                valid.append(max(now, task.get('due_at', now)))
+            elif task.get('status') == 'deferred' and task.get('review_at') is not None:
+                valid.append(max(now, task['review_at']))
     for person in state.get('people', {}).values():
         activity = person.get('activity') or {}
         if activity.get('ends_at', now) > now:

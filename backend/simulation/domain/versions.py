@@ -59,7 +59,27 @@ def _version_12():
             'decision_context_mode': DECISION_CONTEXT_MODE}
 
 
-VERSION_REGISTRY = {12: _version_12}
+def _version_13():
+    from .v13.intentions import available_decisions_v13
+    from .v4.interruptions import apply_announcement_v4
+    from .v13.person_state import CONTEXT_SEMANTICS_VERSION, DECISION_CONTEXT_MODE, SIMULATION_VERSION
+    from .v13.perception import perceive_v13
+    from .v13.relationships import build_relationship_update_requests, validate_weight_update
+    from .v13.scenario import generate_scenario_v13
+    from .v13.scheduler import prepare_decisions_v13, has_eligible_actor_v13
+    from .v13.simulation import evolve_moment_v13
+    return {'available_actions': available_decisions_v13, 'perceive': perceive_v13,
+            'prepare_decisions': prepare_decisions_v13, 'scenario': generate_scenario_v13,
+            'evolve_moment': evolve_moment_v13, 'has_eligible_actor': has_eligible_actor_v13,
+            'apply_announcement': apply_announcement_v4,
+            'build_relationship_update_requests': build_relationship_update_requests,
+            'validate_weight_update': validate_weight_update,
+            'simulation_version': SIMULATION_VERSION,
+            'context_semantics_version': CONTEXT_SEMANTICS_VERSION,
+            'decision_context_mode': DECISION_CONTEXT_MODE}
+
+
+VERSION_REGISTRY = {13: _version_13}
 CURRENT_SIMULATION_VERSION = max(VERSION_REGISTRY)
 SUPPORTED_SIMULATION_VERSIONS = tuple(VERSION_REGISTRY)
 
