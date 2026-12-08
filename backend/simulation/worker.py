@@ -101,6 +101,7 @@ def fail_decision(run_id, token, request_id, error):
     run.lease_token = None
     run.lease_until = None
     run.save(update_fields=['status', 'error', 'stop_requested', 'lease_token', 'lease_until'])
+    services.prune_terminal_runs_after_commit(run.status)
 
 
 def run_once(run_id, token, client):

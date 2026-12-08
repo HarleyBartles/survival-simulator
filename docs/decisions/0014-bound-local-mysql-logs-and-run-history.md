@@ -20,7 +20,7 @@ The local Docker Desktop disk reached about 400 GB while C: had about 20 GB free
 
 ## Decision
 
-Disable MySQL binary logging in the repository's local simulator Compose service. Keep at most the five newest completed or stopped simulation runs; never delete a nonterminal run or a parent needed by a retained child. Developers may explicitly clear all disposable runs when required. This decision applies only to the local development Compose database; it does not prescribe production database logging or backup policy.
+Disable MySQL binary logging in the repository's local simulator Compose service. Keep at most the five newest completed or stopped simulation runs; enforce retention at run creation and after terminal transitions, never delete a nonterminal run or a parent needed by a retained child. Developers may explicitly clear all disposable runs when required. This decision applies only to the local development Compose database; it does not prescribe production database logging or backup policy.
 
 Move Docker Desktop's data disk to the user's D: drive using Docker Desktop's supported disk-image location setting. After a verified move and cleanup, compact its detached, dynamically expanding VHDX with Windows DiskPart when the host file remains disproportionately large; measure the result and do not assume compaction will reclaim every freed guest block. Do not delete or prune unrelated containers, images or volumes as part of simulator cleanup.
 

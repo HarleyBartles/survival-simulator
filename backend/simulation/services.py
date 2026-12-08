@@ -59,6 +59,7 @@ def prune_terminal_runs(max_runs=MAX_RETAINED_TERMINAL_RUNS):
         terminal_runs = list(
             SimulationRun.objects.select_for_update()
             .filter(status__in=TERMINAL_RUN_STATUSES)
+            .only('id', 'parent_id', 'created_at')
             .order_by('-created_at', '-pk'))
         deleted = 0
         for run in terminal_runs[max_runs:]:
@@ -69,6 +70,12 @@ def prune_terminal_runs(max_runs=MAX_RETAINED_TERMINAL_RUNS):
                 continue
             deleted += 1
         return deleted
+
+
+def prune_terminal_runs_after_commit(status):
+    """Prune only after the status change releases its row lock."""
+    if status in TERMINAL_RUN_STATUSES:
+        transaction.on_commit(prune_terminal_runs)
 
 
 @transaction.atomic
@@ -104,6 +111,7 @@ def stop_run(run_id):
     else:
         run.status = 'stopped'
     run.save(update_fields=['status', 'stop_requested'])
+    prune_terminal_runs_after_commit(run.status)
 
 
 @transaction.atomic
@@ -236,4 +244,5 @@ def commit_moment(run_id, lease_token=None):
         run.status = 'paused'
         run.pause_requested = False
     run.save(update_fields=['checkpoint', 'next_moment', 'status', 'pause_requested', 'stop_requested'])
+    prune_terminal_runs_after_commit(run.status)
     return state

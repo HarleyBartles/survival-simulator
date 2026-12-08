@@ -1,3 +1,4 @@
+from copy import deepcopy
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -7,6 +8,7 @@ from django.utils import timezone
 from simulation import services
 from simulation.models import (Checkpoint, Decision, Intervention, Moment,
                                SimulationRun, WorldEvent)
+from simulation.worker import claim_run, fail_decision
 
 
 class TerminalRunRetentionTests(TestCase):
@@ -17,6 +19,58 @@ class TerminalRunRetentionTests(TestCase):
             created_at=timezone.now() - timedelta(days=age_days, seconds=run.pk.int % 1000))
         run.refresh_from_db()
         return run
+
+    def older_terminal_runs(self):
+        return [self.create_run(age_days=10 + index) for index in range(5)]
+
+    def assert_terminal_cap(self, older_runs, newest_run_id):
+        retained = set(SimulationRun.objects.filter(
+            status__in=('completed', 'stopped')).values_list('pk', flat=True))
+        assert retained == {run.pk for run in older_runs[:-1]} | {newest_run_id}
+
+    def test_stopping_run_applies_retention_after_it_becomes_terminal(self):
+        older_runs = self.older_terminal_runs()
+        ready_run = self.create_run(status='ready')
+
+        with self.captureOnCommitCallbacks(execute=True):
+            services.stop_run(ready_run.pk)
+
+        assert SimulationRun.objects.get(pk=ready_run.pk).status == 'stopped'
+        self.assert_terminal_cap(older_runs, ready_run.pk)
+
+    def test_completion_applies_retention_after_committing_terminal_moment(self):
+        older_runs = self.older_terminal_runs()
+        run_id = services.create_run(seed=3)
+        services.resume_run(run_id)
+        moment = services.prepare_moment(run_id, person_ids=['person_1'])
+        decision = Decision.objects.get(moment=moment)
+        services.record_answer(run_id, {
+            'request_id': decision.request_id,
+            'option_id': decision.request['options'][0]['id'],
+            'evidence': {},
+        })
+        completed_state = deepcopy(moment.snapshot)
+        completed_state['time'] = completed_state['configuration']['duration_seconds']
+
+        with patch('simulation.services.evolve_owned_moment', return_value=(completed_state, [])):
+            with self.captureOnCommitCallbacks(execute=True):
+                services.commit_moment(run_id)
+
+        assert SimulationRun.objects.get(pk=run_id).status == 'completed'
+        self.assert_terminal_cap(older_runs, run_id)
+
+    def test_stopping_failed_worker_applies_retention_after_terminal_transition(self):
+        older_runs = self.older_terminal_runs()
+        run_id = services.create_run(seed=4)
+        services.resume_run(run_id)
+        token = claim_run(run_id)
+        SimulationRun.objects.filter(pk=run_id).update(stop_requested=True)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            fail_decision(run_id, token, 'pending-request', RuntimeError('provider failed'))
+
+        assert SimulationRun.objects.get(pk=run_id).status == 'stopped'
+        self.assert_terminal_cap(older_runs, run_id)
 
     @patch('simulation.services.scenario_for_version', return_value={'time': 0})
     def test_new_run_keeps_five_newest_terminal_runs_and_cascades_old_run_details(self, _scenario):

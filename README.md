@@ -16,7 +16,7 @@ The default database credentials are for local development. `.env.example` docum
 
 ### Local storage hygiene
 
-The Compose MySQL service disables binary logging because this disposable local database has no replica or point-in-time recovery consumer. Do not copy this setting to a production database. When a new run is created, the application retains at most the five newest completed or stopped runs and their detail rows. Active, paused, failed and ready runs are preserved; a parent run is kept while a retained fork still references it. This bounds ordinary test data without requiring manual cleanup.
+The Compose MySQL service disables binary logging because this disposable local database has no replica or point-in-time recovery consumer. Do not copy this setting to a production database. On run creation and whenever a run becomes completed or stopped, the application retains at most the five newest terminal runs and their detail rows. Active, paused, failed and ready runs are preserved; a parent run is kept while a retained fork still references it. This bounds ordinary test data without requiring manual cleanup.
 
 To inspect Docker storage, run `docker system df -v`. To inspect the simulator and reusable pytest database from the repository root:
 
