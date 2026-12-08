@@ -3,7 +3,7 @@
 from copy import deepcopy
 
 from ..v1.events import make_event
-from ..v4.intentions import available_decisions_v4
+from ..v4.intentions import _retry_suppressed, available_decisions_v4
 from .family_travel import (_family_request_is_current, _guardian_request_is_current,
                             _request_is_current, child_travel_options, present_dependents)
 
@@ -77,6 +77,8 @@ def _travel_destination(state, person, option):
 
 def _proposal(state, person, option, destination):
     from ..v4.travel import _known_route
+    if _retry_suppressed(state, person, option.get('approach'), option.get('target')):
+        return None
     dependents = present_dependents(state, person['id'])
     negotiating_children = [state['people'][child_id] for child_id in dependents
                            if state['people'][child_id].get('age', 18) >= 13]
@@ -135,7 +137,12 @@ def available_decisions_v8(state, person_id):
         result = []
         for option in options:
             destination = _travel_destination(state, person, option)
-            result.append(_proposal(state, person, option, destination) if destination else option)
+            if not destination:
+                result.append(option)
+                continue
+            proposal = _proposal(state, person, option, destination)
+            if proposal:
+                result.append(proposal)
         return result
 
     if person.get('age', 18) <= 6:
