@@ -1,4 +1,5 @@
 import copy
+from copy import deepcopy
 import json
 
 import pytest
@@ -215,6 +216,7 @@ def test_live_choice_with_large_history_fits_the_provider_request_limit():
                  'participants': [person['id'], f'person_{(index % 99) + 1}'],
                  'location': f'location_{index % 17}', 'provenance': 'simulation'}
                 for index in range(700)]
+    expected_history = deepcopy(original)
     person['history'] = original
     request = next(item for item in prepare_decisions_v9(state)
                    if item['person_id'] == person['id'])
@@ -241,4 +243,4 @@ def test_live_choice_with_large_history_fits_the_provider_request_limit():
     assert [item['event_id'] for item in projected['history'][-30:]] == [
         f'event-{index}' for index in range(670, 700)]
     assert len(projected['history']) < 100
-    assert person['history'] == original
+    assert person['history'] == expected_history
