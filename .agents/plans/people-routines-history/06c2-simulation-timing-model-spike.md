@@ -69,11 +69,11 @@
 - Fixed-step mode advances no more than the configured step before resolving due movement, needs, activities and decisions; it records scheduled-event lateness and preserves the engine’s stable within-boundary ordering.
 - Hybrid mode uses event-driven advancement in the calm scenario and switches to a configured short step only while the encounter fixture is active.
 
-- [ ] Add a test that 1-second fixed steps preserve event order and outcomes of the event-driven baseline in a deterministic fixture.
-- [ ] Add parameterized 5- and 10-second cases that assert recorded event lateness is bounded by the step and report any changed ordering instead of asserting equivalence.
-- [ ] Add a simultaneous-action encounter fixture with movement completion, threat escalation and a second person’s response close enough together to expose ordering or rounding differences.
-- [ ] Compare event-driven, fixed-step 1/5/10 and hybrid modes from identical cloned starts; assert clock ticks alone create no decision requests.
-- [ ] Run `pytest -q tests/test_timing_eval.py` and confirm all focused tests pass.
+- [x] Add a test that 1-second fixed steps preserve event order and outcomes of the event-driven baseline in a deterministic fixture.
+- [x] Add parameterized 5- and 10-second cases that assert recorded event lateness is bounded by the step and report any changed ordering instead of asserting equivalence.
+- [x] Add a simultaneous-action encounter fixture with movement completion, threat escalation and a second person’s response close enough together to expose ordering or rounding differences.
+- [x] Compare event-driven, fixed-step 1/5/10 and hybrid modes from identical cloned starts; assert clock ticks alone create no decision requests.
+- [x] Run `pytest -q tests/test_timing_eval.py` and confirm all focused tests pass.
 
 ### Task 3: Measure runtime, state growth and behavior on the bounded hotel
 
