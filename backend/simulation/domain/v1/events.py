@@ -29,6 +29,12 @@ def make_event(state, kind, actors, location, data):
             observed = person['id'] in actors
         elif kind == 'message_shared':
             observed = involved
+        elif state.get('version') == 13 and kind in (
+                'travel_started', 'travel_arrived', 'room_access_entered', 'room_access_exited',
+                'staff_room_entered', 'security_room_entered', 'family_member_separated'):
+            # Version 13 resolves these observers explicitly after attention and
+            # same-boundary movement state are known.
+            observed = involved
         elif kind == 'power_lost':
             observed = involved or (state['locations'][person['location']]['kind'] not in
                                      ('car_park', 'road', 'boundary'))

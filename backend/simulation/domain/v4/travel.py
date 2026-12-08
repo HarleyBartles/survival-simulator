@@ -396,6 +396,7 @@ def _resolve_arrival(state, person_id, rng):
                 event_kind = 'security_room_entered'
             access_event = make_event(state, event_kind, [person_id], destination,
                                       {'room_id': destination, 'purpose': authority['kind'],
+                                           'movement_event_id': event['id'],
                                        'source_event_id': authority.get('source_event_id'),
                                        'role': person.get('role')})
             source_id = authority.get('source_event_id')
@@ -414,7 +415,8 @@ def _resolve_arrival(state, person_id, rng):
                         grant['entered_visitor_ids'].append(person_id)
                 access_event = make_event(state, 'room_access_entered', [person_id], destination,
                                           {'request_id': request_id, 'room_id': destination,
-                                           'purpose': request['purpose']})
+                                           'purpose': request['purpose'],
+                                           'movement_event_id': event['id']})
         elif origin_kind == 'bedroom' and destination_kind != 'bedroom':
             grant = next((item for item in state.get('room_access_grants', {}).values()
                           if item.get('status') == 'active' and item.get('room_id') == origin
@@ -440,6 +442,7 @@ def _resolve_arrival(state, person_id, rng):
                 access_event = make_event(state, 'room_access_exited', [person_id], origin,
                                           {'request_id': grant.get('request_id'),
                                            'room_id': origin, 'purpose': grant['purpose'],
+                                           'movement_event_id': event['id'],
                                            'visit_closed': grant_closed})
     remaining = activity.get('route_remaining', [])
     if destination == 'boundary' and target == 'boundary':
@@ -506,12 +509,14 @@ def _advance_without_routine(state, until, rng, *, complete_approach_fn=None):
                 person['next_decision_at'] = boundary
                 events.append(event)
         events.extend(_reschedule_changed_travel(result))
+        arrivals_at_boundary = []
         for person_id, person in sorted(result['people'].items()):
             activity = person.get('activity')
             if activity and activity.get('status') == 'travelling' and activity['ends_at'] == boundary:
                 arrivals = _resolve_arrival(result, person_id, rng)
-                capture_observations(result, arrivals)
-                events.extend(arrivals)
+                arrivals_at_boundary.extend(arrivals)
+        capture_observations(result, arrivals_at_boundary)
+        events.extend(arrivals_at_boundary)
         group_ends = {}
         for person in result['people'].values():
             activity = person.get('activity') or {}

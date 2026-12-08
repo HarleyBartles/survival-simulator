@@ -4,7 +4,7 @@ Status: approved provisional design, 8 December 2026. This records the agreed di
 
 ## Purpose and boundaries
 
-Give people reasons and opportunities to cooperate, disagree and respond to changing circumstances. Stories arise from recorded actions and their consequences. The engine maintains physical reality, time, feasible choices and outcomes; Jev chooses among typed choices using each person's situation, profile, relationships and knowledge. No person automatically knows global state. Existing work on offerings, tasks, communication, family and infection is the starting foundation, not something to duplicate.
+Give people reasons and opportunities to cooperate, disagree and respond to changing circumstances. Stories arise from recorded actions and their consequences. The engine maintains physical reality, time, feasible choices and outcomes; Jev chooses among typed choices using each person's situation, profile, relationships and knowledge. No person automatically knows global state. Co-presence is only a possible opportunity: the engine resolves who notices, and noticing does not itself mean interaction or a decision. Existing work on offerings, tasks, communication, family and infection is the starting foundation, not something to duplicate.
 
 ## Problems, tasks and requests
 

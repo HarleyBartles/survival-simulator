@@ -10,6 +10,8 @@ from simulation.domain.v8.family_travel import present_dependents
 from simulation.domain.v13.simulation import (_start_offering, advance_v13,
                                               evolve_moment_v13)
 from simulation.domain.v4.scheduler import eligible_options_v4
+from simulation.domain.v4.interruptions import capture_observations
+from simulation.domain.v1.events import make_event
 from simulation.domain.randomness import restore
 
 
@@ -45,6 +47,9 @@ def test_scenario_defines_stable_location_offerings_without_leaking_world_availa
     assert offerings['lounge_games']['location_id'] == 'lounge'
     assert state['resources']['food'] == 2100
     assert state['resources']['water_litres'] == 3000
+    assert state['configuration']['motion_observation_base_salience'] == 1.0
+    assert state['configuration']['motion_relevant_salience_multiplier'] == 3.0
+    assert state['configuration']['motion_active_attention_fraction'] == 0.5
     assert all('available' not in item and 'stock' not in item
                for item in offerings.values())
     assert all('food' not in person['known_offerings'][0]
@@ -92,6 +97,190 @@ def test_jev_context_projects_only_known_offerings_not_live_stock_or_power():
     assert context['offering_observations'] == {}
     assert all('available' not in item and 'stock' not in item and 'power_state' not in item
                for item in context['known_offerings'])
+
+
+def test_unrelated_arrival_is_recorded_without_waking_or_interrupting_diner():
+    state = scenario_for_version(13, 42)
+    observer = next(person for person in state['people'].values() if person['role'] == 'guest')
+    arriver = next(person for person in state['people'].values()
+                   if person['role'] == 'guest' and person['id'] != observer['id'])
+    observer['location'] = arriver['location'] = 'restaurant'
+    observer['activity'] = {'id': 'meal-1', 'kind': 'eating', 'status': 'active',
+                            'started_at': 0, 'ends_at': 1800}
+    observer['next_decision_at'] = 1800
+    observer['pending_observations'] = []
+    state['time'] = 30
+    event = make_event(state, 'travel_arrived', [arriver['id']], 'restaurant',
+                       {'destination': 'restaurant'})
+    event['data']['observed_by'] = [observer['id']]
+
+    capture_observations(state, [event])
+
+    assert any(item.get('event_id') == event['id'] for item in observer['history'])
+    assert observer['pending_observations'] == []
+    assert observer['next_decision_at'] == 1800
+    assert observer['activity']['status'] == 'active'
+    assert eligible_options_v4(state, observer['id']) is None
+
+
+def test_arrival_attention_is_deterministic_and_shared_attention_falls_with_crowd():
+    def noticed_count(observer_count, active=False):
+        state = scenario_for_version(13, 45)
+        participants = list(state['people'].values())[:observer_count + 1]
+        arriver, *observers = participants
+        for person in state['people'].values():
+            person['location'] = 'lobby'
+        arriver['location'] = 'restaurant'
+        for observer in observers:
+            observer['location'] = 'restaurant'
+        if active:
+            observers[0]['activity'] = {'id': 'meal-attention', 'kind': 'eating',
+                                       'status': 'active', 'started_at': 0, 'ends_at': 1000}
+        count = 0
+        for _ in range(200):
+            event = make_event(state, 'travel_arrived', [arriver['id']], 'restaurant',
+                               {'destination': 'restaurant'})
+            capture_observations(state, [event])
+            count += observers[0]['id'] in event['data'].get('observed_by', [])
+        return count
+
+    less_crowded = noticed_count(2)
+    crowded = noticed_count(20)
+    assert less_crowded > crowded
+    assert less_crowded == noticed_count(2)
+    assert crowded == noticed_count(20)
+    assert less_crowded > noticed_count(2, active=True)
+
+
+def test_unobserved_room_entry_outcome_is_not_broadcast_to_every_occupant():
+    state = scenario_for_version(13, 46)
+    observer = next(person for person in state['people'].values() if person['role'] == 'guest')
+    entrant = next(person for person in state['people'].values()
+                   if person['role'] == 'housekeeping')
+    observer['location'] = entrant['location'] = 'bedroom_1'
+    event = make_event(state, 'staff_room_entered', [entrant['id']], 'bedroom_1',
+                       {'room_id': 'bedroom_1', 'purpose': 'work_access'})
+
+    assert not any(item.get('event_id') == event['id'] for item in observer['history'])
+
+
+def test_arrival_of_explicit_companionship_target_interrupts_diner_for_decision():
+    state = scenario_for_version(13, 43)
+    observer = next(person for person in state['people'].values() if person['role'] == 'guest')
+    arriver = next(person for person in state['people'].values()
+                   if person['role'] == 'guest' and person['id'] != observer['id'])
+    observer['location'] = arriver['location'] = 'restaurant'
+    observer['activity'] = {'id': 'meal-2', 'kind': 'eating', 'status': 'active',
+                            'started_at': 0, 'ends_at': 1800}
+    observer['next_decision_at'] = 1800
+    observer['intention'] = {'id': 'meet-companion', 'kind': 'companionship',
+                             'target': arriver['id'], 'status': 'active'}
+    state['time'] = 40
+    event = make_event(state, 'travel_arrived', [arriver['id']], 'restaurant',
+                       {'destination': 'restaurant'})
+    event['data']['observed_by'] = [observer['id']]
+
+    capture_observations(state, [event])
+
+    assert any(item.get('event_id') == event['id'] for item in observer['pending_observations'])
+    assert observer['activity']['status'] == 'interrupted'
+    assert observer['next_decision_at'] == 40
+
+
+def test_arrival_of_separated_family_member_prompts_reunion_decision():
+    state = scenario_for_version(13, 44)
+    observer = next(person for person in state['people'].values()
+                    if person['role'] == 'guest' and (person.get('guardians') or person.get('dependents')))
+    related_ids = observer.get('dependents') or observer.get('guardians')
+    arriver_id = related_ids[0]
+    arriver = state['people'][arriver_id]
+    observer['location'] = arriver['location'] = 'restaurant'
+    observer['family_separations'][arriver_id] = {
+        'person_id': arriver_id, 'last_seen_location': 'corridor_1',
+        'last_seen_at': 20, 'source_id': 'separation-event'}
+    observer['next_decision_at'] = 1800
+    observer['pending_observations'] = []
+    state['time'] = 50
+    event = make_event(state, 'travel_arrived', [arriver_id], 'restaurant',
+                       {'destination': 'restaurant'})
+    event['data']['observed_by'] = [observer['id']]
+
+    capture_observations(state, [event])
+
+    assert any(item.get('event_id') == event['id'] for item in observer['pending_observations'])
+    assert arriver_id not in observer['family_separations']
+    assert observer['next_decision_at'] == 50
+
+
+def test_arrival_of_family_member_without_existing_separation_is_passive():
+    state = scenario_for_version(13, 47)
+    observer = next(person for person in state['people'].values()
+                    if person['role'] == 'guest' and person.get('dependents'))
+    arriver = state['people'][observer['dependents'][0]]
+    observer['location'] = arriver['location'] = 'restaurant'
+    observer['activity'] = {'id': 'family-meal', 'kind': 'eating', 'status': 'active',
+                            'started_at': 0, 'ends_at': 1800}
+    observer['next_decision_at'] = 1800
+    observer['pending_observations'] = []
+    state['time'] = 60
+    event = make_event(state, 'travel_arrived', [arriver['id']], 'restaurant',
+                       {'destination': 'restaurant'})
+    event['data']['observed_by'] = [observer['id']]
+
+    capture_observations(state, [event])
+
+    assert any(item.get('event_id') == event['id'] for item in observer['history'])
+    assert observer['pending_observations'] == []
+    assert observer['next_decision_at'] == 1800
+    assert observer['activity']['status'] == 'active'
+
+
+def test_same_boundary_motion_attention_is_independent_of_event_order(monkeypatch):
+    import simulation.domain.v4.interruptions as interruptions
+
+    monkeypatch.setattr(interruptions, '_motion_notice_roll',
+                        lambda _state, event, _person_id: {'arrival-a': 0.0,
+                                                           'arrival-b': 0.75}[event['id']])
+
+    def run_in_order(event_order):
+        state = scenario_for_version(13, 48)
+        observer, arriving_a, arriving_b = list(state['people'].values())[:3]
+        for person in state['people'].values():
+            person['location'] = 'bedroom_1'
+        for person in (observer, arriving_a, arriving_b):
+            person['location'] = 'restaurant'
+            person['guardians'] = []
+            person['dependents'] = []
+        observer['knowledge'] = []
+        observer['relationships'] = []
+        arriving_a['activity'] = {'kind': 'travel', 'status': 'travelling'}
+        arriving_b['activity'] = {'kind': 'travel', 'status': 'travelling'}
+        observer['activity'] = {'id': 'active-meal', 'kind': 'eating', 'status': 'active',
+                                'started_at': 0, 'ends_at': 1800}
+        observer['next_decision_at'] = 1800
+        observer['intention'] = {'id': 'meet-a', 'kind': 'companionship',
+                                 'target': arriving_a['id'], 'status': 'active'}
+        state['time'] = 60
+        events = {
+            'arrival-a': make_event(state, 'travel_arrived', [arriving_a['id']], 'restaurant',
+                                    {'destination': 'restaurant'}),
+            'arrival-b': make_event(state, 'travel_arrived', [arriving_b['id']], 'restaurant',
+                                    {'destination': 'restaurant'}),
+        }
+        for event_id, event in events.items():
+            event['id'] = event_id
+
+        capture_observations(state, [events[event_id] for event_id in event_order])
+        return ({event_id: events[event_id]['data']['observed_by'] for event_id in events},
+                observer['activity']['status'], observer['pending_observations'])
+
+    forward = run_in_order(('arrival-a', 'arrival-b'))
+    reverse = run_in_order(('arrival-b', 'arrival-a'))
+
+    assert forward == reverse
+    assert forward[0]['arrival-a']
+    assert forward[0]['arrival-b'] == []
+    assert forward[1] == 'interrupted'
 
 
 def test_v13_needs_have_bounded_seeded_values_and_an_explicit_normalized_scale():

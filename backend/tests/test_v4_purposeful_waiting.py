@@ -101,19 +101,21 @@ def test_arrival_is_only_observed_by_someone_present_at_the_destination():
     state, waiter = _road_wait_state()
     observer = waiter
     observer['activity'] = {'id': 'wait-1', 'kind': 'wait', 'wait_kind': 'person', 'place': 'reception',
-                            'started_at': 0, 'ends_at': 1200, 'review_at': 1200, 'status': 'active'}
+                            'target': 'receptionist', 'started_at': 0, 'ends_at': 1200,
+                            'review_at': 1200, 'status': 'active'}
     observer['next_decision_at'] = 1200
     newcomer = next(person for person in state['people'].values() if person['id'] != observer['id'])
+    newcomer['role'] = 'guest'
     newcomer['location'] = 'lobby'
-    before = len(observer['pending_observations'])
+    before = len(observer['history'])
     state['time'] = 300
     event = make_event(state, 'travel_arrived', [newcomer['id']], 'reception', {'destination': 'reception'})
     capture_observations(state, [event])
-    assert len(observer['pending_observations']) == before + 1
-    assert observer['activity']['condition_observed_at'] == 300
+    assert len(observer['history']) == before + 1
+    assert observer['pending_observations'] == []
+    assert 'condition_observed_at' not in observer['activity']
 
     observer['pending_observations'].clear()
-    observer['activity'].pop('condition_observed_at')
     observer['location'] = 'restaurant'
     state['time'] = 301
     event = make_event(state, 'travel_arrived', [newcomer['id']], 'reception', {'destination': 'reception'})
@@ -128,6 +130,7 @@ def test_arrival_is_only_observed_by_someone_present_at_the_destination():
     event = make_event(state, 'travel_arrived', [newcomer['id']], 'reception', {'destination': 'reception'})
     capture_observations(state, [event])
     assert 'condition_observed_at' not in observer['activity']
+    assert observer['pending_observations'] == []
     observer['pending_observations'].clear()
     newcomer['role'] = 'receptionist'
     state['time'] = 303
@@ -427,7 +430,7 @@ def test_observed_companion_arrival_updates_only_the_observers_last_known_locati
     state['people'][companion_id]['location'] = 'lobby'
     event = {'id': 'event-seen-arrival', 'moment': 60, 'kind': 'travel_arrived',
              'actors': [companion_id], 'location': 'lobby',
-             'data': {'origin': 'reception', 'destination': 'lobby'}}
+             'data': {'origin': 'reception', 'destination': 'lobby', 'observed_by': ['person_1']}}
     observer['history'].append({'event_id': event['id'], 'time': 60, 'actors': [companion_id]})
     unrelated = state['people']['person_3']
     unrelated['known_person_locations'] = {companion_id: 'bedroom_1'}

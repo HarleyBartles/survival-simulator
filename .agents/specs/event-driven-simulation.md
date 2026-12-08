@@ -28,7 +28,9 @@ When an attempt fails, record the observed outcome and ask Jev promptly at that 
 
 ## Perception and interruptions
 
-Only events a person can perceive affect their knowledge or make them decision-due. Define explicit rules for event visibility, hearing and sleep. Immediate personal danger interrupts; a witnessed turning, relevant threat, meaningful information or a heard announcement can prompt reconsideration. An ordinary passerby does not by itself interrupt. A need crossing its urgent threshold prompts reconsideration, with continuation offered where feasible.
+Only events a person can perceive affect their knowledge or make them decision-due. Define explicit rules for event visibility, hearing and sleep. Immediate personal danger interrupts; a witnessed turning, relevant threat, meaningful information or a heard announcement can prompt reconsideration. An ordinary passerby does not by itself interrupt.
+
+Movement has separate exposure, attention and relevance stages. Co-location makes a person a candidate observer, not a guaranteed witness. For routine arrivals and departures, apply a deterministic seeded attention check: scenario-configured event salience divided by the visible crowd's attention load, reduced for people occupied by an active activity. Relevant expectations or active concerns can raise event salience. Resolve attention and wake relevance for all same-boundary motion from the same pre-capture state before applying effects. Persist selected observer IDs on the event, and add only those observations to personal history. A noticed event wakes Jev only if it changes an active wait, explicit companion intention/expectation, a pre-existing family separation, or another meaningful concern. A noticed guardian/dependent departure can create a new separation concern; a family arrival without a pre-existing separation remains passive. Family relationship alone does not make an arrival decision-worthy. A passive observation alone does not create a decision. A need crossing its urgent threshold prompts reconsideration, with continuation offered where feasible.
 
 On interruption, preserve the current intention and activity progress and offer feasible choices to continue, change approach, change intention, or respond to the situation. A choice to continue resumes the remaining activity. The engine cancels or reschedules events when a person changes course. Keep at most one paused intention using the existing replacement semantics. Once the immediate situation is resolved, Jev decides whether to resume the prior intention; do not automatically restore it. Do not expose hidden world facts in options or context.
 
@@ -52,6 +54,14 @@ Display game time separately from wall time and decision count. Show run state, 
 
 Record event times and activity start, route, completion and interruption data so playback can interpolate travel according to game time. The viewer is a consumer of recorded state, not the authority on occupancy or events. Seeking, pausing, changing floors and playback of sparse time intervals must not fabricate arrivals. Incompatible old runs may be cleared; missing travel intervals are never represented as recorded facts. A future event can be shown only when known from committed scheduling state, and the UI must not imply a predicted outcome is certain.
 
+### Boundary overview
+
+Add an expandable processing-boundary view alongside the person-level playback trace. For each committed boundary show its sequence and simulated time, elapsed simulated time since the prior boundary, real processing duration, events, person-specific observations (including passive notices), decisions grouped by reason, interruptions and resulting activity outcomes. Expanding an event should reveal its participants and observers, then follow source links through any resulting decision and outcome. Observations and decision wakeups are separate records; a passive observation must remain visible without implying that Jev was called. The overview should make an event that wakes many people, for example one arrival prompting dozens of unrelated decisions, easy to inspect.
+
+### Future clock-model spike
+
+After the arrival-attention fix, compare the current event-driven clock with a fixed-step prototype using the same bounded hotel scenario and scripted decisions. Measure wall-clock runtime, boundary count, storage growth, event ordering and changes to task, movement and interruption behavior. Include a focused encounter case where simultaneous actions and tight timing matter. Evaluate 1-, 5- and 10-second steps, including rounding and simultaneity effects, without selecting a duration in advance. Examine a hybrid: seconds remain authoritative, ordinary activity can skip empty time, each boundary uses explicit phases, and only active encounters use short fixed steps. Keep any display time grid separate from the engine clock. A fixed-step clock does not excuse unnecessary observation or decision wakeups; run the spike only after the attention change so it compares clock semantics rather than the current arrival fanout.
+
 ## Acceptance
 
 - Quiet time advances to the next meaningful boundary without repeated Jev calls for continuing activities. A seven-day run can progress beyond the opening minutes without a one-second decision loop.
@@ -59,6 +69,7 @@ Record event times and activity start, route, completion and interruption data s
 - Same-time arrivals, infection changes, reactions and competition follow the specified ordering; seeded tie results, cancellation and restart are reproducible.
 - A failed Jev batch retains valid answers and resumes without partial or duplicate application. Runs made by this iteration replay under their recorded rules.
 - The UI distinguishes game time from decision activity, displays a person's intention and activity, and plays recorded movement and events accurately.
+- The boundary overview separates observations from decision requests and links event participants, observers, decisions and outcomes at a recorded moment.
 - Evaluate a real run for elapsed game time, decision and event counts, repeated attempts and several individual histories. Provider responses vary, so a single narrative is evidence for that run, not proof of general behavior.
 
 ## Design references

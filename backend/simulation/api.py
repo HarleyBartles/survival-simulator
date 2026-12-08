@@ -1,5 +1,6 @@
 """Local API for inspecting and controlling simulation runs."""
 
+import re
 from pathlib import Path
 from django.shortcuts import get_object_or_404
 from django.utils.decorators import decorator_from_middleware
@@ -32,23 +33,30 @@ def build_roadmap_progress(root):
         cells = [cell.strip().strip('`') for cell in line.strip().strip('|').split('|')]
         if len(cells) < 8:
             continue
-        if cells[3].endswith('.md'):
-            relative_plan = Path(cells[3])
+        plan_paths = list(dict.fromkeys(re.findall(r'[A-Za-z0-9_./-]+\.md', cells[3])))
+        existing_paths = []
+        missing_paths = []
+        tasks = []
+        for plan_path_text in plan_paths:
+            relative_plan = Path(plan_path_text)
             plan_path = (root / relative_plan if relative_plan.parts[:1] == ('.agents',)
                          else roadmap_path.parent / relative_plan)
-        else:
-            plan_path = None
-        plan_file_status = ('not_planned' if plan_path is None
-                            else 'present' if plan_path.is_file() else 'missing')
-        tasks = []
-        if plan_file_status == 'present':
-            for task_line in plan_path.read_text(encoding='utf-8-sig').splitlines():
+            if plan_path.is_file():
+                existing_paths.append(plan_path_text)
+                plan_lines = plan_path.read_text(encoding='utf-8-sig').splitlines()
+            else:
+                missing_paths.append(plan_path_text)
+                continue
+            for task_line in plan_lines:
                 stripped = task_line.strip()
                 marker = stripped[:5].lower()
                 if marker in ('- [x]', '- [ ]'):
                     tasks.append({'text': stripped[5:].strip(), 'complete': marker == '- [x]'})
+        plan_file_status = ('not_planned' if not plan_paths else
+                            'present' if existing_paths else 'missing')
         plans.append({'id': cells[0], 'title': cells[1], 'status': cells[2],
-                      'path': cells[3] if plan_file_status == 'present' else None,
+                      'path': existing_paths[0] if existing_paths else None,
+                      'paths': plan_paths, 'missing_paths': missing_paths,
                       'plan_file_status': plan_file_status, 'tasks': tasks,
                       'task_complete': sum(task['complete'] for task in tasks),
                       'task_total': len(tasks)})

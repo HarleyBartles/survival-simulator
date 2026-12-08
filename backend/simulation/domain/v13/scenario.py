@@ -22,6 +22,11 @@ def generate_scenario_v13(seed):
             person['intention'] = intention
     state['configuration']['need_rates_per_hour'] = {
         'hunger': 60, 'thirst': 35, 'fatigue': 5, 'recreation': 3}
+    state['configuration'].update({
+        'motion_observation_base_salience': 1.0,
+        'motion_relevant_salience_multiplier': 3.0,
+        'motion_active_attention_fraction': 0.5,
+    })
     state['configuration']['urgent_need_thresholds']['recreation'] = 30
     rooms = sorted(room_id for room_id, location in state['locations'].items()
                    if location.get('kind') == 'bedroom')
