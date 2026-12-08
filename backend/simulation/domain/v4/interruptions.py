@@ -8,6 +8,23 @@ MATERIAL_EVENTS = {'turned', 'bitten', 'zombie_moved', 'died', 'power_lost', 're
 
 def capture_observations(state, events):
     for event in events:
+        if event['kind'] == 'offering_started':
+            for observer_id in event.get('data', {}).get('observed_by', []):
+                observer = state['people'].get(observer_id)
+                if (not observer or observer.get('escaped') or observer.get('hidden')
+                        or observer['health'] == 'dead'
+                        or observer.get('infection', {}).get('status') in ('turned', 'inactive')
+                        or observer['location'] != event['location']):
+                    continue
+                observation = {'event_id': event['id'], 'kind': 'offering_started',
+                               'time': event['moment'], 'location': event['location'],
+                               'actors': list(event.get('actors', [])),
+                               'offering_id': event['data']['offering_id'],
+                               'description': f"{state['people'][event['actors'][0]]['name']} "
+                               f"started to {event['data']['label']}"}
+                from .history import record_person_history
+                record_person_history(observer, event, 'observed_offering_started',
+                                      event['data']['label'])
         if event['kind'] == 'bitten' and event.get('actors'):
             bitten_id = event['actors'][-1]
             bitten_person = state['people'][bitten_id]

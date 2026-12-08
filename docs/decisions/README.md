@@ -18,6 +18,8 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0008](0008-purposeful-leisure-after-downtime.md) | Offer purposeful leisure after downtime | Accepted |
 | [0009](0009-separate-room-knowledge-and-entry-permission.md) | Separate room knowledge from entry permission | Accepted, amended by 0010 |
 | [0010](0010-shared-staff-tasks-and-housekeeping-entry.md) | Shared staff tasks and housekeeping entry | Accepted |
+| [0011](0011-location-offerings-as-data.md) | Define place activities as scenario data | Accepted |
+| [0012](0012-record-observed-co-presence-as-causal-events.md) | Record visible co-presence as person-specific event observations | Accepted |
 
 ## Writing and changing decisions
 

@@ -30,7 +30,7 @@ def test_roadmap_dashboard_endpoint_is_available_to_the_local_ui(client):
 def test_create_run_and_inspect_hotel_and_person(client):
     created = client.post('/api/runs/', {'seed': 17}, content_type='application/json')
     assert created.status_code == 201
-    assert created.json()['version'] == CURRENT_SIMULATION_VERSION == 11
+    assert created.json()['version'] == CURRENT_SIMULATION_VERSION == 12
     assert WorkerHeartbeat.objects.get(worker='simulation').supported_snapshot_versions == [CURRENT_SIMULATION_VERSION]
     run_id = created.json()['id']
     run = client.get(f'/api/runs/{run_id}/').json()
@@ -274,8 +274,10 @@ def test_playback_returns_saved_initial_and_committed_positions(client):
     services.resume_run(run_id)
     moment = services.prepare_moment(run_id, person_ids=['person_1'])
     decision = moment.decisions.get()
+    selected = next(option for option in decision.request['options']
+                    if option.get('kind') == 'offering_travel')
     services.record_answer(run_id, {'request_id': decision.request_id,
-                                    'option_id': 'approach:ask_reception:reception', 'evidence': {}})
+                                    'option_id': selected['id'], 'evidence': {}})
     services.commit_moment(run_id)
     initial = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
     after = client.get(f'/api/runs/{run_id}/playback/?sequence=0').json()
@@ -284,6 +286,7 @@ def test_playback_returns_saved_initial_and_committed_positions(client):
     assert traveler['location'] == 'bedroom_1'
     assert traveler['activity']['kind'] == 'travel'
     assert traveler['activity']['destination'] == 'corridor_1'
+    assert traveler['activity']['target'] == selected['destination']
     assert traveler['activity']['status'] == 'travelling'
     assert client.get(f'/api/runs/{run_id}/playback/?sequence=99').status_code == 404
 
@@ -299,7 +302,7 @@ def test_playback_exposes_version_and_only_recorded_travel_activity(client):
     run.save(update_fields=['initial_state', 'checkpoint'])
     current = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
     traveler = next(person for person in current['people'] if person['id'] == 'person_1')
-    assert current['version'] == 11
+    assert current['version'] == 12
     assert current['start_time_seconds'] == 18 * 60 * 60
     assert traveler['activity']['kind'] == 'travel'
     assert traveler['activity']['origin'] == 'bedroom_1'
@@ -308,6 +311,46 @@ def test_playback_exposes_version_and_only_recorded_travel_activity(client):
     assert traveler['activity']['ends_at'] == 20
     assert traveler['activity']['status'] == 'travelling'
     assert 'jev_api_key' not in str(current).lower()
+
+
+def test_playback_exposes_offering_needs_and_completion_events_without_private_knowledge(client):
+    from copy import deepcopy
+
+    run_id = services.create_run(18)
+    run = SimulationRun.objects.get(pk=run_id)
+    state = deepcopy(run.checkpoint)
+    guest = state['people']['person_1']
+    guest['location'] = 'restaurant'
+    guest['needs']['hunger'] = 500
+    guest['next_decision_at'] = state['time']
+    for person in state['people'].values():
+        if person['id'] != guest['id']:
+            person['next_decision_at'] = 100000
+            person['hidden'] = True
+            person['pending_observations'] = []
+    run.initial_state = deepcopy(state)
+    run.checkpoint = state
+    run.save(update_fields=['initial_state', 'checkpoint'])
+    services.resume_run(run_id)
+    moment = services.prepare_moment(run_id, person_ids=[guest['id']])
+    decision = moment.decisions.get()
+    meal = next(option for option in decision.request['options']
+                if option.get('offering_id') == 'restaurant_meal')
+    services.record_answer(run_id, {'request_id': decision.request_id,
+                                    'option_id': meal['id'], 'evidence': {}})
+    services.commit_moment(run_id)
+
+    initial = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
+    completed = client.get(f'/api/runs/{run_id}/playback/?sequence=0').json()
+    initial_guest = next(person for person in initial['people'] if person['id'] == guest['id'])
+    finished_guest = next(person for person in completed['people'] if person['id'] == guest['id'])
+
+    assert initial_guest['needs']['hunger'] == 500
+    assert finished_guest['needs']['hunger'] < 500
+    assert 'known_offerings' not in initial_guest
+    assert any(event['kind'] == 'offering_completed'
+               and event['data']['offering_id'] == 'restaurant_meal'
+               for event in completed['events'])
 
 
 def test_playback_rejects_unknown_snapshot_version_with_actionable_error(client):

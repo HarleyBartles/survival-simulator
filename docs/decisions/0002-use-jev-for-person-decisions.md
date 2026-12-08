@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-06
 - Supersedes: None
+- Amended by: [ADR-0011](0011-location-offerings-as-data.md)
 
 ## Context
 

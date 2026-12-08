@@ -132,7 +132,7 @@ def begin_family_travel_request(state, guardian_id, destination, selected_approa
         'origin': guardian['location'],
         'selected_approach': selected_approach,
         'selected_option': {key: deepcopy(selected_option[key]) for key in
-                            ('topic', 'inquiry_id', 'inquiry_reason',
+                            ('topic', 'inquiry_id', 'inquiry_reason', 'offering_id', 'purpose',
                              'inquiry_source_id', 'inquiry_created_at')
                             if selected_option and key in selected_option},
         'participant_ids': [guardian_id, *dependent_ids],
