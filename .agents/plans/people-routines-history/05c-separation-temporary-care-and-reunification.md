@@ -80,12 +80,13 @@
 - [x] Keep same-time follow-up eligibility identical to decision preparation. Record guardian travel proposals as child observations so a required response can interrupt timed rest or waiting; otherwise let that activity finish without empty clock boundaries.
 - [x] Prevent two guardians resolving at the same boundary from starting the same dependent in overlapping family journeys; still-valid unresolved requests reserve their participants, while active journeys reserve only their actual members.
 - [x] Record a guardian's trip attempt when they stay after child disagreement; suppress the same approach until the configured retry delay while leaving alternate approaches available.
+- [x] Treat people with active travel as in transit when recording arrival observations; arrivals at their last recorded space must not interrupt the family journey.
 
 ### 6. Surface the model and complete iteration closeout
 
 - [x] Add timeline and person-detail presentation for sightings, care offers/transfers, reunion attempts and outcomes, preserving source/time and current caregiver identity.
 - [x] Remove or update all v8-only assumptions and report one version across API and worker before starting a run.
-- [ ] Clear incompatible disposable runs only after v9 guards and scenario generation are aligned; start and stop one scripted v9 run if the local services are healthy.
+- [x] Clear incompatible disposable runs only after v9 guards and scenario generation are aligned; start and stop one scripted v9 run if the local services are healthy.
 - [x] Perform implementation verification as requested; the regular backend path excludes the slow integration-marked population test.
 - [ ] Review the whole diff against ADR/spec/plan, commit and push one PR, request a fresh exact-head review, and merge only after that review has no actionable findings and required checks are green.
 - [ ] Fast-forward the main checkout and bring up one aligned local API/worker/frontend instance after merge.
