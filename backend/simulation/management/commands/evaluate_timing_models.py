@@ -10,6 +10,7 @@ from statistics import median
 from django.core.management.base import BaseCommand, CommandError
 
 from simulation.timing_eval.policies import calm_hotel_choice
+from simulation.timing_eval.profiling import profile_scenario
 from simulation.timing_eval.runner import (compare_clock_results, run_scenario,
                                            _event_order_signature)
 from simulation.timing_eval.scenarios import (DEFAULT_HORIZON_SECONDS, DEFAULT_SEED,
@@ -63,6 +64,7 @@ def _model_summary(name, repeat, result, reference=None):
         'outcomes': result['outcomes'],
         'event_order_comparison': (compare_clock_results(reference, result)
                                    if reference is not None else None),
+        'work_queue_summary': result.get('work_queue_summary'),
     }
 
 
@@ -99,6 +101,10 @@ class Command(BaseCommand):
         parser.add_argument('--output-dir', type=Path)
         parser.add_argument('--model', action='append', choices=sorted(MODEL_SETTINGS),
                             help='Limit calm-hotel runs to selected models; may be repeated.')
+        parser.add_argument('--profile', action='store_true',
+                            help='Profile one event-driven 30-minute run; requires --model event_driven and --repeats 1.')
+        parser.add_argument('--compare-queue', action='store_true',
+                            help='Rebuild and compare the local work queue at each boundary; requires --model event_driven and --repeats 1.')
 
     def handle(self, *args, **options):
         seed = options['seed']
@@ -113,16 +119,28 @@ class Command(BaseCommand):
         comparison_path = output_dir / 'comparisons.jsonl'
         boundary_profiles_path = output_dir / 'boundary_profiles.jsonl'
         models = selected_model_names(options['model'])
+        if (options['profile'] or options['compare_queue']) and (models != ('event_driven',) or repeats != 1):
+            raise CommandError('--profile and --compare-queue require exactly --model event_driven and --repeats 1')
+        if options['profile'] and options['compare_queue']:
+            raise CommandError('--profile and --compare-queue must run separately')
         baseline_by_repeat = {}
 
         for model_name in models:
             clock_model, step_seconds = MODEL_SETTINGS[model_name]
             for repeat in range(1, repeats + 1):
                 initial = build_calm_hotel_scenario(seed=seed, horizon_seconds=horizon)
-                result = run_scenario(initial, clock_model=clock_model,
-                                      step_seconds=step_seconds,
-                                      decision_policy=calm_hotel_choice,
-                                      horizon_seconds=horizon)
+                if options['profile']:
+                    result, profile = profile_scenario(
+                        initial, clock_model=clock_model, step_seconds=step_seconds,
+                        decision_policy=calm_hotel_choice, horizon_seconds=horizon)
+                    (output_dir / 'profile.json').write_text(
+                        json.dumps(profile, indent=2, sort_keys=True), encoding='utf-8')
+                else:
+                    result = run_scenario(initial, clock_model=clock_model,
+                                          step_seconds=step_seconds,
+                                          decision_policy=calm_hotel_choice,
+                                          horizon_seconds=horizon,
+                                          queue_diagnostics=options['compare_queue'])
                 reference = baseline_by_repeat.get(repeat)
                 summary = _model_summary(model_name, repeat, result, reference)
                 _append_jsonl(results_path, summary)

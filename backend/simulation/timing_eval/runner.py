@@ -12,6 +12,8 @@ from simulation.domain.v4 import rules as rules_v4
 from simulation.domain.v13 import simulation as simulation_v13
 from simulation.domain.v13.scheduler import prepare_decisions_v13
 from simulation.domain.v13.simulation import evolve_moment_v13
+from .work_queue import WorkQueue, compare_queue_with_scan
+from .owned_state import OwnedWorkingState
 
 
 MAX_EVALUATION_BOUNDARIES = 20_000
@@ -220,7 +222,8 @@ def _boundary_profiles(boundaries, window_seconds=1800):
             'time_windows': [windows[key] for key in sorted(windows)]}
 
 
-def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, horizon_seconds):
+def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, horizon_seconds,
+                 queue_diagnostics=False, state_ownership='snapshot'):
     if clock_model not in ('event_driven', 'fixed_step', 'hybrid'):
         raise ValueError(f'Unknown clock model: {clock_model}')
     if clock_model == 'event_driven' and step_seconds is not None:
@@ -232,8 +235,14 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
         raise TypeError('decision_policy must be callable')
     if not isinstance(horizon_seconds, int) or isinstance(horizon_seconds, bool) or horizon_seconds <= 0:
         raise ValueError('The timing evaluation horizon must be a positive integer number of seconds')
+    if state_ownership not in ('snapshot', 'owned'):
+        raise ValueError(f'Unknown state ownership mode: {state_ownership}')
 
     state = deepcopy(initial_state)
+    owned_state = None
+    if state_ownership == 'owned':
+        owned_state = OwnedWorkingState(state)
+        state = owned_state
     if horizon_seconds <= state['time']:
         raise ValueError('The evaluation horizon must be after the initial simulation time')
     state['configuration']['duration_seconds'] = horizon_seconds
@@ -247,14 +256,27 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
     other_deadline_lateness = []
     stepped_boundary_count = 0
     boundary_metrics = []
+    queue_comparisons = []
     started = perf_counter()
 
     while state['time'] < horizon_seconds:
         boundary_started = perf_counter()
         boundary_time = state['time']
+        discovered_queue = None
+        queue_build_ms = 0
+        if queue_diagnostics:
+            queue_build_started = perf_counter()
+            discovered_queue = WorkQueue.from_snapshot(state)
+            queue_build_ms = (perf_counter() - queue_build_started) * 1000
         decision_collection_started = perf_counter()
         requests = prepare_decisions_v13(state)
         decision_collection_ms = (perf_counter() - decision_collection_started) * 1000
+        queue_comparison = (compare_queue_with_scan(
+            state, requests, discovered_queue=discovered_queue,
+            queue_build_ms=queue_build_ms)
+                            if queue_diagnostics else None)
+        if queue_comparison:
+            queue_comparisons.append(queue_comparison)
         reasons = _decision_reasons(state, requests)
         answers = []
         scripted_choice_started = perf_counter()
@@ -283,6 +305,8 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             stepped_boundary_count += 1
         else:
             state, boundary_events = evolve_moment_v13(state, answers)
+        if owned_state is not None and state is not owned_state:
+            raise RuntimeError('The owned working-state root was replaced during evolution')
         engine_evolve_ms = (perf_counter() - engine_started) * 1000
         boundary_total_ms = (perf_counter() - boundary_started) * 1000
         boundary_count += 1
@@ -302,6 +326,7 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             'decision_count': len(requests),
             'decision_reasons': reasons,
             **_motion_observation_counts(boundary_events, state),
+            **({'work_queue_comparison': queue_comparison} if queue_comparison else {}),
         })
 
         if boundary_count > MAX_EVALUATION_BOUNDARIES:
@@ -310,6 +335,35 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             raise RuntimeError(f'Event-driven clock made no progress at t={state["time"]} without decisions')
 
     profile = _boundary_profiles(boundary_metrics)
+    work_queue_summary = None
+    if queue_comparisons:
+        work_queue_summary = {
+            'boundary_count': len(queue_comparisons),
+            'decision_readiness_mismatch_boundaries': sum(
+                not item['decision_readiness_matches'] for item in queue_comparisons),
+            'scheduled_boundary_mismatch_boundaries': sum(
+                not item['scheduled_boundary_matches'] for item in queue_comparisons),
+            'queue_rebuild_total_ms': sum(item['queue_rebuild_ms'] for item in queue_comparisons),
+            'queue_rebuild_mean_ms': (sum(item['queue_rebuild_ms'] for item in queue_comparisons)
+                                      / len(queue_comparisons)),
+            'queue_diagnostic_total_ms': sum(
+                item['queue_diagnostic_total_ms'] for item in queue_comparisons),
+            'queue_diagnostic_mean_ms': (sum(
+                item['queue_diagnostic_total_ms'] for item in queue_comparisons)
+                / len(queue_comparisons)),
+            'queue_candidate_filter_total_ms': sum(
+                item['queue_candidate_filter_ms'] for item in queue_comparisons),
+            'next_boundary_comparison_total_ms': sum(
+                item['next_boundary_comparison_ms'] for item in queue_comparisons),
+            'queue_item_total': sum(item['queue_item_count'] for item in queue_comparisons),
+            'queue_due_work_total': sum(item['queue_due_work_count'] for item in queue_comparisons),
+            'queue_decision_candidate_total': sum(
+                item['queue_decision_candidate_count'] for item in queue_comparisons),
+            'coalesced_decision_reason_total': sum(
+                item['coalesced_decision_reason_count'] for item in queue_comparisons),
+            'zero_decision_boundary_count': sum(
+                item['decision_count'] == 0 for item in boundary_metrics),
+        }
     return {'clock_model': clock_model, 'step_seconds': step_seconds,
             'horizon_seconds': horizon_seconds, 'simulated_seconds': state['time'],
             'boundary_count': boundary_count, 'decision_count': len(decisions),
@@ -318,11 +372,18 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             'checkpoint_payload_bytes': checkpoint_payload_bytes,
             'event_payload_bytes': event_payload_bytes,
             'stepped_boundary_count': stepped_boundary_count,
+            'final_random_state': state['random_state'],
+            'work_queue_summary': work_queue_summary,
             'scheduled_event_lateness_seconds': scheduled_event_lateness,
             'activity_lateness_seconds': activity_lateness,
             'other_deadline_lateness_seconds': other_deadline_lateness,
             'max_event_lateness_seconds': max(
                 (item['lateness_seconds'] for item in scheduled_event_lateness), default=0),
+            'state_ownership': {
+                'mode': state_ownership,
+                'full_world_copy_elisions': (owned_state.full_world_copy_elisions
+                                             if owned_state is not None else 0),
+            },
             'boundary_metrics': boundary_metrics,
             'boundary_gap_distribution': profile['gap_distribution'],
             'decision_batch_distribution': profile['decision_distribution'],

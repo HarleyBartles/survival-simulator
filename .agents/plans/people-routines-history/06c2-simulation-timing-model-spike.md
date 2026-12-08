@@ -115,7 +115,7 @@
 - [x] Update task checkboxes and record the recommendation and material measurement limits in the spike plan.
 - [x] Keep stage 6c’s calm-hotel checkpoint open because the timing fixture does not establish a sustained normal-operation checkpoint; keep stage 6d gated behind 6c.3.
 - [x] Leave production clock/decision behavior unchanged in this spike; route any selected production change into its own ADR-backed plan.
-- [ ] Run `git diff --check`, receive a fresh exact-head subagent review, and merge only after focused validation and review are green.
+- [x] Run `git diff --check`, receive a fresh exact-head subagent review, and merge only after focused validation and review are green (PR #30 merged as `dd57991`).
 
 ## Findings so far
 
