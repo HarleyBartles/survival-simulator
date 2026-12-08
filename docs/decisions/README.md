@@ -16,6 +16,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0006](0006-age-aware-child-agency-and-guardian-travel.md) | Model age-aware child agency and guardian-led travel | Accepted |
 | [0007](0007-sourced-family-sightings-and-temporary-care.md) | Record sourced family sightings and temporary care | Accepted |
 | [0008](0008-purposeful-leisure-after-downtime.md) | Offer purposeful leisure after downtime | Accepted |
+| [0009](0009-separate-room-knowledge-and-entry-permission.md) | Separate room knowledge and entry permission | Proposed |
 
 ## Writing and changing decisions
 
