@@ -67,27 +67,29 @@
 - `schedule(key, time, phase, kind, person_id=None, payload=None)` replaces or schedules work with stable same-time ordering; `cancel(key)` invalidates stale generations; `pop_boundary()` returns all valid work at the earliest time ordered by phase, time and stable ID.
 - An evaluator-only adapter compares queue results with the existing scan-based scheduler and engine at each boundary. The scan oracle is for correctness and its cost is reported separately, never included in the queue-only timing claim.
 
-- [ ] Add failing tests for same-time reason coalescing, passive observation without wakeup, stable equal-time ordering, cancellation/rescheduling, stale generations, duplicate delivery and reconstruction from a serialized snapshot.
-- [ ] Implement the local queue and deterministic reconstruction; do not introduce Celery, external broker state, or production-path calls.
-- [ ] Run tests against scripted arrival, activity completion, need threshold and work-task due events. Assert eligible person IDs, reason sets, next game time, event digest and outcomes match the scan oracle.
-- [ ] Benchmark discovery and queue-maintenance costs over the 100-person scenario, including initial build/rebuild cost and low-decision boundaries; report inspected state, queue entries, reasons merged and empty work passes.
+- [x] Add tests for same-time reason coalescing, passive observation without wakeup, stable equal-time ordering, cancellation/rescheduling, stale generations, duplicate delivery and reconstruction from a JSON-serialized snapshot. The focused suite exposed and fixed a cancelled-activity boundary mismatch against `next_boundary`.
+- [x] Implement the evaluator-only local queue and deterministic reconstruction; do not introduce Celery, external broker state, or production-path calls.
+- [x] Compare eligible person IDs and next game time with the scan oracle on a scripted small run; compare event order, outcomes and RNG against the uninstrumented engine run. Separately verify coalesced reason sets in the queue unit test. This small run contains travel arrival, movement/activity completion and decisions; need-threshold and scheduled-task edge cases remain future differential coverage.
+- [x] Benchmark queue reconstruction and filtering over the 100-person scenario, including rebuild cost and a later low-decision boundary; report queue entries, decision candidates, reasons merged and empty work passes.
 
-### Task 3: Measure owned-state and copy candidates
+The queue test is deliberately a reconstruction and differential prototype, not evidence that an incremental work queue will outperform scanning. It currently rebuilds from the snapshot every boundary, which means it scans state. An incremental scheduler would require the engine to report state deltas or publish event/observer effects, then deduplicate people whose decision work is enqueued for multiple reasons at the same simulated time. A future measured comparison should include work discovery, due-work gathering, engine processing, Jev request batching/concurrency and deterministic application, with simulated time unaffected by provider latency.
+
+The currently implemented Jev worker already runs independent choice requests concurrently using a bounded in-process thread pool (8 requests per wave by default), then waits for that wave before applying the complete decision set and evolving the world. This gives the useful single-run parallelism for remote I/O without a broker. Moving those same requests to Celery would add task queue, result coordination and operational overhead; it could increase throughput across independent runs or hosts, but it would not parallelize the engine's sequential state evolution or remove the per-boundary barrier by itself. The existing live measurements do not justify adding Celery at this scale.
+
+### Task 3: Assess the state-copy ownership boundary
 
 **Files:**
 
-- Create or modify: `backend/simulation/timing_eval/state_updates.py`
-- Modify: `backend/simulation/timing_eval/runner.py`
-- Test: `backend/tests/test_timing_eval.py`
+- Review: profiled copy call chain across versioned simulation helpers
+- Modify: this plan with the measured boundary and follow-up recommendation
 
 **Interfaces:**
 
-- Provide an evaluator-only strategy seam for the existing full-copy baseline and a candidate that reduces redundant cloning only when the evaluator proves it owns the working snapshot.
-- Each strategy returns an independent state and ordered events. The source snapshot remains byte-for-byte unchanged, and all random-state changes stay on the returned state.
+- Determine whether a safe copy reduction can be measured through an existing domain ownership seam without weakening snapshot isolation.
+- If the clone boundary crosses helpers with independent ownership assumptions, stop the prototype and record the prerequisite for a separate design.
 
-- [ ] Add failing tests that mutate nested person knowledge, relationships, observations, task payloads, scheduled events and RNG state in a candidate result and prove the initial state and sibling trial remain unchanged.
-- [ ] Compare copy count, cumulative copy time, peak allocation estimate, total engine time, events, choices, outcomes, task progress and movement for repeated identical trials.
-- [ ] If a safe owned-state prototype cannot use existing domain seams without changing production behavior, record that boundary and recommend a separate implementation plan rather than broadening this spike.
+- [x] Trace the profiled copies to their versioned domain-helper boundaries and assess whether the evaluator has an existing ownership seam.
+- [x] Do not suppress copies across v4, v8 and v13 helper boundaries in an evaluator monkeypatch. Record the result: a safe optimization requires an explicit versioned state-ownership contract and its own falsifiable isolation tests, so this spike does not implement a copy candidate.
 
 ### Task 4: Close the experiment and update roadmap
 
@@ -97,7 +99,7 @@
 - Modify: `.agents/plans/people-routines-history/roadmap.md`
 - Modify: `.agents/specs/event-driven-simulation.md` only to record measured constraints or a specific next evaluation question; do not record an unaccepted architecture as decided.
 
-- [ ] Compare the queue and copy candidates with the scan/full-copy baseline, include repeat variability and measurement limits, and recommend retain, defer or prototype further for each dimension separately.
+- [ ] Compare the reconstructed queue and full-copy baseline, include measurement limits, and recommend retain, defer or prototype further for each dimension separately. Record that incremental queue maintenance and state ownership are separate follow-up questions.
 - [ ] Keep the calm-hotel checkpoint open until a useful stretch of ordinary routines has been observed; keep stage 6d behind this check.
 - [ ] Run focused tests, confirm the long evaluation remains excluded from default pytest, and run `git diff --check`.
 - [ ] Receive a fresh exact-head subagent review; resolve any findings and merge only after focused validation and review are green.
@@ -107,3 +109,7 @@
 The 6c.2 baseline found scheduler/context collection at roughly 0.19 seconds over 24 boundaries, versus about 7.97 seconds in engine evolution for one seed and horizon. Profiling showed nested `deepcopy` dominates the profiled call tree, while the live worker's separate Jev wait benefits from bounded in-process concurrency. These measurements suggest state copying is a stronger first target than replacing 100-person scans, but they are seed- and scenario-specific. This plan tests both dimensions independently and may conclude that a queue is premature at the current population size.
 
 Task 1 refresh, same seed/horizon/policy: the opt-in cProfile run took 38.94 wall seconds and reported 24 boundaries and 181 choices; the unprofiled 6c.2 baseline was 8.48 seconds. The first boundary gathered 100 decisions with 304 ms in scheduler/context preparation and 5.36 seconds in engine evolution under profile. A later boundary with one choice used 4.95 ms for preparation and 668 ms for evolution; a zero-choice boundary used 0.26 ms for preparation and 701 ms for evolution. Across the profile, `next_boundary` ran 21 times for 22 ms cumulative, `deepcopy` had 41,519 primitive calls and 36.81 seconds cumulative (inclusive recursive call count 24.26 million), and total profiled time was 39.02 seconds. cProfile materially inflates elapsed times; these measurements rank costs and distinguish opening from low-decision work, they are not a new unprofiled runtime estimate.
+
+Task 2 refresh, same 100-person seed/horizon/policy: the unprofiled queue-comparison run completed 24 boundaries, 181 scripted Jev-equivalent choices and 735 events in 8.27 seconds. Queue reconstruction and due-candidate filtering matched the scan's eligible people and next boundary on all 24 boundaries. It rebuilt 3,506 work items across boundaries, found 191 decision candidates (181 eligible requests after filtering), and spent 35.9 ms rebuilding plus 32.8 ms filtering (88.7 ms total comparison overhead, mean 3.70 ms per boundary). The scan scheduler/context phase measured 201 ms total and engine evolution 7.69 seconds. Eight boundaries had no choices. This is a useful parity check, but the current queue rebuild itself scans the snapshot, so it is not an incremental-queue speedup claim. A production-oriented comparison would need event deltas/observer targeting and should measure gathered due work, phase ordering, decision batching/concurrency, ordered application and behavioral parity. Existing live worker timings already show in-process concurrent Jev waves, so Celery is not a demonstrated single-run critical-path fix; its plausible future value is dispatch across independent runs or hosts.
+
+Task 3 ruling: cProfile places full-state copies in the expensive engine path, but the observed call chain crosses v4 scheduling/rules, v8 family travel/intentions and v13 orchestration. An evaluator-only copy suppression failed its snapshot identity contract after removing five clones. Extending that monkeypatch would conceal ownership assumptions across helpers rather than establish safe state ownership. No copy candidate is included; any optimization should begin with an explicit versioned ownership boundary and falsifiable isolation coverage.

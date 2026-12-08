@@ -64,6 +64,7 @@ def _model_summary(name, repeat, result, reference=None):
         'outcomes': result['outcomes'],
         'event_order_comparison': (compare_clock_results(reference, result)
                                    if reference is not None else None),
+        'work_queue_summary': result.get('work_queue_summary'),
     }
 
 
@@ -102,6 +103,8 @@ class Command(BaseCommand):
                             help='Limit calm-hotel runs to selected models; may be repeated.')
         parser.add_argument('--profile', action='store_true',
                             help='Profile one event-driven 30-minute run; requires --model event_driven and --repeats 1.')
+        parser.add_argument('--compare-queue', action='store_true',
+                            help='Rebuild and compare the local work queue at each boundary; requires --model event_driven and --repeats 1.')
 
     def handle(self, *args, **options):
         seed = options['seed']
@@ -116,8 +119,10 @@ class Command(BaseCommand):
         comparison_path = output_dir / 'comparisons.jsonl'
         boundary_profiles_path = output_dir / 'boundary_profiles.jsonl'
         models = selected_model_names(options['model'])
-        if options['profile'] and (models != ('event_driven',) or repeats != 1):
-            raise CommandError('--profile requires exactly --model event_driven and --repeats 1')
+        if (options['profile'] or options['compare_queue']) and (models != ('event_driven',) or repeats != 1):
+            raise CommandError('--profile and --compare-queue require exactly --model event_driven and --repeats 1')
+        if options['profile'] and options['compare_queue']:
+            raise CommandError('--profile and --compare-queue must run separately')
         baseline_by_repeat = {}
 
         for model_name in models:
@@ -134,7 +139,8 @@ class Command(BaseCommand):
                     result = run_scenario(initial, clock_model=clock_model,
                                           step_seconds=step_seconds,
                                           decision_policy=calm_hotel_choice,
-                                          horizon_seconds=horizon)
+                                          horizon_seconds=horizon,
+                                          queue_diagnostics=options['compare_queue'])
                 reference = baseline_by_repeat.get(repeat)
                 summary = _model_summary(model_name, repeat, result, reference)
                 _append_jsonl(results_path, summary)

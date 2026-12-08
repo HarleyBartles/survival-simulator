@@ -1,4 +1,5 @@
 from copy import deepcopy
+import json
 
 import pytest
 
@@ -8,6 +9,8 @@ from simulation.timing_eval.scenarios import (build_calm_hotel_scenario,
 from simulation.management.commands.evaluate_timing_models import (
     DEFAULT_MODEL_NAMES, MODEL_SETTINGS, selected_model_names)
 from simulation.timing_eval.profiling import profile_scenario
+from simulation.domain.v4.schedule import next_boundary
+from simulation.timing_eval.work_queue import WorkQueue
 
 
 def _first_offered_choice(request):
@@ -58,6 +61,112 @@ def test_profiled_evaluation_preserves_decisions_events_outcomes_and_rng():
     assert profile['deepcopy']['calls'] > 0
     assert profile['next_boundary']['calls'] > 0
     assert profile['top_functions']
+
+
+def test_work_queue_coalesces_reasons_and_orders_same_time_phases():
+    queue = WorkQueue(now=12)
+    queue.schedule('event:z', 12, 'physical', 'activity_end', 'person_2')
+    queue.schedule('event:a', 12, 'physical', 'turn', 'person_1')
+    queue.enqueue_decision('person_3', 'arrival_noticed', 'event-arrival')
+    queue.enqueue_decision('person_3', 'message_received', 'event-message')
+    queue.enqueue_decision('person_3', 'arrival_noticed', 'event-arrival')
+
+    boundary = queue.pop_boundary()
+
+    assert boundary['time'] == 12
+    assert [(item['kind'], item['person_id']) for item in boundary['items']] == [
+        ('turn', 'person_1'), ('activity_end', 'person_2'),
+        ('decision_wakeup', 'person_3')]
+    decision = boundary['items'][-1]
+    assert decision['payload']['reasons'] == ['arrival_noticed', 'message_received']
+    assert decision['payload']['source_event_ids'] == ['event-arrival', 'event-message']
+
+
+def test_work_queue_rebuild_ignores_passive_notices_and_discards_stale_activity_events():
+    initial = build_calm_hotel_scenario(seed=61308, horizon_seconds=20)
+    for other in initial['people'].values():
+        other['next_decision_at'] = 20
+        other['decision_reasons'] = []
+    person = initial['people']['person_1']
+    person['pending_observations'] = [{
+        'event_id': 'passive-arrival', 'kind': 'motion_observed',
+        'decision_relevant': False, 'time': 0}]
+    person['activity'] = {'id': 'activity-current', 'kind': 'rest',
+                          'status': 'active', 'ends_at': 10}
+    initial['schedule'] = [
+        {'id': 'event-stale', 'time': 8, 'kind': 'activity_end', 'subject': 'person_1',
+         'payload': {'activity_id': 'activity-old'}},
+        {'id': 'event-current', 'time': 10, 'kind': 'activity_end', 'subject': 'person_1',
+         'payload': {'activity_id': 'activity-current'}},
+    ]
+
+    queue = WorkQueue.from_snapshot(initial)
+    items = queue.pending_items()
+    serialized = json.loads(json.dumps(initial))
+    rebuilt = WorkQueue.from_snapshot(serialized).pending_items()
+
+    assert items == rebuilt
+    assert all(item['kind'] != 'decision_wakeup' for item in items)
+    assert [item['key'] for item in items if item['kind'] == 'activity_end'] == [
+        'event:event-current']
+
+
+def test_work_queue_boundary_matches_scan_for_activity_end_even_when_activity_is_cancelled():
+    initial = build_calm_hotel_scenario(seed=61308, horizon_seconds=20)
+    initial['schedule'] = []
+    for person in initial['people'].values():
+        person['activity'] = {}
+        person['next_decision_at'] = 20
+        person['decision_reasons'] = []
+    initial['people']['person_1']['activity'] = {
+        'id': 'cancelled-activity', 'kind': 'clean', 'status': 'cancelled', 'ends_at': 7}
+
+    queue = WorkQueue.from_snapshot(initial)
+
+    assert queue.next_time() == next_boundary(initial) == 7
+
+
+def test_work_queue_cancellation_reschedule_and_snapshot_rebuild_are_deterministic():
+    initial = build_calm_hotel_scenario(seed=61308, horizon_seconds=20)
+    initial['schedule'] = []
+    first = WorkQueue(now=initial['time'])
+    first.schedule('activity:person_1:one', 8, 'physical', 'activity_end', 'person_1')
+    first.schedule('activity:person_1:one', 11, 'physical', 'activity_end', 'person_1')
+    first.schedule('activity:person_2:cancelled', 9, 'physical', 'activity_end', 'person_2')
+    first.cancel('activity:person_2:cancelled')
+
+    rebuilt = WorkQueue(now=initial['time'])
+    rebuilt.schedule('activity:person_1:one', 8, 'physical', 'activity_end', 'person_1')
+    rebuilt.schedule('activity:person_1:one', 11, 'physical', 'activity_end', 'person_1')
+    rebuilt.schedule('activity:person_2:cancelled', 9, 'physical', 'activity_end', 'person_2')
+    rebuilt.cancel('activity:person_2:cancelled')
+
+    assert first.pending_items() == rebuilt.pending_items()
+    boundary = first.pop_boundary()
+    assert boundary['time'] == 11
+    assert [item['key'] for item in boundary['items']] == ['activity:person_1:one']
+
+
+def test_rebuilt_work_queue_matches_scan_for_a_complete_small_run():
+    horizon = 20
+    initial = build_calm_hotel_scenario(seed=61308, horizon_seconds=horizon)
+    initial_before = deepcopy(initial)
+    baseline = run_scenario(deepcopy(initial), clock_model='event_driven', step_seconds=None,
+                            decision_policy=_first_offered_choice, horizon_seconds=horizon)
+
+    queued = run_scenario(deepcopy(initial), clock_model='event_driven', step_seconds=None,
+                          decision_policy=_first_offered_choice, horizon_seconds=horizon,
+                          queue_diagnostics=True)
+
+    assert queued['decisions'] == baseline['decisions']
+    assert queued['events'] == baseline['events']
+    assert queued['outcomes'] == baseline['outcomes']
+    assert queued['final_random_state'] == baseline['final_random_state']
+    assert initial == initial_before
+    assert queued['work_queue_summary']['decision_people_mismatch_boundaries'] == 0
+    assert queued['work_queue_summary']['next_boundary_mismatch_boundaries'] == 0
+    assert queued['work_queue_summary']['queue_comparison_total_ms'] >= (
+        queued['work_queue_summary']['queue_rebuild_total_ms'])
 
 
 def test_calm_hotel_scenario_is_bounded_and_has_one_initial_bitten_person():

@@ -12,6 +12,7 @@ from simulation.domain.v4 import rules as rules_v4
 from simulation.domain.v13 import simulation as simulation_v13
 from simulation.domain.v13.scheduler import prepare_decisions_v13
 from simulation.domain.v13.simulation import evolve_moment_v13
+from .work_queue import compare_queue_with_scan
 
 
 MAX_EVALUATION_BOUNDARIES = 20_000
@@ -220,7 +221,8 @@ def _boundary_profiles(boundaries, window_seconds=1800):
             'time_windows': [windows[key] for key in sorted(windows)]}
 
 
-def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, horizon_seconds):
+def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, horizon_seconds,
+                 queue_diagnostics=False):
     if clock_model not in ('event_driven', 'fixed_step', 'hybrid'):
         raise ValueError(f'Unknown clock model: {clock_model}')
     if clock_model == 'event_driven' and step_seconds is not None:
@@ -247,6 +249,7 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
     other_deadline_lateness = []
     stepped_boundary_count = 0
     boundary_metrics = []
+    queue_comparisons = []
     started = perf_counter()
 
     while state['time'] < horizon_seconds:
@@ -255,6 +258,10 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
         decision_collection_started = perf_counter()
         requests = prepare_decisions_v13(state)
         decision_collection_ms = (perf_counter() - decision_collection_started) * 1000
+        queue_comparison = (compare_queue_with_scan(state, requests)
+                            if queue_diagnostics else None)
+        if queue_comparison:
+            queue_comparisons.append(queue_comparison)
         reasons = _decision_reasons(state, requests)
         answers = []
         scripted_choice_started = perf_counter()
@@ -302,6 +309,7 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             'decision_count': len(requests),
             'decision_reasons': reasons,
             **_motion_observation_counts(boundary_events, state),
+            **({'work_queue_comparison': queue_comparison} if queue_comparison else {}),
         })
 
         if boundary_count > MAX_EVALUATION_BOUNDARIES:
@@ -310,6 +318,31 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             raise RuntimeError(f'Event-driven clock made no progress at t={state["time"]} without decisions')
 
     profile = _boundary_profiles(boundary_metrics)
+    work_queue_summary = None
+    if queue_comparisons:
+        work_queue_summary = {
+            'boundary_count': len(queue_comparisons),
+            'decision_people_mismatch_boundaries': sum(
+                not item['decision_people_match'] for item in queue_comparisons),
+            'next_boundary_mismatch_boundaries': sum(
+                not item['next_boundary_matches'] for item in queue_comparisons),
+            'queue_rebuild_total_ms': sum(item['queue_rebuild_ms'] for item in queue_comparisons),
+            'queue_rebuild_mean_ms': (sum(item['queue_rebuild_ms'] for item in queue_comparisons)
+                                      / len(queue_comparisons)),
+            'queue_comparison_total_ms': sum(
+                item['queue_comparison_total_ms'] for item in queue_comparisons),
+            'queue_comparison_mean_ms': (sum(
+                item['queue_comparison_total_ms'] for item in queue_comparisons)
+                / len(queue_comparisons)),
+            'queue_candidate_filter_total_ms': sum(
+                item['queue_candidate_filter_ms'] for item in queue_comparisons),
+            'next_boundary_comparison_total_ms': sum(
+                item['next_boundary_comparison_ms'] for item in queue_comparisons),
+            'queue_item_total': sum(item['queue_item_count'] for item in queue_comparisons),
+            'queue_due_work_total': sum(item['queue_due_work_count'] for item in queue_comparisons),
+            'queue_decision_candidate_total': sum(
+                item['queue_decision_candidate_count'] for item in queue_comparisons),
+        }
     return {'clock_model': clock_model, 'step_seconds': step_seconds,
             'horizon_seconds': horizon_seconds, 'simulated_seconds': state['time'],
             'boundary_count': boundary_count, 'decision_count': len(decisions),
@@ -319,6 +352,7 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             'event_payload_bytes': event_payload_bytes,
             'stepped_boundary_count': stepped_boundary_count,
             'final_random_state': state['random_state'],
+            'work_queue_summary': work_queue_summary,
             'scheduled_event_lateness_seconds': scheduled_event_lateness,
             'activity_lateness_seconds': activity_lateness,
             'other_deadline_lateness_seconds': other_deadline_lateness,
