@@ -118,7 +118,7 @@ Merged main is snapshot v12. `backend/simulation/domain/v12/intentions.py` offer
 
 **Consumes:** persisted task and causal event state from v13. **Produces:** selected-moment task ownership/progress/outcome inspection and a completed stage checkpoint.
 
-**Calm-hotel run recipe:** confirm API and worker both report v13, create a seeded run in the local UI, start it with the normal provider, and let the hotel run for 48-72 simulation hours. Stop after the current decision boundary. Inspect several guest and staff timelines plus the Phaser board for meals, rest, a scheduled room task, room responses, cleaning completion, interruptions and choices between duty and personal needs. This is a manual checkpoint, not a regular test. The existing `integration` marker is excluded by default in `backend/pytest.ini`; keep any future long population test behind that marker.
+**Calm-hotel run recipe:** confirm API and worker both report v13, create a seeded run in the local UI, start it with the normal provider, and let the hotel run for 48-72 simulation hours. Stop after the current decision boundary. Inspect several guest and staff timelines plus the Phaser board for meals, rest, a scheduled room task, room responses, cleaning completion, interruptions and choices between duty and personal needs. This is a manual checkpoint, not a regular test. The existing `integration` marker is excluded by default in `backend/pytest.ini`; keep any future long population test behind that marker. After the checkpoint, inspect activity requirements, duration, completion/failure/interruption, meaningful wake conditions and whether the recorded participant observations and outcomes explain each interaction. Do not plan 6d until this evidence is reviewed.
 
 **Checkpoint feasibility finding:** a bounded normal-provider trial on seed `61308` advanced to 105 simulated seconds across 15 recorded moments and 312 individual decisions. It confirmed that time advances and stop completes cleanly, but ended well before the first housekeeping task is due at 15 simulated hours. At this observed pace, the full live-provider checkpoint is not practical. Keep the checkpoint and stage 6d gated; before continuing, use a bounded, explicitly marked integration run or address run pacing, then inspect the resulting task and person histories.
 
@@ -126,11 +126,15 @@ Merged main is snapshot v12. `backend/simulation/domain/v12/intentions.py` offer
 - [x] Preserve existing staff-vs-guest dot colors and status rings. Show task target/progress in tooltips or the person details without implying movement through walls or inferring progress from map position.
 - [x] Test historical task details at a prior moment separately from the latest checkpoint, including an unfinished/interrupted task; ensure omitted task data does not masquerade as completion.
 - [ ] Create one bounded calm-hotel `integration` test/run recipe for 48-72 simulated hours, outside the normal test path. Use it to inspect multiple guests and staff for meals/rest, scheduled cleaning, task completion, refusals/deferrals, interruption and sensible changes between duty and personal needs. Record behavioral findings in the plan/PR discussion, not as a committed test receipt.
-- [ ] Update this plan's checklist and roadmap row/checkpoint to reflect actual completion and merge metadata. Keep 6d delegation as the next JIT plan after the calm-hotel evidence is inspected.
-- [ ] Run focused frontend playback tests and production build, backend replay/API tests, `git diff --check`, and the documented integration checkpoint separately; confirm long-duration tests remain excluded from the normal suite.
+- [x] Update the plan and roadmap with PR #27 merge metadata while keeping the behavioral checkpoint open. Keep 6d delegation as the next JIT plan after the calm-hotel evidence is inspected.
+- [x] Run focused frontend playback tests and production build, backend replay/API tests and `git diff --check`; confirm long-duration tests remain excluded from the normal suite. The documented integration checkpoint remains separate and open.
 
 ## Closeout
 
-- [ ] Review the complete diff against `.agents/specs/staff-duties-and-tasks.md`, ADR-0010 and `REVIEW.md`; update the ADR index or ADR only if implementation makes a new durable choice beyond accepted ADR-0010.
-- [ ] Commit with the repository hook enabled, push the feature branch and create or update the iteration PR with validation and known limits.
-- [ ] Obtain a fresh exact-head subagent review, address findings and repeat review on the final changed head. Merge only with a clean review and green required local checks; then fast-forward this checkout to merged `main`.
+- [x] Review the complete diff against `.agents/specs/staff-duties-and-tasks.md`, ADR-0010 and `REVIEW.md`; no additional durable decision was introduced.
+- [x] Commit, push the feature branch and create the iteration PR with validation and known limits.
+- [x] Obtain a fresh exact-head subagent review, address findings and repeat review on the final changed head. PR #27 merged after clean review and focused validation; this checkout is fast-forwarded to merged `main`.
+
+## Merge and checkpoint status
+
+PR #27 merged on 2026-12-08 as `a846f9a`. The focused tests, frontend build and independent exact-head review passed. The normal-provider calm-hotel run reached only 105 simulated seconds in the observed window, so the 48-72 hour checkpoint remains incomplete. Stage 6c is still `in_progress`, and stage 6d remains gated. The next work is to find a bounded, trustworthy way to inspect the intended calm-hotel behavior without putting a long test in the regular suite; preserve actual Jev-selected behavior where it is the subject of the checkpoint.
