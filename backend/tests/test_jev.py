@@ -88,7 +88,7 @@ def test_v9_scheduler_packet_matches_the_registered_jev_contract():
     client._validate_context_contract(request)
 
     assert request['simulation_version'] == 9
-    assert request['context_semantics_version'] == 'hotel-person-state-v6'
+    assert request['context_semantics_version'] == 'hotel-person-state-v7'
 
 
 def test_choice_plan_includes_existing_stages_for_over_limit_option_lists():

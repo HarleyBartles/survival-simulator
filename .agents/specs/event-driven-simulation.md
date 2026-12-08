@@ -6,6 +6,8 @@ Make the 100-person hotel run advance through meaningful simulated time while pe
 
 Jev makes choices for a person from their own perspective. The engine performs the chosen activity, enforces physical rules and records outcomes. There is no global simulation tick. The clock advances to the next scheduled event or decision deadline. A decision count is not a measure of elapsed game time.
 
+Keep the complete feasible choice set in each Jev request. Jev-facing history preserves the newest 30 records exactly and deterministically summarizes older observed simulation events by kind and outcome, while retaining generated background; full history remains in stored state. Check the final serialized request against the configured provider byte limit before sending it. Never drop a feasible choice to fit a request. Summaries may describe older patterns but must not imply an exact sequence or reveal information outside the owner's history.
+
 Intervention redesign is out of scope. Preserve the existing in-world announcement and fork capabilities for new runs, without introducing an unrecorded intervention into a frozen decision batch.
 
 ## Time and scheduled events

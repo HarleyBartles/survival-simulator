@@ -21,7 +21,7 @@ def test_v9_packets_keep_family_sightings_observer_owned_and_versioned():
     context = functions_for_version(9)['perceive'](state, observer['id'])
 
     assert CURRENT_SIMULATION_VERSION == 9
-    assert state['configuration']['context_semantics_version'] == 'hotel-person-state-v6'
+    assert state['configuration']['context_semantics_version'] == 'hotel-person-state-v7'
     assert context['known_person_locations'][target_id] == old_sighting
     assert context['known_person_locations'][target_id]['source_id']
     assert context['decision_contract']['fields']['known_person_locations']['effect'].startswith(

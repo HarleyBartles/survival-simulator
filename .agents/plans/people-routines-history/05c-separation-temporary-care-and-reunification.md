@@ -81,6 +81,7 @@
 - [x] Prevent two guardians resolving at the same boundary from starting the same dependent in overlapping family journeys; still-valid unresolved requests reserve their participants, while active journeys reserve only their actual members.
 - [x] Record a guardian's trip attempt when they stay after child disagreement; suppress the same approach until the configured retry delay while leaving alternate approaches available.
 - [x] Treat people with active travel as in transit when recording arrival observations; arrivals at their last recorded space must not interrupt the family journey.
+- [x] Use the recorded real Jev failure as a size regression: preserve all choices and recent history, deterministically summarize older event history, version the Jev-facing context contract and prove the serialized provider request stays under its configured byte limit without mutating stored history.
 
 ### 6. Surface the model and complete iteration closeout
 

@@ -5,6 +5,7 @@ import pytest
 
 from simulation import services
 from simulation.domain.versions import CURRENT_SIMULATION_VERSION, functions_for_version, scenario_for_version
+from simulation.domain.v9.scheduler import prepare_decisions_v9
 from simulation.jev import JevClient
 from simulation.models import Decision, SimulationRun
 
@@ -18,8 +19,8 @@ def test_v8_is_the_current_registered_person_state_contract():
 
     assert CURRENT_SIMULATION_VERSION == 9
     assert state['version'] == 9
-    assert state['configuration']['context_semantics_version'] == 'hotel-person-state-v6'
-    assert domain['context_semantics_version'] == 'hotel-person-state-v6'
+    assert state['configuration']['context_semantics_version'] == 'hotel-person-state-v7'
+    assert domain['context_semantics_version'] == 'hotel-person-state-v7'
     assert domain['decision_context_mode'] == 'jev_choice_v2'
 
 
@@ -45,7 +46,7 @@ def test_v8_projection_normalizes_modeled_values_and_preserves_engine_state():
     assert context['relationships'] == [{'person_id': 'person_2', 'kind': 'companion',
                                          'trust': 0.667, 'importance': 0.75,
                                          'owner_person_id': 'person_1'}]
-    assert context['decision_contract']['id'] == 'hotel-person-state-v6'
+    assert context['decision_contract']['id'] == 'hotel-person-state-v7'
     assert context['decision_contract']['thresholds'] == {
         'urgent_need': {'hunger': 500, 'thirst': 400, 'fatigue': 100},
         'fatal_need': {'hunger': 2000, 'thirst': 1500}, 'travel_fatigue': 100,
@@ -169,10 +170,10 @@ def test_live_v8_request_uses_one_direct_choice_with_relationship_scale_contract
     JevClient(route='openrouter', api_key='test', transport=transport).decide(request)
 
     assert run.initial_state['version'] == run.checkpoint['version'] == 9
-    assert run.initial_state['configuration']['context_semantics_version'] == 'hotel-person-state-v6'
+    assert run.initial_state['configuration']['context_semantics_version'] == 'hotel-person-state-v7'
     assert request['simulation_version'] == 9
-    assert request['context_semantics_version'] == 'hotel-person-state-v6'
-    assert request['context']['decision_contract']['id'] == 'hotel-person-state-v6'
+    assert request['context_semantics_version'] == 'hotel-person-state-v7'
+    assert request['context']['decision_contract']['id'] == 'hotel-person-state-v7'
     assert len(bodies) == 1
     assert [question['type'] for question in bodies[0]['questions'].values()] == ['choice']
     assert bodies[0]['questions'][request['id']]['criteria'] == {
@@ -184,7 +185,7 @@ def test_live_v8_request_uses_one_direct_choice_with_relationship_scale_contract
     assert all(item['importance'] == 0.5 for item in projected['relationships'])
 
 
-def test_v8_compacts_repeated_old_history_without_dropping_recent_records_or_sources():
+def test_v9_summarizes_old_history_and_keeps_recent_events_exact():
     state = scenario_for_version(9, 17)
     person = state['people']['person_1']
     person['history'] = [{'id': f'history-{index}', 'event_id': f'event-{index}', 'time': index,
@@ -197,5 +198,47 @@ def test_v8_compacts_repeated_old_history_without_dropping_recent_records_or_sou
     summaries = [item for item in context['history'] if item['kind'] == 'history_summary']
     assert len(summaries) == 1
     assert summaries[0]['record_count'] == 5
-    assert summaries[0]['source_event_ids'] == [f'event-{index}' for index in range(1, 6)]
+    assert summaries[0]['summary_kind'] == 'heard_noise'
+    assert summaries[0]['first_time'] == 1
+    assert summaries[0]['last_time'] == 5
+    assert summaries[0]['participants'] == ['person_2']
+    assert 'source_event_ids' not in summaries[0]
     assert [item['event_id'] for item in context['history'][-30:]] == [f'event-{index}' for index in range(6, 36)]
+
+
+def test_live_choice_with_large_history_fits_the_provider_request_limit():
+    state = scenario_for_version(9, 317)
+    person = state['people']['person_1']
+    original = [{'id': f'history-{index}', 'event_id': f'event-{index}', 'time': index,
+                 'kind': f'observed_kind_{index % 20}', 'outcome': f'outcome_{index % 3}',
+                 'description': f'Observed a detailed change involving person_{(index % 99) + 1}.',
+                 'participants': [person['id'], f'person_{(index % 99) + 1}'],
+                 'location': f'location_{index % 17}', 'provenance': 'simulation'}
+                for index in range(700)]
+    person['history'] = original
+    request = next(item for item in prepare_decisions_v9(state)
+                   if item['person_id'] == person['id'])
+    request['id'] = 'context-size-test'
+    bodies = []
+
+    def transport(endpoint, body, headers, timeout):
+        bodies.append(json.loads(json.dumps(body)))
+        question_id, question = next(iter(body['questions'].items()))
+        choice = next(iter(question['criteria']))
+        return 200, {'model': 'jev-test', 'answers': {question_id: {
+            'type': 'choice', 'choice': choice,
+            'probabilities': {option: float(option == choice) for option in question['criteria']},
+            'confidence': 1}}, 'usage': {}}
+
+    client = JevClient(route='openrouter', api_key='test', transport=transport)
+    client.decide(request)
+    projected = json.loads(bodies[0]['state'])
+
+    assert len(bodies) == 1
+    assert len(json.dumps(bodies[0], ensure_ascii=False).encode()) <= client.request_byte_limit
+    assert bodies[0]['questions'][request['id']]['criteria'] == {
+        option['id']: option['label'] for option in request['options']}
+    assert [item['event_id'] for item in projected['history'][-30:]] == [
+        f'event-{index}' for index in range(670, 700)]
+    assert len(projected['history']) < 100
+    assert person['history'] == original
