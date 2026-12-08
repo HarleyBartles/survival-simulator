@@ -4,7 +4,7 @@
 
 Define how guests find a private room, request entry, respond to a refusal, and seek shelter during danger without treating room knowledge as consent. Establish the room-access boundary needed by stage 5d before staff duties, progressive infection and broader shelter behavior are added.
 
-This design follows the accepted family and temporary-care behavior in ADR-0007 and proposes the room-access boundary in [ADR-0009](../../docs/decisions/0009-separate-room-knowledge-and-entry-permission.md). ADR-0009 is Proposed. Implementation must wait until the open choices below are resolved.
+This design follows the accepted family and temporary-care behavior in ADR-0007 and the room-access boundary in [ADR-0009](../../docs/decisions/0009-separate-room-knowledge-and-entry-permission.md).
 
 ## Existing model and accepted boundaries
 
@@ -16,13 +16,13 @@ This design follows the accepted family and temporary-care behavior in ADR-0007 
 - Staff role access is distinct from guest consent and navigation knowledge. The existing specification proposes housekeeping and manager work access, explicitly defined security access, and no routine kitchen access.
 - Immediate danger can make a shelter request relevant. It does not silently override a host's explicit refusal.
 
-## Proposed request and admission flow
+## Request and admission flow
 
 1. A guest can route to a room door only if the person knows the assigned room through their party or has learned its location from a recorded observation or report. Learning the room location adds enough door/route knowledge to reach the door, not permission to cross it.
 2. At the door, the visitor chooses whether to ask for entry. The typed request names the visitor group and a supported purpose such as a social visit, family reunion, or emergency shelter. It does not assert that anyone is currently inside.
-3. A capable resident who can perceive the request receives a host decision. Their packet contains the visitors, stated purpose, visible danger, household members whose safety is relevant, and only what that host knows. The engine offers admission or refusal; Jev cannot invent another visitor or grant access to other rooms.
+3. A capable resident who can perceive the request receives a host decision. One capable adult resident may consent for the shared room. A guardian decides for children younger than 13. Teenagers aged 13-17 decide whether they personally participate; adult consent does not compel them to interact or stay. Their packet contains the visitors, stated purpose, visible danger, household members whose safety is relevant, and only what that host knows. The engine offers admission or refusal; Jev cannot invent another visitor or grant access to other rooms.
 4. Admission grants passage only to the named visitor group for this room visit. The engine carries the visitors through the known route and re-secures the physical door after they cross. Refusal or timeout does not open the door. The visitor receives an outcome and chooses whether to wait with a stated purpose, leave, seek another option, or continue an eligible reunification/shelter intention.
-5. Permission ends when the admitted visitors leave the room. It cannot be reused for re-entry or passed to people not named in the request. If the host leaves before deciding, dies, turns, escapes or becomes unable to respond, no consent is inferred; the request expires and the visitors remain outside.
+5. Permission ends when the admitted visitors leave the room. It cannot be reused for re-entry or passed to people not named in the request. If the host leaves before deciding, dies, turns, escapes or becomes unable to respond, no consent is inferred; the request expires and the visitors remain outside. A non-response also expires after the bounded request period.
 
 The proposed sequence minimizes repeated Jev calls: the visitor chooses to ask; the host chooses to admit or refuse; a successful admission mechanically completes the already chosen visit approach. Immediate material danger can interrupt either person's timed activity through existing observation rules.
 
@@ -36,16 +36,16 @@ The proposed sequence minimizes repeated Jev calls: the visitor chooses to ask; 
 
 ## Staff access
 
-Proposed broad matrix:
+Staff access matrix:
 
-| Role | Proposed guest-room access |
+| Role | Guest-room access |
 | --- | --- |
 | Housekeeping | Work access |
 | Manager | Work access |
-| Security | Only for an explicit, observed security purpose; exact trigger unresolved |
+| Security | May enter without ordinary invitation only for a directly observed immediate safety threat; an explicit resident refusal blocks entry |
 | Kitchen, restaurant, maintenance, first aid | No routine guest-room access |
 
-Role access must not reveal room occupancy or current locations. This iteration does not create shifts, assignments, reporting lines or internal communications; those remain stage 6. The proposed matrix must be confirmed, especially whether a legitimate staff role may enter over a present guest's objection and what observable event authorizes security access.
+Role access must not reveal room occupancy or current locations. Security's narrowly scoped threat response does not create a general master key and does not permit forced entry over an explicit refusal. This iteration does not create shifts, assignments, reporting lines or internal communications; those remain stage 6.
 
 ## Durable state and presentation
 
@@ -61,12 +61,12 @@ Record requests, host responses, entries, exits, refusals, expirations and staff
 
 The current Phaser map already uses dot fill for guest versus staff and the outer ring for infection/health status. Keep that encoding and its legend/hover status when adding room-access details; access history belongs in the selected-person detail and timeline rather than another ambiguous marker color.
 
-## Open design choices
+## Settled design rules
 
-1. **Who may consent for a shared room?** Options include one deterministic adult household representative, any one capable adult resident, or requiring agreement from all capable adult residents. A chosen rule must state how guardians and teenagers affect the decision.
-2. **What can security access?** The existing concept says security has specifically defined access, but the observed trigger and whether it can override a refusal are not yet agreed. The recommendation is to require a directly observed immediate safety threat and never silently bypass a refusal.
-3. **When does a grant expire?** The recommendation is one named visit: it permits the named group to enter, remains valid while they are inside, and ends when they leave; the door re-locks after passage. This prevents unrelated entry and avoids a free, lasting unlock.
-4. **How long does a visitor wait for a response?** A direct request creates a reasonable expectation of an answer. Use a bounded, purposeful wait and then let the visitor reconsider; do not keep the host or visitor in an indefinite pending state.
+- One capable adult resident may consent to a named visit into the shared room. Guardians decide for children younger than 13. Teenagers aged 13-17 decide whether they personally participate; consent for the shared room does not compel their involvement.
+- Security may enter without ordinary invitation only when the worker directly observes an immediate safety threat at the room. An explicit refusal by a capable resident blocks entry. The engine offers other feasible responses rather than forcing the door.
+- A grant covers only the named visitors for one visit and ends when they leave. Re-entry needs a new request and grant.
+- A pending request expires after a bounded response period. The visitor then makes a new decision; waiting is offered only when tied to a concrete expected event.
 
 ## Acceptance criteria
 

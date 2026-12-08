@@ -1,6 +1,6 @@
 # Guest Room Access and Emergency Shelter Implementation Plan
 
-> **For agentic workers:** This plan is deliberately gated and incomplete. Do not start implementation until the unresolved ADR-0009 choices have explicit user answers, the ADR is Accepted, and this plan is refreshed against the then-current code. When cleared, execute task by task in one PR and request a fresh exact-head subagent review before merge.
+> **For agentic workers:** Refresh the code seams and verification commands against the current checkout before implementation. Execute task by task in one PR and request a fresh exact-head subagent review before merge.
 
 **Goal:** Let guests request access to private rooms, let residents decide whether to admit them, and support role-appropriate staff access and emergency shelter without leaking occupancy or bypassing refusal.
 
@@ -8,19 +8,18 @@
 
 **Tech Stack:** Python 3.12, Django, MySQL, React, TypeScript, Phaser and the existing Jev SDK/provider contract.
 
-**Spec:** `.agents/specs/guest-room-access-and-emergency-shelter.md` and Proposed ADR-0009.
+**Spec:** `.agents/specs/guest-room-access-and-emergency-shelter.md` and Accepted ADR-0009.
 
 **Execution Strategy:** Inline execution. Access control and timed movement are one coupled state transition; keep them in one PR, clear disposable v9 runs after the v10 cutover, and verify with the real Jev provider when configured.
 
-## Execution gate
+## Accepted behavior contract
 
-ADR-0009 remains Proposed. Obtain and record explicit decisions for:
+- One capable adult resident may consent for a named visit into a shared room. A guardian decides for children younger than 13; teenagers aged 13-17 decide whether they personally participate, and adult consent cannot compel their interaction.
+- Security's non-invitation entry requires a directly observed immediate safety threat. An explicit refusal by a capable resident always blocks entry.
+- Access is scoped to named visitors for one visit, and ends when they leave. Re-entry requires a new decision.
+- Host non-response expires after a bounded request period. The visitor then decides what to do using available feasible choices.
 
-1. Who can consent for a shared room, including the guardian and teenager boundary.
-2. Which directly observable event permits security entry and whether any access can override a resident's refusal.
-3. Whether consent lasts for one named visit and ends when visitors leave, or follows another bounded rule.
-
-The design recommends one capable adult resident may consent, security access requires a directly observed immediate safety threat and never overrides refusal, and an admission is scoped to one named visit. Do not treat a generic acknowledgement as answers to these separate policy questions. After the user decides, update ADR-0009, its index, the spec, this plan and roadmap together; then rebase and refresh the call sites and contracts below before implementation.
+These user-accepted rules are recorded in Accepted ADR-0009 and the spec. Before coding, refresh the call sites and contracts below against current main and turn the plan into executable tasks with concrete commands.
 
 ## Global constraints
 
@@ -32,20 +31,23 @@ The design recommends one capable adult resident may consent, security access re
 - Keep the existing Phaser marker encoding: dot fill identifies guest versus staff; outer ring identifies infection/health status. Put access details in the timeline and selected-person pane, with clear event wording.
 - Keep slow integration tests outside the regular backend test path. New behavior tests must fail for the relevant missing access check before its fix is restored.
 
-## Current code seams to refresh at execution
+## Refreshed implementation seams (main at `2ebc985`)
 
-- Version registry and serializers: `backend/simulation/domain/versions.py`, `backend/simulation/domain/v9/scenario.py`, and the v9 person-state contract.
-- Timed movement/door checks: `backend/simulation/domain/v4/travel.py`; family-group requests and travel: `backend/simulation/domain/v8/family_travel.py` and `backend/simulation/domain/v9/family_care.py`.
-- Current intention/choice generation and execution: `backend/simulation/domain/v9/intentions.py` and `backend/simulation/domain/v9/simulation.py`, plus the versioned wrappers discovered at execution.
-- Persisted event, checkpoint and replay contracts: `backend/simulation/services.py`, `backend/simulation/api.py`, and existing run/event models.
-- Presentation: `frontend/src/components/Timeline.tsx`, `frontend/src/components/PersonDetail.tsx`, and `frontend/src/components/HotelPlayback.tsx`.
-- Tests: current domain tests under `backend/tests/`; refresh the exact modules during planning rather than preserving obsolete v9 assumptions.
+- `backend/simulation/domain/versions.py` currently dispatches only v9. The versioned person contract is `backend/simulation/domain/v9/person_state.py`; v9 composes v8 family travel/care with v4 timed movement and event scheduling.
+- `backend/simulation/domain/v1/scenario.py` creates the 40 locked bedroom doors, party room keys and role-based `master_key` possessions. v10 generation must remove global master keys and preserve resident keys.
+- Every travel leg is checked at arrival by `backend/simulation/domain/v4/travel.py::_blocked_edge` and `_resolve_arrival`. Family travel starts through `backend/simulation/domain/v8/family_travel.py::_start_group_journey`; v10 must authorize each member at the bedroom edge, including children who followed a guardian.
+- Choices and resolution are composed by `backend/simulation/domain/v9/intentions.py`, `backend/simulation/domain/v9/simulation.py` and `backend/simulation/domain/v4/rules.py`. v10 must add door-request and host-response options without changing v9 handlers.
+- `backend/simulation/domain/v4/scheduler.py` turns pending observations into choice reasons. `backend/simulation/domain/v4/interruptions.py` owns observable arrivals and message delivery; host decisions must be delivered only to residents physically present and able to perceive a knock.
+- The API persists emitted domain events through `backend/simulation/services.py`; replay uses recorded moments. `frontend/src/components/Timeline.tsx` formats domain events, while `PersonDetail.tsx` displays recorded person history.
+- Existing coverage lives in `backend/tests/test_timed_travel.py`, `test_v8_family_travel.py`, `test_v9_family_care.py`, `test_v2_worker_replay.py` and `test_v3_scenario.py`. New access tests belong in a dedicated `backend/tests/test_v10_room_access.py`, with integration-marked provider/run coverage kept outside the regular suite.
 
-## Planned implementation tasks (blocked by the execution gate)
+Before coding, verify the plan still matches the current target branch and run `git diff --check`. For each behavior test, first run the test against the missing behavior and capture its failing assertion, then implement the smallest change and rerun the focused test. Run the normal fast backend and frontend suites; do not run the slow full-population provider exercise in the regular suite.
+
+## Implementation tasks
 
 ### 1. Establish the v10 contract
 
-- [ ] Confirm main is current, the accepted policy and this plan agree, and only one simulation version is supported.
+- [ ] Confirm main is current, accepted policy and this plan agree, and only one simulation version is supported.
 - [ ] Add v10 snapshot behavior and v8 Jev person-state semantics. Keep engine-owned permissions out of Jev's authority; send only the deciding person's knowledge and the request they can perceive.
 - [ ] Define serializable room-location knowledge, pending request state, recorded response, scoped visit grant and door state. Preserve IDs and source/time fields through checkpoint and event serialization.
 - [ ] Demonstrate with a falsifiable version/contract test that v9 snapshots are rejected after the cutover; clear disposable old runs as authorized.
@@ -59,7 +61,7 @@ The design recommends one capable adult resident may consent, security access re
 
 ### 3. Implement visitor requests and host consent
 
-- [ ] Generate a request only when a visitor can reach and perceive the door. Record named visitors, room, purpose and source; do not assume a resident is inside.
+- [ ] Generate a request only when a visitor can reach and perceive the door. Record named visitors, room, purpose and source; do not assume a resident is inside. A bounded request uses the existing purposeful-wait review timing for the visitor's patience and expires without granting access.
 - [ ] Deliver the request only to a capable, perceiving resident. Include the visitors' stated reason and observed danger, not hidden occupancy or their unobserved motives.
 - [ ] Apply the accepted shared-room decision rule and age/guardian rule; scope a grant exactly as accepted in ADR-0009.
 - [ ] On refusal or timeout, leave the door and visitor movement unchanged and return feasible next choices using purposeful waiting. Expire requests when a participant leaves or becomes unable to respond.
