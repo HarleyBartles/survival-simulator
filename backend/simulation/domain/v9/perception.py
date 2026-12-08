@@ -3,7 +3,8 @@
 from copy import deepcopy
 
 from ..v4.perception import perceive_v4
-from ..v8.perception import _compact_history, _family_travel_context
+from ..v8.perception import _family_travel_context
+from .context_history import compact_history_for_context
 from .person_state import normalize_person_context
 
 
@@ -15,7 +16,7 @@ def perceive_v9(state, person_id):
         'family_role': person.get('family_role'), 'guardians': deepcopy(person.get('guardians', [])),
         'dependents': deepcopy(person.get('dependents', [])),
     })
-    context['history'] = _compact_history(context.get('history', []))
+    context['history'] = compact_history_for_context(context.get('history', []))
     family_context = _family_travel_context(state, person_id)
     if family_context is not None:
         context['family_travel'] = family_context

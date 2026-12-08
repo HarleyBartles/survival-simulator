@@ -4,7 +4,7 @@ from copy import deepcopy
 import math
 
 
-CONTEXT_SEMANTICS_VERSION = 'hotel-person-state-v6'
+CONTEXT_SEMANTICS_VERSION = 'hotel-person-state-v7'
 SIMULATION_VERSION = 9
 DECISION_CONTEXT_MODE = 'jev_choice_v2'
 
@@ -113,6 +113,13 @@ def decision_contract(state):
                                       'direction': 'owner responsibility toward target'},
         'history[].provenance': {'value': 'generated_background',
                                  'effect': 'marks seeded pre-start memories; these are owner-scoped observations'},
+        'history': {
+            'scope': 'this person\'s generated background and observed simulation events',
+            'recent_detail_limit': 30,
+            'older_simulation_summary': 'grouped by event kind and outcome with record count, time range, and up to '
+                                        'five participant and location examples',
+            'effect': 'summaries describe older patterns, not an exact event sequence; full history remains stored',
+        },
         'family_travel': {'source': 'current recorded request involving this person',
                           'effect': 'describes the guardian request, visible child profile and recorded responses; '
                                     'does not reveal hidden health causes or locations'},
