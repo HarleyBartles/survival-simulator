@@ -27,6 +27,7 @@
 - A witnessed but irrelevant material event is retained in personal history without entering the pending queue, interrupting activity, or requesting Jev; cover in Task 1 and Task 2.
 - A witnessed immediate threat still wakes an occupied person with its source event and feasible response choices; cover in Task 1 and Task 2.
 - An event that resolves a pre-existing local threat concern wakes the concerned observer, while the same outcome is passive for someone without that concern; cover in Task 1 and Task 2.
+- Power loss stops and records only a currently active offering that declares `requires_power`; an observer without that dependent activity remains passive; cover in Task 1 and Task 2.
 - Existing expected companion arrival, routine movement, and public announcement behavior remains intact; cover in Task 3.
 
 ---
@@ -45,6 +46,7 @@
 - [x] Add a test that gives a resting observer a witnessed `power_lost` event and a matching history source, calls `capture_observations`, and asserts: the event remains in history, no matching pending observation exists, the rest remains active, `next_decision_at` remains unchanged, and v13 prepares no request for that observer.
 - [x] Run the new passive-event test and confirm it fails because the current capture path queues the event and interrupts the activity.
 - [x] Add a paired test for a witnessed `turned` event that asserts the event is queued, rest is interrupted, `next_decision_at` is the event time, and the prepared request contains the source-linked event plus feasible threat choices.
+- [x] Add a paired test for a person actively watching the power-dependent lounge television. A `power_lost` event must stop the offering, preserve its accrued progress in an `offering_interrupted` event linked to the power event, wake the person for a new choice, and keep power loss passive for an observer without a dependent activity.
 - [x] Add a paired concern test: `attacker_stopped` is decision-relevant when the observer has an active `local_threat` concern for its target, and passive when an observer has no such concern. Assert history and scheduler behavior for both.
 - [x] Run only the new tests and record the failure reasons before changing production code.
 
@@ -60,7 +62,7 @@
 - Consumes: Task 1's failing behavior tests; `MATERIAL_EVENTS`; each person's `concerns`, `history`, `pending_observations`, and current `activity`.
 - Produces: a private pure helper in `interruptions.py` that answers whether an already witnessed event changes immediate danger or a recorded personal concern; `capture_observations` queues and interrupts only when that helper says it is decision-relevant.
 
-- [x] Implement the smallest explicit classifier at the capture boundary. Treat witnessed `turned`, `bitten`, `zombie_moved`, `died`, `restraint_released`, `defence_failed`, and `restraint_failed` as immediate danger. Treat `attacker_stopped` and `attacker_restrained` as decision-relevant only when the observer has an active `local_threat` concern whose subject matches the event target. Treat unrelated witnessed `power_lost` as a passive notice in this iteration; do not infer a power dependency from room co-presence.
+- [x] Implement the smallest explicit classifier at the capture boundary. Treat witnessed `turned`, `bitten`, `zombie_moved`, `died`, `restraint_released`, `defence_failed`, and `restraint_failed` as immediate danger. Treat `attacker_stopped` and `attacker_restrained` as decision-relevant only when the observer has an active `local_threat` concern whose subject matches the event target. Treat `power_lost` as decision-relevant only when the person's active offering explicitly has `requires_power`; stop that offering, clear its activity and approach, preserve progress and applied effects in a source-linked outcome event, and wake the person to select a feasible next action. Keep power loss passive for other observers.
 - [x] Preserve source-linked personal history for every witnessed event. For a passive event, do not append to `pending_observations`, set a decision deadline, or change activity status.
 - [x] For decision-relevant events, preserve the existing pending-observation payload and interruption behavior, including group travel interruption and wait interruption metadata.
 - [x] Run the Task 1 tests and confirm all expected paths pass.
@@ -109,6 +111,7 @@
 - Witnessed events remain person-scoped and source-linked in history.
 - Passive witnessed events do not queue decisions, change deadlines, or interrupt active work.
 - Immediate danger and concern-relevant changes still wake the person and preserve feasible responses.
+- Power loss stops a power-dependent active offering, records the source-linked interruption and accrued benefit, and makes its owner decision-due; it does not interrupt unrelated people.
 - Existing movement, family, announcement, message, worker, replay, and same-boundary behavior remains covered and unchanged where the event is explicitly relevant.
 - The next scheduler optimization is a separate measured stage, not an assumed benefit from a full-snapshot queue rebuild.
 

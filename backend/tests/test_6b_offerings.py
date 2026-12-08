@@ -258,6 +258,36 @@ def test_passive_material_event_is_recorded_without_interrupting_rest_or_waking_
     assert observer['id'] not in {request['person_id'] for request in requests}
 
 
+def test_power_loss_stops_only_an_active_power_dependent_offering():
+    state = scenario_for_version(13, 951)
+    watcher = next(person for person in state['people'].values() if person['role'] == 'guest')
+    watcher['location'] = 'lounge'
+    started, _ = _start_offering(state, watcher['id'], 'lounge_television')
+    state = started
+    watcher = state['people'][watcher['id']]
+    watcher['next_decision_at'] = watcher['activity']['ends_at']
+    state['time'] = 30
+    state['resources']['power'] = False
+    event = make_event(state, 'power_lost', [], 'lounge', {})
+    events = [event]
+
+    resolved = capture_observations(state, events)
+    requests = prepare_decisions_v13(resolved)
+
+    person = resolved['people'][watcher['id']]
+    request = next(item for item in requests if item['person_id'] == watcher['id'])
+    assert person['activity'] is None
+    assert person.get('approach') is None
+    assert person['next_decision_at'] == state['time']
+    assert any(item['event_id'] == event['id'] for item in person['pending_observations'])
+    assert any(item['kind'] == 'offering_interrupted'
+               and item['data']['source_event_id'] == event['id']
+               and item['data']['offering_id'] == 'lounge_television'
+               for item in events)
+    assert not any(option.get('offering_id') == 'lounge_television'
+                   for option in request['options'])
+
+
 def test_witnessed_immediate_threat_interrupts_rest_with_source_linked_response_choices():
     state = scenario_for_version(13, 950)
     observer, target = state['people']['person_1'], state['people']['person_2']
