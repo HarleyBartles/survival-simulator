@@ -212,6 +212,77 @@ def test_arrival_of_separated_family_member_prompts_reunion_decision():
     assert observer['next_decision_at'] == 50
 
 
+def test_arrival_of_family_member_without_existing_separation_is_passive():
+    state = scenario_for_version(13, 47)
+    observer = next(person for person in state['people'].values()
+                    if person['role'] == 'guest' and person.get('dependents'))
+    arriver = state['people'][observer['dependents'][0]]
+    observer['location'] = arriver['location'] = 'restaurant'
+    observer['activity'] = {'id': 'family-meal', 'kind': 'eating', 'status': 'active',
+                            'started_at': 0, 'ends_at': 1800}
+    observer['next_decision_at'] = 1800
+    observer['pending_observations'] = []
+    state['time'] = 60
+    event = make_event(state, 'travel_arrived', [arriver['id']], 'restaurant',
+                       {'destination': 'restaurant'})
+    event['data']['observed_by'] = [observer['id']]
+
+    capture_observations(state, [event])
+
+    assert any(item.get('event_id') == event['id'] for item in observer['history'])
+    assert observer['pending_observations'] == []
+    assert observer['next_decision_at'] == 1800
+    assert observer['activity']['status'] == 'active'
+
+
+def test_same_boundary_motion_attention_is_independent_of_event_order(monkeypatch):
+    import simulation.domain.v4.interruptions as interruptions
+
+    monkeypatch.setattr(interruptions, '_motion_notice_roll',
+                        lambda _state, event, _person_id: {'arrival-a': 0.0,
+                                                           'arrival-b': 0.75}[event['id']])
+
+    def run_in_order(event_order):
+        state = scenario_for_version(13, 48)
+        observer, arriving_a, arriving_b = list(state['people'].values())[:3]
+        for person in state['people'].values():
+            person['location'] = 'bedroom_1'
+        for person in (observer, arriving_a, arriving_b):
+            person['location'] = 'restaurant'
+            person['guardians'] = []
+            person['dependents'] = []
+        observer['knowledge'] = []
+        observer['relationships'] = []
+        arriving_a['activity'] = {'kind': 'travel', 'status': 'travelling'}
+        arriving_b['activity'] = {'kind': 'travel', 'status': 'travelling'}
+        observer['activity'] = {'id': 'active-meal', 'kind': 'eating', 'status': 'active',
+                                'started_at': 0, 'ends_at': 1800}
+        observer['next_decision_at'] = 1800
+        observer['intention'] = {'id': 'meet-a', 'kind': 'companionship',
+                                 'target': arriving_a['id'], 'status': 'active'}
+        state['time'] = 60
+        events = {
+            'arrival-a': make_event(state, 'travel_arrived', [arriving_a['id']], 'restaurant',
+                                    {'destination': 'restaurant'}),
+            'arrival-b': make_event(state, 'travel_arrived', [arriving_b['id']], 'restaurant',
+                                    {'destination': 'restaurant'}),
+        }
+        for event_id, event in events.items():
+            event['id'] = event_id
+
+        capture_observations(state, [events[event_id] for event_id in event_order])
+        return ({event_id: events[event_id]['data']['observed_by'] for event_id in events},
+                observer['activity']['status'], observer['pending_observations'])
+
+    forward = run_in_order(('arrival-a', 'arrival-b'))
+    reverse = run_in_order(('arrival-b', 'arrival-a'))
+
+    assert forward == reverse
+    assert forward[0]['arrival-a']
+    assert forward[0]['arrival-b'] == []
+    assert forward[1] == 'interrupted'
+
+
 def test_v13_needs_have_bounded_seeded_values_and_an_explicit_normalized_scale():
     state = scenario_for_version(13, 42)
     contract = functions_for_version(13)['perceive'](state, 'person_1')['decision_contract']

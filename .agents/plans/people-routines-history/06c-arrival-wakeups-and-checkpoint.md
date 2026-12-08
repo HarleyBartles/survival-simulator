@@ -4,7 +4,7 @@
 
 **Goal:** Stop routine hotel arrivals from interrupting everyone already in the same room, while preserving personal observation history and meaningful wakeups. Re-run the calm-hotel checkpoint and record whether 6c can close.
 
-**Architecture:** Separate exposure, attention, observation and decision relevance. For low-salience arrivals and departures, a deterministic seeded attention check divides scenario-configured event salience across the people present, so crowd density lowers each person's chance to notice. Active work also lowers available attention. Record selected observers on the event and in their source-linked histories. Noticing alone does not enqueue a decision or interrupt active work. Wake a person only when a noticed event satisfies their active wait, explicit companion intention/expectation, or an existing family separation that the event resolves. The engine still decides feasibility and physical state; Jev is called when the person has a meaningful decision to make.
+**Architecture:** Separate exposure, attention, observation and decision relevance. For low-salience arrivals and departures, a deterministic seeded attention check divides scenario-configured event salience across the people present, so crowd density lowers each person's chance to notice. Active work also lowers available attention. Record selected observers on the event and in their source-linked histories. Noticing alone does not enqueue a decision or interrupt active work. A noticed guardian/dependent departure can establish a new separation concern; an arrival prompts only when it resolves a separation recorded before that arrival or matches another active concern. Family relationship alone does not make an arrival decision-worthy. Resolve all same-boundary observer sets and relevance from one frozen pre-capture state before applying any observation or interruption. The engine still decides feasibility and physical state; Jev is called when the person has a meaningful decision to make.
 
 **Specification:** ADR-0012, `.agents/specs/staff-duties-and-tasks.md`, and stage 6c of `.agents/plans/people-routines-history/roadmap.md`.
 
@@ -19,7 +19,9 @@ A post-edit trial (run `54e036f2-9a77-40e0-b829-c14650e80e0c`, seed `61309`) rea
 - Do not infer observation from physical presence alone. Use a replayable attention result and preserve source-linked records only for people who noticed.
 - Crowd density lowers each observer's chance of noticing a low-salience arrival or departure. Existing active focus may reduce it further. Keep the calculation small, deterministic and tunable; no Jev call rates attention.
 - A matching active wait still becomes observable and wakes the waiting person; an unrelated arrival does not satisfy it.
-- An arrival that resolves an already-recorded family separation or fulfills an explicit companionship intention/expectation can prompt that person.
+- A noticed guardian/dependent departure can establish a separation concern and wake the affected family member. An arrival only resolves that concern if the separation existed before the arrival; family relationship by itself does not wake an observer.
+- A matching explicit companionship intention/expectation can prompt that person.
+- Resolve attention and relevance for all same-boundary motion events before processing effects, so event order cannot change who notices or wakes.
 - Routine arrivals do not interrupt eating, rest, travel, work, or another active activity for unrelated bystanders.
 - Keep current snapshot version 13. No legacy snapshot compatibility is needed.
 - Keep any useful multi-day engine integration test under the `integration` marker; do not add it to the default test path.
@@ -35,15 +37,17 @@ A post-edit trial (run `54e036f2-9a77-40e0-b829-c14650e80e0c`, seed `61309`) rea
 - [x] Add/adjust tests proving a matching receptionist/person wait still wakes and only a matching arrival fulfills its condition.
 - [x] Add/adjust tests proving a recorded family reunion or explicit companionship target still wakes its participant.
 - [x] Demonstrate the new passive-arrival and room-entry tests fail against the current implementation for the expected behavior.
+- [x] Demonstrate that a family arrival without a prior separation still wakes, then cover the passive observation behavior.
+- [x] Demonstrate same-boundary event order can change observer selection, then add a permutation test for invariant results.
 
 ### 2. Implement the smallest behavior change
 
-- [x] Resolve attention once against the full set of same-time arrivals so simultaneous people do not get order-dependent crowd sizes. Exclude motion bystanders from `make_event`'s default automatic history.
+- [x] Resolve observer sets and relevance for all same-time motion events from the pre-capture state before applying effects. Exclude motion bystanders from `make_event`'s default automatic history.
 - [x] Keep personal history only for observers selected by the attention result.
 - [x] Link room entry/exit outcome events to their movement event and do not broadcast them as extra observations.
-- [x] Add a small predicate for whether a noticed motion event matches the observer's active wait, expectation, companionship target, or family separation.
+- [x] Add a small predicate for whether a noticed motion event matches the observer's active wait, expectation, companionship target, or separation concern. Family relationship alone does not make an arrival decision-worthy.
 - [x] Enqueue a pending observation and interrupt only for a meaningful matching arrival; leave ordinary co-presence passive.
-- [x] Run focused arrival, family, wait, offerings, travel and replay/API tests; 209 passed in 41.15 seconds.
+- [x] Run focused arrival, family, wait, offerings, travel and replay/API tests; 211 passed in 41.79 seconds after the review fixes.
 
 ### 3. Re-measure the calm hotel
 
@@ -56,6 +60,6 @@ After this attention fix merges, the next separate evaluation is stage 6c.2 in t
 
 ### 4. Review and closeout
 
-- [ ] Update the 6c plan and roadmap from observed behavior, preserving task checkboxes and dashboard accuracy.
-- [ ] Review the diff against ADR-0012, ADR-0006 and `REVIEW.md`; amend an ADR only if the change refines the durable contract.
+- [x] Update the 6c plan and roadmap from available run evidence, preserving the open live-checkpoint tasks and dashboard accuracy.
+- [x] Review the diff against ADR-0012, ADR-0006 and `REVIEW.md`; refine ADR-0012 because the family-separation and same-boundary rules clarify its durable contract.
 - [ ] Run `git diff --check`, commit and push the branch, create a PR, request a fresh exact-head subagent review, address findings and merge only after a clean review and green focused validation.
