@@ -27,6 +27,6 @@ export const api = {
 };
 
 export type RoadmapProgress = {
-  plans: {id:string; title:string; status:string; path:string|null; paths:string[]; missing_paths:string[]; plan_file_status:'present'|'missing'|'not_planned'; tasks:{text:string;complete:boolean}[]; task_complete:number; task_total:number}[];
+  plans: {id:string; title:string; status:string; path:string|null; paths?:string[]; missing_paths?:string[]; plan_file_status:'present'|'missing'|'not_planned'; tasks:{text:string;complete:boolean}[]; task_complete:number; task_total:number}[];
   plan_complete:number; plan_total:number; task_complete:number; task_total:number;
 };
