@@ -16,6 +16,25 @@ def generate_scenario_v10(seed):
     bedrooms = sorted(room_id for room_id, location in state['locations'].items()
                       if location.get('kind') == 'bedroom')
     for person in state['people'].values():
+        intention = person.get('intention') or {}
+        # During the opening shelter period nobody has an individual reason to
+        # investigate leaving. Keep the storm's closed-road fact local to staff
+        # who answer questions at reception rather than giving every guest a
+        # road-information goal.
+        if intention.get('kind') == 'road_information':
+            if person.get('role') in ('manager', 'receptionist'):
+                intention.update({'kind': 'duty', 'target': None,
+                                  'reason': 'Attend to the hotel during the storm'})
+            else:
+                intention.update({'kind': 'rest', 'target': None,
+                                  'reason': 'Rest while the hotel shelters from the storm'})
+        if person.get('role') in ('manager', 'receptionist'):
+            person.setdefault('knowledge', []).append({
+                'kind': 'reported', 'topic': 'road',
+                'claim': 'The road is closed because of the storm.',
+                'source': 'storm_closure_briefing', 'time': 0,
+                'visibility': 'shareable',
+            })
         if person.get('role') == 'manager':
             person['known_locations'] = sorted(set(person.get('known_locations', [])) | set(bedrooms))
             known = set(person['known_locations'])
@@ -40,6 +59,8 @@ def generate_scenario_v10(seed):
             for room in [person.get('bedroom')] if room
         })
         person.setdefault('pending_room_access_request_ids', [])
+        person.setdefault('communication_requests', [])
+        person.setdefault('sent_messages', [])
         person['possessions'] = [item for item in person.get('possessions', [])
                                  if item != 'master_key']
     return deepcopy(state)

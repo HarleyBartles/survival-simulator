@@ -4,7 +4,7 @@ import pytest
 
 from simulation.domain.v8.family_travel import resolve_family_option
 from simulation.domain.v9.intentions import available_decisions_v9
-from simulation.domain.v10.scheduler import prepare_decisions_v10
+from simulation.domain.v11.scheduler import prepare_decisions_v11
 from simulation.domain.versions import scenario_for_version
 
 
@@ -14,7 +14,7 @@ from simulation.domain.versions import scenario_for_version
 ])
 def test_guardian_does_not_repeat_trip_immediately_after_child_disagreement(
         intention_kind, approach, destination):
-    state = scenario_for_version(10, 62100)
+    state = scenario_for_version(11, 62100)
     guardian = state['people']['person_31']
     child = state['people']['person_34']
     guardian['location'] = child['location'] = 'lobby'
@@ -53,7 +53,7 @@ def test_guardian_does_not_repeat_trip_immediately_after_child_disagreement(
                                  'choice': 'family_travel:hesitate'}],
             'guardian_choice': 'stay_with_dependents'}}
     assert state['family_travel_requests'][request_id]['status'] == 'cancelled'
-    request = next(request for request in prepare_decisions_v10(state)
+    request = next(request for request in prepare_decisions_v11(state)
                    if request['person_id'] == guardian['id'])
     assert any(attempt['approach'] == approach
                and attempt['outcome'] == 'family_disagreement'
@@ -66,7 +66,7 @@ def test_guardian_does_not_repeat_trip_immediately_after_child_disagreement(
 
 
 def test_temporary_care_family_trip_respects_disagreement_retry():
-    state = scenario_for_version(10, 62100)
+    state = scenario_for_version(11, 62100)
     caregiver = state['people']['person_31']
     child = state['people']['person_34']
     care_child = next(person for person in state['people'].values()

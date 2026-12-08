@@ -1,6 +1,13 @@
 """Intention selection, structured approaches and durable attempt summaries."""
 
 from copy import deepcopy
+import hashlib
+
+
+def _claim_id(claim):
+    value = '\x1f'.join(str(claim.get(key, ''))
+                        for key in ('topic', 'claim', 'source', 'time'))
+    return claim.get('id') or hashlib.sha256(value.encode('utf-8')).hexdigest()[:20]
 
 
 def _new_intention(person, kind, reason, rng):

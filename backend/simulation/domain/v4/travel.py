@@ -123,8 +123,8 @@ def _blocked_edge(state, person, origin, destination):
     edge = _edge(state, origin, destination)
     if edge is None:
         return None
-    if state.get('version') == 10:
-        from ..v10.room_access import room_entry_denied
+    if state.get('version') == 11:
+        from ..v11.room_access import room_entry_denied
         denied = room_entry_denied(state, person['id'], origin, destination)
         if denied:
             return denied
@@ -134,7 +134,7 @@ def _blocked_edge(state, person, origin, destination):
     door = state['doors'][door_id]
     if door.get('barricaded'):
         return door_id
-    if (state.get('version') == 10
+    if (state.get('version') == 11
             and state['locations'].get(destination, {}).get('kind') == 'bedroom'):
         return None
     if door.get('locked') and not door.get('open'):
@@ -293,13 +293,13 @@ def _resolve_arrival(state, person_id, rng):
         door_id in person['possessions'] or 'master_key' in person['possessions']
         or (state['locations'][origin]['kind'] == 'bedroom'
             and state['doors'][door_id].get('opens_from_inside'))))
-    if state.get('version') == 10 and door_id:
+    if state.get('version') == 11 and door_id:
         if state['locations'].get(destination, {}).get('kind') == 'bedroom':
-            from ..v10.room_access import can_enter_room
+            from ..v11.room_access import can_enter_room
             can_open_door = can_enter_room(state, person_id, destination)
         if state['locations'].get(origin, {}).get('kind') == 'bedroom':
             can_open_door = True
-    secured_door_state = deepcopy(state['doors'][door_id]) if state.get('version') == 10 and door_id else None
+    secured_door_state = deepcopy(state['doors'][door_id]) if state.get('version') == 11 and door_id else None
     if can_open_door:
         door = state['doors'][door_id]
         door['open'] = True
@@ -325,10 +325,10 @@ def _resolve_arrival(state, person_id, rng):
                         'pace': activity['pace'],
                         **({'door_id': door_id,
                             'door_state_after_passage': deepcopy(state['doors'][door_id])}
-                           if state.get('version') == 10 and door_id else {}),
+                           if state.get('version') == 11 and door_id else {}),
                         **({'group_journey_id': group_journey_id} if group_journey_id else {})})
     access_event = None
-    if state.get('version') == 10 and door_id:
+    if state.get('version') == 11 and door_id:
         origin_kind = state['locations'][origin]['kind']
         destination_kind = state['locations'][destination]['kind']
         authority = person.get('room_access_authority') or {}

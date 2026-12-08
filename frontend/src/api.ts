@@ -13,6 +13,7 @@ async function post<T>(url: string, body: unknown = {}): Promise<T> {
 }
 const root = (id: string) => `/api/runs/${encodeURIComponent(id)}/`;
 export const api = {
+  roadmapProgress: () => get<RoadmapProgress>('/api/roadmap-progress/'),
   health: () => get<SystemHealth>('/api/health/'),
   list: () => get<{runs: Run[]}>('/api/runs/'),
   create: (seed: number) => post<Run>('/api/runs/', {seed}),
@@ -23,4 +24,9 @@ export const api = {
   control: (id: string, action: string) => post<Run>(`${root(id)}${action}/`),
   announce: (id: string, kind: string, text: string) => post(`${root(id)}announcements/`, {kind, text}),
   fork: (id: string, sequence: number) => post<Run>(`${root(id)}fork/`, {sequence}),
+};
+
+export type RoadmapProgress = {
+  plans: {id:string; title:string; status:string; path:string|null; tasks:{text:string;complete:boolean}[]; task_complete:number; task_total:number}[];
+  plan_complete:number; plan_total:number; task_complete:number; task_total:number;
 };
