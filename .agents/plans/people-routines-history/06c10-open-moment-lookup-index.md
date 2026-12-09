@@ -12,6 +12,8 @@
 
 **Execution Strategy:** `executing-plans` - this is a single, tightly coupled model/migration change whose correctness is validated by applying the real MySQL migration and inspecting the application query plan.
 
+**Status:** Implementation and database validation complete; awaiting fresh review and merge.
+
 ## Global Constraints
 
 - Keep MySQL as the application database and use the repository's migration workflow.
@@ -36,10 +38,10 @@
 - Consumes: existing `Moment` filter `run_id`, `status`, ordered by `id` in `services._open_moment` and `api.run_detail`.
 - Produces: Django index named `moment_run_status_id_idx` over `run_id`, `status`, and `id`.
 
-- [ ] Add `models.Index(fields=['run', 'status', 'id'], name='moment_run_status_id_idx')` to `Moment.Meta.indexes`, retaining the existing unique constraint.
-- [ ] Create a migration dependent on `0006_moment_commit_timing` that adds the same index.
-- [ ] Run `python manage.py makemigrations --check --dry-run` and verify no model/migration drift remains.
-- [ ] Run the existing focused run lifecycle tests to confirm open/commit behavior is unchanged.
+- [x] Add `models.Index(fields=['run', 'status', 'id'], name='moment_run_status_id_idx')` to `Moment.Meta.indexes`, retaining the existing unique constraint.
+- [x] Create a migration dependent on `0006_moment_commit_timing` that adds the same index.
+- [x] Run `python manage.py makemigrations --check --dry-run` and verify no model/migration drift remains (`No changes detected`).
+- [x] Run the existing focused run lifecycle tests to confirm open/commit behavior is unchanged (`31 passed` across lifecycle and API tests).
 
 ### Task 2: Verify the migrated MySQL execution plan
 
@@ -50,16 +52,18 @@
 - Consumes: migration `0007_moment_open_lookup_index` applied to the local application MySQL database.
 - Produces: MySQL evidence for the production ORM query shape in both `_open_moment` and run detail.
 
-- [ ] Apply migrations to the configured local MySQL database.
-- [ ] Inspect `SHOW INDEX FROM simulation_moment` and confirm `moment_run_status_id_idx` has ordered columns `run_id`, `status`, `id`.
-- [ ] Run `EXPLAIN ANALYZE` for the exact ORM lookup shape: `WHERE run_id = <existing run> AND status = 'open' ORDER BY id LIMIT 1`; confirm MySQL chooses the composite index and does not scan the primary-key range filtering unrelated runs.
-- [ ] Exercise the locked service query and run-detail query in the existing test suite; verify both retain run-scoped behavior.
-- [ ] Record query-plan summary, MySQL version, and limitations here without saving raw profile output or user data.
+- [x] Apply migrations to the configured local MySQL database; `0007_moment_open_lookup_index` applied successfully.
+- [x] Inspect `SHOW INDEX FROM simulation_moment` and confirm `moment_run_status_id_idx` has ordered columns `run_id`, `status`, `id`.
+- [x] Run `EXPLAIN ANALYZE` for the exact ORM lookup shape: `WHERE run_id = <existing run> AND status = 'open' ORDER BY id LIMIT 1`; confirm MySQL chooses the composite index and does not scan the primary-key range filtering unrelated runs.
+- [x] Exercise the locked service query and run-detail query in the existing test suite; verify both retain run-scoped behavior.
+- [x] Record query-plan summary, MySQL version, and limitations here without saving raw profile output or user data.
+
+**Measured result:** On the local development MySQL database, containing 464 moments, `EXPLAIN ANALYZE` selected `moment_run_status_id_idx` as a covering index lookup for both repeats of the open-moment query shape. The first observed lookup took 0.0117 ms and the warm repeat 0.0050 ms. The service and run-detail code issue the same filtering/order shape; service locking does not change the indexed predicates. The isolated pre-fix profile had separately reproduced a 12.44-second lookup scanning 487 rows by primary key, while the already-indexed copy selected its composite index. These timings are local samples, not a guarantee against cold I/O or other waits; the original cause beyond the scan is not established.
 
 ### Task 3: Close the bounded performance fix
 
-- [ ] Update the roadmap row with migration/query-plan evidence and mark 6c.10 complete.
-- [ ] Keep the secondary playback checkpoint and person-history query improvements under stage 6g until refreshed measurement justifies implementation.
+- [ ] After the reviewed PR merges, update the roadmap row with the final merge commit/PR and mark 6c.10 complete.
+- [x] Keep the secondary playback checkpoint and person-history query improvements under stage 6g until refreshed measurement justifies implementation.
 - [ ] Obtain a fresh exact-head subagent review, address findings, publish the PR, merge only after a clean green review, and fast-forward the checkout to merged `main`.
 
 ## Acceptance
@@ -68,3 +72,7 @@
 - MySQL selects the composite run/status/id index for the open-moment query shape used by both service and API code.
 - Existing run lifecycle tests confirm behavior and ownership semantics remain intact.
 - The roadmap retains the secondary query concerns as measured follow-up risks rather than claiming they are fixed or promoting them to a production architecture decision.
+
+## Closeout
+
+The implementation and migration evidence are complete locally. The roadmap row remains `in_progress` until the exact reviewed head is merged; update the commit and PR references after publication.
