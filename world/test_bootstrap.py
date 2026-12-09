@@ -1,0 +1,128 @@
+import json
+
+from django.test import TestCase
+from django.urls import reverse
+
+from world.scenario import create_storm_hotel_run
+from world.scenario_contract import BOOTSTRAP_RULESET_ID
+
+
+class HotelBootstrapKnowledgeTests(TestCase):
+    def test_new_runs_get_fresh_seeds_and_explicit_seed_can_replay(self):
+        def create(seed=None):
+            body = {"provider": "scripted", "person_count": 12}
+            if seed is not None:
+                body["seed"] = seed
+            return self.client.post(reverse("run-list"), data=json.dumps(body),
+                                    content_type="application/json").json()
+
+        first = create()
+        second = create()
+        replay_a = create(321)
+        replay_b = create(321)
+
+        self.assertNotEqual(first["seed"], second["seed"])
+        self.assertEqual(replay_a["seed"], replay_b["seed"])
+        self.assertEqual(replay_a["seed"], 321)
+        self.assertEqual(replay_a["bootstrap_ruleset"], BOOTSTRAP_RULESET_ID)
+
+    def test_seed_reproduces_bootstrap_while_a_different_seed_changes_it(self):
+        first = create_storm_hotel_run(person_count=12, seed=71)
+        replay = create_storm_hotel_run(person_count=12, seed=71)
+        variant = create_storm_hotel_run(person_count=12, seed=72)
+
+        def signature(run):
+            return list(run.people.order_by("code").values_list(
+                "code", "name", "party_code", "age", "gender", "conditions",
+                "hunger", "thirst", "fatigue", "recreation"))
+
+        self.assertEqual(signature(first), signature(replay))
+        self.assertNotEqual(signature(first), signature(variant))
+
+    def test_storm_start_and_live_start_are_fixed_across_seeds(self):
+        first = create_storm_hotel_run(person_count=12, seed=17)
+        second = create_storm_hotel_run(person_count=12, seed=29)
+
+        for run in (first, second):
+            self.assertEqual(run.simulation_time, 18 * 60 * 60)
+            storm = run.events.get(kind="storm_shelter_started")
+            started = run.events.get(kind="simulation_started")
+            self.assertEqual(storm.simulation_time, 16 * 60 * 60)
+            self.assertEqual(started.simulation_time, 18 * 60 * 60)
+
+    def test_bootstrap_simulates_distinct_guest_history_and_day_choices(self):
+        run = create_storm_hotel_run(person_count=100, seed=61308)
+        events = list(run.events.order_by("sequence"))
+        kinds = {event.kind for event in events}
+
+        self.assertIn("guest_stay_started", kinds)
+        self.assertIn("bootstrap_choice_made", kinds)
+        self.assertIn("bootstrap_activity_completed", kinds)
+        self.assertIn("guest_day_outing_started", kinds)
+        self.assertIn("guest_checkin_completed", kinds)
+        self.assertTrue(any(event.simulation_time < 0 for event in events))
+
+        guests = list(run.people.filter(role="guest").select_related("location"))
+        self.assertGreater(len({person.location.code for person in guests}), 3)
+        self.assertTrue(any(event.payload.get("nights_before_day_one", 0) > 1
+                            for event in events if event.kind == "guest_stay_started"))
+        for event in events:
+            if event.causal_event_sequence is not None:
+                self.assertLess(event.causal_event_sequence, event.sequence)
+
+    def test_rain_exposure_causes_wetness_and_everyone_is_at_hotel_at_start(self):
+        for seed in (19, 83, 61308):
+            run = create_storm_hotel_run(person_count=100, seed=seed)
+            exposed_codes = {
+                code for event in run.events.filter(kind="person_exposed_to_storm_rain")
+                for code in event.actors
+            }
+            self.assertTrue(all(event.simulation_time == 16 * 60 * 60 for event in
+                                run.events.filter(kind="person_exposed_to_storm_rain")))
+            for person in run.people.select_related("location"):
+                if person.conditions.get("wet", False):
+                    self.assertIn(person.code, exposed_codes)
+                self.assertGreaterEqual(person.location.floor, 0)
+                self.assertLessEqual(person.location.floor, 2)
+            self.assertTrue(exposed_codes)
+
+    def test_same_seed_replays_bootstrap_events_and_state(self):
+        first = create_storm_hotel_run(person_count=30, seed=9401)
+        replay = create_storm_hotel_run(person_count=30, seed=9401)
+
+        def state(run):
+            people = list(run.people.order_by("code").values_list(
+                "code", "location__code", "conditions", "hunger", "thirst", "fatigue", "recreation"))
+            events = list(run.events.order_by("sequence").values_list(
+                "simulation_time", "kind", "actors", "causal_event_sequence", "payload"))
+            return people, events
+
+        self.assertEqual(state(first), state(replay))
+
+    def test_manager_receives_road_report_then_staff_learn_it_from_him(self):
+        created = self.client.post(reverse("run-list"), data=json.dumps({"provider": "scripted"}),
+                                   content_type="application/json")
+        run_id = created.json()["id"]
+        run = created.json()
+        manager = next(person for person in run["people"] if person["job_title"] == "Hotel Manager")
+        receptionist = next(person for person in run["people"] if person["job_title"] == "Receptionist")
+        guest = next(person for person in run["people"] if person["role"] == "guest")
+
+        manager_view = self.client.get(reverse("person-detail", args=[run_id, manager["id"]])).json()
+        receptionist_view = self.client.get(reverse("person-detail", args=[run_id, receptionist["id"]])).json()
+        guest_view = self.client.get(reverse("person-detail", args=[run_id, guest["id"]])).json()
+        manager_report = next(item for item in manager_view["known_facts"] if item["subject_id"] == "road")
+        staff_report = next(item for item in receptionist_view["known_facts"] if item["subject_id"] == "road")
+
+        self.assertEqual(manager_report["value"], "closed")
+        self.assertEqual(manager_report["source"], "weather_service_update")
+        self.assertEqual(manager_report["learned_at"], 16 * 60 * 60)
+        self.assertEqual(staff_report["value"], "closed")
+        self.assertEqual(staff_report["source"], "manager_internal_briefing")
+        self.assertGreater(staff_report["learned_at"], manager_report["learned_at"])
+        self.assertFalse(any(item["subject_id"] == "road" for item in guest_view["known_facts"]))
+
+        report = next(event for event in run["events"] if event["kind"] == "road_closure_report_received")
+        briefing = next(event for event in run["events"] if event["kind"] == "manager_shared_road_closure_internally")
+        self.assertEqual(report["time"], manager_report["learned_at"])
+        self.assertEqual(briefing["causal_event_sequence"], report["sequence"])

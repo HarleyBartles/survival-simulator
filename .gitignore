@@ -3,6 +3,10 @@ __pycache__/
 .pytest_cache/
 *.pyc
 .env
+.env.*
+!.env.example
 node_modules/
 dist/
 .playwright-mcp/
+*.sqlite3
+*.log

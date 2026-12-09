@@ -1,0 +1,6 @@
+Django==6.1.4
+Faker==40.69.0
+django-environ==0.14.0
+mysqlclient==2.3.2
+pydantic==2.14.4
+simpy==4.1.2

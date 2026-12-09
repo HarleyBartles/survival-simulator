@@ -1,0 +1,224 @@
+"""Typed meanings shared by the simulation engine and decision adapter."""
+
+from typing import Any, Literal
+from typing import Annotated
+from enum import StrEnum
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
+
+
+CONTRACT_VERSION = 2
+CONTRACT_ID = "hotel-person-decision-v2"
+
+
+class PressureName(StrEnum):
+    HUNGER = "hunger"
+    THIRST = "thirst"
+    FATIGUE = "fatigue"
+    RECREATION = "recreation"
+    DANGER = "danger"
+
+
+class ActivityName(StrEnum):
+    EAT = "eat"
+    DRINK = "drink"
+    REST = "rest"
+    WATCH_TV = "watch_tv"
+    READ = "read"
+    PLAY_GAMES = "play_games"
+    SHELTER = "shelter"
+
+
+class SettingName(StrEnum):
+    PRIVATE = "private"
+    COMMUNAL = "communal"
+    QUIET_PUBLIC = "quiet_public"
+    DINING = "dining"
+    STAFF_ONLY = "staff_only"
+
+
+class ConditionName(StrEnum):
+    WET = "wet"
+
+CODEX = {
+    "need": "A changing condition that can create pressure for an action.",
+    "pressure": "A normalized scalar from 0 (satisfied or absent) to 1 (highest defined urgency).",
+    "evidence": "A sourced fact known by one person, learned at one time, about an effective time.",
+    "intention": "A person's current chosen goal. It does not grant hidden knowledge or make an action feasible.",
+    "opportunity": "An engine-verified action that can address a current pressure or duty.",
+    "option": "A specific opportunity eligible for this person now and offered to Jev.",
+    "activity": "Timed engine work that carries out a selected option and can be interrupted.",
+    "facility": "A place feature that makes one or more typed activities possible.",
+    "setting": "A codex-defined description of privacy and social opportunity at a location.",
+    "outcome": "The recorded result of resolving an activity or event.",
+    "observation": "A fact a person directly perceived; being nearby is not proof they noticed it.",
+    "report": "A sourced claim received from another person; it is not direct observation.",
+}
+
+PRESSURE_DEFINITIONS = {
+    PressureName.HUNGER: {"meaning": "Unmet need for food", "higher": "more urgent", "offers_at": 0.3, "growth_per_hour": 0.055, "model_field": "hunger"},
+    PressureName.THIRST: {"meaning": "Unmet need for non-alcoholic drink", "higher": "more urgent", "offers_at": 0.25, "growth_per_hour": 0.06, "model_field": "thirst"},
+    PressureName.FATIGUE: {"meaning": "Need for sleep or rest", "higher": "more urgent", "offers_at": 0.45, "growth_per_hour": 0.035, "model_field": "fatigue"},
+    PressureName.RECREATION: {"meaning": "Need for leisure or social diversion", "higher": "more urgent", "offers_at": 0.45, "growth_per_hour": 0.05, "model_field": "recreation"},
+    PressureName.DANGER: {"meaning": "Danger this person has perceived", "higher": "more threatened", "offers_at": 0.2, "growth_per_hour": 0, "model_field": "perceived_danger"},
+}
+
+ACTIVITY_DEFINITIONS = {
+    ActivityName.EAT: {"pressure": PressureName.HUNGER, "duration_seconds": 600,
+                       "effect": {PressureName.HUNGER: -0.25}, "verb": "Eat",
+                       "local_label": "Eat here", "remote_label": "Eat at {location}"},
+    ActivityName.DRINK: {"pressure": PressureName.THIRST, "duration_seconds": 300,
+                         "effect": {PressureName.THIRST: -0.3}, "verb": "Get a drink",
+                         "local_label": "Get a drink here", "remote_label": "Get a drink at {location}"},
+    ActivityName.REST: {"pressure": PressureName.FATIGUE, "duration_seconds": 1_200,
+                        "effect": {PressureName.FATIGUE: -0.3}, "verb": "Rest",
+                        "local_label": "Rest here", "remote_label": "Rest at {location}"},
+    ActivityName.WATCH_TV: {"pressure": PressureName.RECREATION, "duration_seconds": 1_800,
+                            "effect": {PressureName.RECREATION: -0.3}, "verb": "Watch TV",
+                            "local_label": "Watch TV here", "remote_label": "Watch TV at {location}"},
+    ActivityName.READ: {"pressure": PressureName.RECREATION, "duration_seconds": 1_200,
+                        "effect": {PressureName.RECREATION: -0.2}, "verb": "Read",
+                        "local_label": "Read here", "remote_label": "Read at {location}"},
+    ActivityName.PLAY_GAMES: {"pressure": PressureName.RECREATION, "duration_seconds": 1_800,
+                              "effect": {PressureName.RECREATION: -0.25}, "verb": "Play games",
+                              "local_label": "Play games here", "remote_label": "Play games at {location}"},
+    ActivityName.SHELTER: {"pressure": PressureName.DANGER, "duration_seconds": 300,
+                           "effect": {PressureName.DANGER: -0.1}, "verb": "Take shelter",
+                           "local_label": "Take shelter here", "remote_label": "Take shelter at {location}"},
+}
+SETTING_DEFINITIONS = {
+    SettingName.PRIVATE: {"meaning": "Private activity with little expected social contact",
+                          "privacy": 0.95, "social_opportunity": 0.05},
+    SettingName.COMMUNAL: {"meaning": "Shared guest space where company may be present",
+                           "privacy": 0.1, "social_opportunity": 0.9},
+    SettingName.QUIET_PUBLIC: {"meaning": "Public hotel area with limited social expectation",
+                               "privacy": 0.35, "social_opportunity": 0.25},
+    SettingName.DINING: {"meaning": "Shared dining space with ordinary interaction possible",
+                         "privacy": 0.1, "social_opportunity": 0.75},
+    SettingName.STAFF_ONLY: {"meaning": "Shared staff space restricted to hotel staff",
+                             "privacy": 0.2, "social_opportunity": 0.8},
+}
+NEED_MODEL_FIELDS = {definition["model_field"]: name.value for name, definition in PRESSURE_DEFINITIONS.items()}
+
+TRAIT_DEFINITIONS = {
+    "composure": {"meaning": "Stable ability to stay deliberate under pressure", "mechanical_effect": "informs choice only"},
+    "risk_tolerance": {"meaning": "Stable preference for more or less risk", "mechanical_effect": "informs choice only"},
+    "patience": {"meaning": "Stable tolerance for delay", "mechanical_effect": "informs choice only in this prototype"},
+    "social_preference": {"meaning": "Stable preference for social company; 0 prefers solitude, 1 prefers company",
+                          "mechanical_effect": "informs choice only"},
+}
+CONDITION_DEFINITIONS = {
+    ConditionName.WET: {"type": "boolean", "meaning": "This person got wet while outside during the storm", "effect": "descriptive condition only in this prototype"},
+}
+
+
+class TypedModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+NormalizedScalar = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+
+
+class PersonState(TypedModel):
+    id: str
+    name: str
+    role: Literal["guest", "staff"]
+    job_title: str | None = None
+    party_code: str | None = None
+    age: int = Field(ge=0, le=120)
+    gender: Literal["female", "male", "nonbinary"]
+    conditions: dict[str, StrictBool] = Field(default_factory=dict)
+    location_id: str
+    needs: dict[str, NormalizedScalar]
+    traits: dict[str, NormalizedScalar]
+    intention: str | None = None
+    activity_id: str | None = None
+
+    @field_validator("needs")
+    @classmethod
+    def declared_needs_only(cls, values):
+        if not set(values).issubset({item.value for item in PressureName}):
+            raise ValueError("person needs must use declared pressure names")
+        return values
+
+    @field_validator("conditions")
+    @classmethod
+    def declared_conditions_only(cls, values):
+        if not set(values).issubset({item.value for item in ConditionName}):
+            raise ValueError("person conditions must use declared condition names")
+        return values
+
+
+class EvidenceRecord(TypedModel):
+    owner_id: str
+    subject_id: str
+    predicate: str
+    value: Any
+    kind: Literal["observed", "reported", "experienced", "generated"]
+    source: str
+    learned_at: int
+    effective_at: int
+
+
+class DecisionOption(TypedModel):
+    id: str
+    kind: str
+    target_location_id: str | None = None
+    activity_code: str
+    setting: str
+    reason: str
+    label: str
+    estimated_duration_seconds: int = Field(ge=0)
+
+    @field_validator("activity_code")
+    @classmethod
+    def declared_activity_only(cls, value):
+        if value not in {item.value for item in ActivityName}:
+            raise ValueError("option activity must use a declared activity name")
+        return value
+
+    @field_validator("setting")
+    @classmethod
+    def declared_setting_only(cls, value):
+        if value not in {item.value for item in SettingName}:
+            raise ValueError("option setting must use a declared setting name")
+        return value
+
+
+class DecisionPacket(TypedModel):
+    request_id: str
+    contract_id: str
+    contract_version: StrictInt
+    simulation_time: int = Field(ge=0)
+    person: PersonState
+    pressures: dict[str, NormalizedScalar]
+    pressure_definitions: dict[str, dict]
+    trait_definitions: dict[str, dict] = Field(default_factory=dict)
+    condition_definitions: dict[str, dict] = Field(default_factory=dict)
+    activity_definitions: dict[str, dict] = Field(default_factory=dict)
+    setting_definitions: dict[str, dict] = Field(default_factory=dict)
+    known_facts: list[dict]
+    options: list[DecisionOption] = Field(min_length=1, max_length=255)
+
+    @field_validator("contract_id")
+    @classmethod
+    def current_contract_id_only(cls, value):
+        if value != CONTRACT_ID:
+            raise ValueError("Decision packet contract identifier is unsupported")
+        return value
+
+    @field_validator("contract_version")
+    @classmethod
+    def current_contract_version_only(cls, value):
+        if value != CONTRACT_VERSION:
+            raise ValueError("Decision packet contract version is unsupported")
+        return value
+
+
+class ChoiceAnswer(TypedModel):
+    request_id: str
+    option_id: str
+    provider: str
+    model: str | None = None
+    probabilities: dict[str, float] = Field(default_factory=dict)
+    usage: dict = Field(default_factory=dict)
