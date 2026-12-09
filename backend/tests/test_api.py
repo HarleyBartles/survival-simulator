@@ -39,8 +39,11 @@ def test_create_run_and_inspect_hotel_and_person(client):
     assert run['start_time_seconds'] == 18 * 60 * 60
     assert run['time'] == 0
     locations = client.get(f'/api/runs/{run_id}/locations/').json()['locations']
-    assert any(location['id'] == 'bedroom_1' and len(location['occupants']) == 2 for location in locations)
+    occupants = [person['id'] for location in locations for person in location['occupants']]
+    assert len(occupants) == 100
+    assert len(set(occupants)) == 100
     person = client.get(f'/api/runs/{run_id}/people/person_1/').json()
+    partner = client.get(f'/api/runs/{run_id}/people/person_2/').json()
     assert person['person']['role'] == 'guest'
     assert person['person']['infection']['status'] == 'bitten'
     assert person['person']['age'] >= 18
@@ -48,6 +51,7 @@ def test_create_run_and_inspect_hotel_and_person(client):
     assert person['related_people'][0]['person_id'] == 'person_2'
     assert person['related_people'][0]['relationship_role'] == 'partner'
     assert person['related_people'][0]['care_role'] is None
+    assert person['person']['bedroom'] == partner['person']['bedroom'] == 'bedroom_1'
     assert person['clock'] == {'start_time_seconds': 18 * 60 * 60, 'elapsed_seconds': 0}
 
 

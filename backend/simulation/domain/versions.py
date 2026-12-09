@@ -115,10 +115,29 @@ def _version_15():
             'decision_context_mode': DECISION_CONTEXT_MODE}
 
 
-from .v15 import SIMULATION_VERSION as CURRENT_RULES_VERSION
+def _version_17():
+    from .v17_contract import CONTEXT_SEMANTICS_VERSION, SIMULATION_VERSION
+    from .v17 import (available_decisions_v17,
+                      build_relationship_update_requests_v17, evolve_moment_v17,
+                      generate_scenario_v17, has_eligible_actor_v17, perceive_v17,
+                      prepare_decisions_v17, validate_weight_update_v17)
+    from .v14.person_state import DECISION_CONTEXT_MODE
+    return {'available_actions': available_decisions_v17, 'perceive': perceive_v17,
+            'prepare_decisions': prepare_decisions_v17, 'scenario': generate_scenario_v17,
+            'evolve_moment': evolve_moment_v17, 'has_eligible_actor': has_eligible_actor_v17,
+            'apply_announcement': _version_14()['apply_announcement'],
+            'build_relationship_update_requests': build_relationship_update_requests_v17,
+            'validate_weight_update': validate_weight_update_v17,
+            'simulation_version': SIMULATION_VERSION,
+            'context_semantics_version': CONTEXT_SEMANTICS_VERSION,
+            'decision_context_mode': DECISION_CONTEXT_MODE}
 
-VERSION_REGISTRY = {14: _version_14, CURRENT_RULES_VERSION: _version_15}
-CURRENT_SIMULATION_VERSION = max(VERSION_REGISTRY)
+
+from .v15 import SIMULATION_VERSION as VERSION_15
+from .v17_contract import SIMULATION_VERSION as CURRENT_SIMULATION_VERSION
+
+VERSION_REGISTRY = {14: _version_14, VERSION_15: _version_15,
+                    CURRENT_SIMULATION_VERSION: _version_17}
 SUPPORTED_SIMULATION_VERSIONS = tuple(VERSION_REGISTRY)
 
 

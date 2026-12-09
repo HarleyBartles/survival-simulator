@@ -46,3 +46,20 @@ def test_v14_replay_keeps_its_original_event_payload_shape():
     assert events
     assert all('decision_request_id' not in event.get('data', {}) for event in events)
     assert all('decision_option_id' not in event.get('data', {}) for event in events)
+
+
+def test_bootstrap_rules_version_is_registered_and_preserves_v15_contract():
+    from simulation.domain.versions import functions_for_version, scenario_for_version
+
+    state = scenario_for_version(17, 42)
+    domain = functions_for_version(17)
+    assert state['version'] == domain['simulation_version'] == 17
+    request = domain['prepare_decisions'](state)[0]
+    assert request['simulation_version'] == 17
+    assert request['context_semantics_version'] == 'hotel-person-state-v17'
+    assert request['context']['decision_contract']['id'] == 'hotel-person-state-v17'
+    assert request['context']['decision_contract']['simulation_version'] == 17
+    from simulation.jev import JevClient
+    JevClient._validate_context_contract(request)
+    resolved, events = domain['evolve_moment'](state, [])
+    assert resolved['version'] == 17
