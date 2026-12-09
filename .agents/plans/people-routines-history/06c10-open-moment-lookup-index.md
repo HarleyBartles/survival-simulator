@@ -12,7 +12,7 @@
 
 **Execution Strategy:** `executing-plans` - this is a single, tightly coupled model/migration change whose correctness is validated by applying the real MySQL migration and inspecting the application query plan.
 
-**Status:** Implementation and database validation complete; awaiting fresh review and merge.
+**Status:** Complete; PR #39 merged as `5d8ad79` after clean fresh exact-head review of `4b400ec`.
 
 ## Global Constraints
 
@@ -62,7 +62,7 @@
 
 ### Task 3: Close the bounded performance fix
 
-- [ ] After the reviewed PR merges, update the roadmap row with the final merge commit/PR and mark 6c.10 complete.
+- [x] After the reviewed PR merges, update the roadmap row with the final merge commit/PR and mark 6c.10 complete in this 6d follow-up slice.
 - [x] Keep the secondary playback checkpoint and person-history query improvements under stage 6g until refreshed measurement justifies implementation.
 - [ ] Obtain a fresh exact-head subagent review, address findings, publish the PR, merge only after a clean green review, and fast-forward the checkout to merged `main`.
 
@@ -75,4 +75,4 @@
 
 ## Closeout
 
-The implementation and migration evidence are complete locally. The roadmap row remains `in_progress` until the exact reviewed head is merged; update the commit and PR references after publication.
+PR #39 merged to `main` as `5d8ad79`. Fresh exact-head review of final branch head `4b400ec` found no Critical, Important, or Minor issues. The production index migration and local MySQL query-plan validation passed as described above.
