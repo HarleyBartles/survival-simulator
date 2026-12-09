@@ -323,7 +323,7 @@ def available_decisions_v14(state, person_id, *, _include_intention_switches=Tru
             request.get('requester_id') == person_id
             and request.get('room_id') == person['bedroom']
             and request.get('service_type') == 'room_cleaning'
-            and request.get('status') in ('at_reception', 'forwarded', 'offered')
+            and request.get('status') in ('at_reception', 'forwarded', 'offered', 'assigned')
             for request in state.get('guest_service_requests', {}).values())
         if not pending_request:
             for receptionist in state['people'].values():

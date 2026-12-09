@@ -615,6 +615,19 @@ def test_guest_cannot_duplicate_request_while_its_assigned_task_is_deferred():
     assert len(state['guest_service_requests']) == 1
 
 
+def test_guest_is_not_offered_duplicate_request_while_assigned_task_is_deferred():
+    state, request_id, _, worker_id, task_id, offer_id = _pending_manager_offer(374)
+    state, _ = respond_to_manager_task_offer(state, offer_id, worker_id, 'accept')
+    state['work_tasks'][task_id]['status'] = 'deferred'
+    request = state['guest_service_requests'][request_id]
+    state['people'][request['requester_id']]['location'] = 'reception'
+    state['people'][request['receptionist_id']]['location'] = 'reception'
+
+    options = available_decisions_v14(state, request['requester_id'])
+
+    assert not any(item.get('kind') == 'guest_service_request' for item in options)
+
+
 def test_worker_defer_preserves_request_and_reopens_it_at_the_four_hour_review():
     state, request_id, manager_id, worker_id, task_id, offer_id = _pending_manager_offer(38)
     defer = next(item for item in available_decisions_v14(state, worker_id)
