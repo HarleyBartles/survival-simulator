@@ -1,7 +1,9 @@
 from copy import deepcopy
 from types import SimpleNamespace
 
-from simulation.domain.v14.tasks import pause_task
+from simulation.domain.v14.tasks import activate_due_tasks, pause_task, release_task
+from simulation.domain.v4.travel import start_leg
+from simulation.domain.v18_tasks import resolve_option
 from simulation.domain.versions import CURRENT_SIMULATION_VERSION, functions_for_version, scenario_for_version
 
 
@@ -15,6 +17,125 @@ def _give_duty_intention(person, time):
     person['intention'] = {'id': f"test-duty-{person['id']}", 'kind': 'duty',
                            'target': None, 'status': 'active', 'started_at': time,
                            'reason': 'test a feasible duty choice'}
+
+
+def test_housekeeping_claim_uses_existing_room_access_path():
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8501)
+    _move_test_clock_to(state, 15 * 60 * 60)
+    worker = next(person for person in state['people'].values()
+                  if person.get('role') == 'housekeeping')
+    _give_duty_intention(worker, state['time'])
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    options = handler['available_actions'](state, worker['id'])
+    choice = next(option for option in options if option.get('kind') == 'work_task_claim'
+                  and option.get('room_id'))
+    request = {'id': 'housekeeping-claim', 'person_id': worker['id'], 'options': options}
+    decision = SimpleNamespace(request_id=request['id'], request=request,
+                               answer={'request_id': request['id'], 'option_id': choice['id']})
+
+    resolved, events = handler['evolve_moment'](deepcopy(state), [decision])
+
+    assert resolved['work_tasks'][choice['task_id']]['owner_id'] == worker['id']
+    assert any(event['kind'] == 'work_task_claimed'
+               and event['data']['task_id'] == choice['task_id'] for event in events)
+    assert ((resolved['people'][worker['id']].get('room_access_trip') or {}).get('work_task_id')
+            == choice['task_id'] or any(request.get('work_task_id') == choice['task_id']
+                                        for request in resolved['room_access_requests'].values()))
+
+
+def test_reclaimed_role_duty_keeps_work_already_done():
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8501)
+    worker = next(person for person in state['people'].values()
+                  if person.get('job', {}).get('title') == 'head_chef')
+    task = next(task for task in state['work_tasks'].values()
+                if task['type'] == 'meal_preparation')
+    state['time'] = task['due_at']
+    worker['location'] = task['location_id']
+    task.update({'status': 'in_progress', 'owner_id': worker['id'],
+                 'assignee_id': worker['id'], 'progress_seconds': 600})
+    worker['active_work_task_id'] = task['id']
+    state, _ = release_task(state, task['id'], worker['id'], 'handover')
+
+    state, _ = resolve_option(state, worker['id'],
+                              {'kind': 'work_task_claim', 'task_id': task['id']}, None)
+
+    activity = state['people'][worker['id']]['activity']
+    assert activity['started_progress_seconds'] == 600
+    assert activity['ends_at'] - activity['started_at'] == task['duration_seconds'] - 600
+
+
+def test_accepting_offer_does_not_repeat_its_notification_during_work():
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8501)
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    worker = next(person for person in state['people'].values()
+                  if person.get('job', {}).get('title') == 'head_chef')
+    manager = next(person for person in state['people'].values() if person['role'] == 'manager')
+    task = next(task for task in state['work_tasks'].values() if task['type'] == 'meal_preparation')
+    state['time'] = task['due_at']
+    task['status'] = 'available'
+    worker['location'] = task['location_id']
+    _give_duty_intention(worker, state['time'])
+    offer = next(option for option in handler['available_actions'](state, manager['id'])
+                 if option.get('kind') == 'role_task_offer')
+    state, _ = resolve_option(state, manager['id'], offer, None)
+    accept = next(option for option in handler['available_actions'](state, worker['id'])
+                  if option.get('kind') == 'role_task_offer_response'
+                  and option['response'] == 'accept')
+
+    state, _ = resolve_option(state, worker['id'], accept, None)
+
+    assert worker['activity']['ends_at'] > state['time']
+    assert not any(item['kind'] == 'role_task_offered' for item in worker['pending_observations'])
+    assert handler['prepare_decisions'](state, person_ids=[worker['id']]) == []
+
+
+def test_worker_can_interrupt_travel_to_take_a_due_duty():
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8501)
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    worker = next(person for person in state['people'].values()
+                  if person.get('job', {}).get('title') == 'head_chef')
+    task = next(task for task in state['work_tasks'].values() if task['type'] == 'meal_preparation')
+    _move_test_clock_to(state, task['due_at'])
+    worker['location'] = 'lobby'
+    worker['intention'] = {'id': 'rest', 'kind': 'rest', 'status': 'active',
+                           'started_at': 0, 'target': None}
+    state, _ = start_leg(state, worker['id'], 'restaurant')
+    state, _ = activate_due_tasks(state)
+    options = handler['available_actions'](state, worker['id'])
+    choice = next(option for option in options if option.get('kind') == 'work_task_travel')
+    request = {'id': 'switch-duty', 'person_id': worker['id'], 'options': options}
+    decision = SimpleNamespace(request_id=request['id'], request=request,
+                               answer={'request_id': request['id'], 'option_id': choice['id']})
+
+    resolved, events = handler['evolve_moment'](state, [decision])
+
+    assert any(event['kind'] == 'travel_interrupted' for event in events)
+    assert (resolved['people'][worker['id']].get('approach') or {}).get('task_id') == task['id']
+
+
+def test_accepting_remote_offer_interrupts_existing_travel():
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8501)
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    worker = next(person for person in state['people'].values()
+                  if person.get('job', {}).get('title') == 'head_chef')
+    manager = next(person for person in state['people'].values() if person['role'] == 'manager')
+    task = next(task for task in state['work_tasks'].values() if task['type'] == 'meal_preparation')
+    state['time'] = task['due_at']
+    task['status'] = 'available'
+    worker['location'] = 'lobby'
+    _give_duty_intention(worker, state['time'])
+    state, _ = start_leg(state, worker['id'], 'restaurant')
+    offer = next(option for option in handler['available_actions'](state, manager['id'])
+                 if option.get('kind') == 'role_task_offer')
+    state, _ = resolve_option(state, manager['id'], offer, None)
+    accept = next(option for option in handler['available_actions'](state, worker['id'])
+                  if option.get('kind') == 'role_task_offer_response'
+                  and option['response'] == 'accept')
+
+    state, events = resolve_option(state, worker['id'], accept, None)
+
+    assert any(event['kind'] == 'travel_interrupted' for event in events)
+    assert state['people'][worker['id']]['approach']['task_id'] == task['id']
 
 
 def test_filtered_observation_does_not_make_engine_repeat_an_empty_same_time_boundary():

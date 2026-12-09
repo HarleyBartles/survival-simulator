@@ -240,6 +240,14 @@ def _respond_to_offer(state, worker_id, option):
                             'task_id': (offer or {}).get('task_id'),
                             'reason': 'worker_or_task_no_longer_eligible'})
         return state, [event]
+    worker = state['people'][worker_id]
+    worker['pending_observations'] = [
+        observation for observation in worker.get('pending_observations', [])
+        if observation.get('event_id') != offer.get('event_id')]
+    if not any(observation.get('kind') == 'role_task_offered'
+               for observation in worker['pending_observations']):
+        worker['decision_reasons'] = [reason for reason in worker.get('decision_reasons', [])
+                                      if reason != 'role_task_offered']
     if action == 'decline':
         offer.update({'status': 'declined', 'responded_at': state['time']})
         kind = 'role_task_offer_declined'
@@ -266,10 +274,11 @@ def _respond_to_offer(state, worker_id, option):
         _notify(state, offer['supervisor_id'], event,
                 f"{worker.get('name', worker_id)} accepted the duty offer")
         if worker.get('location') == task.get('location_id'):
+            interrupted = _cancel_travel(state, worker, 'accepted_role_duty') if worker.get('activity') else []
             task['status'] = 'available'
             state, claimed = _claim(state, worker_id, task)
             offer.update({'status': 'started', 'started_event_id': claimed[-1]['id']})
-            return state, [event, *claimed]
+            return state, [event, *interrupted, *claimed]
         route = _known_route(state, worker, task.get('location_id'))
         if route is None:
             offer.update({'status': 'expired', 'expired_at': state['time']})
@@ -279,6 +288,7 @@ def _respond_to_offer(state, worker_id, option):
                                {'offer_id': offer['id'], 'task_id': task['id'],
                                 'reason': 'route_no_longer_known'})
             return state, [event]
+        interrupted = _cancel_travel(state, worker, 'accepted_role_duty') if worker.get('activity') else []
         worker['approach'] = {'id': f"approach-{worker_id}-{task['id']}",
                               'kind': 'role_task_travel', 'task_id': task['id'],
                               'offer_id': offer['id'], 'target': task['location_id'],
@@ -291,7 +301,7 @@ def _respond_to_offer(state, worker_id, option):
                                    'source_event_id': event['id']})
         state, movement = start_leg(state, worker_id, task['location_id'], 'normal',
                                     route=route)
-        return state, [event, travel_event, *movement]
+        return state, [event, *interrupted, travel_event, *movement]
     else:
         raise ValueError(f'Unsupported role task offer response: {action}')
     event = make_event(state, kind, [worker_id, offer['supervisor_id']], task.get('location_id'),
@@ -369,14 +379,16 @@ def _claim(state, person_id, task):
                                       task['offer_id']) or {}).get('event_id')}
                                  if task.get('offer_id') else {}),
                               'source': deepcopy(task['source'])})
+    progress = task.get('progress_seconds', 0)
     started, activity_events = _start_activity(
-        state, person_id, 'work_task', task['duration_seconds'])
+        state, person_id, 'work_task', max(1, task['duration_seconds'] - progress))
     person['activity'].update({'task_id': task['id'], 'purpose': task['purpose'],
                                'location_id': task['location_id'],
-                               'started_progress_seconds': 0})
+                               'started_progress_seconds': progress})
     start_event = make_event(state, 'work_task_started', [person_id], task['location_id'],
                              {'task_id': task['id'], 'task_type': task['type'],
-                              'purpose': task['purpose'], 'duration_seconds': task['duration_seconds'],
+                              'purpose': task['purpose'],
+                              'duration_seconds': max(1, task['duration_seconds'] - progress),
                               'source_event_id': claim_event['id']})
     task['started_event_id'] = start_event['id']
     if task.get('offer_id'):
@@ -406,13 +418,14 @@ def _resume_role_duty(state, person_id, task, rng):
         route = _known_route(state, person, task['location_id'])
         if not route:
             raise ValueError('Paused duty location is no longer reachable')
+        interrupted = _cancel_travel(state, person, 'selected_role_duty') if person.get('activity') else []
         person['approach'] = {'id': f"approach-{person_id}-{task['id']}",
                               'kind': 'role_task_travel', 'task_id': task['id'],
                               'target': task['location_id'], 'purpose': task['purpose'],
                               'source_event_id': transition['id']}
         state, events = start_leg(state, person_id, task['location_id'], 'normal', rng,
                                   route=route)
-        return state, [transition, *events]
+        return state, [transition, *interrupted, *events]
     return _start_resumed_role_duty(state, person_id, task, transition['id'], rng,
                                     prefix=[transition])
 
@@ -476,7 +489,7 @@ def resolve_option(state, person_id, option, rng):
         return None
     task = state.get('work_tasks', {}).get(option.get('task_id'))
     if not task or task.get('source', {}).get('kind') != 'role_duty_schedule':
-        raise ValueError('Selected role duty no longer exists')
+        return None
     if option.get('kind') == 'work_task_travel':
         person = state['people'][person_id]
         route = _known_route(state, person, task.get('location_id'))
@@ -492,6 +505,7 @@ def resolve_option(state, person_id, option, rng):
                                person.get('location'), {'task_id': task['id'],
                                                         'reason': 'task_or_route_unavailable'})
             return state, [event]
+        interrupted = _cancel_travel(state, person, 'selected_role_duty') if person.get('activity') else []
         person['approach'] = {'id': f"approach-{person_id}-{task['id']}",
                               'kind': 'role_task_travel', 'task_id': task['id'],
                               'target': task['location_id'], 'purpose': task['purpose']}
@@ -501,7 +515,7 @@ def resolve_option(state, person_id, option, rng):
                                    'destination': task['location_id'], 'route': route})
         state, events = start_leg(state, person_id, task['location_id'], 'normal', rng,
                                   route=route)
-        return state, [travel_event, *events]
+        return state, [*interrupted, travel_event, *events]
     return _claim(state, person_id, task)
 
 
