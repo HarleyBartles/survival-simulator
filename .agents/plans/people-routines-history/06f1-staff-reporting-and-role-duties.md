@@ -94,8 +94,8 @@
 
 ## Task 5: Validate behavior and close 6f.1
 
-- [ ] Run focused backend scenario, task, Jev-contract, replay and API tests. Keep long population/provider runs out of the regular full-suite path.
-- [ ] Run frontend boundary/playback tests and production build where UI changed.
+- [x] Run focused backend scenario, task, Jev-contract, replay and API tests. Keep long population/provider runs out of the regular full-suite path.
+- [x] Run frontend boundary/playback tests and production build where UI changed.
 - [ ] Use a bounded real-Jev calm-hotel run to inspect the first evening's work and needs: head chef, cook, restaurant staff, maintenance, security and a person who needs rest/food. Stop after a useful work cycle rather than waiting for the full seven-day run.
 - [ ] Inspect several worker traces. Confirm task status, work progress, personal choices, causal sources, no hidden knowledge and no duplicate decision while an unchanged activity is progressing.
 - [ ] Record any invalid decisions/provider failures as actual evidence and use existing recovery; do not mask them with deterministic fallback choices.
