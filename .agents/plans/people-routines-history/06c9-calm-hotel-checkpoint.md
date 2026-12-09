@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` to implement this plan task-by-task. Keep the checkboxes current.
 
-**Status:** Checkpoint assessed against merged `main` at `163dd16`; awaiting pull request review and merge.
+**Status:** Complete; PR #38 merged to `main` as merge commit `a692e83` after a fresh exact-head review of `2a174bb`.
 
 **Design:** `.agents/plans/people-routines-history/roadmap.md`, section `Finite closure for 6c`; `.agents/specs/intentions-activities-and-travel.md`.
 
@@ -56,8 +56,8 @@ This short checkpoint cannot establish how processing changes across hours or da
 
 ### Task 5: Review and merge
 
-- [ ] Obtain a fresh exact-head subagent review of the plan, evidence and any code changes; address material findings.
-- [ ] Merge the PR only after a clean review, then fast-forward the local checkout to the merged `main` and verify the roadmap dashboard reads the merged checkboxes.
+- [x] Obtain a fresh exact-head subagent review of the plan, evidence and code changes; it found no Critical, Important or Minor findings. The reviewer could not independently recompute live-run metrics because raw worker logs were not retained in its review workspace.
+- [x] Merge PR #38 after clean review, then fast-forward the checkout to merged `main` at `a692e83`. Verify dashboard progress from the merged checkboxes in the stage 6d closeout PR.
 
 ## Acceptance
 
