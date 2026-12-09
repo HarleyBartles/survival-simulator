@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` to implement this plan task-by-task. Keep the checkboxes current.
 
-**Status:** Implementation corrections complete; fresh exact-head re-review and merge pending. The full calm-hotel checkpoint is tracked separately as stage 6c.9.
+**Status:** Complete; PR #37 merged at `163dd16` after fresh exact-head review. The final live checkpoint remains bounded separately as stage 6c.9.
 
 **Design:** `.agents/specs/intentions-activities-and-travel.md`, sections `Completion, retries and continuity` and `Interruptions and decisions`.
 
@@ -70,7 +70,7 @@ The fourth real-Jev run used seed 61308 and run ID `098ef930-3c60-4f71-b69c-8134
 - [x] Update the 6c.7 plan with its post-merge findings and this plan with the fourth real-Jev run, explicitly noting it predates fresh-review corrections; keep stage 6c.9 as the explicit checkpoint gate and 6d pending until that checkpoint is assessed.
 - [x] Keep this plan, design and dashboard checkboxes aligned; keep run JSON, provider packets and raw benchmark output outside Git.
 - [x] Run the focused affected backend tests and `git diff --check`; no test results are committed to the repository.
-- [ ] Obtain a fresh exact-head subagent code and plan review, address all important findings, merge PR #37 only after approval, then fast-forward the local checkout to merged `main`.
+- [x] Obtain a fresh exact-head subagent code and plan review, address all findings, merge PR #37 after approval, then fast-forward the checkout to merged `main` at `163dd16`.
 
 ## Acceptance
 
@@ -79,5 +79,5 @@ The fourth real-Jev run used seed 61308 and run ID `098ef930-3c60-4f71-b69c-8134
 - A family follower's previous destination-specific approach cannot resume at the shared journey's different destination.
 - Repeated successful-but-unproductive approaches retain evidence and are not offered immediately as if completion changed the world.
 - Existing road-inquiry, room-access, family, activity and replay semantics remain covered by meaningful tests.
-- A bounded post-fix real-Jev run and its exact request/answer evidence are recorded. It demonstrated progression and routine activity but did not reach the earlier 60-game-minute target, so stage 6c.9 owns one finite follow-up and assessment. Deterministic validation covers the scheduled housekeeping task mechanics.
+- The recorded real-Jev run predates final review corrections and does not validate them. Stage 6c.9 owns one bounded post-merge checkpoint and assessment. Deterministic validation covers the scheduled housekeeping task mechanics.
 - 6d remains pending until the ordinary-routines checkpoint has been reviewed against its stated evidence.
