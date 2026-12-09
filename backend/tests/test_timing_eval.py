@@ -82,7 +82,7 @@ def test_timing_run_reports_nested_all_person_readiness_scans():
 
     result = run_scenario(state, clock_model='event_driven', step_seconds=None,
                           decision_policy=_continue_encounter, horizon_seconds=60,
-                          state_ownership='owned')
+                          state_ownership='owned', decision_discovery='incremental')
 
     scans = result['scheduler_scan_metrics']
     assert scans['post_choice_readiness']['calls'] == result['boundary_count']
@@ -166,6 +166,82 @@ def test_incremental_discovery_preserves_same_time_encounter_order_and_rng():
     assert incremental['events'] == scan['events']
     assert incremental['final_random_state'] == scan['final_random_state']
     assert incremental['decision_request_digests'] == scan['decision_request_digests']
+
+
+def test_incremental_discovery_includes_a_person_whose_decision_deadline_matures():
+    initial = build_encounter_scenario(seed=61308, horizon_seconds=60)
+    person = initial['people']['person_2']
+    person['activity'] = None
+    person['approach'] = None
+    person['next_decision_at'] = 5
+    person['decision_reasons'] = []
+    person['pending_observations'] = []
+
+    scan = run_scenario(deepcopy(initial), clock_model='event_driven', step_seconds=None,
+                        decision_policy=calm_hotel_choice, horizon_seconds=60)
+    incremental = run_scenario(deepcopy(initial), clock_model='event_driven', step_seconds=None,
+                               decision_policy=calm_hotel_choice, horizon_seconds=60,
+                               decision_discovery='incremental')
+
+    assert incremental['decisions'] == scan['decisions']
+    assert any(item['person_id'] == 'person_2' and item['time'] == 5
+               for item in incremental['decisions'])
+    assert incremental['decision_request_digests'] == scan['decision_request_digests']
+
+
+def test_incremental_work_index_preserves_wakeup_source_ids():
+    state = build_encounter_scenario(seed=61308, horizon_seconds=60)
+    index = IncrementalWorkIndex(state)
+    state['time'] = 4
+    person = state['people']['person_1']
+    person['next_decision_at'] = 4
+    person['decision_reasons'] = ['wait_review']
+    delta = BoundaryWorkDelta()
+    delta.record_decision_wakeup('person_1', 'wait_review', 'event-42')
+
+    index.update_after_boundary(state, delta.as_dict())
+
+    decision = next(item for item in index.queue.pending_items()
+                    if item['key'] == 'decision:4:person_1')
+    assert decision['payload']['reason_sources'] == [
+        {'reason': 'wait_review', 'source_event_id': 'event-42'},
+    ]
+
+
+def test_incremental_discovery_keeps_a_deadline_if_the_clock_has_passed_it():
+    state = build_encounter_scenario(seed=61308, horizon_seconds=60)
+    person = state['people']['person_2']
+    person['activity'] = None
+    person['approach'] = None
+    person['next_decision_at'] = 5
+    index = IncrementalWorkIndex(state)
+    state['time'] = 6
+
+    candidates = index.due_person_ids(state['time'], state)
+
+    assert 'person_2' in candidates
+
+
+def test_scan_reference_does_not_collect_incremental_work_deltas():
+    state = build_encounter_scenario(seed=61308, horizon_seconds=40)
+    evolve = timing_runner.evolve_moment_v13
+    calls = []
+
+    def scan_without_delta(state, answers, **kwargs):
+        assert 'work_delta' not in kwargs
+        calls.append(len(answers))
+        return evolve(state, answers, **kwargs)
+
+    timing_runner.evolve_moment_v13 = scan_without_delta
+    try:
+        result = run_scenario(state, clock_model='event_driven', step_seconds=None,
+                              decision_policy=_continue_encounter, horizon_seconds=40,
+                              decision_discovery='scan')
+    finally:
+        timing_runner.evolve_moment_v13 = evolve
+
+    assert result['boundary_work_deltas'] == []
+    assert calls
 
 
 def test_incremental_index_rebuilds_at_checkpoint_and_replays_remaining_run():
@@ -328,8 +404,6 @@ def test_timing_command_reports_requested_owned_state_mode(tmp_path):
     assert summary['state_ownership_mode'] == 'owned'
     assert summary['full_world_copy_elisions'] > 0
     assert summary['next_boundary_total_ms'] > 0
-    assert summary['work_delta_summary']['boundaries'] > 0
-    assert summary['work_delta_summary']['person_touches'] > 0
     profile = json.loads((output_dir / 'profile.json').read_text(encoding='utf-8'))
     assert profile['state_ownership_mode'] == 'owned'
 
@@ -341,6 +415,16 @@ def test_timing_command_reports_requested_owned_state_mode(tmp_path):
         (snapshot_dir / 'runs.jsonl').read_text(encoding='utf-8').splitlines()[0])
     assert snapshot_summary['state_ownership_mode'] == 'snapshot'
     assert snapshot_summary['full_world_copy_elisions'] == 0
+
+    incremental_dir = tmp_path / 'incremental-evaluation'
+    call_command('evaluate_timing_models', '--seed', '61308', '--horizon-seconds', '20',
+                 '--repeats', '1', '--model', 'event_driven', '--state-ownership', 'owned',
+                 '--decision-discovery', 'incremental',
+                 '--output-dir', str(incremental_dir), verbosity=0)
+    incremental_summary = json.loads(
+        (incremental_dir / 'runs.jsonl').read_text(encoding='utf-8').splitlines()[0])
+    assert incremental_summary['work_delta_summary']['boundaries'] > 0
+    assert incremental_summary['work_delta_summary']['person_touches'] > 0
 
 
 def test_owned_working_state_removes_root_clones_without_changing_run_behavior():

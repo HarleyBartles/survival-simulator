@@ -51,22 +51,30 @@ class IncrementalWorkIndex:
 
     def due_person_ids(self, now, state):
         started = perf_counter()
+        self.queue.now = now
+        decision_ids = set()
         while self.queue.next_time() is not None and self.queue.next_time() < now:
             stale = self.queue.pop_boundary()
+            self.queue.now = now
             self.stale_items_discarded += len(stale['items'])
             for item in stale['items']:
-                if item['kind'] == 'need_threshold' and item['person_id'] is not None:
+                if item['kind'] in ('decision_deadline', 'decision_wakeup'):
+                    if item['person_id'] is not None:
+                        decision_ids.add(item['person_id'])
+                elif item['kind'] == 'need_threshold' and item['person_id'] is not None:
                     self._sync_person_need(state, item['person_id'])
         items = []
         if self.queue.next_time() == now:
             items = self.queue.pop_boundary()['items']
         for item in items:
-            if item['kind'] == 'need_threshold' and item['person_id'] is not None:
+            if item['kind'] in ('decision_deadline', 'decision_wakeup'):
+                if item['person_id'] is not None:
+                    decision_ids.add(item['person_id'])
+            elif item['kind'] == 'need_threshold' and item['person_id'] is not None:
                 self._sync_person_need(state, item['person_id'])
-        ids = {item['person_id'] for item in items
-               if item['kind'] == 'decision_wakeup' and item['person_id'] is not None}
-        ids.update(self.deferred_decision_ids)
-        candidates = sorted(ids, key=lambda person_id: self.person_order.get(person_id, len(self.person_order)))
+        decision_ids.update(self.deferred_decision_ids)
+        candidates = sorted(decision_ids,
+                            key=lambda person_id: self.person_order.get(person_id, len(self.person_order)))
         self.candidate_time_ms += (perf_counter() - started) * 1000
         return candidates
 
@@ -75,7 +83,7 @@ class IncrementalWorkIndex:
         self.deferred_decision_ids.difference_update(prepared)
         self.deferred_decision_ids.update(set(candidate_ids) - prepared)
 
-    def _sync_person(self, state, person_id):
+    def _sync_person(self, state, person_id, decision_wakeups=()):
         self._sync_person_need(state, person_id)
         person = state['people'].get(person_id)
         prefixes = ('decision:', 'decision-deadline:', 'activity:')
@@ -110,20 +118,30 @@ class IncrementalWorkIndex:
             self._schedule(f'decision-deadline:{person_id}', next_decision_at,
                            'decision', 'decision_deadline', person_id)
 
+        explicit_reasons = set()
+        decision_key = f'decision:{self.queue.now}:{person_id}'
+        for wakeup in decision_wakeups:
+            reason = wakeup['reason']
+            item = self.queue.enqueue_decision(
+                person_id, reason, wakeup.get('source_event_id'))
+            self._keys_by_person[person_id].add(item['key'])
+            explicit_reasons.add(reason)
         for reason in person.get('decision_reasons', []):
-            self.queue.enqueue_decision(person_id, reason)
-            self._keys_by_person[person_id].add(f'decision:{self.queue.now}:{person_id}')
+            if reason not in explicit_reasons:
+                item = self.queue.enqueue_decision(person_id, reason)
+                self._keys_by_person[person_id].add(item['key'])
         for observation in person.get('pending_observations', []):
             if observation.get('decision_relevant') is False or observation.get('passive') is True:
                 continue
             kind = observation.get('kind', 'new_observation')
             reason = ('urgent_need' if kind == 'urgent_need'
                       else 'announcement' if kind == 'announcement' else 'perceived_event')
-            self.queue.enqueue_decision(person_id, reason, observation.get('event_id'))
-            self._keys_by_person[person_id].add(f'decision:{self.queue.now}:{person_id}')
-        if (next_decision_at <= self.queue.now and _can_receive_decision(person, self.queue.now)):
-            self.queue.enqueue_decision(person_id, 'decision_deadline')
-            self._keys_by_person[person_id].add(f'decision:{self.queue.now}:{person_id}')
+            item = self.queue.enqueue_decision(person_id, reason, observation.get('event_id'))
+            self._keys_by_person[person_id].add(item['key'])
+        if (next_decision_at <= self.queue.now and _can_receive_decision(person, self.queue.now)
+                and decision_key not in self.queue._items):
+            item = self.queue.enqueue_decision(person_id, 'decision_deadline')
+            self._keys_by_person[person_id].add(item['key'])
 
     def _sync_task(self, state, task_id):
         due_key = f'task-due:{task_id}'
@@ -161,9 +179,11 @@ class IncrementalWorkIndex:
 
         for task_change in delta['task_changes']:
             self._sync_task(state, task_change['task_id'])
-        for person_id in sorted(delta['touched_people'],
+        decision_wakeups = delta['decision_wakeups']
+        touched_people = set(delta['touched_people']) | set(decision_wakeups)
+        for person_id in sorted(touched_people,
                                 key=lambda item: self.person_order.get(item, len(self.person_order))):
-            self._sync_person(state, person_id)
+            self._sync_person(state, person_id, decision_wakeups.get(person_id, ()))
             person = state['people'].get(person_id)
             if not person or not _can_receive_decision(person, self.queue.now):
                 self.deferred_decision_ids.discard(person_id)

@@ -259,7 +259,11 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
     if horizon_seconds <= state['time']:
         raise ValueError('The evaluation horizon must be after the initial simulation time')
     state['configuration']['duration_seconds'] = horizon_seconds
+    started = perf_counter()
+    index_seed_started = perf_counter()
     work_index = IncrementalWorkIndex(state) if decision_discovery == 'incremental' else None
+    index_seed_time_ms = ((perf_counter() - index_seed_started) * 1000
+                          if work_index is not None else 0.0)
     events = []
     decisions = []
     decision_request_digests = []
@@ -279,12 +283,11 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
         'advance_readiness': {'calls': 0, 'total_ms': 0.0},
     }
     incremental_discovery_metrics = {
+        'index_seed_time_ms': index_seed_time_ms,
         'candidate_time_ms': 0.0, 'index_update_time_ms': 0.0,
         'need_boundary_recomputations': 0, 'stale_items_discarded': 0,
         'candidate_people_total': 0, 'max_candidate_people_at_boundary': 0,
     }
-    started = perf_counter()
-
     while state['time'] < horizon_seconds:
         boundary_started = perf_counter()
         boundary_time = state['time']
@@ -329,7 +332,7 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             decisions.append({'time': request['moment'], 'person_id': request['person_id'],
                               'option_id': option_id})
         scripted_choice_ms = (perf_counter() - scripted_choice_started) * 1000
-        boundary_work_delta = BoundaryWorkDelta()
+        boundary_work_delta = BoundaryWorkDelta() if work_index is not None else None
 
         previous_time = state['time']
         engine_started = perf_counter()
@@ -365,8 +368,11 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
                     step_seconds, horizon_seconds, scheduled_event_lateness,
                     activity_lateness, other_deadline_lateness)
                 with fixed_patch, advance_clock_patch:
-                    state, boundary_events = evolve_moment_v13(
-                        state, answers, work_delta=boundary_work_delta)
+                    if boundary_work_delta is None:
+                        state, boundary_events = evolve_moment_v13(state, answers)
+                    else:
+                        state, boundary_events = evolve_moment_v13(
+                            state, answers, work_delta=boundary_work_delta)
                 stepped_boundary_count += 1
             else:
                 def timed_next_boundary(candidate_state):
@@ -378,8 +384,11 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
                         next_boundary_total_ms += (perf_counter() - scan_started) * 1000
 
                 with patch.object(rules_v4, 'next_boundary', timed_next_boundary):
-                    state, boundary_events = evolve_moment_v13(
-                        state, answers, work_delta=boundary_work_delta)
+                    if boundary_work_delta is None:
+                        state, boundary_events = evolve_moment_v13(state, answers)
+                    else:
+                        state, boundary_events = evolve_moment_v13(
+                            state, answers, work_delta=boundary_work_delta)
         boundary_next_boundary_ms = next_boundary_total_ms - next_boundary_before
         if owned_state is not None and state is not owned_state:
             raise RuntimeError('The owned working-state root was replaced during evolution')
@@ -396,7 +405,8 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
         boundary_total_ms = (perf_counter() - boundary_started) * 1000
         boundary_count += 1
         events.extend(boundary_events)
-        boundary_work_deltas.append(boundary_work_delta.as_dict())
+        if boundary_work_delta is not None:
+            boundary_work_deltas.append(boundary_work_delta.as_dict())
         checkpoint_payload_bytes += _payload_size(state)
         event_payload_bytes += sum(_payload_size(event) for event in boundary_events)
         boundary_metrics.append({
