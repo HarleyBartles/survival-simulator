@@ -1,3 +1,5 @@
+from copy import deepcopy
+
 import pytest
 
 from simulation import services
@@ -22,6 +24,36 @@ def committed_and_paused():
     services.commit_moment(run_id)
     services.pause_run(run_id)
     return run_id, moment
+
+
+def test_v17_fork_replays_the_persisted_bootstrap_instead_of_regenerating_it():
+    run_id = services.create_run(9917)
+    run = SimulationRun.objects.get(pk=run_id)
+    original = run.initial_state
+    changed_checkpoint = deepcopy(run.checkpoint)
+    changed_checkpoint['bootstrap']['events'][0]['data']['checkpoint_only'] = True
+    run.checkpoint = changed_checkpoint
+    run.save(update_fields=['checkpoint'])
+    run.refresh_from_db()
+    assert 'checkpoint_only' not in run.initial_state['bootstrap']['events'][0]['data']
+
+    original['bootstrap']['recorded_run_marker'] = 'preserve this generated history'
+    run.initial_state = deepcopy(original)
+    run.checkpoint = deepcopy(original)
+    run.save(update_fields=['initial_state', 'checkpoint'])
+    services.resume_run(run_id)
+    moment = services.prepare_moment(run_id, person_ids=['person_2'])
+    decision = moment.decisions.get()
+    services.record_answer(run_id, {'request_id': decision.request_id,
+                                    'option_id': decision.request['options'][0]['id']})
+    services.commit_moment(run_id)
+    services.pause_run(run_id)
+
+    child_id = fork_run(run_id, 0)
+    child = SimulationRun.objects.get(pk=child_id)
+
+    assert child.initial_state['bootstrap']['recorded_run_marker'] == 'preserve this generated history'
+    assert child.checkpoint['bootstrap']['recorded_run_marker'] == 'preserve this generated history'
 
 
 def test_announcement_reaches_working_speakers_without_forcing_actions():

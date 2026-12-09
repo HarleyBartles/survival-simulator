@@ -69,6 +69,26 @@ def advance_world(state, until, rng):
             result['resources']['fuel_hours'] = 0
             events.append(make_event(result, 'power_lost', [], 'service', {}))
             continue
+        if item['kind'] == 'condition_clear':
+            person = result['people'].get(item.get('person_id'))
+            payload = item.get('payload', item)
+            condition = (payload.get('condition'), payload.get('source_event_id'))
+            if not person or not any((entry.get('kind'), entry.get('source_event_id')) == condition
+                                     for entry in person.get('conditions', [])):
+                continue
+            person['conditions'] = [entry for entry in person['conditions']
+                                    if (entry.get('kind'), entry.get('source_event_id')) != condition]
+            sequence = result.get('event_sequence', 0) + 1
+            result['event_sequence'] = sequence
+            event = {'id': f'event-{sequence}', 'moment': boundary,
+                     'kind': 'condition_cleared', 'actors': [person['id']],
+                     'location': person['location'], 'data': {
+                         'condition': condition[0], 'source_event_id': condition[1],
+                         'reason': payload.get('reason')}}
+            from ..v4.history import record_person_history
+            record_person_history(person, event, 'condition_cleared', payload.get('reason'))
+            events.append(event)
+            continue
         if item['kind'] == 'zombie_inactive':
             person = result['people'][item['person_id']]
             if person['infection']['status'] == 'turned':

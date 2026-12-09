@@ -1,10 +1,10 @@
 # Hotel bootstrap and grounded intentions
 
-Status: agreed design, implementation and calibration pending. This extends [intentions and travel](intentions-activities-and-travel.md), [purposeful waiting and personal pressure](purposeful-waiting-and-personal-pressure.md) and [staff duties](staff-duties-and-tasks.md). Its placement and dependencies are in the [people and routines roadmap](../plans/people-routines-history/roadmap.md). ADR-0016 records the bootstrap boundary. Refresh the implementation plan against the current code before execution.
+Status: accepted design; snapshot v17 implementation in progress and calibration pending. This extends [intentions and travel](intentions-activities-and-travel.md), [purposeful waiting and personal pressure](purposeful-waiting-and-personal-pressure.md) and [staff duties](staff-duties-and-tasks.md). Its placement and dependencies are in the [people and routines roadmap](../plans/people-routines-history/roadmap.md). ADR-0016 records the bootstrap boundary. Refresh the implementation plan against the current code before execution.
 
 ## Purpose
 
-Start the live hotel run at Day 1 18:00 with people whose needs, locations, activities, knowledge and intentions have understandable causes. Generate a compact initial baseline at midnight, advance a seeded, rules-driven bootstrap for 18 hours, then hand its state to the live engine. Jev makes personal choices in the live run; the bootstrap makes no Jev calls. The scenario contains 100 people and one initially infected guest. Children and family behaviour remain separately scoped and do not re-enter the live critical path through this design.
+Start the live hotel run at Day 1 18:00 with people whose needs, locations, activities, knowledge and intentions have understandable causes. Generate a compact initial baseline at midnight, advance a seeded, rules-driven bootstrap for 18 hours, then hand its state to the live engine. Jev makes personal choices in the live run; the bootstrap makes no Jev calls. The scenario contains 100 adults and one initially infected guest. Version 17 clears minor ages and guardian/dependent agency from the active population; child behavior remains documented in earlier versions for separate investigation and is outside this run's critical path.
 
 ## Bootstrap
 
