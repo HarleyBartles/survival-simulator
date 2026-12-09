@@ -32,5 +32,15 @@ test('selected person details show the task target, lifecycle and recorded progr
   expect(screen.getByText(/in progress · bedroom 1 · 900 \/ 2700 seconds/)).toBeInTheDocument();
   expect(screen.getByText('Waiting for the room occupant to respond')).toBeInTheDocument();
   expect(screen.getByText('Last outcome: claimed · scheduled due')).toBeInTheDocument();
-  expect(screen.getByLabelText('Cleaning progress')).toHaveAttribute('value', '900');
+  expect(screen.getByLabelText('Work task progress')).toHaveAttribute('value', '900');
+});
+
+test('role duty shows its work location and blocked result', () => {
+  render(<WorkTaskDetails task={{id: 'duty-meal-preparation-1', type: 'meal_preparation',
+    purpose: 'Prepare an evening batch of meals', location_id: 'kitchen', status: 'blocked',
+    owner_id: null, progress_seconds: 0, duration_seconds: 1200, due_at: 900, review_at: null,
+    result: {status: 'blocked', reason: 'missing_food'}}}/>);
+
+  expect(screen.getByText(/blocked · kitchen · 0 \/ 1200 seconds/)).toBeInTheDocument();
+  expect(screen.getByText('Last outcome: blocked · missing food')).toBeInTheDocument();
 });

@@ -219,10 +219,11 @@ def playback(request, run_id):
                            'deferred': 'The occupant asked housekeeping to return later'}
                           .get(request.get('status')) if request else None)
         projected = {key: task.get(key) for key in
-                     ('id', 'type', 'purpose', 'room_id', 'status', 'owner_id',
+                     ('id', 'type', 'purpose', 'room_id', 'location_id', 'status', 'owner_id',
                       'assignee_id', 'source_request_id', 'source_request_ids',
                       'source_event_id', 'source_decision_option_id',
-                      'progress_seconds', 'duration_seconds', 'due_at', 'review_at')}
+                      'supervisor_id', 'progress_seconds', 'duration_seconds', 'due_at',
+                      'review_at', 'result')}
         projected['waiting_reason'] = waiting_reason
         projected['last_outcome'] = ({'status': updates[-1].get('to'),
                                       'reason': updates[-1].get('reason'),
@@ -249,21 +250,31 @@ def playback(request, run_id):
         return sorted(visible, key=lambda item: item['id'])
 
     def playback_task_offers(person):
-        if person.get('role') not in ('manager', 'housekeeping'):
-            return []
-        return [{key: offer.get(key) for key in (
+        legacy = [{key: offer.get(key) for key in (
             'id', 'request_id', 'task_id', 'manager_id', 'worker_id', 'status',
             'created_at', 'event_id', 'response_event_id')}
             for offer in sorted(state.get('manager_task_offers', {}).values(),
                                 key=lambda item: item['id'])
             if ((person.get('role') == 'manager' and offer.get('manager_id') == person['id'])
                 or (person.get('role') == 'housekeeping' and offer.get('worker_id') == person['id']))]
+        return legacy
 
-    people = [{'id': p['id'], 'name': p['name'], 'role': p['role'], 'location': p['location'],
+    def playback_role_task_offers(person):
+        return [{key: offer.get(key) for key in (
+            'id', 'task_id', 'supervisor_id', 'worker_id', 'status', 'created_at',
+            'event_id', 'response_event_id', 'review_at')}
+            for offer in sorted(state.get('role_task_offers', {}).values(),
+                                key=lambda item: item['id'])
+            if person['id'] in (offer.get('supervisor_id'), offer.get('worker_id'))]
+
+    people = [{'id': p['id'], 'name': p['name'], 'role': p['role'],
+               'job': deepcopy(p.get('job')) if p.get('role') != 'guest' else None,
+               'location': p['location'],
                'health': p['health'], 'infection': p['infection']['status'], 'escaped': p.get('escaped', False),
                'relationships': p['relationships'], 'activity': p.get('activity'),
                'work_task': playback_task(p),
                'service_requests': playback_requests(p), 'task_offers': playback_task_offers(p),
+               'role_task_offers': playback_role_task_offers(p),
                'panic': p.get('panic', 0), 'traits': p.get('traits', {}),
                'concerns': p.get('concerns', []), 'history': p.get('history', []),
                'intention': p.get('intention'), 'attempts': p.get('attempts', []),
@@ -420,17 +431,38 @@ def boundary_person_trace(request, run_id, sequence, person_id):
                 or person_id in (data.get('observed_by') or [])
                 or person_id in (data.get('recipients') or [])
                 or (request_id and data.get('decision_request_id') == request_id)):
-            causal_events.append((boundary_sequence, event_sequence, payload, 'person_event'))
+            relation = ('role_task' if str(payload.get('kind', '')).startswith(
+                ('role_task_', 'work_task_')) else 'person_event')
+            causal_events.append((boundary_sequence, event_sequence, payload, relation))
             if payload.get('id'):
                 event_ids.add(payload['id'])
 
     source_event_ids = {data.get('source_event_id') for _, _, payload, _ in causal_events
                         if (data := payload.get('data') or {}).get('source_event_id')}
     adjacent_states = (moment.snapshot, checkpoint.snapshot if checkpoint else {})
+    role_offer_ids = set()
+    for adjacent_state in adjacent_states:
+        role_offer_ids.update(offer.get('id') for offer in adjacent_state.get(
+            'role_task_offers', {}).values()
+            if person_id in (offer.get('worker_id'), offer.get('supervisor_id')))
     task_ids = {task.get('id') for state in adjacent_states
                 for task in state.get('work_tasks', {}).values()
                 if person_id in (task.get('owner_id'), task.get('assignee_id'),
-                                 task.get('completed_by'))}
+                                 task.get('completed_by'), task.get('supervisor_id'))}
+    task_ids.update(offer.get('task_id') for adjacent_state in adjacent_states
+                    for offer in adjacent_state.get('role_task_offers', {}).values()
+                    if person_id in (offer.get('worker_id'), offer.get('supervisor_id')))
+    role_offer_ids.discard(None)
+    task_ids.discard(None)
+    for boundary_sequence, event_sequence, payload in event_rows:
+        data = payload.get('data') or {}
+        if (data.get('offer_id') in role_offer_ids or data.get('task_id') in task_ids) and (
+                person_id in (payload.get('actors') or [])
+                or person_id in (data.get('worker_id'), data.get('supervisor_id'))):
+            if payload.get('id') not in event_ids:
+                causal_events.append((boundary_sequence, event_sequence, payload, 'role_task'))
+                if payload.get('id'):
+                    event_ids.add(payload['id'])
     activity_ids = {person.get('activity', {}).get('id') for person in (before, after or {})
                     if isinstance(person.get('activity'), dict)}
     activity_ids.discard(None)
@@ -463,14 +495,25 @@ def boundary_person_trace(request, run_id, sequence, person_id):
                      'paused_work_task_id', 'known_location')
 
     def person_tasks(state):
-        fields = ('id', 'type', 'purpose', 'room_id', 'status', 'owner_id', 'assignee_id',
+        fields = ('id', 'type', 'purpose', 'room_id', 'location_id', 'status', 'owner_id', 'assignee_id',
                   'completed_by', 'source_event_id', 'source_request_id', 'source_request_ids',
                   'source_decision_option_id', 'progress_seconds', 'duration_seconds',
-                  'due_at', 'review_at', 'last_outcome')
+                  'due_at', 'review_at', 'last_outcome', 'supervisor_id', 'result')
         return [{key: deepcopy(task.get(key)) for key in fields if key in task}
                 for task in sorted(state.get('work_tasks', {}).values(), key=lambda item: item['id'])
                 if person_id in (task.get('owner_id'), task.get('assignee_id'),
-                                 task.get('completed_by'))]
+                                 task.get('completed_by'), task.get('supervisor_id'))
+                or any(offer.get('task_id') == task.get('id') and person_id in (
+                    offer.get('worker_id'), offer.get('supervisor_id'))
+                    for offer in state.get('role_task_offers', {}).values())]
+
+    def person_role_offers(state):
+        fields = ('id', 'task_id', 'supervisor_id', 'worker_id', 'status',
+                  'created_at', 'event_id', 'response_event_id', 'review_at')
+        return [{key: deepcopy(offer.get(key)) for key in fields if key in offer}
+                for offer in sorted(state.get('role_task_offers', {}).values(),
+                                    key=lambda item: item['id'])
+                if person_id in (offer.get('worker_id'), offer.get('supervisor_id'))]
 
     failure = (run.error if decision and run.error
                and run.error.get('request_id') == request_id else None)
@@ -487,6 +530,8 @@ def boundary_person_trace(request, run_id, sequence, person_id):
                                if after else None),
                      'before_tasks': person_tasks(moment.snapshot),
                      'after_tasks': person_tasks(checkpoint.snapshot) if checkpoint else [],
+                     'before_offers': person_role_offers(moment.snapshot),
+                     'after_offers': person_role_offers(checkpoint.snapshot) if checkpoint else [],
                      'observations': observations,
                      'boundary_status': moment.status,
                      'events': [{'id': event.get('id'), 'time': event.get('moment'),
@@ -528,6 +573,12 @@ def person_detail(request, run_id, person_id):
                             key=lambda item: item['id'])
         if ((stored_person.get('role') == 'manager' and offer.get('manager_id') == person_id)
             or (stored_person.get('role') == 'housekeeping' and offer.get('worker_id') == person_id))]
+    person['role_task_offers'] = [{key: deepcopy(offer.get(key)) for key in (
+        'id', 'task_id', 'supervisor_id', 'worker_id', 'status', 'created_at',
+        'event_id', 'response_event_id', 'review_at')}
+        for offer in sorted(state.get('role_task_offers', {}).values(),
+                            key=lambda item: item['id'])
+        if person_id in (offer.get('worker_id'), offer.get('supervisor_id'))]
     relevant_request_ids = {item['id'] for item in person['service_requests']}
     relevant_tasks = []
     for task in state.get('work_tasks', {}).values():
@@ -543,14 +594,22 @@ def person_detail(request, run_id, person_id):
                 task.get('owner_id') == person_id or task.get('assignee_id') == person_id
                 or task.get('completed_by') == person_id):
             visible = True
+        elif task.get('source', {}).get('kind') == 'role_duty_schedule' and person_id in (
+                task.get('owner_id'), task.get('assignee_id'), task.get('completed_by'),
+                task.get('supervisor_id')):
+            visible = True
+        elif any(offer.get('task_id') == task.get('id') and person_id in (
+                offer.get('worker_id'), offer.get('supervisor_id'))
+                 for offer in state.get('role_task_offers', {}).values()):
+            visible = True
         else:
             visible = False
         if visible:
             relevant_tasks.append({key: deepcopy(task.get(key)) for key in (
-                'id', 'type', 'purpose', 'room_id', 'status', 'owner_id', 'assignee_id',
+                'id', 'type', 'purpose', 'room_id', 'location_id', 'status', 'owner_id', 'assignee_id',
                 'source_request_id', 'source_request_ids', 'source_event_id',
                 'source_decision_option_id', 'assignment_event_id', 'progress_seconds',
-                'duration_seconds', 'due_at', 'review_at')})
+                'duration_seconds', 'due_at', 'review_at', 'supervisor_id', 'result')})
     person['work_tasks'] = sorted(relevant_tasks, key=lambda item: item['id'])
     checkpoint_people = run.checkpoint['people']
     related_people = []

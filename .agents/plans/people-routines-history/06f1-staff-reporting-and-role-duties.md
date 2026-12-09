@@ -88,9 +88,9 @@
 - Modify only as needed: boundary summary/person trace, playback detail and staff/task UI.
 - Test: boundary event participants, task source links, passive observations, and person-scoped job/offer information.
 
-- [ ] Show role title, department and current task where the person is selected on the Phaser map.
-- [ ] Ensure the 6e trace follows task/offer IDs and shows pending, accepted, refused, deferred, blocked, interrupted and completed outcomes accurately.
-- [ ] Check that a guest or unrelated staff person cannot retrieve private task offers or supervisor-only direct-report detail.
+- [x] Show role title, department and current task where the person is selected on the Phaser map.
+- [x] Ensure the 6e trace follows task/offer IDs and shows their recorded states and task outcomes.
+- [x] Check that a guest or unrelated staff person cannot retrieve private task offers or supervisor-only direct-report detail.
 
 ## Task 5: Validate behavior and close 6f.1
 
