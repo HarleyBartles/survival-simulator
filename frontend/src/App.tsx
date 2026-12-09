@@ -7,7 +7,7 @@ import PersonDetail from './components/PersonDetail';
 import RunControls from './components/RunControls';
 import Timeline from './components/Timeline';
 import RoadmapDashboard from './components/RoadmapDashboard';
-import { scenarioClock } from './clock';
+import { formatElapsedTime, scenarioClock } from './clock';
 import './style.css';
 
 export default function App() {
@@ -163,7 +163,7 @@ export default function App() {
         <option value="">Select a run</option>{runs.map(item => <option key={item.id} value={item.id}>{item.id.slice(0, 8)} - {item.status}</option>)}
       </select></label></section>
     {!run ? <p>Create a run or select a previous one to begin.</p> : <>
-      <section className="overview"><div><h2>{scenarioClock(run.start_time_seconds, run.time)}</h2><p>Elapsed: {Math.floor(run.time / 3600)}h {Math.floor(run.time % 3600 / 60)}m</p><p>Status: <strong>{run.status.replaceAll('_', ' ')}</strong></p></div>
+      <section className="overview"><div><h2>{scenarioClock(run.start_time_seconds, run.time)}</h2><p>Elapsed: {formatElapsedTime(run.time)}</p><p>Status: <strong>{run.status.replaceAll('_', ' ')}</strong></p></div>
         <RunControls run={run} busy={busy} workerAvailable={workerAvailable} workerOnline={workerOnline} onAction={action => perform(() => control(action))} />
         {run.decision_phase && <p>Decision phase: {run.decision_phase.replaceAll('_', ' ')}
           {run.pending_decisions ? ` · ${run.pending_decisions} pending` : ''}
@@ -173,7 +173,7 @@ export default function App() {
       <details className="run-diagnostics"><summary>Recent simulation progress</summary>
         <p>Each row is a committed boundary. Wall time measures processing; game time measures simulation progress.</p>
         <ol>{(run.recent_boundaries ?? []).map(item => <li key={item.sequence}>
-          {scenarioClock(run.start_time_seconds, item.game_time)}: +{Math.floor(item.game_seconds / 60)}m game time,
+          {scenarioClock(run.start_time_seconds, item.game_time)}: +{formatElapsedTime(item.game_seconds)} game time,
           {' '}{item.wall_seconds === null ? 'wall time pending' : `${item.wall_seconds.toFixed(2)}s wall time`},
           {' '}{item.decision_count} decisions
         </li>)}</ol>

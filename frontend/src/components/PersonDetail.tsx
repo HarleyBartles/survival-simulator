@@ -1,5 +1,5 @@
 import type { PersonDetails } from '../types';
-import { scenarioClock } from '../clock';
+import { formatElapsedTime, scenarioClock } from '../clock';
 
 export default function PersonDetail({details, close, onLoadEarlier}: {details: PersonDetails; close: () => void; onLoadEarlier: () => void}) {
   const {person, decisions, related_people: relatedPeople = []} = details;
@@ -15,7 +15,7 @@ export default function PersonDetail({details, close, onLoadEarlier}: {details: 
     {typeof person.temporary_caregiver_id === 'string' && <p>Temporary caregiver: {relatedPeople.find(relation => relation.person_id === person.temporary_caregiver_id)?.name ?? person.temporary_caregiver_id}</p>}
     {typeof person.temporary_care === 'object' && person.temporary_care !== null && <p>Temporary care: {JSON.stringify(person.temporary_care)}</p>}
     <p>{scenarioClock(details.clock.start_time_seconds, details.clock.elapsed_seconds)}
-      {' '}· elapsed {Math.floor(details.clock.elapsed_seconds / 3600)}h {Math.floor(details.clock.elapsed_seconds % 3600 / 60)}m</p>
+      {' '}· elapsed {formatElapsedTime(details.clock.elapsed_seconds)}</p>
     <p>Location: {String(person.location).replaceAll('_', ' ')}</p>
     {typeof person.bedroom === 'string' && <p>Assigned room: {person.bedroom.replaceAll('_', ' ')}</p>}
     <details open><summary>Family and relationships</summary>

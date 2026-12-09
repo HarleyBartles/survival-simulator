@@ -20,6 +20,7 @@ beforeEach(() => {
     let data: unknown = {};
     let status = 200;
     if (url === '/api/health/') data = {status: 'ok', ready: true, worker};
+    else if (url === '/api/roadmap-progress/') data = {plans: [], plan_complete: 0, plan_total: 0, task_complete: 0, task_total: 0};
     else if (url === '/api/runs/' && !init?.method) data = { runs: [] };
     else if (url === '/api/runs/' && init?.method === 'POST') { data = run; status = 201; }
     else if (url === '/api/runs/run-1/') data = run;
@@ -39,8 +40,11 @@ test('creates a run and inspects an individual', async () => {
   const user = userEvent.setup();
   render(<App />);
   await user.click(await screen.findByRole('button', { name: 'Create run' }));
+  expect(screen.getByRole('heading', { name: 'Day 1 · 18:05:00' })).toBeInTheDocument();
+  expect(screen.getByText('Elapsed: 0h 5m 0s')).toBeInTheDocument();
   await user.click(await screen.findByRole('button', { name: /Alex/ }));
   expect(await screen.findByRole('heading', { name: 'Alex' })).toBeInTheDocument();
+  expect(screen.getByText(/Day 1 · 18:05:00 · elapsed 0h 5m 0s/)).toBeInTheDocument();
   expect(screen.getByText('guest · age 40 · female')).toBeInTheDocument();
   expect(screen.getByText('Assigned room: bedroom 1')).toBeInTheDocument();
   expect(screen.getByText('Before Day 1, 18:00 (1)')).toBeInTheDocument();
@@ -216,6 +220,9 @@ test('shows an incompatible worker and prevents creating a mismatched run', asyn
     if (String(input) === '/api/health/') return new Response(JSON.stringify({status: 'ok', ready: false,
       worker: {...worker, available: false, compatible: false, state: 'incompatible',
         supported_snapshot_versions: [1, 2]}}), {status: 200});
+    if (String(input) === '/api/roadmap-progress/') return new Response(JSON.stringify({
+      plans: [], plan_complete: 0, plan_total: 0, task_complete: 0, task_total: 0,
+    }), {status: 200});
     if (String(input) === '/api/runs/' && !init?.method) return new Response(JSON.stringify({runs: []}), {status: 200});
     return new Response(JSON.stringify({}), {status: 200});
   });
