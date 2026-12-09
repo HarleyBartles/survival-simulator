@@ -112,7 +112,7 @@ def run_detail(request, run_id):
     open_moment_id = run.moments.filter(status='open').order_by('id').values_list('id', flat=True).first()
     moment = None
     if open_moment_id is not None:
-        moment = Moment.objects.only('id', 'snapshot').get(pk=open_moment_id)
+        moment = Moment.objects.only('id', 'sequence', 'snapshot').get(pk=open_moment_id)
     worker = current_worker_status(run.checkpoint['version'])
     pending = moment.decisions.filter(answer__isnull=True).count() if moment else 0
     answered = moment.decisions.count() - pending if moment else 0
@@ -154,6 +154,7 @@ def run_detail(request, run_id):
             repeat_counts[item['person_id']] = repeat_counts.get(item['person_id'], 0) + 1
     repeated_short_waits = [item for item in wait_rows if repeat_counts.get(item['person_id'], 0) >= 3]
     return Response({**run_data(run), 'worker': worker, 'decision_phase': phase,
+                     'open_moment_sequence': moment.sequence if moment else None,
                      'pending_decisions': pending, 'answered_decisions': answered,
                      'decision_reasons': reasons, 'recent_boundaries': boundaries,
                      'recent_wait_reviews': wait_rows[:20], 'repeated_short_waits': repeated_short_waits[:20]})
@@ -282,10 +283,11 @@ def boundary_summary(request, run_id, sequence):
     moment = get_object_or_404(Moment.objects.only(
         'id', 'run_id', 'sequence', 'time', 'status', 'snapshot', 'created_at', 'committed_at'),
         run=run, sequence=sequence)
-    if moment.status != 'committed':
-        return Response({'error': 'Boundary is not committed'}, status=409)
-    checkpoint = Checkpoint.objects.filter(run=run, moment=moment).only('snapshot').first()
-    if checkpoint is None:
+    if moment.status not in ('committed', 'open'):
+        return Response({'error': 'Boundary is not available for tracing'}, status=409)
+    checkpoint = (Checkpoint.objects.filter(run=run, moment=moment).only('snapshot').first()
+                  if moment.status == 'committed' else None)
+    if moment.status == 'committed' and checkpoint is None:
         return Response({'error': 'Committed boundary checkpoint is unavailable'}, status=409)
 
     previous_time = (Moment.objects.filter(run=run, status='committed', sequence__lt=sequence)
@@ -329,7 +331,8 @@ def boundary_summary(request, run_id, sequence):
                        'data': data})
 
     before_people = moment.snapshot.get('people', {})
-    after_people = checkpoint.snapshot.get('people', {})
+    after_people = (checkpoint.snapshot.get('people', {}) if checkpoint
+                    else moment.snapshot.get('people', {}))
     history_observers = {}
     history_details = {}
     for person_id, after_person in after_people.items():
@@ -378,6 +381,7 @@ def boundary_summary(request, run_id, sequence):
                                  'decision_request_ids': request_ids})
 
     return Response({'sequence': moment.sequence, 'time': moment.time,
+                     'boundary_status': moment.status,
                      'elapsed_simulated_seconds': max(0, moment.time - previous_time),
                      'processing_seconds': ((moment.committed_at - moment.created_at).total_seconds()
                                             if moment.committed_at else None),
@@ -407,20 +411,20 @@ def boundary_person_trace(request, run_id, sequence, person_id):
         if item.request.get('person_id') == person_id), None)
     request_id = decision.request_id if decision else None
     event_rows = list(run.events.filter(moment=moment).order_by('sequence').values_list(
-        'moment__sequence', 'payload'))
+        'moment__sequence', 'sequence', 'payload'))
     causal_events = []
     event_ids = set()
-    for boundary_sequence, payload in event_rows:
+    for boundary_sequence, event_sequence, payload in event_rows:
         data = payload.get('data') or {}
         if (person_id in (payload.get('actors') or [])
                 or person_id in (data.get('observed_by') or [])
                 or person_id in (data.get('recipients') or [])
                 or (request_id and data.get('decision_request_id') == request_id)):
-            causal_events.append((boundary_sequence, payload, 'person_event'))
+            causal_events.append((boundary_sequence, event_sequence, payload, 'person_event'))
             if payload.get('id'):
                 event_ids.add(payload['id'])
 
-    source_event_ids = {data.get('source_event_id') for _, payload, _ in causal_events
+    source_event_ids = {data.get('source_event_id') for _, _, payload, _ in causal_events
                         if (data := payload.get('data') or {}).get('source_event_id')}
     adjacent_states = (moment.snapshot, checkpoint.snapshot if checkpoint else {})
     task_ids = {task.get('id') for state in adjacent_states
@@ -433,9 +437,9 @@ def boundary_person_trace(request, run_id, sequence, person_id):
     linked_boundaries = [value for value in (sequence - 1, sequence + 1) if value >= 0]
     if linked_boundaries:
         adjacent_rows = run.events.filter(moment__sequence__in=linked_boundaries).order_by(
-            'sequence').values_list('moment__sequence', 'payload')
+            'sequence').values_list('moment__sequence', 'sequence', 'payload')
         direct_event_ids = set(event_ids)
-        for boundary_sequence, payload in adjacent_rows:
+        for boundary_sequence, event_sequence, payload in adjacent_rows:
             data = payload.get('data') or {}
             link = None
             if payload.get('id') in source_event_ids or data.get('source_event_id') in direct_event_ids:
@@ -445,7 +449,7 @@ def boundary_person_trace(request, run_id, sequence, person_id):
             elif data.get('source_task_id') in task_ids or data.get('task_id') in task_ids:
                 link = 'source_task'
             if link:
-                causal_events.append((boundary_sequence, payload, link))
+                causal_events.append((boundary_sequence, event_sequence, payload, link))
                 if payload.get('id'):
                     event_ids.add(payload['id'])
 
@@ -484,14 +488,14 @@ def boundary_person_trace(request, run_id, sequence, person_id):
                      'before_tasks': person_tasks(moment.snapshot),
                      'after_tasks': person_tasks(checkpoint.snapshot) if checkpoint else [],
                      'observations': observations,
+                     'boundary_status': moment.status,
                      'events': [{'id': event.get('id'), 'time': event.get('moment'),
                                  'boundary_sequence': boundary_sequence,
                                  'causal_relation': relation,
                                  'kind': event.get('kind'), 'actors': event.get('actors', []),
                                  'location': event.get('location'), 'data': event.get('data') or {}}
-                                for boundary_sequence, event, relation in sorted(
-                                    causal_events, key=lambda item: (item[0], item[1].get('moment', 0),
-                                                                    item[1].get('id', '')))]})
+                                for boundary_sequence, _, event, relation in sorted(
+                                    causal_events, key=lambda item: (item[0], item[1]))]})
 
 
 @local_api(['GET'])

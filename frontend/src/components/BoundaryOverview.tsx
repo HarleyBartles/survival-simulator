@@ -1,14 +1,14 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {formatElapsedTime, scenarioClockWithSeconds} from '../clock';
 
 type Participant = {person_id:string; person_name:string; request_id:string};
 type EventRow = {id:string; time:number; kind:string; actors:string[]; location:string|null;
   observed_by:string[]; recipients:string[]; causal_ids:Record<string,string>; data:Record<string,unknown>};
-type Summary = {sequence:number; time:number; elapsed_simulated_seconds:number; processing_seconds:number|null;
+type Summary = {sequence:number; time:number; boundary_status:'open'|'committed'; elapsed_simulated_seconds:number; processing_seconds:number|null;
   decision_count:number; decision_groups:{reason:string; count:number; people:Participant[]}[];
   observations:{event_id:string; person_id:string; person_name:string; role:string;
     decision_wakeup:boolean; decision_request_ids:string[]}[]; events:EventRow[]};
-type Trace = {sequence:number; time:number; person_id:string;
+type Trace = {sequence:number; time:number; person_id:string; boundary_status:'open'|'committed';
   decision:{request_id:string; status:string; request:{context:Record<string,unknown>; options:{id:string;label:string}[]};
     answer:{option_id:string}|null; failure:{code:string;message:string;attempts:number}|null}|null;
   before:Record<string,unknown>; after:Record<string,unknown>;
@@ -16,16 +16,19 @@ type Trace = {sequence:number; time:number; person_id:string;
   observations:Record<string,unknown>[]; events:{id:string;time:number;kind:string;actors:string[];
     location:string|null;data:Record<string,unknown>}[]};
 
-export default function BoundaryOverview({runId, sequence, startTime, names, onSelectPerson}: {
+export default function BoundaryOverview({runId, sequence, startTime, names, onSelectPerson, boundaryLabel}: {
   runId:string; sequence:number; startTime:number; names:Map<string,string>; onSelectPerson:(id:string)=>void;
+  boundaryLabel?:string;
 }) {
   const [summary,setSummary]=useState<Summary|null>(null);
   const [trace,setTrace]=useState<Trace|null>(null);
   const [selectedPerson,setSelectedPerson]=useState('');
   const [error,setError]=useState('');
+  const traceRequest=useRef(0);
 
   useEffect(()=>{
     let active=true;
+    traceRequest.current+=1;
     setSummary(null); setTrace(null); setSelectedPerson(''); setError('');
     if(sequence<0) return;
     fetch(`/api/runs/${encodeURIComponent(runId)}/boundaries/${sequence}/`)
@@ -36,20 +39,28 @@ export default function BoundaryOverview({runId, sequence, startTime, names, onS
   },[runId,sequence]);
 
   async function selectTrace(personId:string) {
+    const requestNumber=++traceRequest.current;
+    const requestedRun=runId;
+    const requestedSequence=sequence;
     setSelectedPerson(personId); setTrace(null); setError(''); onSelectPerson(personId);
     try {
-      const response=await fetch(`/api/runs/${encodeURIComponent(runId)}/boundaries/${sequence}/people/${encodeURIComponent(personId)}/`);
+      const response=await fetch(`/api/runs/${encodeURIComponent(requestedRun)}/boundaries/${requestedSequence}/people/${encodeURIComponent(personId)}/`);
       if(!response.ok) throw new Error(response.status===409?'This boundary is still open or has no committed checkpoint':'Person trace is unavailable');
-      setTrace(await response.json() as Trace);
-    } catch(reason) { setError(reason instanceof Error ? reason.message : 'Person trace is unavailable'); }
+      const result=await response.json() as Trace;
+      if(requestNumber===traceRequest.current && requestedRun===runId && requestedSequence===sequence
+          && result.person_id===personId && result.sequence===requestedSequence) setTrace(result);
+    } catch(reason) {
+      if(requestNumber===traceRequest.current && requestedRun===runId && requestedSequence===sequence)
+        setError(reason instanceof Error ? reason.message : 'Person trace is unavailable');
+    }
   }
 
   if(sequence<0) return <section className="boundary-overview"><h3>Boundary trace</h3><p>The initial state has no completed boundary to inspect.</p></section>;
   return <section className="boundary-overview" aria-label="Boundary trace">
-    <h3>Boundary {sequence+1}</h3>
+    <h3>{boundaryLabel??`Boundary ${sequence+1}`}</h3>
     {error&&<p role="alert">{error}</p>}
     {summary&&<>
-      <p>{scenarioClockWithSeconds(startTime,summary.time)} · +{formatElapsedTime(summary.elapsed_simulated_seconds)} game time · {summary.processing_seconds===null?'processing pending':`${summary.processing_seconds.toFixed(2)}s wall time`}</p>
+      <p>{scenarioClockWithSeconds(startTime,summary.time)} · +{formatElapsedTime(summary.elapsed_simulated_seconds)} game time · {summary.processing_seconds===null?(summary.boundary_status==='open'?'open, processing in progress':'processing pending'):`${summary.processing_seconds.toFixed(2)}s wall time`}</p>
       <p>{summary.decision_count} decision packets</p>
       <div className="boundary-groups"><h4>Decisions by reason</h4>
         {summary.decision_groups.length===0?<p>No decisions at this boundary.</p>:summary.decision_groups.map(group=><div key={group.reason}>
@@ -72,13 +83,13 @@ export default function BoundaryOverview({runId, sequence, startTime, names, onS
       </div>
     </>}
     {selectedPerson&&<div className="person-boundary-trace"><h4>{names.get(selectedPerson)??selectedPerson} · person trace</h4>
-      {!trace&&!error&&<p>Loading this person's frozen decision and outcomes…</p>}
-      {trace&&<>
+      {(!trace||trace.person_id!==selectedPerson)&&!error&&<p>Loading this person's frozen decision and outcomes…</p>}
+      {trace&&trace.person_id===selectedPerson&&<>
         {trace.decision?<><p>Decision {trace.decision.status}: {trace.decision.answer?.option_id??'no answer recorded'}</p>
           {trace.decision.failure&&<p>Recorded provider failure: {trace.decision.failure.code} · {trace.decision.failure.attempts} attempts · {trace.decision.failure.message}</p>}
           <details><summary>Frozen context and offered choices</summary><pre>{JSON.stringify(trace.decision.request.context,null,2)}</pre><ul>{trace.decision.request.options.map(option=><li key={option.id}>{option.label} ({option.id})</li>)}</ul></details>
         </>:<p>No decision packet for this person at this boundary.</p>}
-        <details><summary>Frozen pre-decision snapshot and post-commit checkpoint</summary><pre>{JSON.stringify({before:trace.before,after:trace.after,before_tasks:trace.before_tasks,after_tasks:trace.after_tasks,observations:trace.observations,events:trace.events},null,2)}</pre></details>
+        <details><summary>{trace.boundary_status==='open'?'Frozen pre-decision state (no post-commit checkpoint yet)':'Frozen pre-decision snapshot and post-commit checkpoint'}</summary><pre>{JSON.stringify({before:trace.before,after:trace.after,before_tasks:trace.before_tasks,after_tasks:trace.after_tasks,observations:trace.observations,events:trace.events},null,2)}</pre></details>
       </>}
     </div>}
   </section>;

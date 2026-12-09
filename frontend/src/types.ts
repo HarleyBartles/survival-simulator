@@ -4,6 +4,7 @@ export type Run = {
   error: null | { request_id: string; code: string; message: string; attempts: number };
   parent: string | null; pause_requested: boolean; stop_requested: boolean;
   worker?: SystemHealth['worker']; decision_phase?: string; pending_decisions?: number;
+  open_moment_sequence?: number | null;
   answered_decisions?: number; decision_reasons?: {person_id: string; reasons: string[]}[];
   recent_boundaries?: {sequence: number; game_time: number; game_seconds: number; wall_seconds: number | null; decision_count: number}[];
   recent_wait_reviews?: {person_id: string; person_name: string; time: number; reason: string; duration_seconds: number | null}[];

@@ -80,15 +80,55 @@ def test_boundary_elapsed_time_is_since_the_prior_committed_boundary(client):
             third['elapsed_simulated_seconds']] == [10, 0, 85]
 
 
-def test_boundary_trace_rejects_open_or_foreign_boundaries(client):
+def test_boundary_summary_exposes_open_decisions_but_rejects_foreign_boundaries(client):
     run_id = services.create_run(6003)
     run = SimulationRun.objects.get(pk=run_id)
-    Moment.objects.create(run=run, sequence=0, time=0, status='open', snapshot=run.checkpoint)
+    open_moment = Moment.objects.create(run=run, sequence=0, time=0, status='open',
+                                       snapshot=run.checkpoint,
+                                       expected_requests=['0:person_1'])
+    Decision.objects.create(moment=open_moment, request_id='0:person_1',
+                            request={'person_id': 'person_1',
+                                     'context': {'decision_reasons': ['scheduled_review']},
+                                     'options': [{'id': 'rest'}]})
     foreign_run_id = services.create_run(6004)
     _record_boundary(SimulationRun.objects.get(pk=foreign_run_id), sequence=0, time=0)
 
-    assert client.get(f'/api/runs/{run_id}/boundaries/0/').status_code == 409
+    response = client.get(f'/api/runs/{run_id}/boundaries/0/')
+    assert response.status_code == 200
+    assert response.json()['boundary_status'] == 'open'
+    assert response.json()['decision_groups'][0]['people'][0]['person_id'] == 'person_1'
+    assert response.json()['processing_seconds'] is None
     assert client.get(f'/api/runs/{run_id}/boundaries/9/').status_code == 404
+
+
+def test_person_trace_preserves_numeric_event_sequence_across_adjacent_boundaries(client):
+    run_id = services.create_run(6009)
+    run = SimulationRun.objects.get(pk=run_id)
+    request_id = '0:person_1'
+    first = _record_boundary(
+        run, sequence=0, time=20,
+        decision={'request_id': request_id,
+                  'request': {'person_id': 'person_1', 'context': {},
+                              'options': [{'id': 'stay'}]},
+                  'answer': {'request_id': request_id, 'option_id': 'stay'}})
+    for event_sequence in (98, 99, 100, 101):
+        WorldEvent.objects.create(run=run, moment=first, sequence=event_sequence,
+                                  payload={'id': f'event-{event_sequence}', 'moment': 20,
+                                           'kind': 'direct', 'actors': ['person_1'],
+                                           'location': 'room', 'data': {}})
+    second = _record_boundary(run, sequence=1, time=20)
+    for event_sequence in (102, 103):
+        WorldEvent.objects.create(run=run, moment=second, sequence=event_sequence,
+                                  payload={'id': f'event-{event_sequence}', 'moment': 20,
+                                           'kind': 'linked', 'actors': ['person_2'],
+                                           'location': 'room',
+                                           'data': {'source_event_id': 'event-98'}})
+
+    trace = client.get(
+        f'/api/runs/{run_id}/boundaries/{first.sequence}/people/person_1/').json()
+
+    assert [event['id'] for event in trace['events']] == [
+        'event-98', 'event-99', 'event-100', 'event-101', 'event-102', 'event-103']
 
 
 def test_boundary_reports_only_recorded_observations_and_links_the_next_wakeup(client):

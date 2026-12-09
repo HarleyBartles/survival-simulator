@@ -144,6 +144,7 @@ def test_run_detail_exposes_pending_batch_and_decision_reasons(client):
     playback = client.get(f'/api/runs/{run_id}/playback/').json()
 
     assert detail['decision_phase'] == 'waiting_for_decisions'
+    assert detail['open_moment_sequence'] == moment.sequence
     assert detail['pending_decisions'] == 1
     assert detail['answered_decisions'] == 0
     assert {'person_id': 'person_1', 'reasons': ['initial_approach']} in detail['decision_reasons']
