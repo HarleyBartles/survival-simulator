@@ -4,6 +4,9 @@ from contextlib import contextmanager
 from copy import deepcopy
 
 from . import v15
+from . import v16_tasks as role_tasks
+from .v4.scheduler import has_eligible_actor_v4, prepare_decisions_v4
+from .v14.person_state import CONTEXT_SEMANTICS_VERSION, DECISION_CONTEXT_MODE
 
 
 SIMULATION_VERSION = 16
@@ -57,13 +60,15 @@ def _assign_staff_jobs(state):
 def generate_scenario_v16(seed):
     state = v15.generate_scenario_v15(seed)
     _assign_staff_jobs(state)
+    role_tasks.seed_role_duties(state)
     state['version'] = SIMULATION_VERSION
     return state
 
 
 def available_decisions_v16(state, person_id):
     with _v15_state(state):
-        return v15.available_decisions_v15(state, person_id)
+        options = v15.available_decisions_v15(state, person_id)
+    return options + role_tasks.options_for_person(state, person_id)
 
 
 def perceive_v16(state, person_id, options=None):
@@ -85,6 +90,17 @@ def perceive_v16(state, person_id, options=None):
         for report in sorted(state['people'].values(), key=lambda item: item['id'])
         if report.get('job', {}).get('supervisor_id') == person_id
     ]
+    context['role_duties'] = [
+        {key: deepcopy(task.get(key)) for key in
+         ('id', 'type', 'department', 'purpose', 'location_id', 'due_at',
+          'status', 'duration_seconds', 'progress_seconds', 'source', 'supervisor_id',
+          'due_reason')}
+        for task in sorted(state.get('work_tasks', {}).values(), key=lambda item: item['id'])
+        if job and task.get('source', {}).get('kind') == 'role_duty_schedule'
+        and task.get('department') == job.get('department')
+        and job.get('title') in task.get('job_titles', ())
+        and task.get('status') not in ('completed', 'blocked', 'cancelled')
+    ]
     fields = context['decision_contract']['fields']
     if job:
         fields['job'] = {
@@ -99,27 +115,38 @@ def perceive_v16(state, person_id, options=None):
         'source': 'the supervisor\'s assigned direct reporting lines',
         'fields': 'person ID, name, existing role and job title only',
         'effect': 'Identifies direct reports only; does not reveal current state or availability.'}
+    fields['role_duties'] = {
+        'source': 'the staff member\'s department work list',
+        'fields': 'matching department duty task, location, schedule, status and progress',
+        'effect': 'Shows role-eligible work facts; accepting a duty is voluntary.'}
     context['decision_contract']['simulation_version'] = SIMULATION_VERSION
     return context
 
 
 def prepare_decisions_v16(state, person_ids=None):
     with _v15_state(state):
-        requests = v15.prepare_decisions_v15(state, person_ids)
+        requests = prepare_decisions_v4(
+            state, options_for=available_decisions_v16, person_ids=person_ids)
     for request in requests:
         request['simulation_version'] = SIMULATION_VERSION
+        request['context_semantics_version'] = CONTEXT_SEMANTICS_VERSION
+        request['decision_context_mode'] = DECISION_CONTEXT_MODE
         request['context'] = perceive_v16(state, request['person_id'], request['options'])
     return requests
 
 
 def has_eligible_actor_v16(state):
     with _v15_state(state):
-        return v15.has_eligible_actor_v15(state)
+        return has_eligible_actor_v4(state)
 
 
 def evolve_moment_v16(snapshot, decisions, *, work_delta=None):
     with _v15_state(snapshot):
-        state, events = v15.evolve_moment_v15(snapshot, decisions, work_delta=work_delta)
+        state, events = v15.evolve_moment_v15(
+            snapshot, decisions, work_delta=work_delta,
+            additional_options_for=role_tasks.options_for_person,
+            resolve_additional_option=role_tasks.resolve_option,
+            complete_role_duty_fn=role_tasks.complete_role_duty)
     state['version'] = SIMULATION_VERSION
     return state, events
 

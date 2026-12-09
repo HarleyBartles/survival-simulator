@@ -475,7 +475,8 @@ def _resolve_arrival(state, person_id, rng):
     return [*([injury] if injury else []), event, *([access_event] if access_event else [])]
 
 
-def _advance_without_routine(state, until, rng, *, complete_approach_fn=None, work_delta=None):
+def _advance_without_routine(state, until, rng, *, complete_approach_fn=None, work_delta=None,
+                            decision_options_for=None):
     if until < state['time']:
         raise ValueError('Cannot advance backwards')
     if complete_approach_fn is None:
@@ -610,21 +611,26 @@ def _advance_without_routine(state, until, rng, *, complete_approach_fn=None, wo
                 result, completed = complete_approach_fn(result, person_id, rng)
                 events.extend(completed)
         result['random_state'] = snapshot(rng)
-        from .scheduler import prepare_decisions_v2
-        if prepare_decisions_v2(result):
+        from .scheduler import prepare_decisions_v2, prepare_decisions_v4
+        requests = (prepare_decisions_v4(result, options_for=decision_options_for)
+                    if decision_options_for is not None else prepare_decisions_v2(result))
+        if requests:
             break
         if boundary == until or (boundary == previous_time and not physical):
             break
     return result, events
 
 
-def advance_v2(state, until, rng, *, complete_approach_fn=None, work_delta=None):
+def advance_v2(state, until, rng, *, complete_approach_fn=None, work_delta=None,
+                decision_options_for=None):
     return _advance_without_routine(state, until, rng,
                                     complete_approach_fn=complete_approach_fn,
-                                    work_delta=work_delta)
+                                    work_delta=work_delta,
+                                    decision_options_for=decision_options_for)
 
 
-def advance_v4(state, until, rng, *, complete_approach_fn=None, work_delta=None):
+def advance_v4(state, until, rng, *, complete_approach_fn=None, work_delta=None,
+                decision_options_for=None):
     """Advance through scheduled boundaries without the version-two routine tick."""
     from .schedule import schedule_event
 
@@ -640,7 +646,8 @@ def advance_v4(state, until, rng, *, complete_approach_fn=None, work_delta=None)
     result['configuration']['routine_step_seconds'] = max(1, until - result['time'])
     result, events = advance_v2(result, until, rng,
                                 complete_approach_fn=complete_approach_fn,
-                                work_delta=work_delta)
+                                work_delta=work_delta,
+                                decision_options_for=decision_options_for)
     legacy = result.pop('scheduled_events', [])
     result['schedule'] = []
     for event in legacy:
