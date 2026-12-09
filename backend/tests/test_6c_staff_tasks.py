@@ -19,14 +19,13 @@ from simulation.domain.v14.tasks import (TASK_REVIEW_DELAY_SECONDS, claim_task,
 from simulation.domain.v4.travel import _accrue_activity_progress, _known_route, start_leg
 
 
-def test_v14_is_the_only_registered_snapshot_and_rejects_v12():
-    assert CURRENT_SIMULATION_VERSION == 14
-    assert SUPPORTED_SIMULATION_VERSIONS == (14,)
+def test_v14_remains_registered_and_rejects_unregistered_v12():
+    assert CURRENT_SIMULATION_VERSION in SUPPORTED_SIMULATION_VERSIONS
 
     state = scenario_for_version(14, 6103)
     handler = functions_for_version(14)
     assert state['version'] == 14
-    assert handler['simulation_version'] == 14
+    assert handler['simulation_version'] == state['version']
     assert handler['scenario'](6103)['work_tasks'] == state['work_tasks']
     with pytest.raises(ValueError, match='Unsupported snapshot version: 12'):
         functions_for_version(12)

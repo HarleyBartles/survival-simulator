@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import Phaser from 'phaser';
 import { scenarioClockWithSeconds } from '../clock';
 import {ActivityDetails, NeedDetails, WorkTaskDetails} from './HotelPlaybackDetails';
+import BoundaryOverview from './BoundaryOverview';
 
 type Activity = { id:string; kind:string; origin:string; destination:string; started_at:number; ends_at:number; status:string; pace:string; activity?:string; label?:string; offering_id?:string; progress_seconds?:number } | null;
 type WorkTask = {id:string;type:string;purpose:string;room_id:string;status:string;owner_id:string|null;
@@ -220,7 +221,9 @@ function MapCanvas({frame, nextFrame, floor, selected, playing, playbackTime, on
   return <div ref={container} className="phaser-canvas" aria-label="Hotel floor map" />;
 }
 
-export default function HotelPlayback({runId,lastMoment}: {runId:string; lastMoment:number|null}) {
+export default function HotelPlayback({runId,lastMoment,openMomentSequence}: {
+  runId:string; lastMoment:number|null; openMomentSequence?:number|null;
+}) {
   const [sequence,setSequence]=useState(-1); const [floor,setFloor]=useState('ground');
   const [frame,setFrame]=useState<Frame|null>(null); const [selected,setSelected]=useState<string|null>(null);
   const [playbackTime,setPlaybackTime]=useState(0); const [nextFrame,setNextFrame]=useState<Frame|null>(null);
@@ -241,10 +244,18 @@ export default function HotelPlayback({runId,lastMoment}: {runId:string; lastMom
   }),33);return()=>window.clearInterval(timer);},[playing,nextTime,lastMoment,sequence,frame]);
   const person=frame?.people.find(p=>p.id===selected);
   const hover=frame?.people.find(p=>p.id===hovered);
+  const personNames=new Map<string,string>();
+  frame?.people.forEach(item=>personNames.set(item.id,item.name));
   return <section className="playback"><div className="playback-heading"><div><p className="eyebrow">RECORDED HOTEL · PHASER PROOF</p><h2>Watch the hotel</h2><p>Room positions are illustrative. The replay uses recorded checkpoints.</p></div><div className="replay-clock">{frame?scenarioClockWithSeconds(frame.start_time_seconds,playbackTime):'Loading…'}</div></div>
     <div className="map-toolbar"><div className="floor-tabs">{[['ground','Ground'],['one','Floor 1'],['two','Floor 2'],['outside','Outside']].map(([id,label])=><button key={id} className={floor===id?'active':''} onClick={()=>setFloor(id)}>{label}</button>)}</div><div className="legend" aria-label="Person marker legend"><span><i className="role-swatch guest"/> Guest</span><span><i className="role-swatch staff"/> Staff</span><span>Ring:</span><span className="ring-state uninfected">Uninfected</span><span className="ring-state bitten">Bitten</span><span className="ring-state turned">Turned</span><span className="ring-state dead">Dead</span></div></div>
     {error&&<p role="alert">{error}</p>}{frame&&<div className="map-layout"><div><MapCanvas frame={frame} nextFrame={nextFrame} floor={floor} selected={selected} playing={playing} playbackTime={playbackTime} onSelect={selectPerson} onHover={hoverPerson}/><p className="map-legend">Dot fill: guest or staff. Ring: infection/health status. Hover for the person’s name and exact status.</p><div className="hover-info" aria-live="polite">{hover?`${hover.name} · ${hover.role} · ${hover.infection} · ${hover.health} · ${hover.location.replaceAll('_',' ')}`:'Hover over a dot for details; click to select.'}</div></div><aside className="map-detail">{person?<><p className="eyebrow">SELECTED PERSON</p><h3>{person.name}</h3><p>{person.role} · {person.health}</p><p><strong>{person.infection}</strong><br/>{person.location.replaceAll('_',' ')}</p><NeedDetails needs={person.needs}/>{person.intention&&<><h4>Current intention</h4><p>{person.intention.kind.replaceAll('_',' ')} · {person.intention.status}<br/><small>{person.intention.reason}</small></p></>}<ActivityDetails activity={person.activity} startTime={frame.start_time_seconds}/><WorkTaskDetails task={person.work_task ?? null}/>{(person.decision_reasons?.length ?? 0)>0&&<><h4>Decision due because</h4><ul>{person.decision_reasons!.map(reason=><li key={reason}>{reason.replaceAll('_',' ')}</li>)}</ul></>}{(person.attempts?.length ?? 0)>0&&<><h4>Recent attempts</h4><ul>{person.attempts!.slice(-3).map((attempt,index)=><li key={`${attempt.approach}-${attempt.target}-${index}`}>{attempt.approach.replaceAll('_',' ')} at {attempt.target.replaceAll('_',' ')} · {attempt.outcome}</li>)}</ul></>}{person.relationships.length?person.relationships.map(rel=>{const other=frame.people.find(p=>p.id===rel.person_id);return <button className="relation" key={rel.person_id} onClick={()=>setSelected(rel.person_id)}>{other?.name ?? rel.person_id}<small>{rel.kind} · trust {rel.trust} · {other?.location.replaceAll('_',' ')}</small></button>}):<p>No recorded relationships</p>}</>:<><p className="eyebrow">EXPLORE THE HOTEL</p><h3>Select a dot</h3><p>See a person’s condition, location and relationships.</p><p>Dots are arranged for readability within each room.</p></>}</aside></div>}
     <div className="playback-controls"><button disabled={lastMoment===null} onClick={()=>{if(sequence===lastMoment){setSequence(-1);setPlaybackTime(frame?.time??0);}setPlaying(!playing);}}>{playing?'Pause playback':'Play recording'}</button><label>Recorded moment <input aria-label="Recorded moment" type="range" min={-1} max={lastMoment??-1} value={sequence} onChange={e=>{setPlaying(false);setSequence(Number(e.target.value));}}/></label><span>{sequence<0?'Start':`${sequence+1} / ${(lastMoment??-1)+1}`} · {playing?'30×':'paused'}</span></div>
     {frame && <p className="moment-summary">Version {frame.version} · {frame.events.length} events at this boundary · {frame.events.filter(e=>e.kind==='moved'||e.kind==='travel_arrived').length} moves · {frame.events.filter(e=>e.kind==='message_shared').length} messages</p>}
+    {frame && <BoundaryOverview key={`committed-${runId}-${frame.sequence}`} runId={runId} sequence={frame.sequence} startTime={frame.start_time_seconds}
+      names={personNames} onSelectPerson={selectPerson} />}
+    {openMomentSequence !== null && openMomentSequence !== undefined &&
+      <BoundaryOverview key={`open-${runId}-${openMomentSequence}`} runId={runId}
+        sequence={openMomentSequence} startTime={frame?.start_time_seconds ?? 0}
+        names={personNames} onSelectPerson={selectPerson} boundaryLabel="Current open decision boundary" />}
   </section>;
 }

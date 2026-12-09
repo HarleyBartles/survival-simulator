@@ -140,8 +140,12 @@
 - [x] Check the repository for an installed or declared pre-commit gate. None is configured in this checkout; the focused backend/frontend tests and frontend production build above passed, and no full-suite run was added.
 - [x] Run one bounded real-Jev scenario with a 180-simulated-second cap to exercise request/forward/manager/worker choices. The post was already claimed in the seeded opening state, so this run did not prove a Jev-selected post claim. Preserve provider failures as recorded failures, and retain no credentials or raw provider packets in Git.
 - [x] Inspect the request and task events from run creation through manager forwarding and a worker response; confirm behavior is explainable and no unrelated person receives the report.
-- [ ] Update this plan, the 6c.10 closeout and roadmap checkboxes; mark 6d complete only after implementation is merged and fresh-reviewed.
-- [ ] Obtain a fresh exact-head subagent review against `REVIEW.md` and ADR-0010, fix material findings, publish a draft PR, mark ready only after green review, merge, and fast-forward the checkout to `main`.
+- [x] Update this plan and roadmap checkboxes after merge. The 6c.10 closeout was already complete on merged main; stage 6g now contains the checkpoint-reconstruction evaluation and its limits. Mark 6d complete only after implementation is merged and fresh-reviewed.
+- [x] Obtain a fresh exact-head subagent review against `REVIEW.md` and ADR-0010; fix the duplicate offered-choice finding and obtain clean review of the resulting head; publish a draft PR, mark ready after green focused checks and review, merge PR #40, and fast-forward the checkout to `main`.
+
+## Closeout
+
+PR #40 merged on 2026-12-09 as `00a58a66ac362377a2c4b46dd8b3a86057f8e878`. Exact-head review first found an assigned-request duplicate choice that was already blocked at delivery; option generation now suppresses assigned requests too. The new option-level test failed before the fix. The final reviewed head was `2662bc2fdb85be6740d1734b03f6225b49a4c65c`; review reported no material findings. Focused backend coverage passed (119 tests), and the focused frontend tests and production build passed. No repository pre-commit hook was configured. The main checkout is fast-forwarded to the merge commit.
 
 ## Acceptance
 

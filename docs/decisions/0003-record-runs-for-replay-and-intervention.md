@@ -20,4 +20,4 @@ Persist sufficient run state and history to replay the recorded path to a commit
 
 ## Consequences
 
-The application must preserve decision inputs and answers, scenario configuration, random state and event ordering alongside checkpoints and branch lineage. Replay and recovery need version-aware state handling. Comparisons show the outcomes of particular recorded runs; they do not alone establish a general causal effect.
+The application must preserve decision inputs and answers, scenario configuration, random state and event ordering alongside checkpoints and branch lineage. Replay and recovery need version-aware state handling. Events emitted by a selected option resolver record its decision request and option IDs under a new simulation version; later deterministic events use their own source identifiers. A trace may follow stored links but must not infer causality from actor or timestamp overlap. Comparisons show the outcomes of particular recorded runs; they do not alone establish a general causal effect.

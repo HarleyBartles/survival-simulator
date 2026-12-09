@@ -112,7 +112,7 @@ def run_detail(request, run_id):
     open_moment_id = run.moments.filter(status='open').order_by('id').values_list('id', flat=True).first()
     moment = None
     if open_moment_id is not None:
-        moment = Moment.objects.only('id', 'snapshot').get(pk=open_moment_id)
+        moment = Moment.objects.only('id', 'sequence', 'snapshot').get(pk=open_moment_id)
     worker = current_worker_status(run.checkpoint['version'])
     pending = moment.decisions.filter(answer__isnull=True).count() if moment else 0
     answered = moment.decisions.count() - pending if moment else 0
@@ -154,6 +154,7 @@ def run_detail(request, run_id):
             repeat_counts[item['person_id']] = repeat_counts.get(item['person_id'], 0) + 1
     repeated_short_waits = [item for item in wait_rows if repeat_counts.get(item['person_id'], 0) >= 3]
     return Response({**run_data(run), 'worker': worker, 'decision_phase': phase,
+                     'open_moment_sequence': moment.sequence if moment else None,
                      'pending_decisions': pending, 'answered_decisions': answered,
                      'decision_reasons': reasons, 'recent_boundaries': boundaries,
                      'recent_wait_reviews': wait_rows[:20], 'repeated_short_waits': repeated_short_waits[:20]})
@@ -274,6 +275,227 @@ def playback(request, run_id):
                      'version': state['version'], 'people': people,
                      'events': list(run.events.filter(moment__sequence=sequence).values_list('payload', flat=True))
                      if sequence >= 0 else []})
+
+
+@local_api(['GET'])
+def boundary_summary(request, run_id, sequence):
+    run = get_object_or_404(SimulationRun, pk=run_id)
+    moment = get_object_or_404(Moment.objects.only(
+        'id', 'run_id', 'sequence', 'time', 'status', 'snapshot', 'created_at', 'committed_at'),
+        run=run, sequence=sequence)
+    if moment.status not in ('committed', 'open'):
+        return Response({'error': 'Boundary is not available for tracing'}, status=409)
+    checkpoint = (Checkpoint.objects.filter(run=run, moment=moment).only('snapshot').first()
+                  if moment.status == 'committed' else None)
+    if moment.status == 'committed' and checkpoint is None:
+        return Response({'error': 'Committed boundary checkpoint is unavailable'}, status=409)
+
+    previous_time = (Moment.objects.filter(run=run, status='committed', sequence__lt=sequence)
+                     .order_by('-sequence').values_list('time', flat=True).first())
+    if previous_time is None:
+        previous_time = run.initial_state.get('time', moment.time)
+
+    groups = {}
+    decisions = list(moment.decisions.only('request_id', 'request', 'answer').order_by('request_id'))
+    for decision in decisions:
+        packet = decision.request
+        context = packet.get('context') or {}
+        person_id = packet.get('person_id')
+        person = moment.snapshot.get('people', {}).get(person_id, {})
+        person_context = context.get('person') or {}
+        entry = {'person_id': person_id,
+                 'person_name': person_context.get('name') or person.get('name') or person_id,
+                 'request_id': decision.request_id}
+        reasons = context.get('decision_reasons') or ['unspecified']
+        for reason in dict.fromkeys(reasons):
+            group = groups.setdefault(reason, {'reason': reason, 'count': 0, 'people': []})
+            group['count'] += 1
+            group['people'].append(entry)
+
+    event_rows = list(run.events.filter(moment=moment).order_by('sequence').values_list(
+        'payload', flat=True))
+    event_by_id = {payload.get('id'): payload for payload in event_rows if payload.get('id')}
+    events = []
+    for payload in event_rows:
+        data = payload.get('data') or {}
+        events.append({'id': payload.get('id'), 'time': payload.get('moment'),
+                       'kind': payload.get('kind'), 'actors': payload.get('actors', []),
+                       'location': payload.get('location'),
+                       'observed_by': data.get('observed_by', []),
+                       'recipients': data.get('recipients', []),
+                       'causal_ids': {key: value for key, value in data.items()
+                                      if key in ('decision_request_id', 'decision_option_id',
+                                                 'source_event_id', 'source_activity_id',
+                                                 'source_task_id', 'source_request_id',
+                                                 'request_id')},
+                       'data': data})
+
+    before_people = moment.snapshot.get('people', {})
+    after_people = (checkpoint.snapshot.get('people', {}) if checkpoint
+                    else moment.snapshot.get('people', {}))
+    history_observers = {}
+    history_details = {}
+    for person_id, after_person in after_people.items():
+        before_event_ids = {item.get('event_id') for item in
+                            before_people.get(person_id, {}).get('history', [])
+                            if item.get('event_id')}
+        for item in after_person.get('history', []):
+            event_id = item.get('event_id')
+            if event_id and event_id not in before_event_ids and event_id in event_by_id:
+                history_observers.setdefault(event_id, set()).add(person_id)
+                history_details[(event_id, person_id)] = item
+
+    next_moment = Moment.objects.filter(run=run, sequence=sequence + 1).only('id').first()
+    decision_requests_by_observation = {}
+    if next_moment is not None:
+        for decision in next_moment.decisions.only('request_id', 'request'):
+            request_context = decision.request.get('context') or {}
+            person_id = decision.request.get('person_id')
+            for observation in request_context.get('observations', []):
+                event_id = observation.get('event_id')
+                if event_id in event_by_id:
+                    decision_requests_by_observation.setdefault((event_id, person_id), []).append({
+                        'request_id': decision.request_id,
+                        'wakeup': 'perceived_event' in request_context.get('decision_reasons', []),
+                    })
+
+    observations = []
+    for event_id, payload in event_by_id.items():
+        data = payload.get('data') or {}
+        actors = set(payload.get('actors') or [])
+        observed_by = set(data.get('observed_by') or []) | history_observers.get(event_id, set())
+        recipients = set(data.get('recipients') or [])
+        for person_id in sorted((observed_by | recipients) - actors):
+            person = after_people.get(person_id)
+            if person is None:
+                continue
+            request_records = decision_requests_by_observation.get((event_id, person_id), [])
+            request_ids = sorted({item['request_id'] for item in request_records})
+            detail = history_details.get((event_id, person_id), {})
+            observations.append({'event_id': event_id, 'person_id': person_id,
+                                 'person_name': person.get('name', person_id),
+                                 'kind': detail.get('kind') or payload.get('kind'),
+                                 'time': detail.get('time', payload.get('moment')),
+                                 'role': 'recipient' if person_id in recipients else 'observer',
+                                 'decision_wakeup': any(item['wakeup'] for item in request_records),
+                                 'decision_request_ids': request_ids})
+
+    return Response({'sequence': moment.sequence, 'time': moment.time,
+                     'boundary_status': moment.status,
+                     'elapsed_simulated_seconds': max(0, moment.time - previous_time),
+                     'processing_seconds': ((moment.committed_at - moment.created_at).total_seconds()
+                                            if moment.committed_at else None),
+                     'decision_count': len(decisions),
+                     'decision_groups': [groups[key] for key in sorted(groups)],
+                     'observations': observations,
+                     'events': events})
+
+
+@local_api(['GET'])
+def boundary_person_trace(request, run_id, sequence, person_id):
+    run = get_object_or_404(SimulationRun, pk=run_id)
+    moment = get_object_or_404(Moment.objects.only(
+        'id', 'run_id', 'sequence', 'time', 'status', 'snapshot'),
+        run=run, sequence=sequence)
+    if moment.status not in ('committed', 'open'):
+        return Response({'error': 'Boundary is not available for tracing'}, status=409)
+    before = moment.snapshot.get('people', {}).get(person_id)
+    checkpoint = (Checkpoint.objects.filter(run=run, moment=moment).only('snapshot').first()
+                  if moment.status == 'committed' else None)
+    after = checkpoint.snapshot.get('people', {}).get(person_id) if checkpoint else None
+    if before is None or (moment.status == 'committed' and after is None):
+        return Response({'error': 'Person not found in this boundary'}, status=404)
+
+    decision = next((item for item in moment.decisions.only(
+        'request_id', 'request', 'answer').order_by('request_id')
+        if item.request.get('person_id') == person_id), None)
+    request_id = decision.request_id if decision else None
+    event_rows = list(run.events.filter(moment=moment).order_by('sequence').values_list(
+        'moment__sequence', 'sequence', 'payload'))
+    causal_events = []
+    event_ids = set()
+    for boundary_sequence, event_sequence, payload in event_rows:
+        data = payload.get('data') or {}
+        if (person_id in (payload.get('actors') or [])
+                or person_id in (data.get('observed_by') or [])
+                or person_id in (data.get('recipients') or [])
+                or (request_id and data.get('decision_request_id') == request_id)):
+            causal_events.append((boundary_sequence, event_sequence, payload, 'person_event'))
+            if payload.get('id'):
+                event_ids.add(payload['id'])
+
+    source_event_ids = {data.get('source_event_id') for _, _, payload, _ in causal_events
+                        if (data := payload.get('data') or {}).get('source_event_id')}
+    adjacent_states = (moment.snapshot, checkpoint.snapshot if checkpoint else {})
+    task_ids = {task.get('id') for state in adjacent_states
+                for task in state.get('work_tasks', {}).values()
+                if person_id in (task.get('owner_id'), task.get('assignee_id'),
+                                 task.get('completed_by'))}
+    activity_ids = {person.get('activity', {}).get('id') for person in (before, after or {})
+                    if isinstance(person.get('activity'), dict)}
+    activity_ids.discard(None)
+    linked_boundaries = [value for value in (sequence - 1, sequence + 1) if value >= 0]
+    if linked_boundaries:
+        adjacent_rows = run.events.filter(moment__sequence__in=linked_boundaries).order_by(
+            'sequence').values_list('moment__sequence', 'sequence', 'payload')
+        direct_event_ids = set(event_ids)
+        for boundary_sequence, event_sequence, payload in adjacent_rows:
+            data = payload.get('data') or {}
+            link = None
+            if payload.get('id') in source_event_ids or data.get('source_event_id') in direct_event_ids:
+                link = 'source_event'
+            elif data.get('source_activity_id') in activity_ids or data.get('activity_id') in activity_ids:
+                link = 'source_activity'
+            elif data.get('source_task_id') in task_ids or data.get('task_id') in task_ids:
+                link = 'source_task'
+            if link:
+                causal_events.append((boundary_sequence, event_sequence, payload, link))
+                if payload.get('id'):
+                    event_ids.add(payload['id'])
+
+    previous_history_ids = {item.get('event_id') for item in
+                             before.get('history', []) if item.get('event_id')}
+    observations = [item for item in (after or {}).get('history', [])
+                    if item.get('event_id') in event_ids
+                    and item.get('event_id') not in previous_history_ids]
+    person_fields = ('location', 'status', 'health', 'infection', 'panic', 'needs',
+                     'intention', 'approach', 'activity', 'active_work_task_id',
+                     'paused_work_task_id', 'known_location')
+
+    def person_tasks(state):
+        fields = ('id', 'type', 'purpose', 'room_id', 'status', 'owner_id', 'assignee_id',
+                  'completed_by', 'source_event_id', 'source_request_id', 'source_request_ids',
+                  'source_decision_option_id', 'progress_seconds', 'duration_seconds',
+                  'due_at', 'review_at', 'last_outcome')
+        return [{key: deepcopy(task.get(key)) for key in fields if key in task}
+                for task in sorted(state.get('work_tasks', {}).values(), key=lambda item: item['id'])
+                if person_id in (task.get('owner_id'), task.get('assignee_id'),
+                                 task.get('completed_by'))]
+
+    failure = (run.error if decision and run.error
+               and run.error.get('request_id') == request_id else None)
+    return Response({'sequence': moment.sequence, 'time': moment.time,
+                     'person_id': person_id,
+                     'decision': ({'request_id': request_id,
+                                   'status': ('answered' if decision.answer is not None else
+                                              'failed' if failure else 'pending'),
+                                   'request': decision.request,
+                                   'answer': decision.answer,
+                                   'failure': failure} if decision else None),
+                     'before': {key: before.get(key) for key in person_fields if key in before},
+                     'after': ({key: after.get(key) for key in person_fields if key in after}
+                               if after else None),
+                     'before_tasks': person_tasks(moment.snapshot),
+                     'after_tasks': person_tasks(checkpoint.snapshot) if checkpoint else [],
+                     'observations': observations,
+                     'boundary_status': moment.status,
+                     'events': [{'id': event.get('id'), 'time': event.get('moment'),
+                                 'boundary_sequence': boundary_sequence,
+                                 'causal_relation': relation,
+                                 'kind': event.get('kind'), 'actors': event.get('actors', []),
+                                 'location': event.get('location'), 'data': event.get('data') or {}}
+                                for boundary_sequence, _, event, relation in sorted(
+                                    causal_events, key=lambda item: (item[0], item[1]))]})
 
 
 @local_api(['GET'])

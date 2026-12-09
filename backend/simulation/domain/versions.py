@@ -98,7 +98,26 @@ def _version_14():
             'decision_context_mode': DECISION_CONTEXT_MODE}
 
 
-VERSION_REGISTRY = {14: _version_14}
+def _version_15():
+    from .v15 import (available_decisions_v15, build_relationship_update_requests_v15,
+                      evolve_moment_v15, generate_scenario_v15, has_eligible_actor_v15,
+                      perceive_v15, prepare_decisions_v15, validate_weight_update_v15)
+    from .v14.person_state import CONTEXT_SEMANTICS_VERSION, DECISION_CONTEXT_MODE
+    from .v15 import SIMULATION_VERSION
+    return {'available_actions': available_decisions_v15, 'perceive': perceive_v15,
+            'prepare_decisions': prepare_decisions_v15, 'scenario': generate_scenario_v15,
+            'evolve_moment': evolve_moment_v15, 'has_eligible_actor': has_eligible_actor_v15,
+            'apply_announcement': _version_14()['apply_announcement'],
+            'build_relationship_update_requests': build_relationship_update_requests_v15,
+            'validate_weight_update': validate_weight_update_v15,
+            'simulation_version': SIMULATION_VERSION,
+            'context_semantics_version': CONTEXT_SEMANTICS_VERSION,
+            'decision_context_mode': DECISION_CONTEXT_MODE}
+
+
+from .v15 import SIMULATION_VERSION as CURRENT_RULES_VERSION
+
+VERSION_REGISTRY = {14: _version_14, CURRENT_RULES_VERSION: _version_15}
 CURRENT_SIMULATION_VERSION = max(VERSION_REGISTRY)
 SUPPORTED_SIMULATION_VERSIONS = tuple(VERSION_REGISTRY)
 
@@ -106,7 +125,7 @@ SUPPORTED_SIMULATION_VERSIONS = tuple(VERSION_REGISTRY)
 def _handler_for_version(version):
     if not isinstance(version, int) or isinstance(version, bool):
         raise ValueError(f'Unsupported snapshot version: {version}')
-    if version != CURRENT_SIMULATION_VERSION:
+    if version not in VERSION_REGISTRY:
         raise ValueError(f'Unsupported snapshot version: {version}')
     try:
         return VERSION_REGISTRY[version]()

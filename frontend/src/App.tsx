@@ -187,7 +187,8 @@ export default function App() {
         <button disabled={busy || !message.trim()} onClick={() => perform(announce)}>Send announcement</button></section>}
       {run.last_moment !== null && <section className="fork"><label>Fork at moment <input type="number" min="0" max={run.last_moment} placeholder={String(run.last_moment)} value={forkSequence} onChange={event => setForkSequence(event.target.value)} /></label>
         <button disabled={busy} onClick={() => perform(fork)}>Fork run</button><small>Leave blank for the latest committed moment.</small></section>}
-      <HotelPlayback runId={run.id} lastMoment={run.last_moment} />
+      <HotelPlayback runId={run.id} lastMoment={run.last_moment}
+        openMomentSequence={run.open_moment_sequence ?? null} />
       <div className="layout"><HotelView locations={locations} connections={connections} selectPerson={setSelected} />
         {person ? <PersonDetail details={person} close={() => setSelected(null)} onLoadEarlier={() => perform(loadEarlierDecisions)} /> :
           <Timeline events={events} startTimeSeconds={run.start_time_seconds} more={cursor === null ? undefined : () => perform(moreEvents)}

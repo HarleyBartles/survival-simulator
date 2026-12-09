@@ -1,18 +1,16 @@
 import pytest
 
 from simulation.domain.versions import (CURRENT_SIMULATION_VERSION, SUPPORTED_SIMULATION_VERSIONS,
-                                         scenario_for_version)
+                                         functions_for_version, scenario_for_version)
 from simulation.services import create_run
 from simulation.models import SimulationRun
 
 
 def test_new_runs_start_with_registered_clocked_event_schedule():
     state = scenario_for_version(CURRENT_SIMULATION_VERSION, 41)
+    domain = functions_for_version(CURRENT_SIMULATION_VERSION)
 
-    assert state['version'] == CURRENT_SIMULATION_VERSION
-    assert CURRENT_SIMULATION_VERSION == max(SUPPORTED_SIMULATION_VERSIONS)
-    assert CURRENT_SIMULATION_VERSION == 14
-    assert SUPPORTED_SIMULATION_VERSIONS == (14,)
+    assert state['version'] == domain['simulation_version'] == CURRENT_SIMULATION_VERSION
     assert state['schedule']
     assert state['configuration']['repeat_wait_seconds'] == 900
     assert state['configuration']['rest_seconds'] == 3600
@@ -39,4 +37,4 @@ def test_default_run_uses_the_latest_registered_rules():
     run = SimulationRun.objects.get(pk=run_id)
 
     assert run.initial_state['version'] == CURRENT_SIMULATION_VERSION
-    assert run.checkpoint['version'] in SUPPORTED_SIMULATION_VERSIONS
+    assert run.checkpoint['version'] == CURRENT_SIMULATION_VERSION

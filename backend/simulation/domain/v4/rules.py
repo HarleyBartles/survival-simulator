@@ -299,7 +299,8 @@ def _resolve_one(state, person_id, option_id, rng, offered_options):
 
 
 def resolve_decisions_v4(snapshot, answers, rng, *, options_for=available_decisions_v4,
-                         resolve_one=_resolve_one, work_delta=None):
+                         resolve_one=_resolve_one, work_delta=None,
+                         decision_request_ids=None):
     offered = {person_id: options_for(snapshot, person_id)
                for person_id in snapshot['people']}
     if isinstance(snapshot, OwnedSimulationState):
@@ -313,6 +314,12 @@ def resolve_decisions_v4(snapshot, answers, rng, *, options_for=available_decisi
     for answer in sorted(answers, key=lambda item: item['person_id']):
         person_id, option_id = answer['person_id'], answer['option_id']
         state, emitted = resolve_one(state, person_id, option_id, rng, offered[person_id])
+        request_id = (decision_request_ids or {}).get(person_id)
+        if request_id:
+            for event in emitted:
+                data = event.setdefault('data', {})
+                data['decision_request_id'] = request_id
+                data['decision_option_id'] = option_id
         state['people'][person_id]['decision_reasons'] = []
         if work_delta is not None:
             work_delta.record_person_changed(person_id)
@@ -323,7 +330,8 @@ def resolve_decisions_v4(snapshot, answers, rng, *, options_for=available_decisi
 
 
 def evolve_moment_v4(snapshot, decisions, *, options_for=available_decisions_v4,
-                     resolve_one=_resolve_one, advance=advance_v4, work_delta=None):
+                     resolve_one=_resolve_one, advance=advance_v4, work_delta=None,
+                     record_decision_provenance=False):
     schedule_before = deepcopy(snapshot.get('schedule', [])) if work_delta is not None else None
     previous_time = snapshot['time']
     previous_same_time_count = snapshot.get('same_time_boundary_count', 0)
@@ -336,7 +344,10 @@ def evolve_moment_v4(snapshot, decisions, *, options_for=available_decisions_v4,
     state, events = resolve_decisions_v4(snapshot, [
         {'person_id': decision.request['person_id'], 'option_id': decision.answer['option_id']}
         for decision in decisions], rng, options_for=options_for, resolve_one=resolve_one,
-        work_delta=work_delta)
+        work_delta=work_delta,
+        decision_request_ids=({decision.request['person_id']: decision.request_id
+                               for decision in decisions}
+                              if record_decision_provenance else None))
     from .scheduler import has_due_decision_v4
     immediate_follow_up = has_due_decision_v4(state, options_for=options_for)
     boundary = state['time'] if immediate_follow_up else next_boundary(state)
