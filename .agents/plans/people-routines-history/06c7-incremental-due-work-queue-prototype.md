@@ -121,10 +121,18 @@
 - cProfile was used only to rank functions. `evolve_moment_v13`, `resolve_decisions_v4`, `available_decisions_v13` and repeated `deepcopy` work dominate; next-boundary discovery and candidate selection are small. Profiled wall time is excluded from the comparison above.
 - The generator cannot vary population without changing its canonical scenario rules, so a 500-person scaling claim is not made. Keep the current scan. Reopen only after a larger behaviorally valid scenario shows candidate preparation is a significant share of total runtime; measure inner readiness and next-boundary scans separately before choosing another queue design.
 
+#### Post-merge ordinary-hotel checkpoint
+
+- PR #36 merged at `e2e78b4` after fresh exact-head code and plan reviews. The review passed 60 focused tests and independently confirmed scan/index parity for 1,800 simulated seconds.
+- The post-merge 100-person v13 run used seed 61308 and real OpenRouter Jev calls. It started at 18:00 and was stopped at elapsed second 340 after 88 committed moments, 231 choices, 643 events and about $0.0623 recorded choice usage. Seventy of 87 consecutive moment gaps were zero seconds.
+- The run exposed a real same-time intention loop: receptionist Wendy alternated `change:help` and `resume_paused:abandon_active` 34 times each at t=340 because `help` had no feasible option in her packet. Housekeeping worker Kristopher completed the same 30-second first-aid check with no observed change five times after its first attempt, then attempted it again. These findings are recorded as the next bounded repair, stage 6c.8.
+- Guests did use meal/drink offerings, downtime and purposeful waits. The 40 scheduled housekeeping tasks remained pending at elapsed second 340; their due time is 54,000 seconds (15 hours after the 18:00 start). This short live run does not establish cleaning behavior or a complete ordinary-routines checkpoint. Keep 6d pending and repeat the checkpoint after 6c.8.
+- The post-fix real-Jev run for stage 6c.8 (seed 61308, run `098ef930-3c60-4f71-b69c-8134f2785ebf`) reached elapsed second 735 with 39 committed moments, 227 decisions, 745 events and about $0.05354 recorded choice usage. It showed offering, downtime, wait, food and drink activity and no unavailable care options. Fourteen of 38 moment gaps were zero seconds. About 11 minutes wall time yielded 12 minutes 15 seconds of game time, so the planned 60-minute checkpoint was not achievable within its 30-minute cap at the measured pace. The bounded follow-up is stage 6c.9; do not claim the full ordinary-routines checkpoint or cleaning-window behavior from this sample.
+
 ### Task 5: Close out the prototype and keep the roadmap accurate
 
 - [x] Update checkboxes and roadmap from measured evidence; leave raw run output out of Git.
-- [ ] Obtain fresh exact-head subagent review, address findings and merge only on explicit approval; then fast-forward `main`.
+- [x] Obtain fresh exact-head subagent code and plan reviews, address the requested fixes, merge PR #36 after approval and fast-forward `main`.
 - [x] Run `git diff --check`; keep long measurements outside regular test execution.
 
 ## Acceptance

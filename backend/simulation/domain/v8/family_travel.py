@@ -190,6 +190,14 @@ def _start_group_journey(state, request, member_ids, rng):
     for person_id in member_ids:
         if person_id == guardian_id:
             continue
+        member = state['people'][person_id]
+        member['approach'] = {
+            'id': f"approach-{person_id}-family-{request['id']}",
+            'kind': 'travel_to',
+            'target': destination,
+            'chosen_at': state['time'],
+            'intention_id': (member.get('intention') or {}).get('id'),
+        }
         state, started = start_leg(state, person_id, destination, guardian_activity['pace'], rng,
                                    route=route, trust_group_route=True)
         request = state['family_travel_requests'][request['id']]
