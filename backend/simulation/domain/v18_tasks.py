@@ -325,27 +325,34 @@ def _respond_to_offer(state, worker_id, option):
     return state, [event]
 
 
-def close_released_task_offers(state, events):
-    """Detach started manager offers when their worker releases the task."""
+def close_relinquished_task_offers(state, events):
+    """Detach started manager offers when the task is released or deferred."""
     emitted = []
     for event in events:
-        if event.get('kind') != 'work_task_released':
+        if event.get('kind') not in ('work_task_released', 'work_task_deferred'):
             continue
         data = event.get('data') or {}
         task = state.get('work_tasks', {}).get(data.get('task_id'))
-        worker_id = next(iter(event.get('actors', ())), None)
         offer_id = (task or {}).get('offer_id')
         offer = state.get('role_task_offers', {}).get(offer_id)
         if (not task or not offer or offer.get('status') != 'started'
-                or offer.get('worker_id') != worker_id):
+                or offer.get('task_id') != task.get('id')):
             continue
-        _release_task_reservation(task)
+        if event['kind'] == 'work_task_released':
+            _release_task_reservation(task)
+        else:
+            task.pop('offer_id', None)
+            task.pop('offered_by', None)
         offer.update({'status': 'released', 'released_at': state['time']})
         emitted.append(make_event(
-            state, 'role_task_offer_released', [worker_id, offer['supervisor_id']],
+            state, 'role_task_offer_released',
+            [offer['worker_id'], offer['supervisor_id']],
             task.get('location_id'),
             {'offer_id': offer_id, 'task_id': task['id'],
-             'reason': 'worker_released_started_task', 'source_event_id': event['id']}))
+             'reason': ('worker_released_started_task'
+                        if event['kind'] == 'work_task_released'
+                        else 'task_deferred_after_offer_started'),
+             'source_event_id': event['id']}))
     return emitted
 
 

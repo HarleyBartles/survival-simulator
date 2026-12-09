@@ -442,6 +442,72 @@ def test_releasing_started_role_work_closes_offer_provenance_before_reassignment
     assert 'offer_event_id' not in claim['data']
 
 
+def test_deferring_started_role_work_closes_offer_before_task_reopens():
+    from simulation.domain.v14.tasks import review_deferred_tasks
+
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8509)
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    manager = next(person for person in state['people'].values() if person['role'] == 'manager')
+    worker = next(person for person in state['people'].values()
+                  if person.get('job', {}).get('title') == 'head_chef')
+    replacement = next(person for person in state['people'].values()
+                       if person.get('job', {}).get('title') == 'cook')
+    task = next(item for item in state['work_tasks'].values()
+                if item['type'] == 'meal_preparation')
+    _move_test_clock_to(state, task['due_at'])
+    for person in state['people'].values():
+        person.update({'next_decision_at': state['time'] + 10_000,
+                       'activity': None, 'pending_observations': [],
+                       'decision_reasons': []})
+    task['status'] = 'available'
+    worker['location'] = task['location_id']
+    offer_choice = next(option for option in handler['available_actions'](state, manager['id'])
+                        if option.get('kind') == 'role_task_offer'
+                        and option.get('worker_id') == worker['id'])
+    state, _ = resolve_option(state, manager['id'], offer_choice, None)
+    accept_choice = next(option for option in handler['available_actions'](state, worker['id'])
+                         if option.get('kind') == 'role_task_offer_response'
+                         and option.get('response') == 'accept')
+    state, _ = resolve_option(state, worker['id'], accept_choice, None)
+    worker = state['people'][worker['id']]
+    task = state['work_tasks'][task['id']]
+    worker['activity']['status'] = 'interrupted'
+    worker['next_decision_at'] = state['time']
+    defer_choice = next(option for option in handler['available_actions'](state, worker['id'])
+                        if option.get('kind') == 'work_task_defer')
+    request_id = f"{state['time']}:{worker['id']}"
+    defer_decision = SimpleNamespace(
+        request_id=request_id,
+        request={'person_id': worker['id'], 'options': [defer_choice]},
+        answer={'request_id': request_id, 'option_id': defer_choice['id']})
+
+    deferred, defer_events = handler['evolve_moment'](state, [defer_decision])
+    task = deferred['work_tasks'][task['id']]
+    assert task['status'] == 'deferred'
+    assert 'offer_id' not in task
+    assert 'offered_by' not in task
+    assert deferred['role_task_offers'][accept_choice['offer_id']]['status'] == 'released'
+    offer_released = next(event for event in defer_events
+                          if event['kind'] == 'role_task_offer_released')
+    assert offer_released['data']['reason'] == 'task_deferred_after_offer_started'
+
+    deferred['time'] = defer_choice['review_at']
+    _, reopened_events = review_deferred_tasks(deferred)
+    assert task['status'] == 'available'
+    replacement = deferred['people'][replacement['id']]
+    replacement['location'] = task['location_id']
+    claim_choice = next(option for option in handler['available_actions'](
+        deferred, replacement['id']) if option.get('kind') == 'work_task_claim'
+        and option.get('task_id') == task['id'])
+    claimed, claim_events = resolve_option(deepcopy(deferred), replacement['id'], claim_choice, None)
+
+    assert any(event['kind'] == 'work_task_available' for event in reopened_events)
+    assert claimed['work_tasks'][task['id']]['status'] == 'in_progress'
+    claim = next(event for event in claim_events if event['kind'] == 'work_task_claimed')
+    assert 'offer_id' not in claim['data']
+    assert 'offer_event_id' not in claim['data']
+
+
 def test_escaped_staff_cannot_claim_or_be_offered_role_duties():
     from simulation.domain.v18_tasks import _is_eligible_report
 

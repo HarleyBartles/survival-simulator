@@ -224,7 +224,7 @@ def evolve_moment_v18(snapshot, decisions, *, work_delta=None):
             complete_role_duty_fn=role_tasks.complete_role_duty)
     state['version'] = SIMULATION_VERSION
     state['configuration']['context_semantics_version'] = CONTEXT_SEMANTICS_VERSION
-    offer_events = role_tasks.close_released_task_offers(state, events)
+    offer_events = role_tasks.close_relinquished_task_offers(state, events)
     offer_events.extend(role_tasks.process_stale_offers(state))
     events.extend(offer_events)
     if work_delta is not None:
