@@ -105,8 +105,8 @@
 - [x] Inspect a bounded, saved 100-person v14 run with request/task and observed movement records. It includes an interrupted travel activity and passive observations. The saved v14 records do not have direct decision IDs; the v15 deterministic worker/replay test supplies the direct-link evidence. No new Jev request was needed for these validations.
 - [x] Confirm multiple distinct triggers, passive observation, a real recorded Jev packet, a direct outcome chain and an interrupted activity without hidden knowledge or inferred causality. The live run is legacy v14 evidence; direct decision links are separately verified from v15 persisted events.
 - [x] Confirm the new tests use local deterministic records/mocked providers and do not add a population integration test or paid Jev call to normal test discovery.
-- [ ] Update this plan, the 6e roadmap row and dashboard checkboxes. Mark complete only after implementation is merged and fresh-reviewed.
-- [ ] Obtain fresh exact-head subagent review against `REVIEW.md`, ADR-0003, ADR-0012 and any applicable new version decision; fix material findings, publish a draft PR, mark ready only after green focused validation and review, merge, then fast-forward the checkout to `main`.
+- [x] Update this plan, the 6e roadmap row and dashboard checkboxes after merge and fresh review. PR #41 merged as `21b90d2`.
+- [x] Obtain fresh exact-head subagent review against `REVIEW.md`, ADR-0003, ADR-0012 and any applicable new version decision; fix material findings, publish the PR, mark ready after focused validation and review, merge, then fast-forward the checkout to `main`. PR #41's final reviewed head was `bae097c`; merged main is `21b90d2`.
 
 ## Acceptance
 

@@ -1,6 +1,6 @@
 # Staff duties, tasks and everyday work
 
-Status: agreed design for the next iteration. Implementation and detailed scheduling constants are to be planned against the current code. See ADR-0002 and ADR-0009, amended by ADR-0010.
+Status: agreed design for the first shared-task iteration. Kitchen, restaurant, maintenance, security and first-aid role duties, reporting lines, shifts and physical internal communications are specified in `.agents/specs/hotel-staff-roles-and-communications.md`, sequenced as plans 6f.1 and 6f.2. See ADR-0002 and ADR-0009, amended by ADR-0010 and ADR-0015.
 
 ## Aim and scope
 

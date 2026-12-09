@@ -4,6 +4,7 @@
 - Date: 2026-12-08
 - Supersedes: None
 - Amends: [ADR-0009](0009-separate-room-knowledge-and-entry-permission.md)
+- Amended by: [ADR-0015](0015-explicit-staff-reporting-and-role-work.md)
 
 ## Context
 
