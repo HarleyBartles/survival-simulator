@@ -1,14 +1,14 @@
 from types import SimpleNamespace
 
-from simulation.domain.v13.intentions import available_decisions_v13
-from simulation.domain.v13.scheduler import prepare_decisions_v13
-from simulation.domain.v13.simulation import evolve_moment_v13
+from simulation.domain.v14.intentions import available_decisions_v14
+from simulation.domain.v14.scheduler import prepare_decisions_v14
+from simulation.domain.v14.simulation import evolve_moment_v14
 from simulation.domain.versions import scenario_for_version
 from simulation.timing_eval.runner import run_scenario
 
 
 def _decision_state(role, *, intention_kind, time=340, seed=61308):
-    state = scenario_for_version(13, seed)
+    state = scenario_for_version(14, seed)
     state['time'] = time
     state['configuration']['duration_seconds'] = time + 600
     person = next(item for item in state['people'].values() if item['role'] == role)
@@ -39,7 +39,7 @@ def _decision_state(role, *, intention_kind, time=340, seed=61308):
 def test_receptionist_needs_a_feasible_help_step_before_help_can_be_selected():
     state, receptionist = _decision_state('receptionist', intention_kind='duty')
 
-    options = available_decisions_v13(state, receptionist['id'])
+    options = available_decisions_v14(state, receptionist['id'])
 
     assert 'change:help' not in {option['id'] for option in options}
 
@@ -48,7 +48,7 @@ def test_legacy_reception_option_is_not_offered_as_a_nonroad_request():
     state, guest = _decision_state('guest', intention_kind='help')
     guest['intention']['reason'] = 'Ask staff for help with a current need'
 
-    options = available_decisions_v13(state, guest['id'])
+    options = available_decisions_v14(state, guest['id'])
 
     assert not any(option.get('approach') == 'ask_reception' for option in options)
 
@@ -57,7 +57,7 @@ def test_family_wrapped_reception_option_is_not_offered_without_typed_request():
     state, guardian = _guardian_state()
     guardian['intention']['kind'] = 'help'
 
-    options = available_decisions_v13(state, guardian['id'])
+    options = available_decisions_v14(state, guardian['id'])
 
     assert not any(option.get('approach') == 'ask_reception'
                    or option.get('selected_approach') == 'ask_reception'
@@ -77,7 +77,7 @@ def test_sourced_road_inquiry_still_creates_a_typed_reception_choice():
         'source_id': 'event-road-closure', 'created_at': state['time'] - 10,
     }
 
-    options = available_decisions_v13(state, guest['id'])
+    options = available_decisions_v14(state, guest['id'])
 
     road_requests = [option for option in options
                      if option.get('selected_approach') == 'ask_reception']
@@ -97,7 +97,7 @@ def test_sourced_road_inquiry_without_dependents_stays_a_direct_choice():
         'source_id': 'event-road-closure', 'created_at': state['time'] - 10,
     }
 
-    options = available_decisions_v13(state, guest['id'])
+    options = available_decisions_v14(state, guest['id'])
 
     road_request = next(option for option in options
                         if option.get('approach') == 'ask_reception')
@@ -106,7 +106,7 @@ def test_sourced_road_inquiry_without_dependents_stays_a_direct_choice():
 
 
 def _guardian_state():
-    state = scenario_for_version(13, 61308)
+    state = scenario_for_version(14, 61308)
     state['time'] = 340
     guardian = next(person for person in state['people'].values()
                     if person['role'] == 'guest' and person['dependents'])
@@ -131,7 +131,7 @@ def test_companionship_switch_is_kept_for_a_known_companion():
     guest['relationships'] = [{'person_id': companion['id'], 'kind': 'companion'}]
     guest['known_person_locations'][companion['id']] = {'location': 'lobby', 'time': state['time']}
 
-    options = available_decisions_v13(state, guest['id'])
+    options = available_decisions_v14(state, guest['id'])
 
     assert 'change:companionship' in {option['id'] for option in options}
 
@@ -155,7 +155,7 @@ def test_generated_treatment_action_keeps_a_feasible_help_intention():
     patient.update({'location': 'lobby', 'health': 'injured', 'hidden': False})
     state['work_tasks'] = {}
 
-    options = available_decisions_v13(state, receptionist['id'])
+    options = available_decisions_v14(state, receptionist['id'])
 
     assert f"treat:{patient['id']}" in {option['id'] for option in options}
     assert 'change:help' in {option['id'] for option in options}
@@ -165,13 +165,13 @@ def test_generated_treatment_action_keeps_a_feasible_help_intention():
                                answer={'option_id': resume['id']},
                                request_id='resume-treatment-help')
 
-    updated, events = evolve_moment_v13(state, [decision])
+    updated, events = evolve_moment_v14(state, [decision])
 
     assert updated['people'][receptionist['id']]['intention']['kind'] == 'help'
     assert not any(event['kind'] == 'decision_review_deferred' for event in events)
     assert updated['time'] == state['time']
     assert f"treat:{patient['id']}" in {
-        option['id'] for option in available_decisions_v13(updated, receptionist['id'])}
+        option['id'] for option in available_decisions_v14(updated, receptionist['id'])}
 
 
 def test_guardian_can_resume_companionship_for_known_companion_room_visit():
@@ -193,7 +193,7 @@ def test_guardian_can_resume_companionship_for_known_companion_room_visit():
         'reason': 'Visit a known companion',
     }
 
-    options = available_decisions_v13(state, guardian['id'])
+    options = available_decisions_v14(state, guardian['id'])
 
     assert 'change:companionship' in {option['id'] for option in options}
     resume = next(option for option in options
@@ -202,7 +202,7 @@ def test_guardian_can_resume_companionship_for_known_companion_room_visit():
                                answer={'option_id': resume['id']},
                                request_id='resume-room-companionship')
 
-    updated, events = evolve_moment_v13(state, [decision])
+    updated, events = evolve_moment_v14(state, [decision])
 
     assert updated['people'][guardian['id']]['intention']['target'] == companion['id']
     assert not any(event['kind'] == 'decision_review_deferred' for event in events)
@@ -210,7 +210,7 @@ def test_guardian_can_resume_companionship_for_known_companion_room_visit():
 
 
 def test_family_room_access_proposal_only_matches_its_companion_host():
-    from simulation.domain.v13.intentions import _step_matches_intention
+    from simulation.domain.v14.intentions import _step_matches_intention
 
     state, guardian = _guardian_state()
     companion = next(person for person in state['people'].values()
@@ -241,7 +241,7 @@ def test_companionship_switch_is_not_kept_for_an_unknown_unavailable_companion()
                           if item.get('person_id') != companion['id']]
     companion.update({'location': 'room_301', 'hidden': True})
 
-    options = available_decisions_v13(state, guest['id'])
+    options = available_decisions_v14(state, guest['id'])
 
     assert 'change:companionship' not in {option['id'] for option in options}
 
@@ -258,18 +258,18 @@ def test_resuming_companionship_preserves_target_and_does_not_defer_a_valid_step
         'target': companion['id'], 'status': 'paused', 'started_at': 0,
         'reason': 'Spend time with someone they care about',
     }
-    resume = next(option for option in available_decisions_v13(state, guest['id'])
+    resume = next(option for option in available_decisions_v14(state, guest['id'])
                   if option['id'] == 'resume_paused:abandon_active')
     decision = SimpleNamespace(request={'person_id': guest['id']},
                                answer={'option_id': resume['id']},
                                request_id='resume-companionship')
 
-    updated, events = evolve_moment_v13(state, [decision])
+    updated, events = evolve_moment_v14(state, [decision])
 
     assert updated['people'][guest['id']]['intention']['target'] == companion['id']
     assert not any(event['kind'] == 'decision_review_deferred' for event in events)
     assert 'approach:ask_companion:person_2' in {
-        option['id'] for option in available_decisions_v13(updated, guest['id'])}
+        option['id'] for option in available_decisions_v14(updated, guest['id'])}
 
 
 def test_legacy_food_and_rest_actions_do_not_prevent_same_time_review_deferral():
@@ -298,7 +298,7 @@ def test_legacy_food_and_rest_actions_do_not_prevent_same_time_review_deferral()
 
 
 def test_actual_rest_offering_counts_as_a_feasible_rest_step():
-    from simulation.domain.v13.intentions import _step_matches_intention
+    from simulation.domain.v14.intentions import _step_matches_intention
 
     state, staff = _decision_state('housekeeping', intention_kind='duty')
     staff['location'] = 'staff'
@@ -308,7 +308,7 @@ def test_actual_rest_offering_counts_as_a_feasible_rest_step():
 
     assert _step_matches_intention(state, option, 'rest')
 
-    options = available_decisions_v13(state, staff['id'])
+    options = available_decisions_v14(state, staff['id'])
 
     assert 'change:rest' in {option['id'] for option in options}
 
@@ -322,17 +322,17 @@ def test_completed_first_aid_check_without_change_is_suppressed_until_retry_or_n
         'target': 'staff', 'time': 200, 'outcome': 'completed', 'observed_change': None,
     }]
 
-    options = available_decisions_v13(state, housekeeper['id'])
+    options = available_decisions_v14(state, housekeeper['id'])
     assert 'approach:check_first_aid:staff' not in {option['id'] for option in options}
 
     housekeeper['knowledge'].append({'time': 201, 'kind': 'observation', 'topic': 'supplies',
                                      'claim': 'The first-aid kit was restocked'})
-    changed_options = available_decisions_v13(state, housekeeper['id'])
+    changed_options = available_decisions_v14(state, housekeeper['id'])
     assert 'approach:check_first_aid:staff' in {option['id'] for option in changed_options}
 
 
 def test_hidden_person_is_not_offered_an_unavailable_child_care_action():
-    state = scenario_for_version(13, 61308)
+    state = scenario_for_version(14, 61308)
     adult = state['people']['person_42']
     child = state['people']['person_12']
     adult.update({'age': 24, 'location': 'restaurant', 'hidden': True,
@@ -346,7 +346,7 @@ def test_hidden_person_is_not_offered_an_unavailable_child_care_action():
     for person in state['people'].values():
         person['temporary_care'] = None
 
-    options = available_decisions_v13(state, adult['id'])
+    options = available_decisions_v14(state, adult['id'])
 
     assert not any(option.get('kind') == 'care_offer'
                    and option.get('child_id') == child['id'] for option in options)
@@ -417,13 +417,13 @@ def test_intention_review_delay_is_independent_of_transient_scheduler_step():
         'status': 'paused', 'started_at': 0,
         'reason': 'Attend to the hotel during the storm',
     }
-    resume = next(option for option in available_decisions_v13(state, receptionist['id'])
+    resume = next(option for option in available_decisions_v14(state, receptionist['id'])
                   if option['id'] == 'resume_paused:abandon_active')
     decision = SimpleNamespace(request={'person_id': receptionist['id']},
                                answer={'option_id': resume['id']},
                                request_id='resume-under-short-step')
 
-    _, events = evolve_moment_v13(state, [decision])
+    _, events = evolve_moment_v14(state, [decision])
 
     deferred = next(event for event in events if event['kind'] == 'decision_review_deferred')
     assert deferred['data']['review_at'] == 640
@@ -436,12 +436,12 @@ def test_new_relevant_observation_interrupts_a_deferred_routine_review():
         'status': 'paused', 'started_at': 0,
         'reason': 'Attend to the hotel during the storm',
     }
-    resume = next(option for option in available_decisions_v13(state, receptionist['id'])
+    resume = next(option for option in available_decisions_v14(state, receptionist['id'])
                   if option['id'] == 'resume_paused:abandon_active')
     decision = SimpleNamespace(request={'person_id': receptionist['id']},
                                answer={'option_id': resume['id']}, request_id='resume-duty')
 
-    state, _ = evolve_moment_v13(state, [decision])
+    state, _ = evolve_moment_v14(state, [decision])
     person = state['people'][receptionist['id']]
     assert person['next_decision_at'] == 640
     state['time'] = 341
@@ -450,7 +450,7 @@ def test_new_relevant_observation_interrupts_a_deferred_routine_review():
         'location': person['location'], 'description': 'A nearby person turned',
     })
 
-    requests = prepare_decisions_v13(state)
+    requests = prepare_decisions_v14(state)
     request = next(item for item in requests if item['person_id'] == receptionist['id'])
 
     assert 'perceived_event' in request['context']['decision_reasons']

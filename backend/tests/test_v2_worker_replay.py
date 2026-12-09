@@ -138,7 +138,7 @@ def test_new_run_uses_the_current_version_with_seeded_intentions():
     run_id = services.create_run(17)
     run = SimulationRun.objects.get(pk=run_id)
 
-    assert run.initial_state['version'] == 13
+    assert run.initial_state['version'] == 14
     assert run.checkpoint == run.initial_state
     assert len(run.initial_state['people']) == 100
     assert all(person['intention']['status'] == 'active'
@@ -168,8 +168,8 @@ def test_current_barrier_is_frozen_and_keeps_answered_sibling_after_retry():
 
     checkpoint = services.commit_moment(run_id)
 
-    assert moment.snapshot['version'] == 13
-    assert checkpoint['version'] == 13
+    assert moment.snapshot['version'] == 14
+    assert checkpoint['version'] == 14
     committed_moment = Moment.objects.get(pk=moment.pk)
     assert committed_moment.status == 'committed'
     assert committed_moment.snapshot == frozen_snapshot
@@ -237,11 +237,74 @@ def test_v2_fork_replays_announcement_and_decisions_without_provider_calls(monke
     child = SimulationRun.objects.get(pk=child_id)
 
     assert child.checkpoint == parent.checkpoint
-    assert child.checkpoint['version'] == 13
+    assert child.checkpoint['version'] == 14
     assert child.checkpoint['people']['person_1']['paused_intention']['id'] == 'intent-road'
     assert child.checkpoint['people']['person_1']['attempts'][0]['outcome'] == 'unattended'
     assert list(child.events.values_list('payload', flat=True)) == list(parent.events.values_list('payload', flat=True))
     assert child.interventions.count() == 1
+
+
+def test_v14_guest_request_and_manager_offer_fork_without_provider_calls(monkeypatch):
+    from simulation.domain.versions import scenario_for_version
+    from simulation.domain.v14.tasks import claim_reception_post
+    from simulation.jev import JevClient
+
+    monkeypatch.setattr(JevClient, 'decide', lambda *args, **kwargs: (_ for _ in ()).throw(
+        AssertionError('Fork replay must use saved answers, not Jev')))
+    state = scenario_for_version(14, 19014)
+    guest = next(person for person in state['people'].values()
+                 if person['role'] == 'guest' and person.get('age', 18) >= 13)
+    receptionist = next(person for person in state['people'].values()
+                        if person['role'] == 'receptionist')
+    manager = next(person for person in state['people'].values() if person['role'] == 'manager')
+    for person in (guest, receptionist, manager):
+        person.update({'location': 'reception', 'activity': None, 'next_decision_at': 0})
+    state, _ = claim_reception_post(state, receptionist['id'])
+    for person in state['people'].values():
+        person['next_decision_at'] = 999999
+    for person in (guest, receptionist, manager):
+        person['next_decision_at'] = state['time']
+
+    run_id = services.create_run(19014)
+    run = SimulationRun.objects.get(pk=run_id)
+    run.initial_state = deepcopy(state)
+    run.checkpoint = state
+    run.save(update_fields=['initial_state', 'checkpoint'])
+    services.resume_run(run_id)
+
+    def commit_choice(person_id, kind, response=None):
+        moment = services.prepare_moment(run_id, person_ids=[person_id])
+        decision = moment.decisions.get()
+        option = next(option for option in decision.request['options']
+                      if option.get('kind') == kind
+                      and (response is None or option.get('response') == response))
+        services.record_answer(run_id, {'request_id': decision.request_id,
+                                        'option_id': option['id'], 'evidence': {}})
+        services.commit_moment(run_id)
+        return option
+
+    commit_choice(guest['id'], 'guest_service_request')
+    commit_choice(receptionist['id'], 'receptionist_forward_request')
+    manager_choice = commit_choice(manager['id'], 'manager_guest_request_offer')
+    offer_id = SimulationRun.objects.get(pk=run_id).checkpoint['pending_manager_task_offer_id']
+    commit_choice(manager_choice['worker_id'], 'work_task_offer_response', 'decline')
+    services.pause_run(run_id)
+    parent = SimulationRun.objects.get(pk=run_id)
+
+    child_id = fork_run(run_id, 3)
+    child = SimulationRun.objects.get(pk=child_id)
+
+    assert child.checkpoint == parent.checkpoint
+    request = next(iter(child.checkpoint['guest_service_requests'].values()))
+    assert request['status'] == 'forwarded'
+    assert child.checkpoint['manager_task_offers'][offer_id]['status'] == 'decline'
+    assert list(child.events.values_list('payload', flat=True)) == list(
+        parent.events.values_list('payload', flat=True))
+    event_kinds = list(child.events.order_by('sequence').values_list('payload__kind', flat=True))
+    assert event_kinds[:2] == [
+        'guest_service_request_delivered', 'guest_service_request_forwarded']
+    assert event_kinds[2] in ('manager_task_created_and_offered', 'manager_task_linked_and_offered')
+    assert event_kinds[3] == 'staff_task_offer_declined'
 
 
 def test_unknown_version_is_rejected_without_creating_a_moment_or_child():

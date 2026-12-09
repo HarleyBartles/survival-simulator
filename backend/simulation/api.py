@@ -1,6 +1,7 @@
 """Local API for inspecting and controlling simulation runs."""
 
 import re
+from copy import deepcopy
 from pathlib import Path
 from django.shortcuts import get_object_or_404
 from django.utils.decorators import decorator_from_middleware
@@ -197,6 +198,7 @@ def playback(request, run_id):
             for candidate in state.get('work_tasks', {}).values():
                 updates = candidate.get('updates', [])
                 if (candidate.get('owner_id') == person['id']
+                        or candidate.get('assignee_id') == person['id']
                         or candidate.get('completed_by') == person['id']
                         or any(update.get('actor_id') == person['id']
                                or update.get('released_owner_id') == person['id']
@@ -217,6 +219,8 @@ def playback(request, run_id):
                           .get(request.get('status')) if request else None)
         projected = {key: task.get(key) for key in
                      ('id', 'type', 'purpose', 'room_id', 'status', 'owner_id',
+                      'assignee_id', 'source_request_id', 'source_request_ids',
+                      'source_event_id', 'source_decision_option_id',
                       'progress_seconds', 'duration_seconds', 'due_at', 'review_at')}
         projected['waiting_reason'] = waiting_reason
         projected['last_outcome'] = ({'status': updates[-1].get('to'),
@@ -225,10 +229,40 @@ def playback(request, run_id):
                                      if updates else None)
         return projected
 
+    def playback_requests(person):
+        visible = []
+        for service_request in state.get('guest_service_requests', {}).values():
+            if service_request.get('requester_id') == person['id']:
+                visible.append({
+                    'id': service_request['id'], 'service_type': service_request['service_type'],
+                    'requester_id': person['id'], 'receptionist_id': service_request['receptionist_id'],
+                    'room_id': service_request['room_id'], 'status': 'submitted',
+                    'created_at': service_request['created_at'],
+                })
+            elif (service_request.get('receptionist_id') == person['id']
+                  or service_request.get('manager_id') == person['id']):
+                visible.append({key: service_request.get(key) for key in (
+                    'id', 'service_type', 'requester_id', 'receptionist_id', 'manager_id',
+                    'room_id', 'status', 'created_at', 'expires_at', 'delivery_event_id',
+                    'manager_forward_event_id', 'task_id', 'task_link_event_id')})
+        return sorted(visible, key=lambda item: item['id'])
+
+    def playback_task_offers(person):
+        if person.get('role') not in ('manager', 'housekeeping'):
+            return []
+        return [{key: offer.get(key) for key in (
+            'id', 'request_id', 'task_id', 'manager_id', 'worker_id', 'status',
+            'created_at', 'event_id', 'response_event_id')}
+            for offer in sorted(state.get('manager_task_offers', {}).values(),
+                                key=lambda item: item['id'])
+            if ((person.get('role') == 'manager' and offer.get('manager_id') == person['id'])
+                or (person.get('role') == 'housekeeping' and offer.get('worker_id') == person['id']))]
+
     people = [{'id': p['id'], 'name': p['name'], 'role': p['role'], 'location': p['location'],
                'health': p['health'], 'infection': p['infection']['status'], 'escaped': p.get('escaped', False),
                'relationships': p['relationships'], 'activity': p.get('activity'),
                'work_task': playback_task(p),
+               'service_requests': playback_requests(p), 'task_offers': playback_task_offers(p),
                'panic': p.get('panic', 0), 'traits': p.get('traits', {}),
                'concerns': p.get('concerns', []), 'history': p.get('history', []),
                'intention': p.get('intention'), 'attempts': p.get('attempts', []),
@@ -245,9 +279,57 @@ def playback(request, run_id):
 @local_api(['GET'])
 def person_detail(request, run_id, person_id):
     run = get_object_or_404(SimulationRun, pk=run_id)
-    person = run.checkpoint['people'].get(person_id)
-    if person is None:
+    state = run.checkpoint
+    stored_person = state['people'].get(person_id)
+    if stored_person is None:
         return Response({'error': 'Person not found'}, status=404)
+    person = deepcopy(stored_person)
+    person['service_requests'] = []
+    for service_request in state.get('guest_service_requests', {}).values():
+        if service_request.get('requester_id') == person_id:
+            person['service_requests'].append({
+                'id': service_request['id'], 'service_type': service_request['service_type'],
+                'requester_id': person_id, 'receptionist_id': service_request['receptionist_id'],
+                'room_id': service_request['room_id'], 'status': 'submitted',
+                'created_at': service_request['created_at'],
+            })
+        elif (service_request.get('receptionist_id') == person_id
+              or service_request.get('manager_id') == person_id):
+            person['service_requests'].append({key: deepcopy(service_request.get(key)) for key in (
+                'id', 'service_type', 'requester_id', 'receptionist_id', 'manager_id',
+                'room_id', 'status', 'created_at', 'expires_at', 'delivery_event_id',
+                'manager_forward_event_id', 'task_id', 'task_link_event_id', 'outcome_event_id')})
+    person['task_offers'] = [{key: deepcopy(offer.get(key)) for key in (
+        'id', 'request_id', 'task_id', 'manager_id', 'worker_id', 'status',
+        'created_at', 'event_id', 'response_event_id')}
+        for offer in sorted(state.get('manager_task_offers', {}).values(),
+                            key=lambda item: item['id'])
+        if ((stored_person.get('role') == 'manager' and offer.get('manager_id') == person_id)
+            or (stored_person.get('role') == 'housekeeping' and offer.get('worker_id') == person_id))]
+    relevant_request_ids = {item['id'] for item in person['service_requests']}
+    relevant_tasks = []
+    for task in state.get('work_tasks', {}).values():
+        request_ids = set(task.get('source_request_ids', []))
+        if task.get('source_request_id'):
+            request_ids.add(task['source_request_id'])
+        if (stored_person.get('role') == 'receptionist' and task.get('type') == 'reception_post'
+                and task.get('owner_id') == person_id):
+            visible = True
+        elif stored_person.get('role') == 'manager' and request_ids & relevant_request_ids:
+            visible = True
+        elif stored_person.get('role') == 'housekeeping' and (
+                task.get('owner_id') == person_id or task.get('assignee_id') == person_id
+                or task.get('completed_by') == person_id):
+            visible = True
+        else:
+            visible = False
+        if visible:
+            relevant_tasks.append({key: deepcopy(task.get(key)) for key in (
+                'id', 'type', 'purpose', 'room_id', 'status', 'owner_id', 'assignee_id',
+                'source_request_id', 'source_request_ids', 'source_event_id',
+                'source_decision_option_id', 'assignment_event_id', 'progress_seconds',
+                'duration_seconds', 'due_at', 'review_at')})
+    person['work_tasks'] = sorted(relevant_tasks, key=lambda item: item['id'])
     checkpoint_people = run.checkpoint['people']
     related_people = []
     for relationship in person.get('relationships', []):

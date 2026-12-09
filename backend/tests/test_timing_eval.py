@@ -14,10 +14,10 @@ from simulation.management.commands.evaluate_timing_models import (
 from simulation.timing_eval.profiling import profile_scenario
 from simulation.domain.v4.schedule import next_boundary
 from simulation.domain.v4.interruptions import capture_observations
-from simulation.domain.v13.scheduler import prepare_decisions_v13
-from simulation.domain.v13.simulation import evolve_moment_v13
+from simulation.domain.v14.scheduler import prepare_decisions_v14
+from simulation.domain.v14.simulation import evolve_moment_v14
 from simulation.domain.v1.events import make_event
-from simulation.domain.v13.work_delta import BoundaryWorkDelta
+from simulation.domain.v14.work_delta import BoundaryWorkDelta
 from simulation.timing_eval.work_queue import WorkQueue, compare_queue_with_scan
 from simulation.timing_eval.incremental_work_index import IncrementalWorkIndex
 from simulation.domain.v4.schedule import next_need_boundary_for_person
@@ -98,7 +98,7 @@ def test_targeted_decision_preparation_matches_scan_without_syncing_other_people
     state = build_calm_hotel_scenario(seed=61308, horizon_seconds=60)
     full_scan_state = deepcopy(state)
     target_state = deepcopy(state)
-    target_id = prepare_decisions_v13(deepcopy(state))[0]['person_id']
+    target_id = prepare_decisions_v14(deepcopy(state))[0]['person_id']
     other_id = next(person_id for person_id in state['people'] if person_id != target_id)
     concern = {'id': 'local_threat:zombie', 'kind': 'local_threat', 'subject': 'zombie',
                'status': 'active', 'evidence': ['event-old']}
@@ -109,8 +109,8 @@ def test_targeted_decision_preparation_matches_scan_without_syncing_other_people
         candidate['people'][other_id]['concerns'] = [deepcopy(concern)]
         candidate['people'][other_id]['pending_observations'] = [deepcopy(observation)]
 
-    requests = prepare_decisions_v13(full_scan_state)
-    targeted_requests = prepare_decisions_v13(target_state, person_ids=[target_id])
+    requests = prepare_decisions_v14(full_scan_state)
+    targeted_requests = prepare_decisions_v14(target_state, person_ids=[target_id])
 
     assert targeted_requests == [item for item in requests if item['person_id'] == target_id]
     assert target_state['people'][other_id]['concerns'][0]['status'] == 'active'
@@ -119,12 +119,12 @@ def test_targeted_decision_preparation_matches_scan_without_syncing_other_people
 
 def test_incremental_work_index_candidates_match_the_initial_scan_in_order():
     state = build_calm_hotel_scenario(seed=61308, horizon_seconds=60)
-    expected = [request['person_id'] for request in prepare_decisions_v13(deepcopy(state))]
+    expected = [request['person_id'] for request in prepare_decisions_v14(deepcopy(state))]
     index = IncrementalWorkIndex(state)
 
     candidates = index.due_person_ids(state['time'], state)
     actual = [request['person_id'] for request in
-              prepare_decisions_v13(deepcopy(state), person_ids=candidates)]
+              prepare_decisions_v14(deepcopy(state), person_ids=candidates)]
 
     assert actual == expected
     assert all(next_need_boundary_for_person(state, person) is None
@@ -224,7 +224,7 @@ def test_incremental_discovery_keeps_a_deadline_if_the_clock_has_passed_it():
 
 def test_scan_reference_does_not_collect_incremental_work_deltas():
     state = build_encounter_scenario(seed=61308, horizon_seconds=40)
-    evolve = timing_runner.evolve_moment_v13
+    evolve = timing_runner.evolve_moment_v14
     calls = []
 
     def scan_without_delta(state, answers, **kwargs):
@@ -232,13 +232,13 @@ def test_scan_reference_does_not_collect_incremental_work_deltas():
         calls.append(len(answers))
         return evolve(state, answers, **kwargs)
 
-    timing_runner.evolve_moment_v13 = scan_without_delta
+    timing_runner.evolve_moment_v14 = scan_without_delta
     try:
         result = run_scenario(state, clock_model='event_driven', step_seconds=None,
                               decision_policy=_continue_encounter, horizon_seconds=40,
                               decision_discovery='scan')
     finally:
-        timing_runner.evolve_moment_v13 = evolve
+        timing_runner.evolve_moment_v14 = evolve
 
     assert result['boundary_work_deltas'] == []
     assert calls
@@ -249,7 +249,7 @@ def test_incremental_index_rebuilds_at_checkpoint_and_replays_remaining_run():
     uninterrupted = run_scenario(deepcopy(initial), clock_model='event_driven', step_seconds=None,
                                  decision_policy=calm_hotel_choice, horizon_seconds=60)
     checkpoint = deepcopy(initial)
-    first_requests = prepare_decisions_v13(checkpoint)
+    first_requests = prepare_decisions_v14(checkpoint)
     first_answers = []
     first_decisions = []
     for request in first_requests:
@@ -261,7 +261,7 @@ def test_incremental_index_rebuilds_at_checkpoint_and_replays_remaining_run():
                                 'option_id': option_id})
     first_digests = [sha256(json.dumps(request, sort_keys=True, separators=(',', ':'))
                             .encode('utf-8')).hexdigest() for request in first_requests]
-    checkpoint, first_events = evolve_moment_v13(
+    checkpoint, first_events = evolve_moment_v14(
         checkpoint, first_answers, work_delta=BoundaryWorkDelta())
     resumed = run_scenario(checkpoint, clock_model='event_driven', step_seconds=None,
                            decision_policy=calm_hotel_choice, horizon_seconds=60,
@@ -276,7 +276,7 @@ def test_incremental_index_rebuilds_at_checkpoint_and_replays_remaining_run():
 
 def test_incremental_mode_prepares_candidates_without_calling_full_population_entry():
     initial = build_encounter_scenario(seed=61308, horizon_seconds=60)
-    prepare = timing_runner.prepare_decisions_v13
+    prepare = timing_runner.prepare_decisions_v14
     calls = []
 
     def require_candidate_ids(state, person_ids=None):
@@ -284,13 +284,13 @@ def test_incremental_mode_prepares_candidates_without_calling_full_population_en
         calls.append(tuple(person_ids))
         return prepare(state, person_ids=person_ids)
 
-    timing_runner.prepare_decisions_v13 = require_candidate_ids
+    timing_runner.prepare_decisions_v14 = require_candidate_ids
     try:
         result = run_scenario(initial, clock_model='event_driven', step_seconds=None,
                              decision_policy=_continue_encounter, horizon_seconds=60,
                              decision_discovery='incremental')
     finally:
-        timing_runner.prepare_decisions_v13 = prepare
+        timing_runner.prepare_decisions_v14 = prepare
 
     assert result['boundary_count'] == len(calls)
     assert calls
@@ -479,7 +479,7 @@ def test_work_queue_same_time_travel_arrival_precedes_world_turn_like_engine():
     activity['ends_at'] = 27
 
     queued = WorkQueue.from_snapshot(initial).pop_boundary()
-    _, events = evolve_moment_v13(initial, [])
+    _, events = evolve_moment_v14(initial, [])
 
     assert queued['time'] == 27
     assert [item['kind'] for item in queued['items'] if item['kind'] in ('activity_end', 'turn')] == [
@@ -557,7 +557,7 @@ def test_queue_comparison_exposes_current_scheduler_waking_on_passive_notice():
     }]
 
     queue = WorkQueue.from_snapshot(initial)
-    requests = prepare_decisions_v13(deepcopy(initial))
+    requests = prepare_decisions_v14(deepcopy(initial))
     comparison = compare_queue_with_scan(initial, requests, discovered_queue=queue)
 
     assert comparison['queue_due_people'] == []
@@ -606,7 +606,7 @@ def test_opening_decision_discovery_uses_snapshot_before_scan_writes_reasons():
         person['decision_reasons'] = []
     queue_from_unprepared_state = WorkQueue.from_snapshot(initial)
     prepared = deepcopy(initial)
-    requests = prepare_decisions_v13(prepared)
+    requests = prepare_decisions_v14(prepared)
 
     comparison = compare_queue_with_scan(
         prepared, requests, discovered_queue=queue_from_unprepared_state)
@@ -655,7 +655,7 @@ def test_rebuilt_work_queue_matches_scan_for_a_complete_small_run():
 def test_calm_hotel_scenario_is_bounded_and_has_one_initial_bitten_person():
     state = build_calm_hotel_scenario(seed=61308, horizon_seconds=2 * 60 * 60)
 
-    assert state['version'] == 13
+    assert state['version'] == 14
     assert len(state['people']) == 100
     assert sum(person['infection']['status'] == 'bitten'
                for person in state['people'].values()) == 1

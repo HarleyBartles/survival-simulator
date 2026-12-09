@@ -1,5 +1,7 @@
 # 6c checkpoint follow-up: Arrival observations and run pacing
 
+> **Status:** Superseded as an active work plan by the finite 6c.9 closeout and measured 6c.10 lookup fix. Remaining long-duration questions belong to 6g; this file is retained as investigation history, not a release or dashboard gate.
+
 > **For agentic workers:** Execute inline with test-driven development. Keep long-running coverage outside the regular test suite.
 
 **Goal:** Stop routine hotel arrivals from interrupting everyone already in the same room, while preserving personal observation history and meaningful wakeups. Re-run the calm-hotel checkpoint and record whether 6c can close.

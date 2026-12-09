@@ -124,7 +124,7 @@ def _blocked_edge(state, person, origin, destination):
     edge = _edge(state, origin, destination)
     if edge is None:
         return None
-    if state.get('version') in (11, 12, 13):
+    if state.get('version') in (11, 12, 13, 14):
         from ..v11.room_access import room_entry_denied
         denied = room_entry_denied(state, person['id'], origin, destination)
         if denied:
@@ -135,7 +135,7 @@ def _blocked_edge(state, person, origin, destination):
     door = state['doors'][door_id]
     if door.get('barricaded'):
         return door_id
-    if (state.get('version') in (11, 12, 13)
+    if (state.get('version') in (11, 12, 13, 14)
             and state['locations'].get(destination, {}).get('kind') == 'bedroom'):
         return None
     if door.get('locked') and not door.get('open'):
@@ -248,8 +248,11 @@ def _accrue_activity_progress(state, boundary):
                 activity['benefit_applied'][need] = accrued
             continue
         if activity.get('kind') == 'work_task' and activity.get('status') == 'active' \
-                and state.get('version') == 13:
-            from ..v13.tasks import record_task_progress
+                and state.get('version') in (13, 14):
+            if state['version'] == 14:
+                from ..v14.tasks import record_task_progress
+            else:
+                from ..v13.tasks import record_task_progress
             duration = max(1, activity['ends_at'] - activity['started_at'])
             elapsed = min(duration, max(0, boundary - activity['started_at']))
             progress = activity.get('started_progress_seconds', 0) + elapsed
@@ -350,13 +353,13 @@ def _resolve_arrival(state, person_id, rng):
         door_id in person['possessions'] or 'master_key' in person['possessions']
         or (state['locations'][origin]['kind'] == 'bedroom'
             and state['doors'][door_id].get('opens_from_inside'))))
-    if state.get('version') in (11, 12, 13) and door_id:
+    if state.get('version') in (11, 12, 13, 14) and door_id:
         if state['locations'].get(destination, {}).get('kind') == 'bedroom':
             from ..v11.room_access import can_enter_room
             can_open_door = can_enter_room(state, person_id, destination)
         if state['locations'].get(origin, {}).get('kind') == 'bedroom':
             can_open_door = True
-    secured_door_state = deepcopy(state['doors'][door_id]) if state.get('version') in (11, 12, 13) and door_id else None
+    secured_door_state = deepcopy(state['doors'][door_id]) if state.get('version') in (11, 12, 13, 14) and door_id else None
     if can_open_door:
         door = state['doors'][door_id]
         door['open'] = True
@@ -382,10 +385,10 @@ def _resolve_arrival(state, person_id, rng):
                         'pace': activity['pace'],
                         **({'door_id': door_id,
                             'door_state_after_passage': deepcopy(state['doors'][door_id])}
-                           if state.get('version') in (11, 12, 13) and door_id else {}),
+                           if state.get('version') in (11, 12, 13, 14) and door_id else {}),
                         **({'group_journey_id': group_journey_id} if group_journey_id else {})})
     access_event = None
-    if state.get('version') in (11, 12, 13) and door_id:
+    if state.get('version') in (11, 12, 13, 14) and door_id:
         origin_kind = state['locations'][origin]['kind']
         destination_kind = state['locations'][destination]['kind']
         authority = person.get('room_access_authority') or {}
@@ -544,7 +547,7 @@ def _advance_without_routine(state, until, rng, *, complete_approach_fn=None, wo
         due_activities = [(person_id, person) for person_id, person in sorted(result['people'].items())
                           if (person.get('activity')
                               and (person['activity'].get('kind') in ('wait', 'rest', 'interaction', 'eating', 'downtime', 'recreation', 'offering')
-                                   or result.get('version') == 13
+                                   or result.get('version') in (13, 14)
                                    and person['activity'].get('kind') == 'work_task')
                               and person['activity']['ends_at'] == boundary)]
         competing_meals = [entry for entry in due_activities if entry[1]['activity'].get('kind') == 'eating']

@@ -56,7 +56,7 @@ def test_v3_worker_barrier_advances_to_activity_end_and_fork_replays_saved_resul
     child_id = fork_run(run_id, moment.sequence)
     child = SimulationRun.objects.get(pk=child_id)
 
-    assert moment.snapshot['version'] == 13
+    assert moment.snapshot['version'] == 14
     assert checkpoint['time'] == checkpoint['people']['person_1']['activity']['review_at']
     assert checkpoint['time'] >= 360
     assert checkpoint['people']['person_1']['activity']['status'] == 'review_due'

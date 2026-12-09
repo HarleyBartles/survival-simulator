@@ -5,35 +5,35 @@ from random import Random
 from simulation.domain.versions import (CURRENT_SIMULATION_VERSION,
                                         SUPPORTED_SIMULATION_VERSIONS,
                                         functions_for_version, scenario_for_version)
-from simulation.domain.v13.intentions import available_decisions_v13
-from simulation.domain.v13.simulation import (_create_room_request,
+from simulation.domain.v14.intentions import available_decisions_v14
+from simulation.domain.v14.simulation import (_create_room_request,
                                               _start_cleaning_on_entry,
-                                              advance_v13,
-                                              complete_approach_v13,
-                                              evolve_moment_v13)
-from simulation.domain.v13.work_delta import BoundaryWorkDelta
-from simulation.domain.v13.perception import perceive_v13
+                                              advance_v14,
+                                              complete_approach_v14,
+                                              evolve_moment_v14)
+from simulation.domain.v14.work_delta import BoundaryWorkDelta
+from simulation.domain.v14.perception import perceive_v14
 from simulation.domain.v4.schedule import next_boundary
-from simulation.domain.v13.tasks import (TASK_REVIEW_DELAY_SECONDS, claim_task,
+from simulation.domain.v14.tasks import (TASK_REVIEW_DELAY_SECONDS, claim_task,
                                          defer_task, review_deferred_tasks)
 from simulation.domain.v4.travel import _accrue_activity_progress, _known_route, start_leg
 
 
-def test_v13_is_the_only_registered_snapshot_and_rejects_v12():
-    assert CURRENT_SIMULATION_VERSION == 13
-    assert SUPPORTED_SIMULATION_VERSIONS == (13,)
+def test_v14_is_the_only_registered_snapshot_and_rejects_v12():
+    assert CURRENT_SIMULATION_VERSION == 14
+    assert SUPPORTED_SIMULATION_VERSIONS == (14,)
 
-    state = scenario_for_version(13, 6103)
-    handler = functions_for_version(13)
-    assert state['version'] == 13
-    assert handler['simulation_version'] == 13
+    state = scenario_for_version(14, 6103)
+    handler = functions_for_version(14)
+    assert state['version'] == 14
+    assert handler['simulation_version'] == 14
     assert handler['scenario'](6103)['work_tasks'] == state['work_tasks']
     with pytest.raises(ValueError, match='Unsupported snapshot version: 12'):
         functions_for_version(12)
 
 
 def test_housekeepers_choose_due_shared_tasks_instead_of_an_arbitrary_nearby_room():
-    state = scenario_for_version(13, 6105)
+    state = scenario_for_version(14, 6105)
     state['time'] = 15 * 60 * 60
     housekeeper = next(person for person in state['people'].values()
                        if person.get('role') == 'housekeeping')
@@ -41,7 +41,7 @@ def test_housekeepers_choose_due_shared_tasks_instead_of_an_arbitrary_nearby_roo
     tasks = state['work_tasks']
     expected_task_ids = {task['id'] for task in tasks.values()}
 
-    options = available_decisions_v13(state, housekeeper['id'])
+    options = available_decisions_v14(state, housekeeper['id'])
     task_options = [item for item in options if item.get('kind') == 'work_task_claim']
     assert task_options
     assert {item['task_id'] for item in task_options}.issubset(expected_task_ids)
@@ -49,7 +49,7 @@ def test_housekeepers_choose_due_shared_tasks_instead_of_an_arbitrary_nearby_roo
 
 
 def test_generated_housekeepers_start_with_a_duty_they_can_reconsider():
-    state = scenario_for_version(13, 6106)
+    state = scenario_for_version(14, 6106)
     housekeepers = [person for person in state['people'].values()
                     if person.get('role') == 'housekeeping']
     assert housekeepers
@@ -57,7 +57,7 @@ def test_generated_housekeepers_start_with_a_duty_they_can_reconsider():
 
 
 def test_simultaneous_task_claim_loser_is_recorded_without_stealing_owner():
-    state = scenario_for_version(13, 6107)
+    state = scenario_for_version(14, 6107)
     task = next(iter(state['work_tasks'].values()))
     task['status'] = 'available'
     winner_id, loser_id = 'person_1', 'person_2'
@@ -72,17 +72,17 @@ def test_simultaneous_task_claim_loser_is_recorded_without_stealing_owner():
 
 
 def test_claiming_a_task_records_owner_and_starts_travel_to_its_corridor():
-    state = scenario_for_version(13, 6108)
+    state = scenario_for_version(14, 6108)
     state['time'] = 15 * 60 * 60
     housekeeper = next(person for person in state['people'].values()
                        if person.get('role') == 'housekeeping')
-    options = available_decisions_v13(state, housekeeper['id'])
+    options = available_decisions_v14(state, housekeeper['id'])
     option = next(item for item in options if item.get('kind') == 'work_task_claim')
     decision = SimpleNamespace(request={'person_id': housekeeper['id']},
                                request_id='decision-housekeeper',
                                answer={'option_id': option['id']})
 
-    resolved, events = evolve_moment_v13(state, [decision])
+    resolved, events = evolve_moment_v14(state, [decision])
 
     task = resolved['work_tasks'][option['task_id']]
     person = resolved['people'][housekeeper['id']]
@@ -99,7 +99,7 @@ def test_claiming_a_task_records_owner_and_starts_travel_to_its_corridor():
 
 
 def test_room_access_request_delta_wakes_the_present_resident():
-    state = scenario_for_version(13, 6111)
+    state = scenario_for_version(14, 6111)
     host = next(person for person in state['people'].values()
                 if person.get('bedroom') and person.get('age', 18) >= 18
                 and person.get('role') == 'guest')
@@ -124,7 +124,7 @@ def test_room_access_request_delta_wakes_the_present_resident():
 
 
 def test_housekeeper_with_a_paused_task_must_resume_or_release_it_before_claiming_another():
-    state = scenario_for_version(13, 6130)
+    state = scenario_for_version(14, 6130)
     state['time'] = 15 * 60 * 60
     worker = next(person for person in state['people'].values()
                   if person.get('role') == 'housekeeping')
@@ -141,7 +141,7 @@ def test_housekeeper_with_a_paused_task_must_resume_or_release_it_before_claimin
     with pytest.raises(ValueError, match='Resume, defer or release the paused task'):
         claim_task(state, another_task['id'], worker['id'])
 
-    options = available_decisions_v13(state, worker['id'])
+    options = available_decisions_v14(state, worker['id'])
 
     assert not any(option.get('kind') == 'work_task_claim' for option in options)
     assert any(option.get('kind') == 'work_task_resume'
@@ -151,7 +151,7 @@ def test_housekeeper_with_a_paused_task_must_resume_or_release_it_before_claimin
 
 
 def test_housekeeper_can_defer_owned_task_with_reason_and_review_time():
-    state = scenario_for_version(13, 6131)
+    state = scenario_for_version(14, 6131)
     state['time'] = 15 * 60 * 60
     state['schedule'] = []
     for person in state['people'].values():
@@ -163,13 +163,13 @@ def test_housekeeper_can_defer_owned_task_with_reason_and_review_time():
                  'assignee_id': worker['id']})
     worker['active_work_task_id'] = task['id']
 
-    option = next(item for item in available_decisions_v13(state, worker['id'])
+    option = next(item for item in available_decisions_v14(state, worker['id'])
                   if item.get('kind') == 'work_task_defer'
                   and item.get('task_id') == task['id'])
     decision = SimpleNamespace(request={'person_id': worker['id']}, request_id='defer-cleaning',
                                answer={'option_id': option['id']})
 
-    resolved, events = evolve_moment_v13(state, [decision])
+    resolved, events = evolve_moment_v14(state, [decision])
 
     deferred = resolved['work_tasks'][task['id']]
     assert deferred['status'] == 'deferred'
@@ -183,7 +183,7 @@ def test_housekeeper_can_defer_owned_task_with_reason_and_review_time():
 
 
 def test_due_cleaning_tasks_activate_at_the_scheduled_simulation_boundary():
-    state = scenario_for_version(13, 6109)
+    state = scenario_for_version(14, 6109)
     due_at = 15 * 60 * 60
     state['configuration']['need_rates_per_hour'] = {}
     for person in state['people'].values():
@@ -195,7 +195,7 @@ def test_due_cleaning_tasks_activate_at_the_scheduled_simulation_boundary():
 
 
 def test_deferred_cleaning_task_releases_owner_and_returns_same_task_at_review():
-    state = scenario_for_version(13, 6110)
+    state = scenario_for_version(14, 6110)
     owner = state['people']['person_92']
     task = next(iter(state['work_tasks'].values()))
     task.update({'status': 'paused', 'owner_id': 'person_92', 'assignee_id': 'person_92'})
@@ -208,18 +208,18 @@ def test_deferred_cleaning_task_releases_owner_and_returns_same_task_at_review()
     assert state['work_tasks'][task['id']]['status'] == 'deferred'
     assert owner.get('paused_work_task_id') is None
     assert events[0]['data']['task_id'] == task['id']
-    assert len(state['work_tasks']) == 40
+    assert sum(task['type'] == 'room_cleaning' for task in state['work_tasks'].values()) == 40
 
     state['time'] = 4 * 60 * 60
     state, reopened = review_deferred_tasks(state)
     assert state['work_tasks'][task['id']]['status'] == 'available'
     assert state['work_tasks'][task['id']]['id'] == task['id']
-    assert len(state['work_tasks']) == 40
+    assert sum(task['type'] == 'room_cleaning' for task in state['work_tasks'].values()) == 40
     assert reopened[0]['kind'] == 'work_task_available'
 
 
 def test_household_can_ask_housekeeping_to_return_later():
-    state = scenario_for_version(13, 6111)
+    state = scenario_for_version(14, 6111)
     housekeeper = next(person for person in state['people'].values()
                        if person.get('role') == 'housekeeping')
     resident = next(person for person in state['people'].values()
@@ -234,7 +234,7 @@ def test_household_can_ask_housekeeping_to_return_later():
     state['room_access_requests'][request['id']] = request
     resident.setdefault('pending_room_access_request_ids', []).append(request['id'])
 
-    options = available_decisions_v13(state, resident['id'])
+    options = available_decisions_v14(state, resident['id'])
 
     assert any(option.get('kind') == 'room_access_response'
                and option.get('request_id') == request['id']
@@ -242,7 +242,7 @@ def test_household_can_ask_housekeeping_to_return_later():
 
 
 def test_later_response_defers_the_owned_task_and_releases_the_housekeeper():
-    state = scenario_for_version(13, 6112)
+    state = scenario_for_version(14, 6112)
     housekeeper = next(person for person in state['people'].values()
                        if person.get('role') == 'housekeeping')
     resident = next(person for person in state['people'].values()
@@ -257,12 +257,12 @@ def test_later_response_defers_the_owned_task_and_releases_the_housekeeper():
                'status': 'pending', 'expires_at': 900, 'work_task_id': task['id']}
     state['room_access_requests'][request['id']] = request
     resident.setdefault('pending_room_access_request_ids', []).append(request['id'])
-    option = next(item for item in available_decisions_v13(state, resident['id'])
+    option = next(item for item in available_decisions_v14(state, resident['id'])
                   if item.get('request_id') == request['id'] and item.get('response') == 'later')
     decision = SimpleNamespace(request={'person_id': resident['id']}, request_id='resident-response',
                                answer={'option_id': option['id']})
 
-    resolved, events = evolve_moment_v13(state, [decision])
+    resolved, events = evolve_moment_v14(state, [decision])
 
     assert resolved['room_access_requests'][request['id']]['status'] == 'deferred'
     assert resolved['work_tasks'][task['id']]['status'] == 'deferred'
@@ -273,7 +273,7 @@ def test_later_response_defers_the_owned_task_and_releases_the_housekeeper():
 
 
 def test_shared_room_housekeeping_knock_selects_one_adult_responder():
-    state = scenario_for_version(13, 6111)
+    state = scenario_for_version(14, 6111)
     room_id = 'bedroom_1'
     residents = sorted((person for person in state['people'].values()
                         if person.get('role') == 'guest' and person.get('bedroom') == room_id
@@ -295,14 +295,14 @@ def test_shared_room_housekeeping_knock_selects_one_adult_responder():
     responders = [resident['id'] for resident in residents
                   if any(option.get('kind') == 'room_access_response'
                          and option.get('request_id') == request['id']
-                         for option in available_decisions_v13(state, resident['id']))]
+                         for option in available_decisions_v14(state, resident['id']))]
 
     assert request['host_ids'] == [residents[0]['id']]
     assert responders == request['host_ids']
 
 
 def test_housekeeping_decision_context_includes_current_task_priority_and_ownership():
-    state = scenario_for_version(13, 6132)
+    state = scenario_for_version(14, 6132)
     worker = next(person for person in state['people'].values()
                   if person.get('role') == 'housekeeping')
     task = state['work_tasks']['clean-bedroom_1-1']
@@ -310,7 +310,7 @@ def test_housekeeping_decision_context_includes_current_task_priority_and_owners
                  'progress_seconds': 900})
     worker['active_work_task_id'] = task['id']
 
-    context = perceive_v13(state, worker['id'])
+    context = perceive_v14(state, worker['id'])
 
     task_context = next(item for item in context['work_tasks'] if item['id'] == task['id'])
     assert task_context == {
@@ -319,14 +319,17 @@ def test_housekeeping_decision_context_includes_current_task_priority_and_owners
         'room_id': task['room_id'], 'due_at': task['due_at'], 'review_at': task['review_at'],
         'status': 'claimed', 'owner_id': worker['id'],
         'progress_seconds': 900, 'duration_seconds': task['duration_seconds'],
+        'source_request_id': None, 'source_request_ids': None,
+        'source_event_id': None, 'source_decision_option_id': None,
+        'assignee_id': worker['id'],
     }
     guest = next(person for person in state['people'].values()
                  if person.get('role') == 'guest')
-    assert perceive_v13(state, guest['id'])['work_tasks'] == []
+    assert perceive_v14(state, guest['id'])['work_tasks'] == []
 
 
 def test_silence_offers_the_housekeeper_a_key_choice_without_claiming_the_room_is_empty():
-    state = scenario_for_version(13, 6113)
+    state = scenario_for_version(14, 6113)
     state['time'] = 120
     housekeeper = next(person for person in state['people'].values()
                        if person.get('role') == 'housekeeping')
@@ -341,7 +344,7 @@ def test_silence_offers_the_housekeeper_a_key_choice_without_claiming_the_room_i
                'work_task_id': task['id']}
     state['room_access_requests'][request['id']] = request
 
-    options = available_decisions_v13(state, housekeeper['id'])
+    options = available_decisions_v14(state, housekeeper['id'])
     entry = next(option for option in options if option.get('kind') == 'work_task_key_entry')
 
     assert entry['task_id'] == task['id']
@@ -350,7 +353,7 @@ def test_silence_offers_the_housekeeper_a_key_choice_without_claiming_the_room_i
 
 
 def test_key_entry_requires_the_recorded_silence_and_sets_work_authority():
-    state = scenario_for_version(13, 6114)
+    state = scenario_for_version(14, 6114)
     state['time'] = 120
     housekeeper = next(person for person in state['people'].values()
                        if person.get('role') == 'housekeeping')
@@ -364,12 +367,12 @@ def test_key_entry_requires_the_recorded_silence_and_sets_work_authority():
                'status': 'expired', 'expired_at': 120, 'expiry_event_id': 'event-silence-2',
                'work_task_id': task['id']}
     state['room_access_requests'][request['id']] = request
-    option = next(option for option in available_decisions_v13(state, housekeeper['id'])
+    option = next(option for option in available_decisions_v14(state, housekeeper['id'])
                   if option.get('kind') == 'work_task_key_entry')
     decision = SimpleNamespace(request={'person_id': housekeeper['id']}, request_id='worker-entry',
                                answer={'option_id': option['id']})
 
-    resolved, events = evolve_moment_v13(state, [decision])
+    resolved, events = evolve_moment_v14(state, [decision])
 
     person = resolved['people'][housekeeper['id']]
     assert person['room_access_authority']['kind'] == 'work_access'
@@ -380,26 +383,26 @@ def test_key_entry_requires_the_recorded_silence_and_sets_work_authority():
 
 
 def test_admitted_housekeeping_task_starts_timed_cleaning_only_after_entry():
-    state = scenario_for_version(13, 6115)
+    state = scenario_for_version(14, 6115)
     state['work_tasks']['clean-bedroom_1-1']['status'] = 'available'
     housekeeper = next(person for person in state['people'].values()
                        if person.get('role') == 'housekeeping')
-    options = available_decisions_v13(state, housekeeper['id'])
+    options = available_decisions_v14(state, housekeeper['id'])
     option = next(item for item in options if item.get('task_id') == 'clean-bedroom_1-1')
     worker_decision = SimpleNamespace(
         request={'person_id': housekeeper['id']}, request_id='cleaning-claim',
         answer={'option_id': option['id']})
-    state, _ = evolve_moment_v13(state, [worker_decision])
+    state, _ = evolve_moment_v14(state, [worker_decision])
     request = next(item for item in state['room_access_requests'].values()
                    if item.get('work_task_id') == option['task_id'])
     resident = state['people'][request['host_ids'][0]]
-    response = next(item for item in available_decisions_v13(state, resident['id'])
+    response = next(item for item in available_decisions_v14(state, resident['id'])
                     if item.get('request_id') == request['id'] and item.get('response') == 'admit')
     resident_decision = SimpleNamespace(
         request={'person_id': resident['id']}, request_id='cleaning-admit',
         answer={'option_id': response['id']})
 
-    resolved, events = evolve_moment_v13(state, [resident_decision])
+    resolved, events = evolve_moment_v14(state, [resident_decision])
 
     worker = resolved['people'][housekeeper['id']]
     assert worker['activity']['kind'] == 'travel'
@@ -423,7 +426,7 @@ def test_admitted_housekeeping_task_starts_timed_cleaning_only_after_entry():
 
 
 def test_cleaning_progress_is_derived_from_elapsed_game_time():
-    state = scenario_for_version(13, 6116)
+    state = scenario_for_version(14, 6116)
     worker = next(person for person in state['people'].values()
                   if person.get('role') == 'housekeeping')
     task = state['work_tasks']['clean-bedroom_1-1']
@@ -440,7 +443,7 @@ def test_cleaning_progress_is_derived_from_elapsed_game_time():
 
 
 def test_interrupted_cleaning_offers_resume_or_release_without_losing_progress():
-    state = scenario_for_version(13, 6117)
+    state = scenario_for_version(14, 6117)
     worker = next(person for person in state['people'].values()
                   if person.get('role') == 'housekeeping')
     task = state['work_tasks']['clean-bedroom_1-1']
@@ -455,7 +458,7 @@ def test_interrupted_cleaning_offers_resume_or_release_without_losing_progress()
                                             'time': state['time'], 'location': task['room_id'],
                                             'description': 'A person turned nearby'})
 
-    options = available_decisions_v13(state, worker['id'])
+    options = available_decisions_v14(state, worker['id'])
 
     assert any(option.get('kind') == 'work_task_resume' and option.get('task_id') == task['id']
                for option in options)
@@ -464,7 +467,7 @@ def test_interrupted_cleaning_offers_resume_or_release_without_losing_progress()
 
 
 def test_choosing_a_personal_need_pauses_owned_work_and_preserves_its_progress():
-    state = scenario_for_version(13, 6119)
+    state = scenario_for_version(14, 6119)
     worker = next(person for person in state['people'].values()
                   if person.get('role') == 'housekeeping')
     task = state['work_tasks']['clean-bedroom_1-1']
@@ -479,12 +482,12 @@ def test_choosing_a_personal_need_pauses_owned_work_and_preserves_its_progress()
     worker['pending_observations'].append({'event_id': 'event-interruption', 'kind': 'turned',
                                             'time': state['time'], 'location': 'staff',
                                             'description': 'A threat was heard nearby'})
-    option = next(item for item in available_decisions_v13(state, worker['id'])
+    option = next(item for item in available_decisions_v14(state, worker['id'])
                   if item.get('kind') == 'offering_use' and item.get('offering_id') == 'staff_rest')
     decision = SimpleNamespace(request={'person_id': worker['id']}, request_id='choose-rest',
                                answer={'option_id': option['id']})
 
-    resolved, events = evolve_moment_v13(state, [decision])
+    resolved, events = evolve_moment_v14(state, [decision])
 
     assert resolved['work_tasks'][task['id']]['status'] == 'paused'
     assert resolved['work_tasks'][task['id']]['owner_id'] == worker['id']
@@ -496,19 +499,19 @@ def test_choosing_a_personal_need_pauses_owned_work_and_preserves_its_progress()
 
 
 def test_paused_task_can_be_resumed_by_its_owner_from_another_location():
-    state = scenario_for_version(13, 6120)
+    state = scenario_for_version(14, 6120)
     worker = next(person for person in state['people'].values()
                   if person.get('role') == 'housekeeping')
     task = state['work_tasks']['clean-bedroom_1-1']
     task.update({'status': 'paused', 'owner_id': worker['id'],
                  'assignee_id': worker['id'], 'progress_seconds': 900})
     worker.update({'paused_work_task_id': task['id'], 'location': 'staff', 'activity': None})
-    option = next(item for item in available_decisions_v13(state, worker['id'])
+    option = next(item for item in available_decisions_v14(state, worker['id'])
                   if item.get('kind') == 'work_task_resume')
     decision = SimpleNamespace(request={'person_id': worker['id']}, request_id='resume-cleaning',
                                answer={'option_id': option['id']})
 
-    resumed, events = evolve_moment_v13(state, [decision])
+    resumed, events = evolve_moment_v14(state, [decision])
 
     assert resumed['work_tasks'][task['id']]['status'] == 'claimed'
     assert resumed['work_tasks'][task['id']]['owner_id'] == worker['id']
@@ -520,19 +523,19 @@ def test_paused_task_can_be_resumed_by_its_owner_from_another_location():
 
 
 def test_paused_task_can_be_released_by_its_owner():
-    state = scenario_for_version(13, 6121)
+    state = scenario_for_version(14, 6121)
     worker = next(person for person in state['people'].values()
                   if person.get('role') == 'housekeeping')
     task = state['work_tasks']['clean-bedroom_1-1']
     task.update({'status': 'paused', 'owner_id': worker['id'],
                  'assignee_id': worker['id'], 'progress_seconds': 900})
     worker.update({'paused_work_task_id': task['id'], 'location': 'staff', 'activity': None})
-    option = next(item for item in available_decisions_v13(state, worker['id'])
+    option = next(item for item in available_decisions_v14(state, worker['id'])
                   if item.get('kind') == 'work_task_release')
     decision = SimpleNamespace(request={'person_id': worker['id']}, request_id='release-cleaning',
                                answer={'option_id': option['id']})
 
-    released, events = evolve_moment_v13(state, [decision])
+    released, events = evolve_moment_v14(state, [decision])
 
     assert released['work_tasks'][task['id']]['status'] == 'available'
     assert released['work_tasks'][task['id']]['owner_id'] is None
@@ -542,7 +545,7 @@ def test_paused_task_can_be_released_by_its_owner():
 
 
 def test_completed_cleaning_requires_full_time_and_schedules_next_daily_occurrence():
-    state = scenario_for_version(13, 6118)
+    state = scenario_for_version(14, 6118)
     worker = next(person for person in state['people'].values()
                   if person.get('role') == 'housekeeping')
     task = state['work_tasks']['clean-bedroom_1-1']
@@ -564,7 +567,7 @@ def test_completed_cleaning_requires_full_time_and_schedules_next_daily_occurren
     for person in state['people'].values():
         person['next_decision_at'] = end_at + 1
 
-    resolved, events = advance_v13(state, end_at, Random(11))
+    resolved, events = advance_v14(state, end_at, Random(11))
 
     assert resolved['work_tasks'][task['id']]['status'] == 'completed'
     next_id = f"clean-{task['room_id']}-2"
@@ -578,7 +581,7 @@ def test_completed_cleaning_requires_full_time_and_schedules_next_daily_occurren
 def test_current_family_journey_skips_member_already_travelling_independently():
     from simulation.domain.v8.family_travel import begin_family_travel_request, _start_group_journey
 
-    state = scenario_for_version(13, 6122)
+    state = scenario_for_version(14, 6122)
     guardian = next(person for person in state['people'].values() if person['dependents'])
     child = state['people'][guardian['dependents'][0]]
     child['age'] = 15
@@ -612,7 +615,7 @@ def test_current_family_journey_skips_member_already_travelling_independently():
 def test_family_follower_does_not_resume_stale_offering_at_group_destination():
     from simulation.domain.v8.family_travel import begin_family_travel_request, _start_group_journey
 
-    state = scenario_for_version(13, 61309)
+    state = scenario_for_version(14, 61309)
     guardian = next(person for person in state['people'].values() if person['dependents'])
     child = state['people'][guardian['dependents'][0]]
     child['age'] = 6
@@ -637,7 +640,7 @@ def test_family_follower_does_not_resume_stale_offering_at_group_destination():
 
     child_state['location'] = 'corridor_1'
     child_state['activity'] = None
-    _, events = complete_approach_v13(state, child['id'], Random(61309))
+    _, events = complete_approach_v14(state, child['id'], Random(61309))
 
     assert not any(event.get('kind') == 'offering_unavailable'
                    for event in events)

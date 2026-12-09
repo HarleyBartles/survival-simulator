@@ -18,6 +18,11 @@ def make_event(state, kind, actors, location, data):
             observed = person['id'] in actors
         elif kind == 'message_shared':
             observed = involved
+        elif state.get('version', 0) >= 14 and kind.startswith('guest_service_request_'):
+            observed = involved
+        elif state.get('version', 0) >= 14 and (kind.startswith('manager_task_')
+                                                or kind.startswith('staff_task_offer_')):
+            observed = involved
         elif kind == 'power_lost':
             observed = involved or (state['locations'][person['location']]['kind'] not in
                                      ('car_park', 'road', 'boundary'))
