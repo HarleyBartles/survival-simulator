@@ -126,7 +126,7 @@ def available_decisions_v18(state, person_id):
             and any(observation.get('kind') in ('work_task_became_available', 'role_task_offered')
                     for observation in person.get('pending_observations', []))
             and any(option.get('kind') in ('work_task_claim', 'work_task_travel',
-                                           'role_task_offer_response')
+                                           'role_task_offer_response', 'role_task_offer')
                     for option in role_options)):
         options.append({'id': 'continue_current_activity', 'kind': 'continue_current_activity',
                         'label': 'Continue the current activity'})

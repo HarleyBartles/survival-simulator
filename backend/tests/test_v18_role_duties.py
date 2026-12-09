@@ -226,6 +226,69 @@ def test_worker_can_continue_interrupted_role_work_without_pausing_task():
     assert not any(event['kind'] == 'work_task_paused' for event in events)
 
 
+def test_manager_can_continue_leisure_when_a_duty_becomes_available():
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8501)
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    manager = next(person for person in state['people'].values() if person['role'] == 'manager')
+    task = next(item for item in state['work_tasks'].values()
+                if item['type'] == 'meal_preparation')
+    _move_test_clock_to(state, task['due_at'])
+    manager['location'] = 'lounge'
+    state, _ = _start_offering(state, manager['id'], 'lounge_television')
+    state, _ = activate_due_tasks(state)
+
+    options = handler['available_actions'](state, manager['id'])
+    continue_choice = next(option for option in options
+                           if option.get('kind') == 'continue_current_activity')
+    continued, _ = resolve_option(deepcopy(state), manager['id'], continue_choice, None)
+
+    assert continued['people'][manager['id']]['activity']['kind'] == 'offering'
+    assert continued['people'][manager['id']]['activity']['ends_at'] == manager['activity']['ends_at']
+    assert not continued['people'][manager['id']]['pending_observations']
+    assert handler['prepare_decisions'](continued, person_ids=[manager['id']]) == []
+
+
+def test_direct_claim_does_not_wake_worker_with_expired_offer_for_same_duty():
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8501)
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    manager = next(person for person in state['people'].values() if person['role'] == 'manager')
+    worker = next(person for person in state['people'].values()
+                  if person.get('job', {}).get('title') == 'head_chef')
+    task = next(item for item in state['work_tasks'].values()
+                if item['type'] == 'meal_preparation')
+    _move_test_clock_to(state, task['due_at'])
+    task['status'] = 'available'
+    worker['location'] = task['location_id']
+    _give_duty_intention(worker, state['time'])
+    manager_options = handler['available_actions'](state, manager['id'])
+    manager_choice = next(option for option in manager_options
+                          if option.get('kind') == 'role_task_offer'
+                          and option.get('worker_id') == worker['id'])
+    worker_options = handler['available_actions'](state, worker['id'])
+    worker_choice = next(option for option in worker_options
+                         if option.get('kind') == 'work_task_claim'
+                         and option.get('task_id') == task['id'])
+    decisions = []
+    for person, options, choice in ((manager, manager_options, manager_choice),
+                                    (worker, worker_options, worker_choice)):
+        request_id = f"{state['time']}:{person['id']}"
+        decisions.append(SimpleNamespace(
+            request_id=request_id,
+            request={'person_id': person['id'], 'options': options},
+            answer={'request_id': request_id, 'option_id': choice['id']}))
+
+    resolved, _ = handler['evolve_moment'](deepcopy(state), decisions)
+    resolved_worker = resolved['people'][worker['id']]
+
+    assert resolved['work_tasks'][task['id']]['owner_id'] == worker['id']
+    assert resolved_worker['activity']['kind'] == 'work_task'
+    assert not any(item.get('kind') == 'role_task_offered'
+                   for item in resolved_worker['pending_observations'])
+    assert not any(item.get('kind') == 'role_task_offer_expired'
+                   for item in resolved_worker['pending_observations'])
+    assert handler['prepare_decisions'](resolved, person_ids=[worker['id']]) == []
+
+
 def test_filtered_observation_does_not_make_engine_repeat_an_empty_same_time_boundary():
     state = scenario_for_version(CURRENT_SIMULATION_VERSION, 88201)
     person = next(person for person in state['people'].values()

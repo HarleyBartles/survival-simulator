@@ -326,14 +326,26 @@ def process_stale_offers(state):
         if task.get('status') == 'available' and eligible:
             continue
         offer.update({'status': 'expired', 'expired_at': state['time']})
-        reason = ('worker_or_reporting_eligibility_changed' if not eligible
-                  else 'task_no_longer_available')
+        worker_claimed_task = task.get('owner_id') == offer['worker_id']
+        reason = ('worker_claimed_task' if worker_claimed_task else
+                  'worker_or_reporting_eligibility_changed' if not eligible else
+                  'task_no_longer_available')
         event = make_event(state, 'role_task_offer_expired',
                            [offer['worker_id'], offer['supervisor_id']], task.get('location_id'),
                            {'offer_id': offer['id'], 'task_id': offer['task_id'],
                             'reason': reason})
-        _notify(state, offer['worker_id'], event, 'The offered duty is no longer available')
-        _notify(state, offer['supervisor_id'], event, 'The offered duty is no longer available')
+        if worker_claimed_task:
+            worker = state['people'].get(offer['worker_id']) or {}
+            worker['pending_observations'] = [
+                observation for observation in worker.get('pending_observations', [])
+                if observation.get('event_id') != offer.get('event_id')]
+            if not any(observation.get('kind') == 'role_task_offered'
+                       for observation in worker['pending_observations']):
+                worker['decision_reasons'] = [reason for reason in worker.get('decision_reasons', [])
+                                              if reason != 'role_task_offered']
+        else:
+            _notify(state, offer['worker_id'], event, 'The offered duty is no longer available')
+            _notify(state, offer['supervisor_id'], event, 'The offered duty is no longer available')
         events.append(event)
     return events
 
@@ -461,7 +473,7 @@ def resolve_option(state, person_id, option, rng):
         person['pending_observations'] = [item for item in person.get('pending_observations', [])
                                           if item.get('kind') not in handled]
         person['decision_reasons'] = [reason for reason in person.get('decision_reasons', [])
-                                      if reason not in handled]
+                                      if reason not in handled | {'role_duty_available'}]
         person['next_decision_at'] = activity['ends_at']
         return state, [make_event(state, 'interruption_response', [person_id],
                                   person.get('location'), {'choice': 'continue',
