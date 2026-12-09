@@ -134,9 +134,12 @@ def _resolve_motion_observations(state, events):
     return resolutions
 
 
-def capture_observations(state, events):
+def capture_observations(state, events, *, work_delta=None):
     motion_observations = _resolve_motion_observations(state, events)
     for event in events:
+        if work_delta is not None:
+            for actor_id in event.get('actors', []):
+                work_delta.record_person_changed(actor_id)
         if event['kind'] == 'offering_started':
             for observer_id in event.get('data', {}).get('observed_by', []):
                 observer = state['people'].get(observer_id)
@@ -154,6 +157,8 @@ def capture_observations(state, events):
                 from .history import record_person_history
                 record_person_history(observer, event, 'observed_offering_started',
                                       event['data']['label'])
+                if work_delta is not None:
+                    work_delta.record_passive_observation(observer_id, event['id'])
         if event['kind'] == 'bitten' and event.get('actors'):
             bitten_id = event['actors'][-1]
             bitten_person = state['people'][bitten_id]
@@ -200,7 +205,12 @@ def capture_observations(state, events):
                                                                  'last_seen_location': event['location']}))
                 relevance = resolution['relevance'].get(person['id'])
                 if relevance is None:
+                    if work_delta is not None:
+                        work_delta.record_passive_observation(person['id'], event['id'])
                     continue
+                if work_delta is not None:
+                    work_delta.record_decision_wakeup(
+                        person['id'], 'perceived_event', event['id'])
                 observation = {'event_id': event['id'], 'kind': 'travel_started',
                                'time': event['moment'], 'location': event['location'],
                                'actors': list(event.get('actors', [])),
@@ -258,7 +268,12 @@ def capture_observations(state, events):
                 if family_relation:
                     person.setdefault('family_separations', {}).pop(arriving_id, None)
                 if relevance is None:
+                    if work_delta is not None:
+                        work_delta.record_passive_observation(person['id'], event['id'])
                     continue
+                if work_delta is not None:
+                    work_delta.record_decision_wakeup(
+                        person['id'], 'perceived_event', event['id'])
                 observation = {'event_id': event['id'], 'kind': 'person_arrived',
                                'time': event['moment'], 'location': event['location'],
                                'actors': list(event.get('actors', [])),
@@ -286,7 +301,12 @@ def capture_observations(state, events):
                 from .history import record_person_history
                 record_person_history(person, event, event['kind'], event.get('data', {}).get('outcome'))
                 if not _material_event_is_decision_relevant(state, person, event):
+                    if work_delta is not None:
+                        work_delta.record_passive_observation(person['id'], event['id'])
                     continue
+                if work_delta is not None:
+                    work_delta.record_decision_wakeup(
+                        person['id'], 'perceived_event', event['id'])
                 observation = {
                     'event_id': event['id'], 'kind': event['kind'], 'time': event['moment'],
                     'location': event['location'], 'actors': list(event['actors']),

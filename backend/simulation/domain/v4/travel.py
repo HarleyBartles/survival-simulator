@@ -472,7 +472,7 @@ def _resolve_arrival(state, person_id, rng):
     return [*([injury] if injury else []), event, *([access_event] if access_event else [])]
 
 
-def _advance_without_routine(state, until, rng, *, complete_approach_fn=None):
+def _advance_without_routine(state, until, rng, *, complete_approach_fn=None, work_delta=None):
     if until < state['time']:
         raise ValueError('Cannot advance backwards')
     if complete_approach_fn is None:
@@ -508,6 +508,8 @@ def _advance_without_routine(state, until, rng, *, complete_approach_fn=None):
                                                        'time': boundary, 'location': person['location'],
                                                        'actors': [person_id], 'needs': crossed})
                 person['next_decision_at'] = boundary
+                if work_delta is not None:
+                    work_delta.record_decision_wakeup(person_id, 'urgent_need', event['id'])
                 events.append(event)
         events.extend(_reschedule_changed_travel(result))
         arrivals_at_boundary = []
@@ -516,7 +518,7 @@ def _advance_without_routine(state, until, rng, *, complete_approach_fn=None):
             if activity and activity.get('status') == 'travelling' and activity['ends_at'] == boundary:
                 arrivals = _resolve_arrival(result, person_id, rng)
                 arrivals_at_boundary.extend(arrivals)
-        capture_observations(result, arrivals_at_boundary)
+        capture_observations(result, arrivals_at_boundary, work_delta=work_delta)
         events.extend(arrivals_at_boundary)
         group_ends = {}
         for person in result['people'].values():
@@ -567,27 +569,37 @@ def _advance_without_routine(state, until, rng, *, complete_approach_fn=None):
                     from .history import record_person_history
                     record_person_history(person, event, 'wait_review', 'review_due')
                     events.append(event)
+                    if work_delta is not None:
+                        work_delta.record_decision_wakeup(person_id, 'wait_review', event['id'])
                 elif activity['kind'] == 'downtime':
                     person['activity'] = None
                     person['next_decision_at'] = boundary
                     person.setdefault('decision_reasons', []).append('downtime_expired')
-                    events.append(make_event(result, 'activity_completed', [person_id], person['location'],
-                                             {'activity_id': activity['id'], 'kind': 'downtime'}))
+                    event = make_event(result, 'activity_completed', [person_id], person['location'],
+                                       {'activity_id': activity['id'], 'kind': 'downtime'})
+                    events.append(event)
+                    if work_delta is not None:
+                        work_delta.record_decision_wakeup(person_id, 'downtime_expired', event['id'])
                 elif activity['kind'] == 'recreation':
                     person['activity'] = None
                     person['next_decision_at'] = boundary
                     person.setdefault('decision_reasons', []).append('recreation_completed')
-                    events.append(make_event(result, 'recreation_completed', [person_id], person['location'],
-                                             {'activity_id': activity['id'],
-                                              'activity': activity.get('activity'),
-                                              'started_at': activity.get('started_at'),
-                                              'ends_at': activity.get('ends_at')}))
+                    event = make_event(result, 'recreation_completed', [person_id], person['location'],
+                                       {'activity_id': activity['id'],
+                                        'activity': activity.get('activity'),
+                                        'started_at': activity.get('started_at'),
+                                        'ends_at': activity.get('ends_at')})
+                    events.append(event)
+                    if work_delta is not None:
+                        work_delta.record_decision_wakeup(person_id, 'recreation_completed', event['id'])
                 else:
                     result, completed = complete_approach_fn(result, person_id, rng)
                     events.extend(completed)
+                    if work_delta is not None:
+                        work_delta.record_person_changed(person_id)
         result['scheduled_events'].extend(due_world)
         result, world_events = advance_world(result, boundary, rng)
-        capture_observations(result, world_events)
+        capture_observations(result, world_events, work_delta=work_delta)
         events.extend(physical)
         events.extend(world_events)
         for person_id, person in sorted(result['people'].items()):
@@ -603,12 +615,13 @@ def _advance_without_routine(state, until, rng, *, complete_approach_fn=None):
     return result, events
 
 
-def advance_v2(state, until, rng, *, complete_approach_fn=None):
+def advance_v2(state, until, rng, *, complete_approach_fn=None, work_delta=None):
     return _advance_without_routine(state, until, rng,
-                                    complete_approach_fn=complete_approach_fn)
+                                    complete_approach_fn=complete_approach_fn,
+                                    work_delta=work_delta)
 
 
-def advance_v4(state, until, rng, *, complete_approach_fn=None):
+def advance_v4(state, until, rng, *, complete_approach_fn=None, work_delta=None):
     """Advance through scheduled boundaries without the version-two routine tick."""
     from .schedule import schedule_event
 
@@ -623,7 +636,8 @@ def advance_v4(state, until, rng, *, complete_approach_fn=None):
                                            '_schedule_id': event['id']})
     result['configuration']['routine_step_seconds'] = max(1, until - result['time'])
     result, events = advance_v2(result, until, rng,
-                                complete_approach_fn=complete_approach_fn)
+                                complete_approach_fn=complete_approach_fn,
+                                work_delta=work_delta)
     legacy = result.pop('scheduled_events', [])
     result['schedule'] = []
     for event in legacy:

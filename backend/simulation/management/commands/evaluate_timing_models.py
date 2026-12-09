@@ -39,6 +39,13 @@ def _event_digest(events):
 
 
 def _model_summary(name, repeat, result, reference=None):
+    work_deltas = result.get('boundary_work_deltas', [])
+    schedule_counts = {'added': 0, 'cancelled': 0, 'rescheduled': 0}
+    for delta in work_deltas:
+        for change in delta.get('schedule_changes', []):
+            operation = change.get('operation')
+            if operation in schedule_counts:
+                schedule_counts[operation] += 1
     return {
         'model': name,
         'repeat': repeat,
@@ -53,8 +60,11 @@ def _model_summary(name, repeat, result, reference=None):
         'scripted_choice_count_jev_equivalent': result['decision_count'],
         'event_count': len(result['events']),
         'event_order_sha256': _event_digest(result['events']),
+        'decision_request_sha256': hashlib.sha256(
+            ''.join(result.get('decision_request_digests', [])).encode('ascii')).hexdigest(),
         'wall_seconds': result['wall_seconds'],
         'next_boundary_total_ms': result['next_boundary_total_ms'],
+        'scheduler_scan_metrics': result['scheduler_scan_metrics'],
         'boundary_gap_distribution': result['boundary_gap_distribution'],
         'decision_batch_distribution': result['decision_batch_distribution'],
         'boundary_time_windows': result['boundary_time_windows'],
@@ -68,6 +78,19 @@ def _model_summary(name, repeat, result, reference=None):
         'event_order_comparison': (compare_clock_results(reference, result)
                                    if reference is not None else None),
         'work_queue_summary': result.get('work_queue_summary'),
+        'decision_discovery': result.get('decision_discovery'),
+        'work_delta_summary': {
+            'boundaries': len(work_deltas),
+            'person_touches': sum(len(delta.get('touched_people', []))
+                                  for delta in work_deltas),
+            'decision_wakeups': sum(len(delta.get('decision_wakeups', {}))
+                                    for delta in work_deltas),
+            'passive_observations': sum(len(delta.get('passive_observations', []))
+                                        for delta in work_deltas),
+            'schedule_changes': schedule_counts,
+            'task_changes': sum(len(delta.get('task_changes', []))
+                                for delta in work_deltas),
+        },
     }
 
 
@@ -106,6 +129,8 @@ class Command(BaseCommand):
                             help='Limit calm-hotel runs to selected models; may be repeated.')
         parser.add_argument('--state-ownership', choices=('snapshot', 'owned'), default='snapshot',
                             help='Select the working-state mode for evaluator runs (default: snapshot).')
+        parser.add_argument('--decision-discovery', choices=('scan', 'incremental'), default='scan',
+                            help='Select full-scan or evaluator-only incremental candidate discovery.')
         parser.add_argument('--profile', action='store_true',
                             help='Profile one event-driven 30-minute run; requires --model event_driven and --repeats 1.')
         parser.add_argument('--compare-queue', action='store_true',
@@ -128,6 +153,8 @@ class Command(BaseCommand):
             raise CommandError('--profile and --compare-queue require exactly --model event_driven and --repeats 1')
         if options['profile'] and options['compare_queue']:
             raise CommandError('--profile and --compare-queue must run separately')
+        if options['profile'] and options['decision_discovery'] != 'scan':
+            raise CommandError('--profile currently profiles only scan-based decision discovery')
         baseline_by_repeat = {}
 
         for model_name in models:
@@ -148,7 +175,8 @@ class Command(BaseCommand):
                                           decision_policy=calm_hotel_choice,
                                           horizon_seconds=horizon,
                                           queue_diagnostics=options['compare_queue'],
-                                          state_ownership=options['state_ownership'])
+                                          state_ownership=options['state_ownership'],
+                                          decision_discovery=options['decision_discovery'])
                 reference = baseline_by_repeat.get(repeat)
                 summary = _model_summary(model_name, repeat, result, reference)
                 _append_jsonl(results_path, summary)

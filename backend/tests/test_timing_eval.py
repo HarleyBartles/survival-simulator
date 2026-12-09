@@ -1,5 +1,7 @@
 from copy import deepcopy
 import json
+from hashlib import sha256
+from types import SimpleNamespace
 
 import pytest
 from django.core.management import call_command
@@ -11,9 +13,16 @@ from simulation.management.commands.evaluate_timing_models import (
     DEFAULT_MODEL_NAMES, MODEL_SETTINGS, selected_model_names)
 from simulation.timing_eval.profiling import profile_scenario
 from simulation.domain.v4.schedule import next_boundary
+from simulation.domain.v4.interruptions import capture_observations
 from simulation.domain.v13.scheduler import prepare_decisions_v13
 from simulation.domain.v13.simulation import evolve_moment_v13
+from simulation.domain.v1.events import make_event
+from simulation.domain.v13.work_delta import BoundaryWorkDelta
 from simulation.timing_eval.work_queue import WorkQueue, compare_queue_with_scan
+from simulation.timing_eval.incremental_work_index import IncrementalWorkIndex
+from simulation.domain.v4.schedule import next_need_boundary_for_person
+from simulation.timing_eval import runner as timing_runner
+from simulation.timing_eval.policies import calm_hotel_choice
 
 
 def _first_offered_choice(request):
@@ -25,11 +34,13 @@ def test_gap_and_decision_medians_average_the_middle_pair():
         {'elapsed_simulated_seconds': 1, 'decision_count': 0, 'time_before': 0,
          'event_count': 0, 'decision_collection_ms': 0, 'scripted_choice_ms': 0,
          'engine_evolve_ms': 0, 'boundary_total_ms': 0, 'next_boundary_ms': 0,
+         'post_choice_readiness_ms': 0, 'advance_readiness_ms': 0,
          'motion_observations': 0, 'passive_motion_observations': 0,
          'motion_observation_wakeups': 0},
         {'elapsed_simulated_seconds': 2, 'decision_count': 3, 'time_before': 1,
          'event_count': 0, 'decision_collection_ms': 0, 'scripted_choice_ms': 0,
          'engine_evolve_ms': 0, 'boundary_total_ms': 0, 'next_boundary_ms': 0,
+         'post_choice_readiness_ms': 0, 'advance_readiness_ms': 0,
          'motion_observations': 0, 'passive_motion_observations': 0,
          'motion_observation_wakeups': 0},
     ])
@@ -66,6 +77,246 @@ def test_profiled_evaluation_preserves_decisions_events_outcomes_and_rng():
     assert profile['top_functions']
 
 
+def test_timing_run_reports_nested_all_person_readiness_scans():
+    state = build_encounter_scenario(seed=61308, horizon_seconds=60)
+
+    result = run_scenario(state, clock_model='event_driven', step_seconds=None,
+                          decision_policy=_continue_encounter, horizon_seconds=60,
+                          state_ownership='owned')
+
+    scans = result['scheduler_scan_metrics']
+    assert scans['post_choice_readiness']['calls'] == result['boundary_count']
+    assert scans['advance_readiness']['calls'] > 0
+    assert scans['post_choice_readiness']['total_ms'] >= 0
+    assert scans['advance_readiness']['total_ms'] >= 0
+    assert len(result['boundary_work_deltas']) == result['boundary_count']
+    assert any(delta['schedule_changes'] for delta in result['boundary_work_deltas'])
+    assert any(delta['decision_wakeups'] for delta in result['boundary_work_deltas'])
+
+
+def test_targeted_decision_preparation_matches_scan_without_syncing_other_people():
+    state = build_calm_hotel_scenario(seed=61308, horizon_seconds=60)
+    full_scan_state = deepcopy(state)
+    target_state = deepcopy(state)
+    target_id = prepare_decisions_v13(deepcopy(state))[0]['person_id']
+    other_id = next(person_id for person_id in state['people'] if person_id != target_id)
+    concern = {'id': 'local_threat:zombie', 'kind': 'local_threat', 'subject': 'zombie',
+               'status': 'active', 'evidence': ['event-old']}
+    observation = {'event_id': 'event-stopped', 'kind': 'attacker_stopped', 'time': state['time'],
+                   'location': target_state['people'][other_id]['location'],
+                   'actors': [], 'target': 'zombie'}
+    for candidate in (full_scan_state, target_state):
+        candidate['people'][other_id]['concerns'] = [deepcopy(concern)]
+        candidate['people'][other_id]['pending_observations'] = [deepcopy(observation)]
+
+    requests = prepare_decisions_v13(full_scan_state)
+    targeted_requests = prepare_decisions_v13(target_state, person_ids=[target_id])
+
+    assert targeted_requests == [item for item in requests if item['person_id'] == target_id]
+    assert target_state['people'][other_id]['concerns'][0]['status'] == 'active'
+    assert full_scan_state['people'][other_id]['concerns'][0]['status'] == 'resolved'
+
+
+def test_incremental_work_index_candidates_match_the_initial_scan_in_order():
+    state = build_calm_hotel_scenario(seed=61308, horizon_seconds=60)
+    expected = [request['person_id'] for request in prepare_decisions_v13(deepcopy(state))]
+    index = IncrementalWorkIndex(state)
+
+    candidates = index.due_person_ids(state['time'], state)
+    actual = [request['person_id'] for request in
+              prepare_decisions_v13(deepcopy(state), person_ids=candidates)]
+
+    assert actual == expected
+    assert all(next_need_boundary_for_person(state, person) is None
+               or any(item['person_id'] == person['id'] and item['kind'] == 'need_threshold'
+                      for item in index.queue.pending_items())
+               for person in state['people'].values())
+
+
+def test_incremental_decision_discovery_matches_scan_run_exactly():
+    initial = build_calm_hotel_scenario(seed=61308, horizon_seconds=60)
+    scan = run_scenario(deepcopy(initial), clock_model='event_driven', step_seconds=None,
+                        decision_policy=calm_hotel_choice, horizon_seconds=60,
+                        state_ownership='owned')
+    incremental = run_scenario(deepcopy(initial), clock_model='event_driven', step_seconds=None,
+                               decision_policy=calm_hotel_choice, horizon_seconds=60,
+                               state_ownership='owned', decision_discovery='incremental')
+
+    assert incremental['decisions'] == scan['decisions']
+    assert incremental['decision_request_digests'] == scan['decision_request_digests']
+    assert incremental['events'] == scan['events']
+    assert incremental['outcomes'] == scan['outcomes']
+    assert incremental['final_random_state'] == scan['final_random_state']
+    assert incremental['decision_discovery']['mode'] == 'incremental'
+    assert incremental['decision_discovery']['index_update_time_ms'] >= 0
+    assert incremental['decision_discovery']['candidate_people_total'] >= len(
+        incremental['decisions'])
+    assert incremental['decision_discovery']['max_candidate_people_at_boundary'] > 0
+
+
+def test_incremental_discovery_preserves_same_time_encounter_order_and_rng():
+    initial = build_encounter_scenario(seed=61308, horizon_seconds=60)
+    scan = run_scenario(deepcopy(initial), clock_model='event_driven', step_seconds=None,
+                        decision_policy=_continue_encounter, horizon_seconds=60)
+    incremental = run_scenario(deepcopy(initial), clock_model='event_driven', step_seconds=None,
+                               decision_policy=_continue_encounter, horizon_seconds=60,
+                               decision_discovery='incremental')
+
+    assert incremental['decisions'] == scan['decisions']
+    assert incremental['events'] == scan['events']
+    assert incremental['final_random_state'] == scan['final_random_state']
+    assert incremental['decision_request_digests'] == scan['decision_request_digests']
+
+
+def test_incremental_index_rebuilds_at_checkpoint_and_replays_remaining_run():
+    initial = build_calm_hotel_scenario(seed=61308, horizon_seconds=60)
+    uninterrupted = run_scenario(deepcopy(initial), clock_model='event_driven', step_seconds=None,
+                                 decision_policy=calm_hotel_choice, horizon_seconds=60)
+    checkpoint = deepcopy(initial)
+    first_requests = prepare_decisions_v13(checkpoint)
+    first_answers = []
+    first_decisions = []
+    for request in first_requests:
+        option_id = calm_hotel_choice(request)
+        first_answers.append(SimpleNamespace(
+            request_id=f"{request['moment']}:{request['person_id']}",
+            request={'person_id': request['person_id']}, answer={'option_id': option_id}))
+        first_decisions.append({'time': request['moment'], 'person_id': request['person_id'],
+                                'option_id': option_id})
+    first_digests = [sha256(json.dumps(request, sort_keys=True, separators=(',', ':'))
+                            .encode('utf-8')).hexdigest() for request in first_requests]
+    checkpoint, first_events = evolve_moment_v13(
+        checkpoint, first_answers, work_delta=BoundaryWorkDelta())
+    resumed = run_scenario(checkpoint, clock_model='event_driven', step_seconds=None,
+                           decision_policy=calm_hotel_choice, horizon_seconds=60,
+                           decision_discovery='incremental')
+
+    assert [*first_decisions, *resumed['decisions']] == uninterrupted['decisions']
+    assert [*first_digests, *resumed['decision_request_digests']
+            ] == uninterrupted['decision_request_digests']
+    assert [*first_events, *resumed['events']] == uninterrupted['events']
+    assert resumed['final_random_state'] == uninterrupted['final_random_state']
+
+
+def test_incremental_mode_prepares_candidates_without_calling_full_population_entry():
+    initial = build_encounter_scenario(seed=61308, horizon_seconds=60)
+    prepare = timing_runner.prepare_decisions_v13
+    calls = []
+
+    def require_candidate_ids(state, person_ids=None):
+        assert person_ids is not None
+        calls.append(tuple(person_ids))
+        return prepare(state, person_ids=person_ids)
+
+    timing_runner.prepare_decisions_v13 = require_candidate_ids
+    try:
+        result = run_scenario(initial, clock_model='event_driven', step_seconds=None,
+                             decision_policy=_continue_encounter, horizon_seconds=60,
+                             decision_discovery='incremental')
+    finally:
+        timing_runner.prepare_decisions_v13 = prepare
+
+    assert result['boundary_count'] == len(calls)
+    assert calls
+
+
+def test_observation_capture_reports_only_relevant_wakeups_to_boundary_delta():
+    def person(person_id, *, concerns=None):
+        return {'id': person_id, 'location': 'lobby', 'health': 'healthy',
+                'infection': {'status': 'uninfected'}, 'history': [],
+                'concerns': concerns or [], 'escaped': False, 'hidden': False,
+                'activity': None, 'pending_observations': []}
+
+    state = {'time': 12, 'event_sequence': 0, 'people': {
+        'security': person('security'),
+        'watcher': person('watcher', concerns=[{
+            'id': 'threat:zombie', 'kind': 'local_threat', 'subject': 'zombie',
+            'status': 'active'}]),
+        'bystander': person('bystander'),
+    }}
+    event = make_event(state, 'attacker_stopped', ['security'], 'lobby',
+                       {'target': 'zombie'})
+    untouched_event = deepcopy(event)
+    delta = BoundaryWorkDelta()
+
+    capture_observations(state, [event], work_delta=delta)
+
+    assert delta.decision_wakeups == {
+        'watcher': [{'reason': 'perceived_event', 'source_event_id': event['id']}],
+    }
+    assert delta.passive_observations == [
+        {'person_id': 'bystander', 'source_event_id': event['id']},
+    ]
+    assert delta.touched_people == {'security', 'watcher', 'bystander'}
+    assert state['people']['watcher']['pending_observations'][0]['event_id'] == event['id']
+    assert state['people']['bystander']['pending_observations'] == []
+    assert event == untouched_event
+
+
+def test_observation_delta_does_not_add_another_person_scan():
+    class CountingPeople(dict):
+        value_scans = 0
+
+        def values(self):
+            self.value_scans += 1
+            return super().values()
+
+    people = {
+        'security': {'id': 'security', 'location': 'lobby', 'health': 'healthy',
+                     'infection': {'status': 'uninfected'}, 'history': [],
+                     'concerns': [], 'escaped': False, 'hidden': False,
+                     'activity': None, 'pending_observations': []},
+        'watcher': {'id': 'watcher', 'location': 'lobby', 'health': 'healthy',
+                    'infection': {'status': 'uninfected'}, 'history': [],
+                    'concerns': [{'id': 'threat:zombie', 'kind': 'local_threat',
+                                  'subject': 'zombie', 'status': 'active'}],
+                    'escaped': False, 'hidden': False, 'activity': None,
+                    'pending_observations': []},
+    }
+    baseline = {'time': 12, 'event_sequence': 0, 'people': people}
+    event = make_event(baseline, 'attacker_stopped', ['security'], 'lobby',
+                       {'target': 'zombie'})
+    counts = []
+    for delta in (None, BoundaryWorkDelta()):
+        state = deepcopy(baseline)
+        state['people'] = CountingPeople(state['people'])
+        capture_observations(state, [deepcopy(event)], work_delta=delta)
+        counts.append(state['people'].value_scans)
+
+    assert counts == [1, 1]
+
+
+def test_boundary_work_delta_reports_schedule_add_cancel_and_reschedule():
+    before = [
+        {'id': 'event-keep', 'time': 15, 'kind': 'turn', 'subject': 'person_1', 'payload': {}},
+        {'id': 'event-cancel', 'time': 18, 'kind': 'attack', 'subject': 'person_2', 'payload': {}},
+        {'id': 'event-move', 'time': 20, 'kind': 'activity_end', 'subject': 'person_3',
+         'payload': {'activity_id': 'activity-3'}},
+    ]
+    after = [
+        {'id': 'event-keep', 'time': 15, 'kind': 'turn', 'subject': 'person_1', 'payload': {}},
+        {'id': 'event-move', 'time': 25, 'kind': 'activity_end', 'subject': 'person_3',
+         'payload': {'activity_id': 'activity-3'}},
+        {'id': 'event-add', 'time': 30, 'kind': 'restraint_released', 'subject': 'person_1',
+         'payload': {'target': 'zombie'}},
+    ]
+    before_copy, after_copy = deepcopy(before), deepcopy(after)
+    delta = BoundaryWorkDelta()
+
+    delta.record_schedule_changes(before, after)
+
+    assert delta.schedule_changes == [
+        {'operation': 'cancelled', 'event_id': 'event-cancel',
+         'event': before[1]},
+        {'operation': 'added', 'event_id': 'event-add',
+         'event': after[2]},
+        {'operation': 'rescheduled', 'event_id': 'event-move',
+         'previous': before[2], 'event': after[1]},
+    ]
+    assert before == before_copy
+    assert after == after_copy
+
+
 def test_timing_command_reports_requested_owned_state_mode(tmp_path):
     output_dir = tmp_path / 'owned-evaluation'
 
@@ -77,6 +328,8 @@ def test_timing_command_reports_requested_owned_state_mode(tmp_path):
     assert summary['state_ownership_mode'] == 'owned'
     assert summary['full_world_copy_elisions'] > 0
     assert summary['next_boundary_total_ms'] > 0
+    assert summary['work_delta_summary']['boundaries'] > 0
+    assert summary['work_delta_summary']['person_touches'] > 0
     profile = json.loads((output_dir / 'profile.json').read_text(encoding='utf-8'))
     assert profile['state_ownership_mode'] == 'owned'
 

@@ -27,7 +27,7 @@ class WorkQueue:
         self._sequence = 0
 
     @classmethod
-    def from_snapshot(cls, state):
+    def from_snapshot(cls, state, *, include_needs=True):
         queue = cls(state['time'])
         scheduled_activity_ids = set()
         events = sorted((event for event in state.get('schedule', [])
@@ -86,9 +86,10 @@ class WorkQueue:
                                phase, 'work_task_review', task.get('owner_id'),
                                {'task_id': task_id})
 
-        need_at = next_need_boundary(state)
-        if need_at is not None and need_at >= queue.now:
-            queue.schedule('needs:next-threshold', need_at, 'need', 'need_threshold')
+        if include_needs:
+            need_at = next_need_boundary(state)
+            if need_at is not None and need_at >= queue.now:
+                queue.schedule('needs:next-threshold', need_at, 'need', 'need_threshold')
         end = state.get('configuration', {}).get('duration_seconds')
         if isinstance(end, int) and not isinstance(end, bool) and end >= queue.now:
             queue.schedule('scenario:end', end, 'world', 'scenario_end')

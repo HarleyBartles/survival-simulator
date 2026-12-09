@@ -6,8 +6,9 @@ from .perception import perceive_v13
 from .person_state import CONTEXT_SEMANTICS_VERSION, DECISION_CONTEXT_MODE, SIMULATION_VERSION
 
 
-def prepare_decisions_v13(state):
-    requests = prepare_decisions_v4(state, options_for=available_decisions_v13)
+def prepare_decisions_v13(state, person_ids=None):
+    requests = prepare_decisions_v4(state, options_for=available_decisions_v13,
+                                    person_ids=person_ids)
     for request in requests:
         request.update({'simulation_version': SIMULATION_VERSION,
                         'context_semantics_version': CONTEXT_SEMANTICS_VERSION,

@@ -11,6 +11,7 @@ from simulation.domain.v13.simulation import (_create_room_request,
                                               advance_v13,
                                               complete_approach_v13,
                                               evolve_moment_v13)
+from simulation.domain.v13.work_delta import BoundaryWorkDelta
 from simulation.domain.v13.perception import perceive_v13
 from simulation.domain.v4.schedule import next_boundary
 from simulation.domain.v13.tasks import (TASK_REVIEW_DELAY_SECONDS, claim_task,
@@ -95,6 +96,31 @@ def test_claiming_a_task_records_owner_and_starts_travel_to_its_corridor():
     assert (trip.get('corridor_id') == option['corridor_id']
             or any(request.get('room_id') == task['room_id'] for request in requests))
     assert any(event['kind'] == 'work_task_claimed' for event in events)
+
+
+def test_room_access_request_delta_wakes_the_present_resident():
+    state = scenario_for_version(13, 6111)
+    host = next(person for person in state['people'].values()
+                if person.get('bedroom') and person.get('age', 18) >= 18
+                and person.get('role') == 'guest')
+    requester = next(person for person in state['people'].values()
+                     if person.get('role') == 'housekeeping')
+    room_id = host['bedroom']
+    corridor_id = next(edge['from'] for edge in state['connections']
+                       if edge['to'] == room_id and
+                       state['locations'][edge['from']]['kind'].startswith('corridor'))
+    host['location'] = room_id
+    requester['location'] = corridor_id
+    delta = BoundaryWorkDelta()
+
+    event = _create_room_request(
+        state, requester['id'], {'room_id': room_id, 'corridor_id': corridor_id,
+                                 'visitor_ids': [requester['id']], 'purpose': 'work_access'},
+        work_delta=delta)
+
+    assert delta.decision_wakeups == {
+        host['id']: [{'reason': 'room_access_request', 'source_event_id': event['id']}],
+    }
 
 
 def test_housekeeper_with_a_paused_task_must_resume_or_release_it_before_claiming_another():

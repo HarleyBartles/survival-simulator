@@ -6,8 +6,10 @@ from copy import deepcopy
 THREAT_OBSERVATIONS = {'turned', 'bitten', 'zombie_moved', 'died'}
 
 
-def sync_concerns(state):
-    for person in state['people'].values():
+def sync_concerns(state, person_ids=None):
+    people = (state['people'].values() if person_ids is None
+              else (state['people'][person_id] for person_id in person_ids))
+    for person in people:
         active = {item['id']: item for item in person.setdefault('concerns', [])
                   if item.get('status') == 'active'}
         for observation in person.get('pending_observations', []):

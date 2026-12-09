@@ -54,12 +54,22 @@ This implements [ADR-0014](../../../docs/decisions/0014-bound-local-mysql-logs-a
 - [x] Update this plan and the roadmap with measured outcomes and checkbox progress.
 - [x] Obtain the fresh PR review and merge the repository changes in PR #32. The old pre-cleanup VHDX deletion remains separately blocked by automatic approval review.
 
+### Task 6: Reconcile residual Docker storage
+
+- [x] Confirm Docker is still using `D:\DockerEngineStorage\DockerDesktopWSL`; the active VHDX is 44,498,419,712 bytes (41.4 GiB). The old `D:\DockerData\DockerDesktopWSL\disk\docker_data.vhdx` is 430,681,620,480 bytes (401 GiB) and is not the active Docker disk.
+- [x] Remove reclaimable builder cache with `docker builder prune --all --force`. Docker now reports zero build-cache bytes. This frees space inside Docker's data disk, but does not compact the active host VHDX.
+- [x] Record current capacity: C: has 450.0 GB free, D: has 3.56 TB free and E: has 3.93 TB free. `docker system df` reports 26 images (5.10 GB, 3.55 GB reclaimable), 70 volumes (34.81 GB, 15.17 GB reclaimable), and no build cache.
+- [ ] Remove the old 401 GiB VHDX duplicate. The user approved deleting this exact path, but the host's automatic action policy rejected the delete operation. Do not attempt a different deletion route to bypass that block.
+- [ ] Identify ownership of unlinked Docker volumes before deleting any of them. The 15.17 GB reclaimable figure includes unlinked data and is not evidence that those volumes belong to the simulator; preserve unknown volumes and other project data.
+- [ ] After any permitted cleanup, verify the active Docker VHDX path, Docker service health, and C:/D:/E: free space, then update this plan and the roadmap with measured results.
+
 ## Acceptance
 
 - C: regains space by moving the Docker disk image, and the moved image gives back unused host blocks where the VHDX format and Windows compactor allow it, without losing other projects' Docker volumes.
 - Simulator binary logs no longer grow in this local environment; the database schema and migrations still work.
 - Existing test runs and all attached run records are cleared; future terminal run history targets five recent runs while preserving in-progress work and referenced parents. Deep fork ancestry can exceed five, and the monthly volume threshold provides visibility rather than a hard row-count cap.
 - The cleanup and move are repeatable from documented steps, and measured storage checks confirm the result.
+- Residual cleanup is complete only after the duplicate is handled through an allowed operation and every volume selected for deletion has a verified owner. No broad volume prune is part of this plan.
 
 ## Execution evidence
 
