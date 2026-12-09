@@ -44,15 +44,126 @@ def test_receptionist_needs_a_feasible_help_step_before_help_can_be_selected():
     assert 'change:help' not in {option['id'] for option in options}
 
 
-def test_nonroad_request_to_reception_is_not_removed_as_road_information():
+def test_legacy_reception_option_is_not_offered_as_a_nonroad_request():
     state, guest = _decision_state('guest', intention_kind='help')
     guest['intention']['reason'] = 'Ask staff for help with a current need'
 
     options = available_decisions_v13(state, guest['id'])
 
-    request = next(option for option in options
-                   if option.get('approach') == 'ask_reception')
-    assert request.get('topic') != 'road'
+    assert not any(option.get('approach') == 'ask_reception' for option in options)
+
+
+def test_sourced_road_inquiry_still_creates_a_typed_reception_choice():
+    state, guest = _decision_state('guest', intention_kind='help')
+    guest['dependents'] = []
+    guest['known_locations'] = list(dict.fromkeys([*guest['known_locations'], 'reception']))
+    guest['road_inquiry'] = {
+        'id': 'road-inquiry-test', 'status': 'open',
+        'reason': 'The road closure has not been confirmed',
+        'source_id': 'event-road-closure', 'created_at': state['time'] - 10,
+    }
+
+    options = available_decisions_v13(state, guest['id'])
+
+    road_request = next(option for option in options
+                        if option.get('approach') == 'ask_reception')
+    assert road_request['topic'] == 'road'
+    assert road_request['inquiry_id'] == guest['road_inquiry']['id']
+
+
+def test_companionship_switch_is_kept_for_a_known_companion():
+    state, guest = _decision_state('guest', intention_kind='safety')
+    companion = state['people']['person_2']
+    guest['location'] = companion['location'] = 'lobby'
+    guest['known_locations'] = list(dict.fromkeys([*guest['known_locations'], 'lobby']))
+    guest['relationships'] = [{'person_id': companion['id'], 'kind': 'companion'}]
+    guest['known_person_locations'][companion['id']] = {'location': 'lobby', 'time': state['time']}
+
+    options = available_decisions_v13(state, guest['id'])
+
+    assert 'change:companionship' in {option['id'] for option in options}
+
+
+def test_companionship_switch_is_not_kept_for_an_unknown_unavailable_companion():
+    state, guest = _decision_state('guest', intention_kind='safety')
+    companion = state['people']['person_2']
+    guest['location'] = 'lobby'
+    guest['relationships'] = [{'person_id': companion['id'], 'kind': 'companion'}]
+    guest['known_person_locations'].pop(companion['id'], None)
+    guest['knowledge'] = [item for item in guest['knowledge']
+                          if item.get('person_id') != companion['id']]
+    companion.update({'location': 'room_301', 'hidden': True})
+
+    options = available_decisions_v13(state, guest['id'])
+
+    assert 'change:companionship' not in {option['id'] for option in options}
+
+
+def test_resuming_companionship_preserves_target_and_does_not_defer_a_valid_step():
+    state, guest = _decision_state('guest', intention_kind='safety')
+    companion = state['people']['person_2']
+    guest['location'] = companion['location'] = 'lobby'
+    guest['known_locations'] = list(dict.fromkeys([*guest['known_locations'], 'lobby']))
+    guest['relationships'] = [{'person_id': companion['id'], 'kind': 'companion'}]
+    guest['known_person_locations'][companion['id']] = {'location': 'lobby', 'time': state['time']}
+    guest['paused_intention'] = {
+        'id': f'intent-{guest["id"]}-companionship', 'kind': 'companionship',
+        'target': companion['id'], 'status': 'paused', 'started_at': 0,
+        'reason': 'Spend time with someone they care about',
+    }
+    resume = next(option for option in available_decisions_v13(state, guest['id'])
+                  if option['id'] == 'resume_paused:abandon_active')
+    decision = SimpleNamespace(request={'person_id': guest['id']},
+                               answer={'option_id': resume['id']},
+                               request_id='resume-companionship')
+
+    updated, events = evolve_moment_v13(state, [decision])
+
+    assert updated['people'][guest['id']]['intention']['target'] == companion['id']
+    assert not any(event['kind'] == 'decision_review_deferred' for event in events)
+    assert 'approach:ask_companion:person_2' in {
+        option['id'] for option in available_decisions_v13(updated, guest['id'])}
+
+
+def test_legacy_food_and_rest_actions_do_not_prevent_same_time_review_deferral():
+    state, receptionist = _decision_state('receptionist', intention_kind='rest', time=340,
+                                          seed=61308)
+    receptionist['needs'] = {'hunger': 0, 'thirst': 0, 'fatigue': 0, 'recreation': 0}
+
+    def alternate_unproductive_intentions(request):
+        options = {option['id'] for option in request['options']}
+        if 'change:food_water' in options:
+            return 'change:food_water'
+        if 'resume_paused:abandon_active' in options:
+            return 'resume_paused:abandon_active'
+        return request['options'][0]['id']
+
+    result = run_scenario(state, clock_model='event_driven', step_seconds=None,
+                          decision_policy=alternate_unproductive_intentions,
+                          horizon_seconds=940)
+
+    assert result['simulated_seconds'] == 940
+    person_decisions = [item for item in result['decisions']
+                        if item['person_id'] == receptionist['id']]
+    assert 'change:food_water' not in [item['option_id'] for item in person_decisions]
+    assert [item['time'] for item in person_decisions] == sorted(
+        item['time'] for item in person_decisions)
+
+
+def test_actual_rest_offering_counts_as_a_feasible_rest_step():
+    from simulation.domain.v13.intentions import _step_matches_intention
+
+    state, staff = _decision_state('housekeeping', intention_kind='duty')
+    staff['location'] = 'staff'
+    staff['known_offerings'] = [{'offering_id': 'staff_rest', 'location_id': 'staff'}]
+    staff['needs']['fatigue'] = 30
+    option = {'kind': 'offering_use', 'offering_id': 'staff_rest'}
+
+    assert _step_matches_intention(state, option, 'rest')
+
+    options = available_decisions_v13(state, staff['id'])
+
+    assert 'change:rest' in {option['id'] for option in options}
 
 
 def test_completed_first_aid_check_without_change_is_suppressed_until_retry_or_new_evidence():

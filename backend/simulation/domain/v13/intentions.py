@@ -2,8 +2,8 @@
 
 from copy import deepcopy
 
-from ..v4.intentions import _claim_id
-from ..v4.intentions import _retry_suppressed
+from ..v4.intentions import (_claim_id, _retry_suppressed,
+                             known_companion_targets)
 from ..v4.approaches import _confirmed_road_report
 from ..v9.intentions import available_decisions_v9
 from ..v4.travel import _known_route
@@ -132,11 +132,14 @@ def _is_ineligible_care_offer(person, option):
             or person.get('infection', {}).get('status') in ('turned', 'inactive'))
 
 
-def _step_matches_intention(state, option, intention_kind):
+_ANY_COMPANION_TARGET = object()
+
+
+def _step_matches_intention(state, option, intention_kind, target_id=None):
     approach = option.get('approach')
     kind = option.get('kind')
     if intention_kind == 'help':
-        return (approach in ('ask_reception', 'check_first_aid', 'treat', 'defend', 'restrain')
+        return (approach in ('check_first_aid', 'treat', 'defend', 'restrain')
                 or kind in ('work_task_claim', 'work_task_resume', 'work_task_key_entry',
                             'care_call_help')
                 or kind == 'room_access_request' and option.get('purpose') == 'emergency_shelter')
@@ -147,18 +150,24 @@ def _step_matches_intention(state, option, intention_kind):
         offering_id = option.get('offering_id')
         offering = next((item for item in state.get('location_offerings', [])
                          if item['id'] == offering_id), None)
-        return bool((offering and offering.get('purpose') in ('hunger', 'thirst'))
-                    or approach == 'seek_food')
+        return bool(offering and offering.get('purpose') in ('hunger', 'thirst'))
     if intention_kind == 'rest':
         offering_id = option.get('offering_id')
         offering = next((item for item in state.get('location_offerings', [])
                          if item['id'] == offering_id), None)
-        return bool((offering and offering.get('purpose') in ('fatigue', 'leisure'))
-                    or approach in ('rest_here', 'find_room'))
+        return bool(offering and offering.get('purpose') in ('rest', 'leisure'))
     if intention_kind == 'companionship':
-        return (approach in ('meet_companion', 'ask_companion')
-                or kind in ('family_travel_proposal', 'room_access_request', 'care_response')
-                or kind == 'wait' and option.get('wait_kind') == 'person')
+        if approach in ('meet_companion', 'ask_companion'):
+            return option.get('target') == target_id
+        if (kind == 'family_travel_proposal'
+                and option.get('selected_approach') in ('meet_companion', 'ask_companion')):
+            return option.get('selected_target') == target_id
+        if kind == 'room_access_request' and option.get('purpose') == 'social_visit':
+            visitor_ids = option.get('visitor_ids', [])
+            visitor = state['people'].get(visitor_ids[0]) if visitor_ids else None
+            return bool(visitor and _known_sighting(visitor, target_id) == option.get('room_id'))
+        return (kind == 'wait' and option.get('wait_kind') == 'person'
+                and option.get('target') == target_id)
     if intention_kind == 'safety':
         return (option.get('id') == 'hide'
                 or kind == 'wait' and option.get('wait_kind') == 'safety'
@@ -167,39 +176,44 @@ def _step_matches_intention(state, option, intention_kind):
     return False
 
 
-def _has_feasible_intention_step(state, person, intention_kind):
-    candidate = person.copy()
-    candidate['intention'] = {
-        'id': f"intent-{person['id']}-candidate", 'kind': intention_kind,
-        'target': None, 'status': 'active', 'started_at': state['time'],
-        'reason': 'Candidate intention feasibility check',
-    }
-    candidate_state = state.copy()
-    candidate_state['people'] = state['people'].copy()
-    candidate_state['people'][person['id']] = candidate
-    options = available_decisions_v9(candidate_state, person['id'])
-    options = [option for option in options
-               if not _is_road_only_option(option, candidate)
-               and not (option.get('approach') == 'ask_reception'
-                        and candidate.get('role') in ('manager', 'receptionist'))
-               and not _is_ineligible_care_offer(candidate, option)
-               and not _is_unproductive_retry(candidate_state, candidate, option)]
-    options.extend(offering_choices(candidate_state, candidate))
-    if (candidate.get('role') == 'housekeeping' and intention_kind == 'duty'
-            and not candidate.get('active_work_task_id')
-            and not candidate.get('paused_work_task_id')):
-        for task in available_tasks(candidate_state, 'housekeeping'):
-            room_id = task.get('room_id')
-            corridor = _room_corridor(candidate_state, room_id) if room_id else None
-            if (room_id in candidate.get('known_room_locations', {}) and corridor
-                    and _known_route(candidate_state, candidate, corridor) is not None):
-                options.append({'id': f"work_task:claim:{task['id']}",
-                                'kind': 'work_task_claim', 'task_id': task['id']})
-    return any(_step_matches_intention(candidate_state, option, intention_kind)
-               for option in options)
+def _has_feasible_intention_step(state, person, intention_kind,
+                                 target_id=_ANY_COMPANION_TARGET):
+    if intention_kind == 'companionship':
+        known_targets = known_companion_targets(state, person)
+        targets = (known_targets if target_id is _ANY_COMPANION_TARGET
+                   else ([target_id] if target_id in known_targets else []))
+        if not targets:
+            return False
+    else:
+        targets = [None]
+
+    for candidate_target in targets:
+        candidate = person.copy()
+        candidate['intention'] = {
+            'id': f"intent-{person['id']}-candidate", 'kind': intention_kind,
+            'target': candidate_target, 'status': 'active', 'started_at': state['time'],
+            'reason': 'Candidate intention feasibility check',
+        }
+        candidate_state = state.copy()
+        candidate_state['people'] = state['people'].copy()
+        candidate_state['people'][person['id']] = candidate
+        options = available_decisions_v13(
+            candidate_state, person['id'], _include_intention_switches=False)
+        if any(_step_matches_intention(candidate_state, option, intention_kind,
+                                       candidate_target) for option in options):
+            return True
+    return False
 
 
-def available_decisions_v13(state, person_id):
+def _legacy_v13_place_choice(option):
+    approach = (option.get('selected_approach')
+                if option.get('kind') == 'family_travel_proposal'
+                else option.get('approach'))
+    return (option.get('kind') in ('recreation', 'recreation_travel')
+            or approach in ('seek_food', 'rest_here', 'find_room'))
+
+
+def available_decisions_v13(state, person_id, *, _include_intention_switches=True):
     person = state['people'][person_id]
     if (person.get('escaped') or person.get('health') == 'dead'
             or person.get('infection', {}).get('status') in ('turned', 'inactive')):
@@ -216,15 +230,18 @@ def available_decisions_v13(state, person_id):
     inquiry = _road_inquiry_reason(state, person)
     options = [option for option in options
                if not _is_road_only_option(option, person)]
-    options = [option for option in options
-               if not (option.get('approach') == 'ask_reception'
-                       and person.get('role') in ('manager', 'receptionist'))]
+    # The inherited generic reception action still resolves as a road report.
+    # v13 adds sourced road inquiries explicitly below; other reception interactions
+    # remain unavailable until their typed tasks and outcomes exist.
+    options = [option for option in options if option.get('approach') != 'ask_reception']
     options = [option for option in options
                if not _is_ineligible_care_offer(person, option)]
     options = [option for option in options if not _is_unproductive_retry(state, person, option)]
-    options = [option for option in options
-               if (option.get('kind') != 'intention_change'
-                   or _has_feasible_intention_step(state, person, option.get('intention_kind')))]
+    if _include_intention_switches:
+        options = [option for option in options
+                   if (option.get('kind') != 'intention_change'
+                       or _has_feasible_intention_step(
+                           state, person, option.get('intention_kind')))]
     options = _message_options(state, person, options)
     if (inquiry and person.get('role') not in ('manager', 'receptionist')
             and person.get('age', 18) >= 13
@@ -495,13 +512,6 @@ def available_decisions_v13(state, person_id):
                                 'purpose': 'emergency_shelter', 'source_id': current_threat.get('event_id'),
                                 'stated_reason': stated_reason})
 
-    def legacy_place_choice(option):
-        approach = (option.get('selected_approach')
-                    if option.get('kind') == 'family_travel_proposal'
-                    else option.get('approach'))
-        return (option.get('kind') in ('recreation', 'recreation_travel')
-                or approach in ('seek_food', 'rest_here', 'find_room'))
-
-    options = [option for option in options if not legacy_place_choice(option)]
+    options = [option for option in options if not _legacy_v13_place_choice(option)]
     options.extend(offering_choices(state, person))
     return options

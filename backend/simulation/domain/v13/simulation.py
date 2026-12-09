@@ -707,7 +707,8 @@ def evolve_moment_v13(snapshot, decisions, *, work_delta=None):
             person = state['people'][person_id]
             intention = person.get('intention') or {}
             if (intention.get('status') == 'active'
-                    and not _has_feasible_intention_step(state, person, intention.get('kind'))):
+                    and not _has_feasible_intention_step(
+                        state, person, intention.get('kind'), intention.get('target'))):
                 review_seconds = max(1, int(state['configuration']['intention_review_seconds']))
                 review_at = state['time'] + review_seconds
                 person['next_decision_at'] = review_at

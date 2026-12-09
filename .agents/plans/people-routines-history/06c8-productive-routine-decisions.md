@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` to implement this plan task-by-task. Keep the checkboxes current.
 
-**Status:** Implementation complete; PR review and merge pending. The full calm-hotel checkpoint is tracked separately as stage 6c.9.
+**Status:** Implementation corrections complete; fresh exact-head re-review and merge pending. The full calm-hotel checkpoint is tracked separately as stage 6c.9.
 
 **Design:** `.agents/specs/intentions-activities-and-travel.md`, sections `Completion, retries and continuity` and `Interruptions and decisions`.
 
@@ -23,7 +23,7 @@ This plan fixes no-progress intention changes and no-change completed approaches
 
 The first post-fix live run stopped with a worker error at elapsed second 2,570: a child followed their guardian to a corridor while retaining an earlier restaurant-drink approach, and the engine then tried to start that offering outside the restaurant. A second run reached elapsed second 2,505, where a hidden adult repeatedly selected an unavailable offer-to-care action. Its option generator omitted actor eligibility that the resolver enforces. A third run reached 2,143 seconds, where the configured intention review delay collapsed to one second because the v4 scheduler mutates `routine_step_seconds` to match a transient engine step. The receptionist then repeated intention changes and reviews each second. These bounded continuity and feasibility fixes are included because the required ordinary-routine checkpoint exposed them.
 
-The fourth post-fix real-Jev run used seed 61308 and run ID `098ef930-3c60-4f71-b69c-8134f2785ebf`. It stopped cleanly at elapsed second 735 (12 minutes 15 seconds of game time) after about 11 minutes wall time, with 39 committed moments, 227 decisions, 745 events and $0.053543574 recorded choice usage. Fourteen of 38 moment gaps were zero seconds. The run showed guests using offerings, downtime, waits, food and drinks, and staff using waits. It recorded no unavailable care offers and no repeat of the prior worker errors. The 60-minute game-time target was not reached; at this observed throughput it would exceed the 30-minute wall cap. This run did not reach the family-journey edge case or scheduled housekeeping window. Keep the checkpoint incomplete and bounded in stage 6c.9 rather than treating this shorter run as proof of ordinary-routine coverage.
+The fourth real-Jev run used seed 61308 and run ID `098ef930-3c60-4f71-b69c-8134f2785ebf`, after the initial implementation and before the fresh-review corrections. It stopped cleanly at elapsed second 735 (12 minutes 15 seconds of game time) after about 11 minutes wall time, with 39 committed moments, 227 decisions, 745 events and $0.053543574 recorded choice usage. Fourteen of 38 moment gaps were zero seconds. The run showed guests using offerings, downtime, waits, food and drinks, and staff using waits. It recorded no unavailable care offers and no repeat of the prior worker errors. The earlier 60-minute game-time target was not reached and would exceed the 30-minute wall cap at this observed rate. This run did not reach the family-journey edge case or scheduled housekeeping window. The final checkpoint is bounded separately in stage 6c.9; it does not require an open-ended 60-minute target.
 
 ## Implementation tasks
 
@@ -59,15 +59,16 @@ The fourth post-fix real-Jev run used seed 61308 and run ID `098ef930-3c60-4f71-
 - [x] Record the second run's repeated unavailable care offer at elapsed second 2,505; the adult actor was hidden, but the option generator had offered the choice. Add a deterministic test that failed against the old options.
 - [x] Record the third run's one-second intention review loop and reproduce it after setting the transient `routine_step_seconds` to one. The new stable-delay regression failed against the old implementation with review time 341 instead of 640.
 - [x] Add a scenario-owned 300-second intention review setting and verify the stable delay remains 300 seconds when the transient engine step is one second.
-- [x] Run the focused affected backend selection after all fixes: 118 tests passed across routine productivity, housekeeping tasks, offerings, intentions, purposeful waiting, scheduler boundaries, family retries and timed travel.
-- [x] Attempt the 100-person real-Jev checkpoint with a 60 simulated-minute target and 30 wall-minute cap. Record the actual 12:15 game-time run, boundary/decision/event counts, zero-time gaps, provider cost and activities observed above. The target was not reached; stage 6c.9 owns the bounded checkpoint and throughput assessment.
+- [x] Run the focused affected backend selection after the initial implementation and fresh-review corrections across routine productivity, housekeeping tasks, offerings, intentions, purposeful waiting, scheduler boundaries, family retries, timed travel and dashboard progress.
+- [x] Attempt the 100-person real-Jev checkpoint with a 60 simulated-minute target and 30 wall-minute cap before the first review corrections. Record the actual 12:15 game-time run, boundary/decision/event counts, zero-time gaps, provider cost and activities observed above. The target was not reached; stage 6c.9 owns the bounded checkpoint and throughput assessment.
 - [x] Separately exercise the housekeeping task path across its scheduled start using focused tests; record that this is mechanics evidence, not a real-Jev behavioral checkpoint. Do not claim room cleaning was observed in the live run. The focused selection covers task claim, room entry, timed completion, daily rescheduling and travel behavior.
+- [x] Address the first fresh-review findings with reproduced tests: derive feasibility from the final v13 option pipeline, retain and validate companionship targets, recognize actual `rest` offerings, and suppress untyped reception choices until a matching purpose-specific resolver exists.
 
 ### Task 5: Update the checkpoint and close out
 
-- [x] Update the 6c.7 plan with its post-merge findings and this plan with the fourth post-fix run; keep stage 6c.9 as the explicit checkpoint gate and 6d pending until that checkpoint is assessed.
+- [x] Update the 6c.7 plan with its post-merge findings and this plan with the fourth real-Jev run, explicitly noting it predates fresh-review corrections; keep stage 6c.9 as the explicit checkpoint gate and 6d pending until that checkpoint is assessed.
 - [x] Keep this plan, design and dashboard checkboxes aligned; keep run JSON, provider packets and raw benchmark output outside Git.
-- [x] Run the focused affected backend tests (118 passed) and `git diff --check`; rely on repository hooks for the full gate if configured.
+- [x] Run the focused affected backend tests and `git diff --check`; no test results are committed to the repository.
 - [ ] Obtain a fresh exact-head subagent code and plan review, address all important findings, merge PR #37 only after approval, then fast-forward the local checkout to merged `main`.
 
 ## Acceptance
@@ -77,5 +78,5 @@ The fourth post-fix real-Jev run used seed 61308 and run ID `098ef930-3c60-4f71-
 - A family follower's previous destination-specific approach cannot resume at the shared journey's different destination.
 - Repeated successful-but-unproductive approaches retain evidence and are not offered immediately as if completion changed the world.
 - Existing road-inquiry, room-access, family, activity and replay semantics remain covered by meaningful tests.
-- A bounded post-fix real-Jev run and its exact request/answer evidence are recorded. It demonstrated progression and routine activity but did not reach 60 game minutes, so the calm-hotel checkpoint remains open in stage 6c.9. The separate mechanics validation reaches the scheduled housekeeping window without provider calls.
+- A bounded post-fix real-Jev run and its exact request/answer evidence are recorded. It demonstrated progression and routine activity but did not reach the earlier 60-game-minute target, so stage 6c.9 owns one finite follow-up and assessment. Deterministic validation covers the scheduled housekeeping task mechanics.
 - 6d remains pending until the ordinary-routines checkpoint has been reviewed against its stated evidence.

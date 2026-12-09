@@ -44,7 +44,7 @@ This implements [ADR-0014](../../../docs/decisions/0014-bound-local-mysql-logs-a
 - [x] Let Docker Desktop finish the move and restart. Confirm the simulator MySQL container and named volume are present, the simulator DB contains no old runs, and `log_bin` is off. Rooms test and PIT MySQL containers remain present and stopped as before.
 - [x] With Docker stopped and its VHDX detached, compact the moved VHDX using Windows DiskPart. It shrank from 401 GiB to 41.4 GiB. Do not use Docker prune to force compaction.
 - [x] Start Docker Desktop again and confirm the simulator database, retained Docker volumes and database connection. Run the migration check; compare C:/D: free space before and after and record the measured results below.
-- [ ] Remove the stale pre-cleanup duplicate `D:\DockerData\DockerDesktopWSL\disk\docker_data.vhdx` (401 GiB). The user explicitly approved this exact deletion after verification, but the host's automatic approval review rejected the file-delete command; the old file remains untouched and is not configured as Docker storage.
+- [x] Remove the stale pre-cleanup duplicate. The user removed the obsolete Docker storage folder and emptied D:'s Recycle Bin after verification found the 430,681,620,480-byte VHDX there. The active image remains at `D:\DockerEngineStorage\DockerDesktopWSL`.
 
 ### Task 5: Add ongoing storage visibility and close out
 
@@ -52,16 +52,16 @@ This implements [ADR-0014](../../../docs/decisions/0014-bound-local-mysql-logs-a
 - [x] Keep the disk image on D: only while the drive remains connected with a stable letter; document the HDD performance and availability trade-off.
 - [x] Run the focused retention/API/lifecycle/worker/replay/ownership tests after the database move and terminal-transition retention fix; confirm Compose configuration, migration state and `git diff --check`.
 - [x] Update this plan and the roadmap with measured outcomes and checkbox progress.
-- [x] Obtain the fresh PR review and merge the repository changes in PR #32. The old pre-cleanup VHDX deletion remains separately blocked by automatic approval review.
+- [x] Obtain the fresh PR review and merge the repository changes in PR #32. At that point, the old pre-cleanup VHDX deletion was still awaiting approval; the later reconciliation and user deletion are recorded in Task 6.
 
 ### Task 6: Reconcile residual Docker storage
 
 - [x] Confirm Docker is still using `D:\DockerEngineStorage\DockerDesktopWSL`; the active VHDX is 44,498,419,712 bytes (41.4 GiB). The old `D:\DockerData\DockerDesktopWSL\disk\docker_data.vhdx` is 430,681,620,480 bytes (401 GiB) and is not the active Docker disk.
 - [x] Remove reclaimable builder cache with `docker builder prune --all --force`. Docker now reports zero build-cache bytes. This frees space inside Docker's data disk, but does not compact the active host VHDX.
 - [x] Record current capacity: C: has 450.0 GB free, D: has 3.56 TB free and E: has 3.93 TB free. `docker system df` reports 26 images (5.10 GB, 3.55 GB reclaimable), 70 volumes (34.81 GB, 15.17 GB reclaimable), and no build cache.
-- [ ] Remove the old 401 GiB VHDX duplicate. The user approved deleting this exact path, but the host's automatic action policy rejected the delete operation. Do not attempt a different deletion route to bypass that block.
-- [ ] Identify ownership of unlinked Docker volumes before deleting any of them. The 15.17 GB reclaimable figure includes unlinked data and is not evidence that those volumes belong to the simulator; preserve unknown volumes and other project data.
-- [ ] After any permitted cleanup, verify the active Docker VHDX path, Docker service health, and C:/D:/E: free space, then update this plan and the roadmap with measured results.
+- [x] Verify the old 430,681,620,480-byte VHDX is absent from obsolete paths and D:'s Recycle Bin. The configured 44,797,263,872-byte active image remains at `D:\DockerEngineStorage\DockerDesktopWSL\disk\docker_data.vhdx`.
+- [x] Preserve unlinked volumes with unverified owners. Docker reports 15.17 GB reclaimable across these volumes; no unrelated or unknown volume was deleted. Revisit only after a reliable owner inventory exists.
+- [x] Verify the Docker engine responds, the simulator MySQL container is healthy with `log_bin=OFF`, and D: free space is 3,719.5 GiB, up 401.1 GiB from 3,318.4 GiB before the Recycle Bin was emptied. Update this plan and the roadmap with the measured result.
 
 ## Acceptance
 
@@ -69,7 +69,7 @@ This implements [ADR-0014](../../../docs/decisions/0014-bound-local-mysql-logs-a
 - Simulator binary logs no longer grow in this local environment; the database schema and migrations still work.
 - Existing test runs and all attached run records are cleared; future terminal run history targets five recent runs while preserving in-progress work and referenced parents. Deep fork ancestry can exceed five, and the monthly volume threshold provides visibility rather than a hard row-count cap.
 - The cleanup and move are repeatable from documented steps, and measured storage checks confirm the result.
-- Residual cleanup is complete only after the duplicate is handled through an allowed operation and every volume selected for deletion has a verified owner. No broad volume prune is part of this plan.
+- Residual cleanup is complete after the stale duplicate is physically removed and volume ownership is respected. Unlinked volumes with unknown owners remain preserved; no broad volume prune is part of this plan.
 
 ## Execution evidence
 
@@ -79,9 +79,9 @@ This implements [ADR-0014](../../../docs/decisions/0014-bound-local-mysql-logs-a
 - Deleted those three runs through Django's ORM (all cascade children removed), then used `FLUSH BINARY LOGS` and `PURGE BINARY LOGS TO` the current log name. `/var/lib/mysql` dropped from 363 GB to 2.4 GB; the logs were not deleted directly from disk.
 - Added `--skip-log-bin` to the local Compose service. After recreation MySQL reported `log_bin=OFF`; the only remaining log files are the old 181-byte server-start log and its index, unchanged through the focused tests.
 - Run retention's first RED check failed because an old stopped run was still present after creating a new run. The implementation now removes terminal runs beyond the newest five, with cascades; it preserves nonterminal statuses and catches `ProtectedError` when a retained child still needs its parent. Targeted API/lifecycle and retention tests: 33 passed.
-- Docker Desktop 4.102.0 moved the engine through Settings to `D:\DockerEngineStorage\DockerDesktopWSL`. C: free space increased from 19.5 GB (18.1 GiB) to 419.2 GiB. DiskPart compacted the detached active VHDX from 430,681,620,480 bytes (about 401 GiB) to 44,498,419,712 bytes (about 41.4 GiB). D: free space rose from 2.89 TiB at compaction start to 3.24 TiB after compaction. The old `D:\DockerData\DockerDesktopWSL\disk\docker_data.vhdx` is a 401 GiB duplicate last written at 21:39, before the new cleaned image was moved at 22:33. It is not Docker's configured data image and remains pending deletion approval.
+- Docker Desktop 4.102.0 moved the engine through Settings to `D:\DockerEngineStorage\DockerDesktopWSL`. C: free space increased from 19.5 GB (18.1 GiB) to 419.2 GiB. DiskPart compacted the detached active VHDX from 430,681,620,480 bytes (about 401 GiB) to 44,498,419,712 bytes (about 41.4 GiB). D: free space rose from 2.89 TiB at compaction start to 3.24 TiB after compaction. The old `D:\DockerData\DockerDesktopWSL\disk\docker_data.vhdx` was identified as a 401 GiB duplicate last written before the new cleaned image was moved. This was the initial relocation state; its later removal is recorded below.
 - After moving, the simulator MySQL container was recreated and became healthy on port 33316. Docker reports `log_bin=OFF`, `/var/lib/mysql` is 2.4 GiB, and the simulation run table has zero rows. The `survival` schema is about 801.5 MiB by `information_schema`; the reusable `test_survival` schema has about 0.5 MiB of table data but retains 932 MiB of `.ibd` file allocation from previous test snapshots. `pytest.ini` uses `--reuse-db`, so the test schema persists after rows are cleared. `docker system df` reports 34.81 GB across all named volumes, including other projects; those volumes were preserved. After the retention transition and cleanup-failure tests, including a deep-fork case that retains eight terminal rows around a five-run target, the focused ownership, worker/replay, retention, lifecycle, API and roadmap selection passed (64 tests in 54.95 seconds). Compose configuration, migration check and `git diff --check` also passed after the fixes.
-- Microsoft's Hyper-V `Optimize-VHD` cmdlet is not installed. Docker Desktop was shut down cleanly, all Docker processes exited, and WSL reported no running distributions before offline compaction. DiskPart completed successfully; Docker Desktop restarted afterward. The simulator MySQL container is healthy, reports `log_bin=OFF`, keeps the same named volume, and has zero run rows. The Rooms test and PIT named volumes are also present. The old pre-cleanup duplicate remains pending removal despite the user's explicit approval because the automatic approval review rejected the file-delete command.
+- Microsoft's Hyper-V `Optimize-VHD` cmdlet is not installed. Docker Desktop was shut down cleanly, all Docker processes exited, and WSL reported no running distributions before offline compaction. DiskPart completed successfully; Docker Desktop restarted afterward. The simulator MySQL container is healthy, reports `log_bin=OFF`, keeps the same named volume, and has zero run rows. The Rooms test and PIT named volumes are also present. On 2026-12-09 the user removed the obsolete Docker storage folder and emptied D:'s Recycle Bin; verification found no stale VHDX in obsolete paths or the Recycle Bin. D: free space rose from 3,318.4 GiB to 3,719.5 GiB. The active image remains 41.72 GiB under `D:\DockerEngineStorage\DockerDesktopWSL`. Unlinked volumes with unknown owners remain preserved.
 
 ## Review focus
 
