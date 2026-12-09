@@ -458,13 +458,16 @@ def test_playback_and_person_trace_expose_role_duties_only_to_participants(clien
                      if person.get('role') == 'security')
     task = next(task for task in state['work_tasks'].values()
                 if task.get('type') == 'meal_preparation')
-    task.update({'status': 'available', 'location_id': 'kitchen', 'supervisor_id': supervisor['id'],
-                 'result': {'status': 'blocked', 'reason': 'missing_food'}})
+    task.update({'status': 'available', 'location_id': 'kitchen'})
     offer = {'id': 'role-offer-test', 'task_id': task['id'], 'supervisor_id': supervisor['id'],
              'worker_id': worker['id'], 'status': 'pending', 'created_at': 900,
              'event_id': 'role-offered-event', 'response_event_id': None}
     state['role_task_offers'] = {offer['id']: offer}
-    worker['active_work_task_id'] = task['id']
+    blocked_task = deepcopy(task)
+    blocked_task.update({'id': f"{task['id']}-blocked-example", 'status': 'blocked',
+                         'assignee_id': worker['id'], 'progress_seconds': task['duration_seconds'],
+                         'result': {'status': 'blocked', 'reason': 'missing_food'}})
+    state['work_tasks'][blocked_task['id']] = blocked_task
     event = {'id': 'role-offered-event', 'moment': state['time'], 'kind': 'role_task_offered',
              'actors': [supervisor['id'], worker['id']], 'location': 'kitchen',
              'data': {'task_id': task['id'], 'offer_id': offer['id'], 'supervisor_id': supervisor['id'],
@@ -480,6 +483,7 @@ def test_playback_and_person_trace_expose_role_duties_only_to_participants(clien
     playback = client.get(f'/api/runs/{run_id}/playback/?sequence=0').json()
     by_id = {person['id']: person for person in playback['people']}
     assert by_id[supervisor['id']]['job']['title'] == 'head_chef'
+    assert by_id[worker['id']]['work_task']['id'] == blocked_task['id']
     assert by_id[worker['id']]['work_task']['location_id'] == 'kitchen'
     assert by_id[worker['id']]['work_task']['result'] == {'status': 'blocked', 'reason': 'missing_food'}
     assert by_id[supervisor['id']]['role_task_offers'][0]['id'] == offer['id']
