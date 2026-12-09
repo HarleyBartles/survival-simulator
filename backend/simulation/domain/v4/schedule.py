@@ -27,7 +27,7 @@ def _event_is_current(state, event):
                      or event['time'] == activity.get('ends_at')))
 
 
-def next_need_boundary(state):
+def next_need_boundary_for_person(state, person):
     now = state['time']
     rates = state['configuration'].get(
         'need_rates_per_hour', {'hunger': 10, 'thirst': 15, 'fatigue': 5})
@@ -38,18 +38,24 @@ def next_need_boundary(state):
         fatal = state['configuration'].get(f'fatal_{need}')
         if fatal is not None:
             thresholds.setdefault(need, []).append(fatal)
-    for person in state.get('people', {}).values():
-        if person.get('escaped') or person['health'] == 'dead' or person['infection']['status'] in ('turned', 'inactive'):
+    if (person.get('escaped') or person['health'] == 'dead'
+            or person['infection']['status'] in ('turned', 'inactive')):
+        return None
+    elapsed = person.get('need_elapsed', 0)
+    for need, levels in thresholds.items():
+        if need not in rates or need not in person.get('needs', {}):
             continue
-        elapsed = person.get('need_elapsed', 0)
-        for need, levels in thresholds.items():
-            if need not in rates or need not in person.get('needs', {}):
-                continue
-            current = person['needs'][need]
-            for threshold in levels:
-                if current < threshold:
-                    hours = (threshold - current + rates[need] - 1) // rates[need]
-                    boundaries.append(now + max(0, hours * 3600 - elapsed))
+        current = person['needs'][need]
+        for threshold in levels:
+            if current < threshold:
+                hours = (threshold - current + rates[need] - 1) // rates[need]
+                boundaries.append(now + max(0, hours * 3600 - elapsed))
+    return min(boundaries) if boundaries else None
+
+
+def next_need_boundary(state):
+    boundaries = [boundary for person in state.get('people', {}).values()
+                  if (boundary := next_need_boundary_for_person(state, person)) is not None]
     return min(boundaries) if boundaries else None
 
 

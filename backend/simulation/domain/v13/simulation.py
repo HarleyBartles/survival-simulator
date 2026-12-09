@@ -166,9 +166,10 @@ def _pause_owned_task_for_other_choice(state, person_id, option):
     person.pop('room_access_trip', None)
 
 
-def advance_v13(state, until, rng):
+def advance_v13(state, until, rng, *, work_delta=None):
     state, activated = activate_due_tasks(state)
-    state, advanced = advance_v4(state, until, rng, complete_approach_fn=complete_approach_v13)
+    state, advanced = advance_v4(state, until, rng, complete_approach_fn=complete_approach_v13,
+                                  work_delta=work_delta)
     state, due = activate_due_tasks(state)
     return state, [*activated, *advanced, *due]
 
@@ -185,7 +186,7 @@ def _room_corridor(state, room_id):
                  and state['locations'][edge['from']]['kind'].startswith('corridor')), None)
 
 
-def _create_room_request(state, person_id, option):
+def _create_room_request(state, person_id, option, *, work_delta=None):
     person = state['people'][person_id]
     room_id = option['room_id']
     sequence = state.get('room_access_sequence', 0) + 1
@@ -231,6 +232,8 @@ def _create_room_request(state, person_id, option):
     for visitor_id in request['visitor_ids']:
         if visitor_id == person_id or visitor_id not in state['people']:
             continue
+        if work_delta is not None:
+            work_delta.record_person_changed(visitor_id)
         visitor = state['people'][visitor_id]
         visitor.setdefault('pending_room_access_request_ids', []).append(request_id)
         visitor['activity'] = {'id': f"activity-{visitor_id}-room-request-{sequence}",
@@ -261,10 +264,12 @@ def _create_room_request(state, person_id, option):
         host['decision_reasons'] = list(dict.fromkeys(
             [*host.get('decision_reasons', []), 'room_access_request']))
         host['next_decision_at'] = state['time']
+        if work_delta is not None:
+            work_delta.record_decision_wakeup(host_id, 'room_access_request', event['id'])
     return event
 
 
-def _resolve_room_access(state, person_id, option, rng):
+def _resolve_room_access(state, person_id, option, rng, *, work_delta=None):
     person = state['people'][person_id]
     if option['kind'] in ('room_access_work', 'security_room_entry'):
         room_id = option['room_id']
@@ -302,7 +307,7 @@ def _resolve_room_access(state, person_id, option, rng):
             state, events = start_leg(state, person_id, corridor, 'normal', rng, route=route)
             state['people'][person_id]['room_access_trip'] = deepcopy(option)
             return state, events
-        return state, [_create_room_request(state, person_id, option)]
+        return state, [_create_room_request(state, person_id, option, work_delta=work_delta)]
     if option['kind'] == 'room_access_response':
         request = state.get('room_access_requests', {}).get(option['request_id'])
         if (not request or request.get('status') != 'pending'
@@ -384,7 +389,7 @@ def _resolve_room_access(state, person_id, option, rng):
     return None
 
 
-def _complete_room_access_arrivals(state, events):
+def _complete_room_access_arrivals(state, events, *, work_delta=None):
     emitted = []
     for event in events:
         if event.get('kind') == 'family_travel_arrived':
@@ -423,7 +428,8 @@ def _complete_room_access_arrivals(state, events):
                           'source_id': event['id'], 'stated_reason': family_request.get('stated_reason'),
                           'room_access_host_id': family_request.get('room_access_host_id'),
                           'family_member_ids': member_ids}
-                request_event = _create_room_request(state, guardian_id, option)
+                request_event = _create_room_request(state, guardian_id, option,
+                                                     work_delta=work_delta)
                 request_id = request_event['data']['request_id']
                 family_request['room_access_request_id'] = request_id
                 emitted.append(request_event)
@@ -435,11 +441,12 @@ def _complete_room_access_arrivals(state, events):
             trip = person.get('room_access_trip')
             if trip and person['location'] == trip['corridor_id']:
                 person.pop('room_access_trip', None)
-                emitted.append(_create_room_request(state, person_id, trip))
+                emitted.append(_create_room_request(state, person_id, trip,
+                                                    work_delta=work_delta))
     return emitted
 
 
-def _expire_room_requests(state):
+def _expire_room_requests(state, *, work_delta=None):
     events = []
     for request in state.get('room_access_requests', {}).values():
         if request.get('status') != 'pending' or request.get('expires_at', 0) > state['time']:
@@ -462,10 +469,13 @@ def _expire_room_requests(state):
                                                 'outcome': 'no_response'})
         request['expiry_event_id'] = event['id']
         events.append(event)
+        if work_delta is not None:
+            for visitor_id in request.get('visitor_ids', []):
+                work_delta.record_decision_wakeup(visitor_id, 'room_access_request_expired', event['id'])
     return events
 
 
-def evolve_moment_v13(snapshot, decisions):
+def evolve_moment_v13(snapshot, decisions, *, work_delta=None):
     def resolve_one_v13(state, person_id, option_id, rng, offered):
         option = next(item for item in offered if item['id'] == option_id)
         person = state['people'][person_id]
@@ -481,7 +491,8 @@ def evolve_moment_v13(snapshot, decisions):
                     'work_task_id': option['task_id'], 'source_id': events[0]['id'],
                     'stated_reason': option['label']}
             if person['location'] == option['corridor_id']:
-                events.append(_create_room_request(state, person_id, trip))
+                events.append(_create_room_request(state, person_id, trip,
+                                                   work_delta=work_delta))
                 return state, events
             route = _known_route(state, person, option['corridor_id'])
             if route is None:
@@ -519,7 +530,8 @@ def evolve_moment_v13(snapshot, decisions):
                         'work_task_id': task['id'], 'source_id': transition['id'],
                         'stated_reason': task['purpose']}
                 if person['location'] == corridor:
-                    return state, [transition, _create_room_request(state, person_id, trip)]
+                    return state, [transition, _create_room_request(
+                        state, person_id, trip, work_delta=work_delta)]
                 route = _known_route(state, person, corridor)
                 if route is None:
                     raise ValueError('Paused task corridor is no longer reachable')
@@ -646,7 +658,7 @@ def evolve_moment_v13(snapshot, decisions):
             request['room_access_purpose'] = option.get('room_access_purpose', 'social_visit')
             request['stated_reason'] = option.get('stated_reason')
             return state, events
-        result = _resolve_room_access(state, person_id, option, rng)
+        result = _resolve_room_access(state, person_id, option, rng, work_delta=work_delta)
         if result is not None:
             return result
         if option.get('kind') == 'recreation_travel':
@@ -691,7 +703,8 @@ def evolve_moment_v13(snapshot, decisions):
 
     snapshot, cancellation_events = cancel_invalid_family_travel_requests(snapshot)
     state, events = evolve_moment_v4(snapshot, decisions, options_for=available_decisions_v13,
-                                     resolve_one=resolve_one_v13, advance=advance_v13)
+                                     resolve_one=resolve_one_v13, advance=advance_v13,
+                                     work_delta=work_delta)
     pending_task_events = state.pop('_pending_task_events', [])
     events = [*pending_task_events, *cancellation_events, *events]
     care_events = []
@@ -717,9 +730,9 @@ def evolve_moment_v13(snapshot, decisions):
                                                               'journey_id': journey.get('id'),
                                                               'destination': request['destination']}))
     events.extend(care_events)
-    events.extend(_complete_room_access_arrivals(state, events))
+    events.extend(_complete_room_access_arrivals(state, events, work_delta=work_delta))
     events.extend(_start_cleaning_on_entry(state, events))
-    events.extend(_expire_room_requests(state))
+    events.extend(_expire_room_requests(state, work_delta=work_delta))
     for event in events:
         if event.get('kind') == 'family_travel_started':
             request = state.get('family_travel_requests', {}).get(event.get('data', {}).get('request_id')) or {}
@@ -740,4 +753,9 @@ def evolve_moment_v13(snapshot, decisions):
             relationship.setdefault('importance_source', 'neutral_initialization')
     apply_recorded_updates(state, decisions, events)
     reconcile_family_care(state, events)
+    if work_delta is not None:
+        for event in events:
+            task_id = (event.get('data') or {}).get('task_id')
+            if task_id is not None:
+                work_delta.record_task_change(task_id, event['id'], event['kind'])
     return state, events

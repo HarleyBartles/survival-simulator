@@ -1,6 +1,7 @@
 """In-memory timing evaluation against the current event-driven v13 engine."""
 
 import json
+from hashlib import sha256
 from collections import Counter
 from copy import deepcopy
 from statistics import median
@@ -9,10 +10,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from simulation.domain.v4 import rules as rules_v4
+from simulation.domain.v4 import scheduler as scheduler_v4
 from simulation.domain.v4.schedule import next_boundary as schedule_next_boundary
 from simulation.domain.v13 import simulation as simulation_v13
 from simulation.domain.v13.scheduler import prepare_decisions_v13
 from simulation.domain.v13.simulation import evolve_moment_v13
+from simulation.domain.v13.work_delta import BoundaryWorkDelta
+from .incremental_work_index import IncrementalWorkIndex
 from simulation.domain.ownership import OwnedSimulationState
 from .work_queue import WorkQueue, compare_queue_with_scan
 
@@ -96,10 +100,10 @@ def _fixed_step_context(step_seconds, horizon_seconds, scheduled_lateness,
 
     advance_eventually = simulation_v13.advance_v13
 
-    def advance_one_tick(current, until, rng):
+    def advance_one_tick(current, until, rng, *, work_delta=None):
         _quantize_deadlines(current, until, scheduled_lateness,
                             activity_lateness, other_deadline_lateness)
-        return advance_eventually(current, until, rng)
+        return advance_eventually(current, until, rng, work_delta=work_delta)
 
     return (patch.object(rules_v4, 'next_boundary', next_tick_boundary),
             patch.object(simulation_v13, 'advance_v13', advance_one_tick))
@@ -203,7 +207,9 @@ def _boundary_profiles(boundaries, window_seconds=1800):
                                              'scripted_choice_ms': 0.0,
                                              'engine_evolve_ms': 0.0,
                                              'boundary_total_ms': 0.0,
-                                             'next_boundary_ms': 0.0})
+                                             'next_boundary_ms': 0.0,
+                                             'post_choice_readiness_ms': 0.0,
+                                             'advance_readiness_ms': 0.0})
         gap = item['elapsed_simulated_seconds']
         window['boundary_count'] += 1
         window['zero_second_gaps'] += gap == 0
@@ -214,7 +220,8 @@ def _boundary_profiles(boundaries, window_seconds=1800):
             window['max_decisions_per_boundary'], item['decision_count'])
         window['events'] += item['event_count']
         for key in ('decision_collection_ms', 'scripted_choice_ms',
-                    'engine_evolve_ms', 'boundary_total_ms', 'next_boundary_ms'):
+                    'engine_evolve_ms', 'boundary_total_ms', 'next_boundary_ms',
+                    'post_choice_readiness_ms', 'advance_readiness_ms'):
             window[key] += item[key]
         for key in ('motion_observations', 'passive_motion_observations',
                     'motion_observation_wakeups'):
@@ -225,7 +232,8 @@ def _boundary_profiles(boundaries, window_seconds=1800):
 
 
 def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, horizon_seconds,
-                 queue_diagnostics=False, state_ownership='snapshot'):
+                 queue_diagnostics=False, state_ownership='snapshot',
+                 decision_discovery='scan'):
     if clock_model not in ('event_driven', 'fixed_step', 'hybrid'):
         raise ValueError(f'Unknown clock model: {clock_model}')
     if clock_model == 'event_driven' and step_seconds is not None:
@@ -239,6 +247,8 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
         raise ValueError('The timing evaluation horizon must be a positive integer number of seconds')
     if state_ownership not in ('snapshot', 'owned'):
         raise ValueError(f'Unknown state ownership mode: {state_ownership}')
+    if decision_discovery not in ('scan', 'incremental'):
+        raise ValueError(f'Unknown decision discovery mode: {decision_discovery}')
 
     owned_state = None
     if state_ownership == 'owned':
@@ -249,8 +259,14 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
     if horizon_seconds <= state['time']:
         raise ValueError('The evaluation horizon must be after the initial simulation time')
     state['configuration']['duration_seconds'] = horizon_seconds
+    started = perf_counter()
+    index_seed_started = perf_counter()
+    work_index = IncrementalWorkIndex(state) if decision_discovery == 'incremental' else None
+    index_seed_time_ms = ((perf_counter() - index_seed_started) * 1000
+                          if work_index is not None else 0.0)
     events = []
     decisions = []
+    decision_request_digests = []
     boundary_count = 0
     checkpoint_payload_bytes = 0
     event_payload_bytes = 0
@@ -259,10 +275,19 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
     other_deadline_lateness = []
     stepped_boundary_count = 0
     boundary_metrics = []
+    boundary_work_deltas = []
     queue_comparisons = []
     next_boundary_total_ms = 0.0
-    started = perf_counter()
-
+    scheduler_scan_metrics = {
+        'post_choice_readiness': {'calls': 0, 'total_ms': 0.0},
+        'advance_readiness': {'calls': 0, 'total_ms': 0.0},
+    }
+    incremental_discovery_metrics = {
+        'index_seed_time_ms': index_seed_time_ms,
+        'candidate_time_ms': 0.0, 'index_update_time_ms': 0.0,
+        'need_boundary_recomputations': 0, 'stale_items_discarded': 0,
+        'candidate_people_total': 0, 'max_candidate_people_at_boundary': 0,
+    }
     while state['time'] < horizon_seconds:
         boundary_started = perf_counter()
         boundary_time = state['time']
@@ -273,8 +298,20 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             discovered_queue = WorkQueue.from_snapshot(state)
             queue_build_ms = (perf_counter() - queue_build_started) * 1000
         decision_collection_started = perf_counter()
-        requests = prepare_decisions_v13(state)
+        if work_index is None:
+            requests = prepare_decisions_v13(state)
+        else:
+            candidate_ids = work_index.due_person_ids(state['time'], state)
+            incremental_discovery_metrics['candidate_people_total'] += len(candidate_ids)
+            incremental_discovery_metrics['max_candidate_people_at_boundary'] = max(
+                incremental_discovery_metrics['max_candidate_people_at_boundary'],
+                len(candidate_ids))
+            requests = prepare_decisions_v13(state, person_ids=candidate_ids)
+            work_index.record_preparation_result(candidate_ids, requests)
         decision_collection_ms = (perf_counter() - decision_collection_started) * 1000
+        decision_request_digests.extend(
+            sha256(json.dumps(request, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
+            for request in requests)
         queue_comparison = (compare_queue_with_scan(
             state, requests, discovered_queue=discovered_queue,
             queue_build_ms=queue_build_ms)
@@ -295,37 +332,81 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             decisions.append({'time': request['moment'], 'person_id': request['person_id'],
                               'option_id': option_id})
         scripted_choice_ms = (perf_counter() - scripted_choice_started) * 1000
+        boundary_work_delta = BoundaryWorkDelta() if work_index is not None else None
 
         previous_time = state['time']
         engine_started = perf_counter()
         next_boundary_before = next_boundary_total_ms
+        scheduler_scan_before = {
+            name: metrics['total_ms']
+            for name, metrics in scheduler_scan_metrics.items()
+        }
+
+        def time_scheduler_scan(name, function):
+            def timed(*args, **kwargs):
+                scan_started = perf_counter()
+                scheduler_scan_metrics[name]['calls'] += 1
+                try:
+                    return function(*args, **kwargs)
+                finally:
+                    scheduler_scan_metrics[name]['total_ms'] += (
+                        perf_counter() - scan_started) * 1000
+            return timed
+
+        readiness_patch = patch.object(
+            scheduler_v4, 'has_due_decision_v4',
+            time_scheduler_scan('post_choice_readiness',
+                                scheduler_v4.has_due_decision_v4))
+        advance_patch = patch.object(
+            scheduler_v4, 'prepare_decisions_v2',
+            time_scheduler_scan('advance_readiness', scheduler_v4.prepare_decisions_v2))
         use_fixed_step = (clock_model == 'fixed_step'
                           or clock_model == 'hybrid' and _encounter_is_active(state))
-        if use_fixed_step:
-            fixed_patch, advance_patch = _fixed_step_context(
-                step_seconds, horizon_seconds, scheduled_event_lateness,
-                activity_lateness, other_deadline_lateness)
-            with fixed_patch, advance_patch:
-                state, boundary_events = evolve_moment_v13(state, answers)
-            stepped_boundary_count += 1
-        else:
-            def timed_next_boundary(candidate_state):
-                nonlocal next_boundary_total_ms
-                scan_started = perf_counter()
-                try:
-                    return schedule_next_boundary(candidate_state)
-                finally:
-                    next_boundary_total_ms += (perf_counter() - scan_started) * 1000
+        with readiness_patch, advance_patch:
+            if use_fixed_step:
+                fixed_patch, advance_clock_patch = _fixed_step_context(
+                    step_seconds, horizon_seconds, scheduled_event_lateness,
+                    activity_lateness, other_deadline_lateness)
+                with fixed_patch, advance_clock_patch:
+                    if boundary_work_delta is None:
+                        state, boundary_events = evolve_moment_v13(state, answers)
+                    else:
+                        state, boundary_events = evolve_moment_v13(
+                            state, answers, work_delta=boundary_work_delta)
+                stepped_boundary_count += 1
+            else:
+                def timed_next_boundary(candidate_state):
+                    nonlocal next_boundary_total_ms
+                    scan_started = perf_counter()
+                    try:
+                        return schedule_next_boundary(candidate_state)
+                    finally:
+                        next_boundary_total_ms += (perf_counter() - scan_started) * 1000
 
-            with patch.object(rules_v4, 'next_boundary', timed_next_boundary):
-                state, boundary_events = evolve_moment_v13(state, answers)
+                with patch.object(rules_v4, 'next_boundary', timed_next_boundary):
+                    if boundary_work_delta is None:
+                        state, boundary_events = evolve_moment_v13(state, answers)
+                    else:
+                        state, boundary_events = evolve_moment_v13(
+                            state, answers, work_delta=boundary_work_delta)
         boundary_next_boundary_ms = next_boundary_total_ms - next_boundary_before
         if owned_state is not None and state is not owned_state:
             raise RuntimeError('The owned working-state root was replaced during evolution')
+        if work_index is not None:
+            work_index.update_after_boundary(state, boundary_work_delta.as_dict())
+            incremental_discovery_metrics.update({
+                'candidate_time_ms': work_index.candidate_time_ms,
+                'index_update_time_ms': work_index.update_time_ms,
+                'need_boundary_recomputations': work_index.need_boundary_recomputations,
+                'stale_items_discarded': work_index.stale_items_discarded,
+                'max_pending_items': work_index.max_pending_items,
+            })
         engine_evolve_ms = (perf_counter() - engine_started) * 1000
         boundary_total_ms = (perf_counter() - boundary_started) * 1000
         boundary_count += 1
         events.extend(boundary_events)
+        if boundary_work_delta is not None:
+            boundary_work_deltas.append(boundary_work_delta.as_dict())
         checkpoint_payload_bytes += _payload_size(state)
         event_payload_bytes += sum(_payload_size(event) for event in boundary_events)
         boundary_metrics.append({
@@ -338,6 +419,12 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             'engine_evolve_ms': engine_evolve_ms,
             'boundary_total_ms': boundary_total_ms,
             'next_boundary_ms': boundary_next_boundary_ms,
+            'post_choice_readiness_ms': (
+                scheduler_scan_metrics['post_choice_readiness']['total_ms']
+                - scheduler_scan_before['post_choice_readiness']),
+            'advance_readiness_ms': (
+                scheduler_scan_metrics['advance_readiness']['total_ms']
+                - scheduler_scan_before['advance_readiness']),
             'event_count': len(boundary_events),
             'decision_count': len(requests),
             'decision_reasons': reasons,
@@ -384,8 +471,17 @@ def run_scenario(initial_state, *, clock_model, step_seconds, decision_policy, h
             'horizon_seconds': horizon_seconds, 'simulated_seconds': state['time'],
             'boundary_count': boundary_count, 'decision_count': len(decisions),
             'decisions': decisions, 'events': events, 'outcomes': _outcomes(state),
+            'boundary_work_deltas': boundary_work_deltas,
             'wall_seconds': perf_counter() - started,
             'next_boundary_total_ms': next_boundary_total_ms,
+            'scheduler_scan_metrics': scheduler_scan_metrics,
+            'decision_discovery': {
+                'mode': decision_discovery,
+                **incremental_discovery_metrics,
+                'pending_items': (len(work_index.queue._items) if work_index else None),
+                'index_bytes': (_payload_size(work_index.queue._items) if work_index else 0),
+            },
+            'decision_request_digests': decision_request_digests,
             'checkpoint_payload_bytes': checkpoint_payload_bytes,
             'event_payload_bytes': event_payload_bytes,
             'stepped_boundary_count': stepped_boundary_count,

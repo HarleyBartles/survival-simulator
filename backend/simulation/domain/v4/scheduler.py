@@ -44,11 +44,13 @@ def has_due_decision_v4(state, *, options_for=available_decisions_v4):
                for person_id in state['people'])
 
 
-def prepare_decisions_v4(state, *, options_for=available_decisions_v4):
+def prepare_decisions_v4(state, *, options_for=available_decisions_v4, person_ids=None):
     from .pressure import sync_concerns
-    sync_concerns(state)
+    sync_concerns(state, person_ids)
     requests = []
-    for person_id, person in state['people'].items():
+    selected_people = (state['people'].items() if person_ids is None
+                       else ((person_id, state['people'][person_id]) for person_id in person_ids))
+    for person_id, person in selected_people:
         options = eligible_options_v4(state, person_id, options_for=options_for)
         if options is None:
             continue

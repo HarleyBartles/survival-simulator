@@ -299,7 +299,7 @@ def _resolve_one(state, person_id, option_id, rng, offered_options):
 
 
 def resolve_decisions_v4(snapshot, answers, rng, *, options_for=available_decisions_v4,
-                         resolve_one=_resolve_one):
+                         resolve_one=_resolve_one, work_delta=None):
     offered = {person_id: options_for(snapshot, person_id)
                for person_id in snapshot['people']}
     if isinstance(snapshot, OwnedSimulationState):
@@ -314,14 +314,17 @@ def resolve_decisions_v4(snapshot, answers, rng, *, options_for=available_decisi
         person_id, option_id = answer['person_id'], answer['option_id']
         state, emitted = resolve_one(state, person_id, option_id, rng, offered[person_id])
         state['people'][person_id]['decision_reasons'] = []
+        if work_delta is not None:
+            work_delta.record_person_changed(person_id)
         events.extend(emitted)
-    capture_observations(state, events)
+    capture_observations(state, events, work_delta=work_delta)
     state['random_state'] = save_random_state(rng)
     return state, events
 
 
 def evolve_moment_v4(snapshot, decisions, *, options_for=available_decisions_v4,
-                     resolve_one=_resolve_one, advance=advance_v4):
+                     resolve_one=_resolve_one, advance=advance_v4, work_delta=None):
+    schedule_before = deepcopy(snapshot.get('schedule', [])) if work_delta is not None else None
     previous_time = snapshot['time']
     previous_same_time_count = snapshot.get('same_time_boundary_count', 0)
     previous_due_reasons = None
@@ -332,12 +335,18 @@ def evolve_moment_v4(snapshot, decisions, *, options_for=available_decisions_v4,
     rng = restore(snapshot['random_state'])
     state, events = resolve_decisions_v4(snapshot, [
         {'person_id': decision.request['person_id'], 'option_id': decision.answer['option_id']}
-        for decision in decisions], rng, options_for=options_for, resolve_one=resolve_one)
+        for decision in decisions], rng, options_for=options_for, resolve_one=resolve_one,
+        work_delta=work_delta)
     from .scheduler import has_due_decision_v4
     immediate_follow_up = has_due_decision_v4(state, options_for=options_for)
     boundary = state['time'] if immediate_follow_up else next_boundary(state)
-    state, world_events = advance(state, boundary, rng)
+    if work_delta is None:
+        state, world_events = advance(state, boundary, rng)
+    else:
+        state, world_events = advance(state, boundary, rng, work_delta=work_delta)
     events.extend(world_events)
+    if work_delta is not None:
+        work_delta.record_schedule_changes(schedule_before, state.get('schedule', []))
     if state['time'] == previous_time:
         count = previous_same_time_count + 1
         limit = state['configuration'].get('same_time_boundary_limit', 100)
