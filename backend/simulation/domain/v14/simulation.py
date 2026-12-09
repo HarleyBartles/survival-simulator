@@ -496,7 +496,8 @@ def _expire_room_requests(state, *, work_delta=None):
     return events
 
 
-def evolve_moment_v14(snapshot, decisions, *, work_delta=None):
+def evolve_moment_v14(snapshot, decisions, *, work_delta=None,
+                      record_decision_provenance=False):
     def resolve_one_v14(state, person_id, option_id, rng, offered):
         option = next(item for item in offered if item['id'] == option_id)
         person = state['people'][person_id]
@@ -782,7 +783,8 @@ def evolve_moment_v14(snapshot, decisions, *, work_delta=None):
     snapshot, cancellation_events = cancel_invalid_family_travel_requests(snapshot)
     state, events = evolve_moment_v4(snapshot, decisions, options_for=available_decisions_v14,
                                      resolve_one=resolve_one_v14, advance=advance_v14,
-                                     work_delta=work_delta)
+                                     work_delta=work_delta,
+                                     record_decision_provenance=record_decision_provenance)
     pending_task_events = state.pop('_pending_task_events', [])
     events = [*pending_task_events, *cancellation_events, *events]
     care_events = []

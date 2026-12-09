@@ -81,8 +81,9 @@ def _forwarded_request(seed):
 
 
 def test_reception_delegation_is_the_current_snapshot_ruleset():
-    assert CURRENT_SIMULATION_VERSION == 14
-    assert scenario_for_version(14, 17)['version'] == 14
+    current = scenario_for_version(CURRENT_SIMULATION_VERSION, 17)
+    assert current['version'] == CURRENT_SIMULATION_VERSION
+    assert functions_for_version(CURRENT_SIMULATION_VERSION)['simulation_version'] == current['version']
 
     with pytest.raises(ValueError, match='Unsupported snapshot version: 13'):
         functions_for_version(13)

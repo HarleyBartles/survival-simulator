@@ -19,7 +19,9 @@
 - `WorldEvent` stores a run-scoped sequence, optional moment relation and event payload. Event payloads use source event and option identifiers in several flows, while direct decision-request provenance is not uniform. Passive observers are recorded on movement events and in owner-scoped history/observation records.
 - `run_detail` already reports the last 20 boundaries, creation-to-commit wall duration and decision counts. Its simulated `game_seconds` currently measures the gap forward to the next boundary, not the gap since the previous boundary. Correct this semantic for the selected-boundary view and test first-boundary behavior.
 - `playback` loads the committed checkpoint by run and moment sequence, then events for that same moment. `PersonDetail` shows the latest run checkpoint and a paginated decision history; it does not yet provide a selected-moment trace. `Timeline` lists individual events with expandable raw payloads.
-- The active ruleset is v14 on merged main `00a58a6`. `Decision-to-outcome` data must remain person-scoped. Stage 6g separately owns long-run performance and broader query/index work; do not use 6e to redesign storage or add speculative indexes.
+- The active ruleset was v14 on merged main `00a58a6`; this implementation introduces v15 as the current ruleset while retaining v14's existing handler for recorded runs. Only v15 decision-emitted events add direct decision IDs. The person-state context semantics remain v14 because that contract did not change. `Decision-to-outcome` data must remain person-scoped. Stage 6g separately owns long-run performance and broader query/index work; do not use 6e to redesign storage or add speculative indexes.
+- Real v14 data confirms both the opportunity and the gap. Run `a647bbba-9915-4881-99d3-c5a680aee83b` has 11 committed boundaries and a complete guest-request/forward/manager-offer/worker-response/room-access chain. Its decision requests retain each person's reason, observation and offered choices; event payloads retain some `source_option_id` and `source_event_id` values, but not a uniform decision-request link. Run `3a3c5859-5109-4617-8c9b-893f68f85cf0` includes interrupted travel and completed activities. A decision to change approach at boundary 2 emits a `travel_interrupted` event with activity ID but no direct decision request/option IDs. Observer lists live on the event, while the frozen request separately carries the deciding person's observations. The two sources should be presented as related evidence without conflating them.
+- A broad local run-list query sorted full `SimulationRun` rows and reproduced MySQL error 1038. The 6e API must select bounded identifiers and moment-scoped data; general run-list/checkpoint query cleanup remains in 6g.
 
 ## Global Constraints
 
@@ -42,11 +44,11 @@
 
 **Produces:** An implemented-record map for boundary, decision, observation, event and outcome edges. Update the spec or this plan only if the code audit finds a real contract gap.
 
-- [ ] Trace one current v14 recorded flow from trigger/observation through a frozen decision request, answer, engine event and resulting checkpoint. Identify exact stored IDs for every edge; explicitly list any edge that is currently absent.
-- [ ] Inspect one passive observation and one event that wakes a decision. Confirm the stored records distinguish an observation from a wakeup and preserve only the observer's own knowledge.
-- [ ] Inspect an interrupted or unfinished activity and a completed activity. Confirm progress, outcome and causal source are stored separately.
-- [ ] Decide from the audit whether event-emission changes are needed. If a new persisted state or deterministic event field changes replay semantics, fork a v15 ruleset and register it as the sole current version; otherwise keep v14. Do not bump versions for API-only projection changes.
-- [ ] Keep ADR-0003 and ADR-0012 as the architectural basis unless the audit identifies a genuinely new persistence or privacy decision.
+- [x] Trace one current v14 recorded flow from trigger/observation through a frozen decision request, answer, engine event and resulting checkpoint. The 180-second real-Jev run proves the chain; event IDs and source fields are recorded above. The missing decision-request/selected-option edge on direct action outcomes is the concrete gap.
+- [x] Inspect one passive observation and one event that wakes a decision. The frozen request stores observations and decision reasons separately; movement/event payloads store actual observer IDs. Person history retains owner-specific observation evidence.
+- [x] Inspect an interrupted or unfinished activity and a completed activity. The 60-minute run includes completed activities; both runs include interrupted travel/activity and deferred work. Activity ID/progress/outcome exist, but a decision-caused interruption lacks direct decision provenance.
+- [x] Fork a v15 ruleset as the sole current version. Uniformly recording decision request/option IDs on events emitted while resolving a selected decision changes the deterministic event record, so replay under v14 must remain unchanged. API-only reads remain compatible with older optional event fields.
+- [x] Keep ADR-0003 and ADR-0012 as the architectural basis. This implements their existing replay and sourced-observation choices; it does not select a new persistence/privacy architecture.
 
 ## Task 2: Add the selected-boundary summary API
 
@@ -56,13 +58,14 @@
 
 **Projection:** Provide one run-scoped endpoint for a selected committed boundary. Include sequence, scenario clock, elapsed seconds since the previous committed boundary (initial boundary measured from the run's initial state), end-to-end wall seconds, number of decision packets, reason-grouped participant summaries, and events recorded for that exact moment. Provide stored observers/recipients and causal IDs from event payloads without embedding all decision contexts in the overview response.
 
-- [ ] Resolve the moment by `(run, sequence)` and require committed status. Return a clear not-found/conflict result for unknown or uncommitted boundaries; never resolve by sequence alone.
-- [ ] Compute elapsed simulated time from the preceding committed boundary; verify the initial boundary against `run.initial_state['time']`. Keep event timestamps exact.
-- [ ] Compute processing duration from the selected moment's `created_at` and `committed_at`, preserving null for an unfinished boundary.
-- [ ] Group recorded decisions by their frozen reason metadata and expose only participant identity, request ID and summary counts. Keep full context/options for a selected-person detail call.
-- [ ] Load events by selected moment ID and stable sequence. Expose actual actors, recorded observers/recipients and exact causal identifier fields; distinguish events without direct decision links.
-- [ ] Avoid materializing checkpoint JSON in a sort. Keep queries bounded to the selected moment, its adjacent prior boundary and that moment's decisions/events.
-- [ ] Add negative tests for cross-run sequence access, unknown person, uncommitted/open boundary, missing answer and missing causal identifiers. Do not fabricate an event link when actors and timestamps happen to match.
+- [x] Resolve the moment by `(run, sequence)` and require committed status. Return a clear not-found/conflict result for unknown or uncommitted boundaries; never resolve by sequence alone.
+- [x] Compute elapsed simulated time from the preceding committed boundary; verify the initial boundary against `run.initial_state['time']`. Keep event timestamps exact.
+- [x] Compute processing duration from the selected moment's `created_at` and `committed_at`, preserving null for an unfinished boundary.
+- [x] Group recorded decisions by their frozen reason metadata and expose only participant identity, request ID and summary counts. Keep full context/options for a selected-person detail call.
+- [x] Load events by selected moment ID and stable sequence. Expose actual actors, recorded observers/recipients and exact causal identifier fields; distinguish events without direct decision links.
+- [x] Derive observations from stored observer/recipient records and the person's history delta; link decision wakeups only when the next frozen packet names the same observation event ID.
+- [x] Avoid materializing checkpoint JSON in a sort. Keep queries bounded to the selected moment, its adjacent prior/next boundary and that moment's decisions/events.
+- [x] Add negative tests for cross-run sequence access and uncommitted/open boundaries. Missing decision answer and causal-edge behavior are verified in the person trace task. Do not fabricate an event link when actors and timestamps happen to match.
 
 ## Task 3: Add a person trace projection for a selected boundary
 
@@ -73,13 +76,13 @@
 
 **Projection:** A person-specific detail resource returns that person's pre-decision frozen context, feasible options and recorded answer for the selected boundary, plus their historical before/after view and directly linked observations, activities, tasks, movements, messages and events. It must not return another person's private decision context.
 
-- [ ] Return the request's actual offered options and saved answer; mark unanswered requests as pending and failed provider attempts using recorded status/evidence.
-- [ ] Connect an event to a decision only through an explicit request/option ID stored by the resolver. Where a direct link is unavailable, return it as unlinked instead of guessing from actor/time overlap.
-- [ ] Follow `source_event_id`, activity/task IDs and explicit outcome IDs in stable order, with a bounded graph for the selected boundary and directly adjacent causal records.
-- [ ] Preserve passive observations with their owner, source event and observed time, separately from wakeup reasons. Do not send passive notices to the decision list unless they were actually decision-triggering.
-- [ ] If Task 1 establishes a missing engine-side edge, add it at the action/event-producing point, store both the decision request ID and selected option ID where available, and ensure deterministic outcomes remain replayable. If required, implement the v15 single-current-version fork, update API/worker/version assertions together and clear incompatible test runs.
-- [ ] Test a completed request/task chain, a passive observation, an interrupted or unfinished activity, a no-event decision and a same-boundary conflict. Each case must use persisted or deterministic domain records, not a tautological projection fixture.
-- [ ] Prove the test for a missing decision edge fails when the resolver omits that edge, then restore it. Prove owner-scoped trace output excludes another person's private packet.
+- [x] Return the request's actual offered options and saved answer; represent unanswered requests as pending and expose only a provider failure recorded against that exact request ID.
+- [x] Connect an event to a decision only through explicit request/option IDs stored by the resolver. Include same-person events with absent IDs as unlinked; never infer a decision cause from actor/time overlap.
+- [x] Follow `source_event_id`, source activity/task IDs and task/activity IDs through a bounded set of selected and immediately adjacent boundaries in stable order.
+- [x] Preserve passive observations with their owner and source event, separately from wakeup reasons. The overview marks a wakeup only when the next packet has the same observation ID and `perceived_event` reason.
+- [x] Add direct decision IDs at the selected-option resolver boundary and register v15 as current. The simulation version comes from one v15 constant and feeds scenario state, registry key, request envelope and Jev decision contract; context semantics remain v14. v14's stored event shape remains unchanged.
+- [x] Cover direct decisions with and without events, pending and failed open requests, owner-scoped packet privacy, passive observations, an interrupted activity, adjacent explicit event links and simultaneous people in one boundary.
+- [x] Prove the direct-edge assertion fails when the resolver omits the provenance fields, then restore it. The API privacy assertion excludes a sibling decision packet from the selected person's trace.
 
 ## Task 4: Build the boundary overview and person trace UI
 
@@ -89,19 +92,19 @@
 - Modify: `frontend/src/types.ts` and styles
 - Test: boundary overview and playback/person detail component tests
 
-- [ ] Show boundary sequence, exact scenario time, elapsed game seconds since the preceding boundary and measured wall processing seconds. Clearly label incomplete/open boundaries and the post-commit checkpoint state.
-- [ ] Show decision groups by recorded reason and person, keeping context/options collapsed until a person/decision is selected.
-- [ ] Expand events to show exact actors, actually recorded observers/recipients, source links and downstream outcome links. Clearly label passive observation, decision wakeup and unlinked event cases.
-- [ ] Present the frozen decision context as evidence, choices as the offered options and the selected answer as the recorded choice. Do not display invented motives.
-- [ ] Link a selected person/event to the Phaser map and historical person panel without replacing the selected moment with current checkpoint state silently.
-- [ ] Test empty boundaries, passive-only boundaries, unanswered/open boundaries, multiple people with different reasons, unavailable links and interrupted/unfinished activity display. Keep raw event/request detail available for inspection.
+- [x] Show boundary sequence, exact scenario time, elapsed game seconds since the preceding boundary and measured wall processing seconds. Label the initial state, open boundaries and post-commit checkpoint explicitly.
+- [x] Show decision groups by recorded reason and person, keeping context/options collapsed until a person/decision is selected.
+- [x] Expand events to show actors, recorded observers/recipients, source links and downstream outcomes. Distinguish passive observation, decision wakeup and unlinked events.
+- [x] Present the frozen decision context as evidence, choices as offered options and the selected answer as the recorded choice. Display recorded provider failure evidence only when it identifies the request.
+- [x] Link selected people from a boundary to the Phaser map selection and display that boundary's historical trace beside the map without silently substituting current state.
+- [x] Test the initial state, passive observations, open requests, recorded provider failure, multiple people with different reasons, unavailable causal links, adjacent linked outcomes and interrupted activity. Retain raw request and event payloads in expandable details.
 
 ## Task 5: Validate with saved and bounded live behavior
 
-- [ ] Run focused backend trace/API/replay tests and existing decision/observation/event tests; run frontend boundary/playback/person tests and production build. No full-suite run unless a focused test exposes a dependency outside the selected set.
-- [ ] Inspect an existing bounded v14 run with multiple people and a request/task or observed movement flow. If no run contains an interrupted/unfinished activity plus passive observation, create a bounded run or deterministic recorded fixture that does, and label which evidence is provider-driven versus constructed.
-- [ ] Confirm multiple distinct triggers, at least one passive observation, one real decision packet, one direct outcome chain and one interrupted or unfinished activity are shown without hidden knowledge or inferred causality.
-- [ ] Confirm normal test discovery excludes any long population/integration run; no paid Jev call occurs in automated tests.
+- [x] Run focused backend trace/API/replay tests and existing decision/observation/event tests; run frontend boundary/playback/person tests and production build. No full-suite run unless a focused test exposes a dependency outside the selected set.
+- [x] Inspect a bounded, saved 100-person v14 run with request/task and observed movement records. It includes an interrupted travel activity and passive observations. The saved v14 records do not have direct decision IDs; the v15 deterministic worker/replay test supplies the direct-link evidence. No new Jev request was needed for these validations.
+- [x] Confirm multiple distinct triggers, passive observation, a real recorded Jev packet, a direct outcome chain and an interrupted activity without hidden knowledge or inferred causality. The live run is legacy v14 evidence; direct decision links are separately verified from v15 persisted events.
+- [x] Confirm the new tests use local deterministic records/mocked providers and do not add a population integration test or paid Jev call to normal test discovery.
 - [ ] Update this plan, the 6e roadmap row and dashboard checkboxes. Mark complete only after implementation is merged and fresh-reviewed.
 - [ ] Obtain fresh exact-head subagent review against `REVIEW.md`, ADR-0003, ADR-0012 and any applicable new version decision; fix material findings, publish a draft PR, mark ready only after green focused validation and review, merge, then fast-forward the checkout to `main`.
 
@@ -113,3 +116,10 @@
 - Missing causal links are visible as missing. The UI does not infer motives or claim causation from same actors, room occupancy or timing.
 - Historical pre-decision and post-commit state are distinguished, and failed, pending, deferred, interrupted and completed outcomes remain accurate.
 - API reads are bounded to the selected boundary and direct causal neighbors, ownership/run checks are enforced, and replay/version behavior remains deterministic.
+
+## Review Focus
+
+- Verify v15 is the only current ruleset and that API, worker capability, scenario creation, replay and tests agree on the version.
+- Confirm decision IDs are attached only to events emitted by that exact recorded decision, while deterministic time-advance events keep their activity/task/event sources and are not attributed by actor/time coincidence.
+- Check run and person scoping, pre-decision versus post-commit semantics, observer privacy, empty/uncommitted boundaries, ordering and the user-visible distinction between passive observation, decision wakeup and actual engine outcome.
+- Ensure the boundary read path does not sort or load full checkpoint JSON, and that any displayed causal chain uses persisted identifiers only.

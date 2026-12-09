@@ -16,15 +16,14 @@ from simulation.domain.randomness import restore
 from simulation.domain.v14.scheduler import prepare_decisions_v14
 
 
-def test_v14_is_the_single_registered_snapshot_and_context_contract():
-    assert CURRENT_SIMULATION_VERSION == 14
-    assert SUPPORTED_SIMULATION_VERSIONS == (14,)
+def test_v14_registered_snapshot_keeps_its_context_contract():
+    assert CURRENT_SIMULATION_VERSION in SUPPORTED_SIMULATION_VERSIONS
     state = scenario_for_version(14, 42)
     handler = functions_for_version(14)
 
     assert state['version'] == 14
     assert state['configuration']['context_semantics_version'] == handler['context_semantics_version']
-    assert handler['simulation_version'] == 14
+    assert handler['simulation_version'] == state['version']
     with pytest.raises(ValueError, match='Unsupported snapshot version: 11'):
         functions_for_version(11)
 

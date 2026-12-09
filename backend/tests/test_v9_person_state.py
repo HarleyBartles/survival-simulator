@@ -15,11 +15,10 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 
 def test_v12_is_the_current_registered_person_state_contract():
-    state = scenario_for_version(14, 17)
-    domain = functions_for_version(14)
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 17)
+    domain = functions_for_version(CURRENT_SIMULATION_VERSION)
 
-    assert CURRENT_SIMULATION_VERSION == 14
-    assert state['version'] == 14
+    assert CURRENT_SIMULATION_VERSION == domain['simulation_version'] == state['version']
     assert state['configuration']['context_semantics_version'] == 'hotel-person-state-v14'
     assert domain['context_semantics_version'] == 'hotel-person-state-v14'
     assert domain['decision_context_mode'] == 'jev_choice_v2'
@@ -170,11 +169,12 @@ def test_live_v8_request_uses_one_direct_choice_with_relationship_scale_contract
 
     JevClient(route='openrouter', api_key='test', transport=transport).decide(request)
 
-    assert run.initial_state['version'] == run.checkpoint['version'] == 14
+    assert run.initial_state['version'] == run.checkpoint['version'] == CURRENT_SIMULATION_VERSION
     assert run.initial_state['configuration']['context_semantics_version'] == 'hotel-person-state-v14'
-    assert request['simulation_version'] == 14
+    assert request['simulation_version'] == CURRENT_SIMULATION_VERSION
     assert request['context_semantics_version'] == 'hotel-person-state-v14'
     assert request['context']['decision_contract']['id'] == 'hotel-person-state-v14'
+    assert request['context']['decision_contract']['simulation_version'] == CURRENT_SIMULATION_VERSION
     assert len(bodies) == 1
     assert [question['type'] for question in bodies[0]['questions'].values()] == ['choice']
     assert bodies[0]['questions'][request['id']]['criteria'] == {

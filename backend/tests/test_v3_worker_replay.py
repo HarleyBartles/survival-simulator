@@ -2,7 +2,8 @@ import pytest
 from copy import deepcopy
 
 from simulation import services
-from simulation.models import Decision, SimulationRun
+from simulation.domain.versions import CURRENT_SIMULATION_VERSION
+from simulation.models import Decision, SimulationRun, WorldEvent
 from simulation.replay import fork_run
 from simulation.worker import claim_run, release_lease, run_once
 
@@ -56,7 +57,10 @@ def test_v3_worker_barrier_advances_to_activity_end_and_fork_replays_saved_resul
     child_id = fork_run(run_id, moment.sequence)
     child = SimulationRun.objects.get(pk=child_id)
 
-    assert moment.snapshot['version'] == 14
+    assert moment.snapshot['version'] == CURRENT_SIMULATION_VERSION
+    assert any((event.get('data') or {}).get('decision_request_id') == decision.request_id
+               and event['data'].get('decision_option_id') == wait_id
+               for event in WorldEvent.objects.filter(moment=moment).values_list('payload', flat=True))
     assert checkpoint['time'] == checkpoint['people']['person_1']['activity']['review_at']
     assert checkpoint['time'] >= 360
     assert checkpoint['people']['person_1']['activity']['status'] == 'review_due'

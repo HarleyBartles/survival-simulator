@@ -1,6 +1,7 @@
 import pytest
 
 from simulation import services
+from simulation.domain.versions import CURRENT_SIMULATION_VERSION
 from simulation.models import Decision, Moment, SimulationRun, WorldEvent
 from simulation.replay import ReplayError, announce, fork_run
 
@@ -68,7 +69,7 @@ def test_open_current_barrier_resumes_without_replacing_saved_sibling_answers():
     resumed = services.prepare_moment(run_id)
 
     assert resumed.pk == moment.pk
-    assert resumed.snapshot['version'] == 14
+    assert resumed.snapshot['version'] == CURRENT_SIMULATION_VERSION
     assert Decision.objects.get(pk=decision.pk).answer['option_id'] == decision.request['options'][0]['id']
     assert resumed.decisions.count() == 2
 
