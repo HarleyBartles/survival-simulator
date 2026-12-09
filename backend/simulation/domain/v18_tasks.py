@@ -66,7 +66,8 @@ def seed_role_duties(state):
 def options_for_person(state, person_id):
     person = state['people'][person_id]
     job = person.get('job') or {}
-    if (person.get('role') == 'guest' or person.get('health') == 'dead'
+    if (person.get('role') == 'guest' or person.get('escaped')
+            or person.get('health') == 'dead'
             or person.get('infection', {}).get('status') in ('turned', 'inactive')
             or person.get('active_work_task_id') or person.get('paused_work_task_id')):
         return []
@@ -126,6 +127,8 @@ def options_for_person(state, person_id):
     direct_reports = [report for report in state['people'].values()
                       if report.get('job', {}).get('supervisor_id') == person_id]
     for report in sorted(direct_reports, key=lambda item: item['id']):
+        if report.get('escaped'):
+            continue
         for task in sorted(state.get('work_tasks', {}).values(), key=lambda item: item['id']):
             if (task.get('source', {}).get('kind') != 'role_duty_schedule'
                     or task.get('status') != 'available'
@@ -192,7 +195,8 @@ def _is_eligible_report(state, supervisor_id, worker_id, task):
     return bool(worker.get('job', {}).get('supervisor_id') == supervisor_id
                 and worker.get('job', {}).get('department') == task.get('department')
                 and worker.get('job', {}).get('title') in task.get('job_titles', ())
-                and worker.get('role') != 'guest' and worker.get('health') != 'dead'
+                and worker.get('role') != 'guest' and not worker.get('escaped')
+                and worker.get('health') != 'dead'
                 and worker.get('infection', {}).get('status') not in ('turned', 'inactive')
                 and supervisor.get('role') != 'guest')
 
@@ -319,6 +323,30 @@ def _respond_to_offer(state, worker_id, option):
     _notify(state, offer['supervisor_id'], event,
             f"{state['people'][worker_id].get('name', worker_id)} {action}ed the duty offer")
     return state, [event]
+
+
+def close_released_task_offers(state, events):
+    """Detach started manager offers when their worker releases the task."""
+    emitted = []
+    for event in events:
+        if event.get('kind') != 'work_task_released':
+            continue
+        data = event.get('data') or {}
+        task = state.get('work_tasks', {}).get(data.get('task_id'))
+        worker_id = next(iter(event.get('actors', ())), None)
+        offer_id = (task or {}).get('offer_id')
+        offer = state.get('role_task_offers', {}).get(offer_id)
+        if (not task or not offer or offer.get('status') != 'started'
+                or offer.get('worker_id') != worker_id):
+            continue
+        _release_task_reservation(task)
+        offer.update({'status': 'released', 'released_at': state['time']})
+        emitted.append(make_event(
+            state, 'role_task_offer_released', [worker_id, offer['supervisor_id']],
+            task.get('location_id'),
+            {'offer_id': offer_id, 'task_id': task['id'],
+             'reason': 'worker_released_started_task', 'source_event_id': event['id']}))
+    return emitted
 
 
 def process_stale_offers(state):

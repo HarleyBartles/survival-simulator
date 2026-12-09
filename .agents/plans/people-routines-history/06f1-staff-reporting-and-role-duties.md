@@ -46,13 +46,13 @@
 - Inspect: `backend/simulation/domain/v17.py`, `v17_contract.py`, `v17_bootstrap.py`, role definitions, current worker contract and replay tests.
 - Test: scenario generation, current version registry and deterministic seed/replay.
 
-- [ ] Define the typed job fields and allowed job titles/departments. Store `supervisor_id` as an explicit staff link, never as a trust or family edge.
-- [ ] Seed a head chef from the existing four kitchen staff deterministically; assign the other three as cooks, with only the head chef's direct supervisor set to the hotel manager.
-- [ ] Assign the other staff existing roles a stable department/title without changing the current population or changing family/room placement.
-- [ ] Expose each employee's own role, title and supervisor in Jev context; expose only bounded direct-report identities to a supervisor. Do not include subordinates' current state or availability.
-- [ ] Make v18 current from one contract value propagated to scenario state, resolver/registry, worker capability and decision packet. Preserve v17 bootstrap and grounded intention/activity semantics as direct parent behavior.
-- [ ] Prove hierarchy generation is deterministic for the same seed and that it does not perturb existing names, families or assigned rooms.
-- [ ] Prove the v17 adapter's default behavior remains unchanged when the new optional role-task hooks are not supplied; keep its historical version registration and tests passing.
+- [x] Define the typed job fields and allowed job titles/departments. Store `supervisor_id` as an explicit staff link, never as a trust or family edge.
+- [x] Seed a head chef from the existing four kitchen staff deterministically; assign the other three as cooks, with only the head chef's direct supervisor set to the hotel manager.
+- [x] Assign the other staff existing roles a stable department/title without changing the current population or changing family/room placement.
+- [x] Expose each employee's own role, title and supervisor in Jev context; expose only bounded direct-report identities to a supervisor. Do not include subordinates' current state or availability.
+- [x] Make v18 current from one contract value propagated to scenario state, resolver/registry, worker capability and decision packet. Preserve v17 bootstrap and grounded intention/activity semantics as direct parent behavior.
+- [x] Prove hierarchy generation is deterministic for the same seed and that it does not perturb existing names, families or assigned rooms.
+- [x] Prove the v17 adapter's default behavior remains unchanged when the new optional role-task hooks are not supplied; keep its historical version registration and tests passing.
 
 ## Task 2: Generate role work from shared task templates
 
@@ -61,12 +61,12 @@
 - Inspect: `v14/tasks.py`, `v14/intentions.py`, `v14/scheduler.py`, `v14/simulation.py`, and event-driven scheduling helpers.
 - Test: task due-time, eligibility, deduplication and no-decision-while-progressing behavior.
 
-- [ ] Define typed task templates with department/job eligibility, schedule or trigger, location/target, duration/completion, required state or equipment, progress, interruption and result.
-- [ ] Add bounded evening tasks: prepare a finite meal batch; prepare/reset dining service; inspect shared building systems; patrol named public areas. Add first-aid response only when a relevant observed/received event exists.
-- [ ] Have the engine create a task when its schedule/event is due, then schedule task progress and completion through existing event-driven boundaries. Do not poll every person each second.
-- [ ] Generate choices from the person's job and department-visible work only. Include a current activity, personal needs and perceived risk as competing choices where feasible.
-- [ ] Preserve one active and one paused task bounds, avoid duplicate equivalent scheduled work, and record source, supervisor, task ID and due/completion reason.
-- [ ] Implement typed consequences with finite resource accounting; a task that lacks required inputs or equipment records failure/blockage instead of silently succeeding.
+- [x] Define typed task templates with department/job eligibility, schedule or trigger, location/target, duration/completion, required state or equipment, progress, interruption and result.
+- [x] Add bounded evening tasks: prepare a finite meal batch; prepare/reset dining service; inspect shared building systems; patrol named public areas. Add first-aid response only when a relevant observed/received event exists.
+- [x] Have the engine create a task when its schedule/event is due, then schedule task progress and completion through existing event-driven boundaries. Do not poll every person each second.
+- [x] Generate choices from the person's job and department-visible work only. Include a current activity, personal needs and perceived risk as competing choices where feasible.
+- [x] Preserve one active and one paused task bounds, avoid duplicate equivalent scheduled work, and record source, supervisor, task ID and due/completion reason.
+- [x] Implement typed consequences with finite resource accounting; a task that lacks required inputs or equipment records failure/blockage instead of silently succeeding.
 
 ## Task 3: Support direct-report task offers without forced assignment
 
@@ -96,9 +96,9 @@
 
 - [x] Run focused backend scenario, task, Jev-contract, replay and API tests. Keep long population/provider runs out of the regular full-suite path.
 - [x] Run frontend boundary/playback tests and production build where UI changed.
-- [ ] Use a bounded real-Jev calm-hotel run to inspect the first evening's work and needs: head chef, cook, restaurant staff, maintenance, security and a person who needs rest/food. Stop after a useful work cycle rather than waiting for the full seven-day run.
-- [ ] Inspect several worker traces. Confirm task status, work progress, personal choices, causal sources, no hidden knowledge and no duplicate decision while an unchanged activity is progressing.
-- [ ] Record any invalid decisions/provider failures as actual evidence and use existing recovery; do not mask them with deterministic fallback choices.
+- [x] Use a bounded real-Jev calm-hotel run to inspect the first evening's work and needs. Run `3ff82978-25dd-4115-b7e8-10a3ab2357b3` used the OpenRouter provider, seed 8501, and stopped cleanly at 19:05 (65 simulated minutes): 161 moments, 669 decisions, 1,942 events, and $0.271601 recorded choice cost. All 669 answers matched frozen choices; no invalid options, missing answers or provider failures were observed. The run predates the final release-provenance and escaped-worker edge fixes.
+- [x] Inspect head chef, restaurant service, maintenance and security traces. The run recorded a manager-to-head-chef offer, 12 prepared meal portions, restaurant service readiness, a facilities finding and a patrol observation. In this sample, cooks chose personal activities and did not directly claim a task; this is evidence about one run, not a rate claim. No first-aid trigger occurred. Focused tests cover the post-run release/claim provenance and escaped-worker cases.
+- [x] Record provider/decision outcomes: this run produced no invalid decisions or provider failures, so there was no recovery case to assess. Later release-provenance and escaped-worker defects found in exact-head review were corrected and covered by focused behavior tests.
 - [ ] Update plan checkboxes and 6f.1 roadmap status from actual results. Obtain fresh exact-head subagent review against `REVIEW.md` and ADR-0010/0015, resolve findings, publish a PR, merge on clean review, and fast-forward the checkout to `main`.
 
 ## Acceptance

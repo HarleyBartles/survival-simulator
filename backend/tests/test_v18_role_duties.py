@@ -379,6 +379,91 @@ def test_released_remote_offer_is_not_attached_to_the_next_worker_claim():
     assert 'offer_event_id' not in claim['data']
 
 
+def test_releasing_started_role_work_closes_offer_provenance_before_reassignment():
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8507)
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    manager = next(person for person in state['people'].values() if person['role'] == 'manager')
+    worker = next(person for person in state['people'].values()
+                  if person.get('job', {}).get('title') == 'head_chef')
+    replacement = next(person for person in state['people'].values()
+                       if person.get('job', {}).get('title') == 'cook')
+    task = next(item for item in state['work_tasks'].values()
+                if item['type'] == 'meal_preparation')
+    _move_test_clock_to(state, task['due_at'])
+    for person in state['people'].values():
+        person.update({'next_decision_at': state['time'] + 10_000,
+                       'activity': None, 'pending_observations': [],
+                       'decision_reasons': []})
+    task['status'] = 'available'
+    worker['location'] = task['location_id']
+    offer_choice = next(option for option in handler['available_actions'](state, manager['id'])
+                        if option.get('kind') == 'role_task_offer'
+                        and option.get('worker_id') == worker['id'])
+    state, _ = resolve_option(state, manager['id'], offer_choice, None)
+    accept_choice = next(option for option in handler['available_actions'](state, worker['id'])
+                         if option.get('kind') == 'role_task_offer_response'
+                         and option.get('response') == 'accept')
+    state, _ = resolve_option(state, worker['id'], accept_choice, None)
+    worker = state['people'][worker['id']]
+    task = state['work_tasks'][task['id']]
+    worker['activity']['status'] = 'interrupted'
+    worker['pending_observations'].append({'kind': 'urgent_need', 'time': state['time'],
+                                           'description': 'An urgent personal need'})
+    worker['next_decision_at'] = state['time']
+    release_choice = next(option for option in handler['available_actions'](state, worker['id'])
+                          if option.get('kind') == 'work_task_release')
+    request_id = f"{state['time']}:{worker['id']}"
+    release_decision = SimpleNamespace(
+        request_id=request_id,
+        request={'person_id': worker['id'], 'options': [release_choice]},
+        answer={'request_id': request_id, 'option_id': release_choice['id']})
+
+    released, release_events = handler['evolve_moment'](state, [release_decision])
+    task = released['work_tasks'][task['id']]
+    replacement = released['people'][replacement['id']]
+    replacement['location'] = task['location_id']
+    assert task['status'] == 'available'
+    assert 'offer_id' not in task
+    assert 'offered_by' not in task
+    assert released['role_task_offers'][accept_choice['offer_id']]['status'] == 'released'
+    claim_choice = next(option for option in handler['available_actions'](
+        released, replacement['id']) if option.get('kind') == 'work_task_claim'
+        and option.get('task_id') == task['id'])
+    claimed, claim_events = resolve_option(deepcopy(released), replacement['id'], claim_choice, None)
+
+    assert claimed['work_tasks'][task['id']]['status'] == 'in_progress'
+    assert 'offer_id' not in claimed['work_tasks'][task['id']]
+    assert 'offered_by' not in claimed['work_tasks'][task['id']]
+    offer_released = next(event for event in release_events
+                          if event['kind'] == 'role_task_offer_released')
+    assert offer_released['data']['source_event_id'] is not None
+    claim = next(event for event in claim_events if event['kind'] == 'work_task_claimed')
+    assert 'offer_id' not in claim['data']
+    assert 'offer_event_id' not in claim['data']
+
+
+def test_escaped_staff_cannot_claim_or_be_offered_role_duties():
+    from simulation.domain.v18_tasks import _is_eligible_report
+
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8508)
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    manager = next(person for person in state['people'].values()
+                   if person['role'] == 'manager')
+    worker = next(person for person in state['people'].values()
+                  if person.get('job', {}).get('title') == 'head_chef')
+    task = next(item for item in state['work_tasks'].values()
+                if item['type'] == 'meal_preparation')
+    _move_test_clock_to(state, task['due_at'])
+    task['status'] = 'available'
+    worker['escaped'] = True
+
+    assert handler['available_actions'](state, worker['id']) == []
+    assert not any(option.get('kind') == 'role_task_offer'
+                   and option.get('worker_id') == worker['id']
+                   for option in handler['available_actions'](state, manager['id']))
+    assert not _is_eligible_report(state, manager['id'], worker['id'], task)
+
+
 def test_filtered_observation_does_not_make_engine_repeat_an_empty_same_time_boundary():
     state = scenario_for_version(CURRENT_SIMULATION_VERSION, 88201)
     person = next(person for person in state['people'].values()
