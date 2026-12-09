@@ -53,12 +53,46 @@ def test_legacy_reception_option_is_not_offered_as_a_nonroad_request():
     assert not any(option.get('approach') == 'ask_reception' for option in options)
 
 
+def test_family_wrapped_reception_option_is_not_offered_without_typed_request():
+    state, guardian = _guardian_state()
+    guardian['intention']['kind'] = 'help'
+
+    options = available_decisions_v13(state, guardian['id'])
+
+    assert not any(option.get('approach') == 'ask_reception'
+                   or option.get('selected_approach') == 'ask_reception'
+                   for option in options)
+
+
 def test_sourced_road_inquiry_still_creates_a_typed_reception_choice():
+    state, guest = _guardian_state()
+    guest['intention'] = {'id': 'intent-road-test', 'kind': 'help', 'target': None,
+                          'status': 'active', 'started_at': 0,
+                          'reason': 'Ask reception about the road'}
+    guest['known_locations'] = list(state['locations'])
+    guest['known_connections'] = [dict(edge) for edge in state['connections']]
+    guest['road_inquiry'] = {
+        'id': 'road-inquiry-test', 'status': 'open',
+        'reason': 'The road closure has not been confirmed',
+        'source_id': 'event-road-closure', 'created_at': state['time'] - 10,
+    }
+
+    options = available_decisions_v13(state, guest['id'])
+
+    road_requests = [option for option in options
+                     if option.get('selected_approach') == 'ask_reception']
+    assert len(road_requests) == 1
+    road_request = road_requests[0]
+    assert road_request['topic'] == 'road'
+    assert road_request['inquiry_id'] == guest['road_inquiry']['id']
+
+
+def test_sourced_road_inquiry_without_dependents_stays_a_direct_choice():
     state, guest = _decision_state('guest', intention_kind='help')
     guest['dependents'] = []
     guest['known_locations'] = list(dict.fromkeys([*guest['known_locations'], 'reception']))
     guest['road_inquiry'] = {
-        'id': 'road-inquiry-test', 'status': 'open',
+        'id': 'road-inquiry-direct-test', 'status': 'open',
         'reason': 'The road closure has not been confirmed',
         'source_id': 'event-road-closure', 'created_at': state['time'] - 10,
     }
@@ -69,6 +103,24 @@ def test_sourced_road_inquiry_still_creates_a_typed_reception_choice():
                         if option.get('approach') == 'ask_reception')
     assert road_request['topic'] == 'road'
     assert road_request['inquiry_id'] == guest['road_inquiry']['id']
+
+
+def _guardian_state():
+    state = scenario_for_version(13, 61308)
+    state['time'] = 340
+    guardian = next(person for person in state['people'].values()
+                    if person['role'] == 'guest' and person['dependents'])
+    guardian.update({'location': 'lobby', 'activity': None, 'approach': None,
+                     'intention': {'id': 'intent-guardian-test', 'kind': 'safety',
+                                   'target': None, 'status': 'active', 'started_at': 0,
+                                   'reason': 'Stay safe with the children'},
+                     'paused_intention': None, 'attempts': [],
+                     'decision_reasons': ['pursue_intention'], 'pending_observations': [],
+                     'known_locations': list(state['locations']),
+                     'known_connections': [dict(edge) for edge in state['connections']]})
+    for child_id in guardian['dependents']:
+        state['people'][child_id].update({'location': 'lobby', 'age': 6})
+    return state, guardian
 
 
 def test_companionship_switch_is_kept_for_a_known_companion():
@@ -82,6 +134,101 @@ def test_companionship_switch_is_kept_for_a_known_companion():
     options = available_decisions_v13(state, guest['id'])
 
     assert 'change:companionship' in {option['id'] for option in options}
+
+
+def test_generated_treatment_action_keeps_a_feasible_help_intention():
+    state, receptionist = _decision_state('receptionist', intention_kind='safety')
+    patient = next(person for person in state['people'].values()
+                   if person['role'] == 'guest' and person['age'] >= 18)
+    for other in state['people'].values():
+        other.update({'location': 'restaurant', 'next_decision_at': state['time'] + 600,
+                      'pending_observations': [], 'decision_reasons': []})
+    receptionist.update({'location': 'lobby', 'intention': {
+        'id': 'intent-safety-active', 'kind': 'safety', 'target': None,
+        'status': 'active', 'started_at': 0, 'reason': 'Stay safe'},
+        'paused_intention': {'id': 'intent-help-paused', 'kind': 'help',
+                             'target': None, 'status': 'paused', 'started_at': 0,
+                             'reason': 'Help an injured guest'},
+        'next_decision_at': state['time'], 'decision_reasons': ['pursue_intention'],
+        'attempts': [], 'dependents': [], 'possessions': ['first_aid_kit'],
+        'known_locations': ['lobby'], 'known_offerings': []})
+    patient.update({'location': 'lobby', 'health': 'injured', 'hidden': False})
+    state['work_tasks'] = {}
+
+    options = available_decisions_v13(state, receptionist['id'])
+
+    assert f"treat:{patient['id']}" in {option['id'] for option in options}
+    assert 'change:help' in {option['id'] for option in options}
+    resume = next(option for option in options
+                  if option['id'] == 'resume_paused:abandon_active')
+    decision = SimpleNamespace(request={'person_id': receptionist['id']},
+                               answer={'option_id': resume['id']},
+                               request_id='resume-treatment-help')
+
+    updated, events = evolve_moment_v13(state, [decision])
+
+    assert updated['people'][receptionist['id']]['intention']['kind'] == 'help'
+    assert not any(event['kind'] == 'decision_review_deferred' for event in events)
+    assert updated['time'] == state['time']
+    assert f"treat:{patient['id']}" in {
+        option['id'] for option in available_decisions_v13(updated, receptionist['id'])}
+
+
+def test_guardian_can_resume_companionship_for_known_companion_room_visit():
+    state, guardian = _guardian_state()
+    companion = next(person for person in state['people'].values()
+                     if person['age'] >= 18
+                     and person['id'] not in [guardian['id'], *guardian['dependents']])
+    room = next(location_id for location_id, location in state['locations'].items()
+                if location['kind'] == 'bedroom'
+                and location_id != guardian.get('bedroom'))
+    companion.update({'location': room, 'hidden': False})
+    guardian['relationships'] = [{'person_id': companion['id'], 'kind': 'companion'}]
+    guardian['known_person_locations'] = {
+        companion['id']: {'location': room, 'time': state['time'] - 40}}
+    guardian['known_room_locations'][room] = {'source': 'observed'}
+    guardian['paused_intention'] = {
+        'id': 'intent-paused-companionship', 'kind': 'companionship',
+        'target': companion['id'], 'status': 'paused', 'started_at': 0,
+        'reason': 'Visit a known companion',
+    }
+
+    options = available_decisions_v13(state, guardian['id'])
+
+    assert 'change:companionship' in {option['id'] for option in options}
+    resume = next(option for option in options
+                  if option['id'] == 'resume_paused:abandon_active')
+    decision = SimpleNamespace(request={'person_id': guardian['id']},
+                               answer={'option_id': resume['id']},
+                               request_id='resume-room-companionship')
+
+    updated, events = evolve_moment_v13(state, [decision])
+
+    assert updated['people'][guardian['id']]['intention']['target'] == companion['id']
+    assert not any(event['kind'] == 'decision_review_deferred' for event in events)
+    assert updated['time'] == state['time']
+
+
+def test_family_room_access_proposal_only_matches_its_companion_host():
+    from simulation.domain.v13.intentions import _step_matches_intention
+
+    state, guardian = _guardian_state()
+    companion = next(person for person in state['people'].values()
+                     if person['age'] >= 18
+                     and person['id'] not in [guardian['id'], *guardian['dependents']])
+    room = next(location_id for location_id, location in state['locations'].items()
+                if location['kind'] == 'bedroom'
+                and location_id != guardian.get('bedroom'))
+    guardian['known_person_locations'] = {
+        companion['id']: {'location': room, 'time': state['time'] - 40}}
+    proposal = {'kind': 'family_travel_proposal', 'selected_approach': 'travel_to',
+                'selected_target': 'corridor_1', 'purpose': 'room_access',
+                'room_access_room_id': room, 'room_access_host_id': companion['id']}
+
+    assert _step_matches_intention(state, proposal, 'companionship', companion['id'],
+                                   guardian['id'])
+    assert not _step_matches_intention(state, proposal, 'companionship', 'other-companion',
+                                       guardian['id'])
 
 
 def test_companionship_switch_is_not_kept_for_an_unknown_unavailable_companion():

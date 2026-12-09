@@ -102,11 +102,15 @@ def _message_options(state, person, options):
     return options
 
 
+def _selected_approach(option):
+    if option.get('kind') == 'family_travel_proposal':
+        return option.get('selected_approach')
+    return option.get('approach')
+
+
 def _is_road_only_option(option, person):
     intention = person.get('intention') or {}
-    approach = (option.get('selected_approach')
-                if option.get('kind') == 'family_travel_proposal'
-                else option.get('approach'))
+    approach = _selected_approach(option)
     if approach in ('start_escape', 'observe_outside'):
         return True
     if approach == 'ask_reception':
@@ -135,11 +139,13 @@ def _is_ineligible_care_offer(person, option):
 _ANY_COMPANION_TARGET = object()
 
 
-def _step_matches_intention(state, option, intention_kind, target_id=None):
+def _step_matches_intention(state, option, intention_kind, target_id=None, person_id=None):
     approach = option.get('approach')
     kind = option.get('kind')
+    action = option.get('id', '').split(':', 1)[0] if kind == 'action' else None
     if intention_kind == 'help':
         return (approach in ('check_first_aid', 'treat', 'defend', 'restrain')
+                or action in ('treat', 'defend', 'restrain')
                 or kind in ('work_task_claim', 'work_task_resume', 'work_task_key_entry',
                             'care_call_help')
                 or kind == 'room_access_request' and option.get('purpose') == 'emergency_shelter')
@@ -162,6 +168,11 @@ def _step_matches_intention(state, option, intention_kind, target_id=None):
         if (kind == 'family_travel_proposal'
                 and option.get('selected_approach') in ('meet_companion', 'ask_companion')):
             return option.get('selected_target') == target_id
+        if (kind == 'family_travel_proposal' and option.get('purpose') == 'room_access'
+                and option.get('room_access_host_id') == target_id):
+            person = state.get('people', {}).get(person_id)
+            return bool(person and _known_sighting(person, target_id)
+                        == option.get('room_access_room_id'))
         if kind == 'room_access_request' and option.get('purpose') == 'social_visit':
             visitor_ids = option.get('visitor_ids', [])
             visitor = state['people'].get(visitor_ids[0]) if visitor_ids else None
@@ -200,15 +211,13 @@ def _has_feasible_intention_step(state, person, intention_kind,
         options = available_decisions_v13(
             candidate_state, person['id'], _include_intention_switches=False)
         if any(_step_matches_intention(candidate_state, option, intention_kind,
-                                       candidate_target) for option in options):
+                                       candidate_target, person['id']) for option in options):
             return True
     return False
 
 
 def _legacy_v13_place_choice(option):
-    approach = (option.get('selected_approach')
-                if option.get('kind') == 'family_travel_proposal'
-                else option.get('approach'))
+    approach = _selected_approach(option)
     return (option.get('kind') in ('recreation', 'recreation_travel')
             or approach in ('seek_food', 'rest_here', 'find_room'))
 
@@ -233,7 +242,7 @@ def available_decisions_v13(state, person_id, *, _include_intention_switches=Tru
     # The inherited generic reception action still resolves as a road report.
     # v13 adds sourced road inquiries explicitly below; other reception interactions
     # remain unavailable until their typed tasks and outcomes exist.
-    options = [option for option in options if option.get('approach') != 'ask_reception']
+    options = [option for option in options if _selected_approach(option) != 'ask_reception']
     options = [option for option in options
                if not _is_ineligible_care_offer(person, option)]
     options = [option for option in options if not _is_unproductive_retry(state, person, option)]

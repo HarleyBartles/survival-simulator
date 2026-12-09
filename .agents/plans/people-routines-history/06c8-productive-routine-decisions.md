@@ -63,6 +63,7 @@ The fourth real-Jev run used seed 61308 and run ID `098ef930-3c60-4f71-b69c-8134
 - [x] Attempt the 100-person real-Jev checkpoint with a 60 simulated-minute target and 30 wall-minute cap before the first review corrections. Record the actual 12:15 game-time run, boundary/decision/event counts, zero-time gaps, provider cost and activities observed above. The target was not reached; stage 6c.9 owns the bounded checkpoint and throughput assessment.
 - [x] Separately exercise the housekeeping task path across its scheduled start using focused tests; record that this is mechanics evidence, not a real-Jev behavioral checkpoint. Do not claim room cleaning was observed in the live run. The focused selection covers task claim, room entry, timed completion, daily rescheduling and travel behavior.
 - [x] Address the first fresh-review findings with reproduced tests: derive feasibility from the final v13 option pipeline, retain and validate companionship targets, recognize actual `rest` offerings, and suppress untyped reception choices until a matching purpose-specific resolver exists.
+- [x] Address the second fresh-review findings with tests that failed before the correction: recognize treatment/defense action IDs as feasible help steps; preserve family room-access proposals for the known intended host; suppress untyped reception actions after family wrapping while retaining the typed sourced family road inquiry.
 
 ### Task 5: Update the checkpoint and close out
 
