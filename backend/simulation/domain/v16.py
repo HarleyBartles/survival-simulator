@@ -93,13 +93,19 @@ def perceive_v16(state, person_id, options=None):
     context['role_duties'] = [
         {key: deepcopy(task.get(key)) for key in
          ('id', 'type', 'department', 'purpose', 'location_id', 'due_at',
-          'status', 'duration_seconds', 'progress_seconds', 'source', 'supervisor_id',
+          'priority', 'status', 'duration_seconds', 'progress_seconds', 'source', 'supervisor_id',
           'due_reason')}
-        for task in sorted(state.get('work_tasks', {}).values(), key=lambda item: item['id'])
-        if job and task.get('source', {}).get('kind') == 'role_duty_schedule'
-        and task.get('department') == job.get('department')
-        and job.get('title') in task.get('job_titles', ())
-        and task.get('status') not in ('completed', 'blocked', 'cancelled')
+        for task in role_tasks.visible_duties_for_person(state, person_id)
+    ]
+    context['role_task_offers'] = [
+        {'offer_id': offer['id'], 'task_id': offer['task_id'],
+         'supervisor_id': offer['supervisor_id'], 'status': offer['status'],
+         'created_at': offer['created_at'], 'source_event_id': offer['event_id'],
+         'task': {key: deepcopy(task.get(key)) for key in
+                  ('type', 'purpose', 'department', 'location_id', 'due_at',
+                   'priority', 'duration_seconds', 'equipment_requirements', 'source')}}
+        for offer in role_tasks.offers_for_person(state, person_id)
+        if (task := state.get('work_tasks', {}).get(offer['task_id']))
     ]
     fields = context['decision_contract']['fields']
     if job:
@@ -116,9 +122,13 @@ def perceive_v16(state, person_id, options=None):
         'fields': 'person ID, name, existing role and job title only',
         'effect': 'Identifies direct reports only; does not reveal current state or availability.'}
     fields['role_duties'] = {
-        'source': 'the staff member\'s department work list',
-        'fields': 'matching department duty task, location, schedule, status and progress',
-        'effect': 'Shows role-eligible work facts; accepting a duty is voluntary.'}
+        'source': 'the staff member\'s department work list and direct reports\' eligible work lists',
+        'fields': 'matching duty task, location, schedule, status and progress',
+        'effect': 'Shows role-eligible work facts; a supervisor may offer a task, and the worker chooses.'}
+    fields['role_task_offers'] = {
+        'source': 'task offers delivered directly by the named supervisor',
+        'fields': 'offered task facts, supervisor identity and source event',
+        'effect': 'Visible only to the offer recipient; an offer does not assign ownership.'}
     context['decision_contract']['simulation_version'] = SIMULATION_VERSION
     return context
 
@@ -148,6 +158,13 @@ def evolve_moment_v16(snapshot, decisions, *, work_delta=None):
             resolve_additional_option=role_tasks.resolve_option,
             complete_role_duty_fn=role_tasks.complete_role_duty)
     state['version'] = SIMULATION_VERSION
+    offer_events = role_tasks.process_stale_offers(state)
+    events.extend(offer_events)
+    if work_delta is not None:
+        for event in offer_events:
+            task_id = (event.get('data') or {}).get('task_id')
+            if task_id:
+                work_delta.record_task_change(task_id, event['id'], event['kind'])
     return state, events
 
 

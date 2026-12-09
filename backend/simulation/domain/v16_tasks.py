@@ -4,6 +4,7 @@ from copy import deepcopy
 
 from .v1.events import make_event
 from .v4.approaches import _start_activity
+from .v4.rules import _cancel_travel
 from .v4.travel import _known_route, start_leg
 
 
@@ -34,6 +35,7 @@ EVENING_DUTIES = (
 def _task_from_template(template, due_at, sequence=1):
     return {
         **deepcopy(template), 'id': f"{template['id']}-{sequence}",
+        'priority': 0.5,
         'source': {'kind': 'role_duty_schedule', 'template_id': template['id']},
         'sequence': sequence, 'due_at': due_at, 'created_at': 0,
         'status': 'scheduled', 'owner_id': None, 'assignee_id': None,
@@ -43,6 +45,8 @@ def _task_from_template(template, due_at, sequence=1):
 
 
 def seed_role_duties(state):
+    state['role_task_offers'] = {}
+    state['role_task_offer_sequence'] = 0
     state.setdefault('resources', {})['prepared_meals'] = 80
     for offering in state.get('location_offerings', []):
         if offering.get('id') == 'restaurant_meal':
@@ -65,7 +69,18 @@ def options_for_person(state, person_id):
             or person.get('infection', {}).get('status') in ('turned', 'inactive')
             or person.get('active_work_task_id') or person.get('paused_work_task_id')):
         return []
-    return [
+    visible_tasks = [
+        task for task in sorted(state.get('work_tasks', {}).values(), key=lambda item: item['id'])
+        if task.get('source', {}).get('kind') == 'role_duty_schedule'
+        and task.get('department') == job.get('department')
+        and job.get('title') in task.get('job_titles', ())
+        and task.get('due_at', 0) <= state['time']
+        and (task.get('status') == 'available'
+             or task.get('status') == 'offered' and task.get('assignee_id') == person_id
+             and (state.get('role_task_offers', {}).get(task.get('offer_id')) or {}).get('status')
+             == 'accepted')
+    ]
+    options = [
         {'id': f"work_task:{'claim' if person.get('location') == task.get('location_id') else 'travel'}:{task['id']}",
          'label': (task['purpose'] if person.get('location') == task.get('location_id')
                    else f"Go to {task['location_id'].replace('_', ' ')}: {task['purpose']}"),
@@ -75,19 +90,247 @@ def options_for_person(state, person_id):
          'location_id': task['location_id'], 'purpose': task['purpose'],
          'duration_seconds': task['duration_seconds'],
          'source': deepcopy(task['source'])}
-        for task in sorted(state.get('work_tasks', {}).values(), key=lambda item: item['id'])
-        if task.get('source', {}).get('kind') == 'role_duty_schedule'
-        and task.get('status') == 'available' and task.get('due_at', 0) <= state['time']
-        and task.get('department') == job.get('department')
-        and job.get('title') in task.get('job_titles', ())
+        for task in visible_tasks
+        if not ((person.get('approach') or {}).get('kind') == 'role_task_travel'
+                and (person.get('approach') or {}).get('task_id') == task['id'])
         and (person.get('location') == task.get('location_id')
              or _known_route(state, person, task.get('location_id')) is not None)
     ]
+    for offer in sorted(state.get('role_task_offers', {}).values(),
+                        key=lambda item: item['id']):
+        if offer.get('worker_id') != person_id or offer.get('status') != 'pending':
+            continue
+        task = state.get('work_tasks', {}).get(offer.get('task_id'))
+        if not task or task.get('status') != 'available':
+            continue
+        eligible = (person.get('job', {}).get('department') == task.get('department')
+                    and person.get('job', {}).get('title') in task.get('job_titles', ())
+                    and task.get('due_at', 0) <= state['time'])
+        if eligible and not person.get('active_work_task_id') and not person.get('paused_work_task_id'):
+            options.append({'id': f"role_task_offer:accept:{offer['id']}",
+                            'label': f"Accept: {task['purpose']}",
+                            'kind': 'role_task_offer_response', 'response': 'accept',
+                            'offer_id': offer['id'], 'task_id': task['id']})
+        options.extend([
+            {'id': f"role_task_offer:decline:{offer['id']}",
+             'label': f"Decline: {task['purpose']}",
+             'kind': 'role_task_offer_response', 'response': 'decline',
+             'offer_id': offer['id'], 'task_id': task['id']},
+            {'id': f"role_task_offer:defer:{offer['id']}",
+             'label': f"Defer: {task['purpose']}",
+             'kind': 'role_task_offer_response', 'response': 'defer',
+             'offer_id': offer['id'], 'task_id': task['id']},
+        ])
+
+    direct_reports = [report for report in state['people'].values()
+                      if report.get('job', {}).get('supervisor_id') == person_id]
+    for report in sorted(direct_reports, key=lambda item: item['id']):
+        for task in sorted(state.get('work_tasks', {}).values(), key=lambda item: item['id']):
+            if (task.get('source', {}).get('kind') != 'role_duty_schedule'
+                    or task.get('status') != 'available'
+                    or task.get('due_at', 0) > state['time']
+                    or task.get('department') != report.get('job', {}).get('department')
+                    or report.get('job', {}).get('title') not in task.get('job_titles', ())):
+                continue
+            active_duplicate = any(
+                offer.get('task_id') == task['id'] and offer.get('worker_id') == report['id']
+                and (offer.get('status') == 'pending'
+                     or offer.get('status') == 'deferred'
+                     and offer.get('review_at', 0) > state['time'])
+                for offer in state.get('role_task_offers', {}).values())
+            if active_duplicate:
+                continue
+            options.append({'id': f"role_task_offer:create:{task['id']}:{report['id']}",
+                            'label': f"Offer {report['name']} the task: {task['purpose']}",
+                            'kind': 'role_task_offer', 'task_id': task['id'],
+                            'worker_id': report['id']})
+    return options
+
+
+def visible_duties_for_person(state, person_id):
+    person = state['people'][person_id]
+    visible_departments = {person.get('job', {}).get('department')}
+    visible_departments.update(report.get('job', {}).get('department')
+                               for report in state['people'].values()
+                               if report.get('job', {}).get('supervisor_id') == person_id)
+    visible_titles = {person.get('job', {}).get('title')}
+    visible_titles.update(report.get('job', {}).get('title')
+                          for report in state['people'].values()
+                          if report.get('job', {}).get('supervisor_id') == person_id)
+    return [task for task in sorted(state.get('work_tasks', {}).values(),
+                                    key=lambda item: item['id'])
+            if task.get('source', {}).get('kind') == 'role_duty_schedule'
+            and task.get('department') in visible_departments
+            and set(task.get('job_titles', ())) & visible_titles
+            and task.get('status') not in ('completed', 'blocked', 'cancelled')]
+
+
+def offers_for_person(state, person_id):
+    return [offer for offer in sorted(state.get('role_task_offers', {}).values(),
+                                      key=lambda item: item['id'])
+            if offer.get('worker_id') == person_id and offer.get('status') == 'pending'
+            and (task := state.get('work_tasks', {}).get(offer.get('task_id')))]
+
+
+def _notify(state, person_id, event, description):
+    person = state['people'].get(person_id)
+    if not person:
+        return
+    person.setdefault('pending_observations', []).append({
+        'event_id': event['id'], 'kind': event['kind'], 'time': state['time'],
+        'location': person.get('location'), 'task_id': event.get('data', {}).get('task_id'),
+        'description': description})
+    person['decision_reasons'] = list(dict.fromkeys(
+        [*person.get('decision_reasons', []), event['kind']]))
+    person['next_decision_at'] = state['time']
+
+
+def _is_eligible_report(state, supervisor_id, worker_id, task):
+    supervisor = state['people'].get(supervisor_id) or {}
+    worker = state['people'].get(worker_id) or {}
+    return bool(worker.get('job', {}).get('supervisor_id') == supervisor_id
+                and worker.get('job', {}).get('department') == task.get('department')
+                and worker.get('job', {}).get('title') in task.get('job_titles', ())
+                and worker.get('role') != 'guest' and worker.get('health') != 'dead'
+                and worker.get('infection', {}).get('status') not in ('turned', 'inactive')
+                and supervisor.get('role') != 'guest')
+
+
+def _create_offer(state, supervisor_id, option):
+    task = state.get('work_tasks', {}).get(option.get('task_id'))
+    worker_id = option.get('worker_id')
+    if (not task or task.get('source', {}).get('kind') != 'role_duty_schedule'
+            or task.get('status') != 'available' or task.get('due_at', 0) > state['time']
+            or not _is_eligible_report(state, supervisor_id, worker_id, task)):
+        return state, [make_event(state, 'role_task_offer_rejected', [supervisor_id], None,
+                                  {'task_id': option.get('task_id'), 'worker_id': worker_id,
+                                   'reason': 'task_or_reporting_eligibility_changed'})]
+    sequence = state.get('role_task_offer_sequence', 0) + 1
+    offer_id = f"role-offer-{sequence:06d}"
+    event = make_event(state, 'role_task_offered', [supervisor_id, worker_id],
+                       task.get('location_id'), {'offer_id': offer_id, 'task_id': task['id'],
+                                                'supervisor_id': supervisor_id,
+                                                'worker_id': worker_id,
+                                                'purpose': task['purpose'],
+                                                'source': deepcopy(task['source'])})
+    offer = {'id': offer_id, 'task_id': task['id'], 'supervisor_id': supervisor_id,
+             'worker_id': worker_id, 'status': 'pending', 'created_at': state['time'],
+             'event_id': event['id'], 'response_event_id': None,
+             'review_at': None, 'source_option_id': option['id']}
+    state.setdefault('role_task_offers', {})[offer_id] = offer
+    state['role_task_offer_sequence'] = sequence
+    task.setdefault('offer_event_ids', []).append(event['id'])
+    _notify(state, worker_id, event, f"{task['purpose']} was offered by your supervisor")
+    return state, [event]
+
+
+def _respond_to_offer(state, worker_id, option):
+    offer = state.get('role_task_offers', {}).get(option.get('offer_id'))
+    task = state.get('work_tasks', {}).get((offer or {}).get('task_id'))
+    action = option.get('response')
+    if (not offer or offer.get('status') != 'pending' or offer.get('worker_id') != worker_id
+            or not task or not _is_eligible_report(state, offer.get('supervisor_id'), worker_id, task)
+            or task.get('status') != 'available'):
+        if offer:
+            offer['status'] = 'expired'
+            offer['expired_at'] = state['time']
+        event = make_event(state, 'role_task_offer_expired', [worker_id], None,
+                           {'offer_id': option.get('offer_id'),
+                            'task_id': (offer or {}).get('task_id'),
+                            'reason': 'worker_or_task_no_longer_eligible'})
+        return state, [event]
+    if action == 'decline':
+        offer.update({'status': 'declined', 'responded_at': state['time']})
+        kind = 'role_task_offer_declined'
+    elif action == 'defer':
+        offer.update({'status': 'deferred', 'responded_at': state['time'],
+                      'review_at': state['time'] + 15 * 60})
+        kind = 'role_task_offer_deferred'
+    elif action == 'accept':
+        if state['people'][worker_id].get('active_work_task_id') or state['people'][worker_id].get('paused_work_task_id'):
+            event = make_event(state, 'role_task_offer_rejected', [worker_id], None,
+                               {'offer_id': offer['id'], 'task_id': task['id'],
+                                'reason': 'worker_already_owns_work'})
+            return state, [event]
+        offer.update({'status': 'accepted', 'responded_at': state['time']})
+        task.update({'status': 'offered', 'assignee_id': worker_id,
+                     'offer_id': offer['id'], 'offered_by': offer['supervisor_id']})
+        event = make_event(state, 'role_task_offer_accepted',
+                           [worker_id, offer['supervisor_id']], task.get('location_id'),
+                           {'offer_id': offer['id'], 'task_id': task['id'],
+                            'supervisor_id': offer['supervisor_id'],
+                            'source_event_id': offer['event_id']})
+        offer['response_event_id'] = event['id']
+        worker = state['people'][worker_id]
+        _notify(state, offer['supervisor_id'], event,
+                f"{worker.get('name', worker_id)} accepted the duty offer")
+        if worker.get('location') == task.get('location_id'):
+            task['status'] = 'available'
+            state, claimed = _claim(state, worker_id, task)
+            offer.update({'status': 'started', 'started_event_id': claimed[-1]['id']})
+            return state, [event, *claimed]
+        route = _known_route(state, worker, task.get('location_id'))
+        if route is None:
+            offer.update({'status': 'expired', 'expired_at': state['time']})
+            task.update({'status': 'available', 'assignee_id': None})
+            event = make_event(state, 'role_task_offer_expired',
+                               [worker_id, offer['supervisor_id']], worker.get('location'),
+                               {'offer_id': offer['id'], 'task_id': task['id'],
+                                'reason': 'route_no_longer_known'})
+            return state, [event]
+        worker['approach'] = {'id': f"approach-{worker_id}-{task['id']}",
+                              'kind': 'role_task_travel', 'task_id': task['id'],
+                              'offer_id': offer['id'], 'target': task['location_id'],
+                              'purpose': task['purpose'],
+                              'intention_id': (worker.get('intention') or {}).get('id')}
+        travel_event = make_event(state, 'role_task_travel_started', [worker_id],
+                                  worker.get('location'),
+                                  {'offer_id': offer['id'], 'task_id': task['id'],
+                                   'destination': task['location_id'],
+                                   'source_event_id': event['id']})
+        state, movement = start_leg(state, worker_id, task['location_id'], 'normal',
+                                    route=route)
+        return state, [event, travel_event, *movement]
+    else:
+        raise ValueError(f'Unsupported role task offer response: {action}')
+    event = make_event(state, kind, [worker_id, offer['supervisor_id']], task.get('location_id'),
+                       {'offer_id': offer['id'], 'task_id': task['id'],
+                        'supervisor_id': offer['supervisor_id'],
+                        'source_event_id': offer['event_id'],
+                        **({'review_at': offer['review_at']} if offer.get('review_at') else {})})
+    offer['response_event_id'] = event['id']
+    _notify(state, offer['supervisor_id'], event,
+            f"{state['people'][worker_id].get('name', worker_id)} {action}ed the duty offer")
+    return state, [event]
+
+
+def process_stale_offers(state):
+    events = []
+    for offer in sorted(state.get('role_task_offers', {}).values(), key=lambda item: item['id']):
+        if offer.get('status') != 'pending':
+            continue
+        task = state.get('work_tasks', {}).get(offer['task_id']) or {}
+        eligible = _is_eligible_report(state, offer.get('supervisor_id'),
+                                       offer.get('worker_id'), task)
+        if task.get('status') == 'available' and eligible:
+            continue
+        offer.update({'status': 'expired', 'expired_at': state['time']})
+        reason = ('worker_or_reporting_eligibility_changed' if not eligible
+                  else 'task_no_longer_available')
+        event = make_event(state, 'role_task_offer_expired',
+                           [offer['worker_id'], offer['supervisor_id']], task.get('location_id'),
+                           {'offer_id': offer['id'], 'task_id': offer['task_id'],
+                            'reason': reason})
+        _notify(state, offer['worker_id'], event, 'The offered duty is no longer available')
+        _notify(state, offer['supervisor_id'], event, 'The offered duty is no longer available')
+        events.append(event)
+    return events
 
 
 def _claim(state, person_id, task):
     person = state['people'][person_id]
     if (task.get('status') != 'available' or task.get('owner_id')
+            or task.get('assignee_id') not in (None, person_id)
             or task.get('department') != (person.get('job') or {}).get('department')
             or (person.get('job') or {}).get('title') not in task.get('job_titles', ())
             or person.get('location') != task.get('location_id')
@@ -120,6 +363,10 @@ def _claim(state, person_id, task):
                              {'task_id': task['id'], 'task_type': task['type'],
                               'department': task['department'],
                               'supervisor_id': task['supervisor_id'],
+                              **({'offer_id': task['offer_id'],
+                                  'offer_event_id': (state.get('role_task_offers', {}).get(
+                                      task['offer_id']) or {}).get('event_id')}
+                                 if task.get('offer_id') else {}),
                               'source': deepcopy(task['source'])})
     started, activity_events = _start_activity(
         state, person_id, 'work_task', task['duration_seconds'])
@@ -131,6 +378,10 @@ def _claim(state, person_id, task):
                               'purpose': task['purpose'], 'duration_seconds': task['duration_seconds'],
                               'source_event_id': claim_event['id']})
     task['started_event_id'] = start_event['id']
+    if task.get('offer_id'):
+        offer = state.get('role_task_offers', {}).get(task['offer_id'])
+        if offer and offer.get('status') == 'accepted':
+            offer.update({'status': 'started', 'started_event_id': start_event['id']})
     task.setdefault('updates', []).append({'time': state['time'], 'actor_id': person_id,
                                             'from': 'available', 'to': 'in_progress',
                                             'source_event_id': claim_event['id']})
@@ -138,6 +389,34 @@ def _claim(state, person_id, task):
 
 
 def resolve_option(state, person_id, option, rng):
+    if option.get('kind') == 'role_task_offer':
+        return _create_offer(state, person_id, option)
+    if option.get('kind') == 'role_task_offer_response':
+        return _respond_to_offer(state, person_id, option)
+    person = state['people'][person_id]
+    current_approach = person.get('approach') or {}
+    accepted = next((offer for offer in state.get('role_task_offers', {}).values()
+                     if offer.get('worker_id') == person_id
+                     and offer.get('status') == 'accepted'
+                     and offer.get('task_id') == current_approach.get('task_id')),
+                    None)
+    continuing_accepted_task = (accepted and option.get('kind') in
+                                ('work_task_travel', 'work_task_claim')
+                                and option.get('task_id') == accepted.get('task_id'))
+    if (accepted and current_approach.get('kind') == 'role_task_travel'
+            and not continuing_accepted_task):
+        cancelled = _cancel_travel(state, person, 'selected_another_activity')
+        task = state['work_tasks'].get(accepted['task_id'])
+        if task and task.get('status') == 'offered' and task.get('assignee_id') == person_id:
+            task.update({'status': 'available', 'assignee_id': None})
+        accepted.update({'status': 'released', 'released_at': state['time']})
+        event = make_event(state, 'role_task_offer_released',
+                           [person_id, accepted['supervisor_id']],
+                           task.get('location_id') if task else None,
+                           {'offer_id': accepted['id'], 'task_id': accepted['task_id'],
+                            'reason': 'worker_selected_another_activity',
+                            'source_event_id': accepted.get('response_event_id')})
+        state.setdefault('_pending_task_events', []).extend([*cancelled, event])
     if option.get('kind') not in ('work_task_claim', 'work_task_travel'):
         return None
     task = state.get('work_tasks', {}).get(option.get('task_id'))
@@ -146,7 +425,11 @@ def resolve_option(state, person_id, option, rng):
     if option.get('kind') == 'work_task_travel':
         person = state['people'][person_id]
         route = _known_route(state, person, task.get('location_id'))
-        if (task.get('status') != 'available' or not route
+        accepted_assignment = (task.get('status') == 'offered'
+                               and task.get('assignee_id') == person_id
+                               and (state.get('role_task_offers', {}).get(task.get('offer_id'))
+                                    or {}).get('status') == 'accepted')
+        if ((task.get('status') != 'available' and not accepted_assignment) or not route
                 or task.get('department') != (person.get('job') or {}).get('department')
                 or (person.get('job') or {}).get('title') not in task.get('job_titles', ())):
             person['next_decision_at'] = state['time']
@@ -171,17 +454,34 @@ def complete_role_duty(state, task_id, person_id, *, mode='complete'):
     if mode == 'arrive':
         task = state.get('work_tasks', {}).get(task_id)
         person = state['people'][person_id]
-        if (not task or task.get('status') != 'available'
+        accepted_offer = (state.get('role_task_offers', {}).get(task.get('offer_id'))
+                          if task else None)
+        accepted_assignment = (task and task.get('status') == 'offered'
+                               and task.get('assignee_id') == person_id
+                               and (accepted_offer or {}).get('status') == 'accepted')
+        if (accepted_assignment and not _is_eligible_report(
+                state, accepted_offer['supervisor_id'], person_id, task)):
+            task.update({'status': 'available', 'assignee_id': None})
+            accepted_offer.update({'status': 'expired', 'expired_at': state['time']})
+            person['approach'] = None
+            event = make_event(state, 'role_task_offer_expired',
+                               [person_id, accepted_offer['supervisor_id']],
+                               person.get('location'),
+                               {'offer_id': accepted_offer['id'], 'task_id': task_id,
+                                'reason': 'worker_or_reporting_eligibility_changed'})
+            _notify(state, person_id, event, 'The offered task is no longer assigned to you')
+            return state, [event]
+        if (not task or task.get('status') != 'available' and not accepted_assignment
                 or person.get('location') != task.get('location_id')):
             event = make_event(state, 'work_task_claim_lost', [person_id],
                                person.get('location'), {'task_id': task_id,
                                                         'reason': 'task_no_longer_available_at_arrival'})
-            person['next_decision_at'] = state['time']
-            person.setdefault('pending_observations', []).append({
-                'event_id': event['id'], 'kind': event['kind'], 'time': state['time'],
-                'location': person.get('location'), 'task_id': task_id,
-                'description': 'The duty was no longer available when the worker arrived'})
+            person['approach'] = None
+            _notify(state, person_id, event,
+                    'The duty was no longer available when you arrived')
             return state, [event]
+        if accepted_assignment:
+            task['status'] = 'available'
         return _claim(state, person_id, task)
     task = state['work_tasks'][task_id]
     if (task.get('source', {}).get('kind') != 'role_duty_schedule'

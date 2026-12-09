@@ -62,7 +62,7 @@ def test_staff_only_receive_feasible_department_duties_and_acceptance_starts_tim
     assert any(event['kind'] == 'work_task_started'
                and event['data']['task_id'] == task['id'] for event in events)
     assert request['context']['decision_contract']['fields']['role_duties']['effect'] == (
-        'Shows role-eligible work facts; accepting a duty is voluntary.')
+        'Shows role-eligible work facts; a supervisor may offer a task, and the worker chooses.')
 
 
 def test_simultaneous_claims_resolve_to_one_owner_and_report_the_loser():
@@ -172,10 +172,13 @@ def test_due_duty_wakes_only_eligible_workers_who_observe_the_work_list_event():
                     if event.get('data', {}).get('task_id') == task['id'])
     eligible_kitchen_ids = sorted(person['id'] for person in state['people'].values()
                                   if person.get('job', {}).get('department') == 'kitchen')
-    assert available['actors'] == eligible_kitchen_ids
+    manager_id = next(person['id'] for person in state['people'].values()
+                      if person.get('role') == 'manager')
+    assert set(available['actors']) == set(eligible_kitchen_ids) | {manager_id}
     assert worker['next_decision_at'] == state['time']
     assert worker['pending_observations'][-1]['event_id'] == available['id']
     assert 'role_duty_available' in worker['decision_reasons']
+    assert state['people'][manager_id]['next_decision_at'] == state['time']
     assert other['next_decision_at'] != state['time']
 
 

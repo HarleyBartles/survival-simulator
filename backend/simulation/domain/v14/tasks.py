@@ -557,9 +557,15 @@ def activate_due_tasks(state, now=None, *, work_delta=None):
                                                'reason': 'scheduled_due'})
         observers = []
         if task.get('source', {}).get('kind') == 'role_duty_schedule':
-            observers = sorted(person['id'] for person in state['people'].values()
-                               if person.get('job', {}).get('department') == task.get('department')
-                               and person.get('job', {}).get('title') in task.get('job_titles', ())
+            eligible = [person for person in state['people'].values()
+                        if person.get('job', {}).get('department') == task.get('department')
+                        and person.get('job', {}).get('title') in task.get('job_titles', ())]
+            observer_ids = {person['id'] for person in eligible}
+            observer_ids.update(person.get('job', {}).get('supervisor_id')
+                                for person in eligible
+                                if person.get('job', {}).get('supervisor_id'))
+            observers = sorted(person_id for person_id in observer_ids
+                               if (person := state['people'].get(person_id))
                                and not person.get('escaped') and person.get('health') != 'dead'
                                and person.get('infection', {}).get('status') not in ('turned', 'inactive'))
         event = make_event(state, 'work_task_became_available', observers,

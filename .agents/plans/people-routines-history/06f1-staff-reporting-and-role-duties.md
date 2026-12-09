@@ -74,11 +74,13 @@
 - Modify: shared task offer lifecycle and v18 person-context/decision generation.
 - Test: manager-to-head-chef offer, head-chef-to-cook offer, refusal/deferral, assigned worker no longer eligible, and replay.
 
-- [ ] Offer only tasks within the supervisor's authorized department and direct-report set.
-- [ ] Include purpose, source, priority, location, requirements and task state in the recipient's person-scoped packet after the department work list makes it visible.
-- [ ] Keep offer creation separate from worker acceptance. Declined/deferred/expired offers do not create ownership or grant unrelated knowledge.
-- [ ] Keep urgency as information; Jev may continue existing work, rest, eat, seek safety or decline according to the actual feasible choices and received facts.
-- [ ] Add causal links from observed/received trigger through task creation, offer, response and task result; do not infer a link from role or proximity.
+**Ruling:** A pending offer is a private, causal record for its named direct report and does not reserve the shared duty. Acceptance reserves a remote duty to that worker while they travel; actual task ownership begins only after arrival, or immediately when acceptance happens at the work location. A competing claim expires pending offers, and a worker who abandons accepted travel releases the reservation. Decline and deferral never transfer ownership; deferral suppresses another offer until its review time.
+
+- [x] Offer only tasks within the supervisor's authorized department and direct-report set.
+- [x] Include purpose, source, priority, location, requirements and task state in the recipient's person-scoped packet after the department work list makes it visible.
+- [x] Keep offer creation separate from worker acceptance. Declined/deferred/expired offers do not create ownership or grant unrelated knowledge.
+- [x] Keep urgency as information; Jev may continue existing work, rest, eat, seek safety or decline according to the actual feasible choices and received facts.
+- [x] Add causal links from observed/received trigger through task creation, offer, response and task result; do not infer a link from role or proximity.
 
 ## Task 4: Expose staff work and provenance in the existing trace
 
