@@ -13,6 +13,7 @@ def generate_scenario_v13(seed):
     state = generate_scenario_v12(seed)
     state['version'] = 13
     state['configuration']['context_semantics_version'] = CONTEXT_SEMANTICS_VERSION
+    state['configuration']['intention_review_seconds'] = 300
     state['work_tasks'] = scheduled_housekeeping_tasks(state)
     for person in state['people'].values():
         if person.get('role') == 'housekeeping':

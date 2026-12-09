@@ -10,7 +10,8 @@ from ..v8.family_travel import resolve_family_option
 from ..v8.intentions import cancel_invalid_family_travel_requests
 from ..v9.family_care import reconcile_family_care, resolve_care_option
 from .relationships import apply_recorded_updates
-from .intentions import available_decisions_v13
+from .intentions import (_has_feasible_intention_step,
+                         available_decisions_v13)
 from .tasks import (TASK_REVIEW_DELAY_SECONDS, activate_due_tasks, claim_task,
                     complete_task, defer_task, pause_task, release_task, resume_task,
                     start_task)
@@ -699,7 +700,23 @@ def evolve_moment_v13(snapshot, decisions, *, work_delta=None):
         if result is not None:
             return result
         result = resolve_family_option(state, person_id, option, rng)
-        return result if result is not None else _resolve_one(state, person_id, option_id, rng, offered)
+        if result is not None:
+            return result
+        state, events = _resolve_one(state, person_id, option_id, rng, offered)
+        if option.get('kind') in ('intention_change', 'resume'):
+            person = state['people'][person_id]
+            intention = person.get('intention') or {}
+            if (intention.get('status') == 'active'
+                    and not _has_feasible_intention_step(
+                        state, person, intention.get('kind'), intention.get('target'))):
+                review_seconds = max(1, int(state['configuration']['intention_review_seconds']))
+                review_at = state['time'] + review_seconds
+                person['next_decision_at'] = review_at
+                events.append(make_event(
+                    state, 'decision_review_deferred', [person_id], person['location'],
+                    {'intention_id': intention.get('id'), 'review_at': review_at,
+                     'reason': 'no_feasible_next_step'}))
+        return state, events
 
     snapshot, cancellation_events = cancel_invalid_family_travel_requests(snapshot)
     state, events = evolve_moment_v4(snapshot, decisions, options_for=available_decisions_v13,

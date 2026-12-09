@@ -607,3 +607,37 @@ def test_current_family_journey_skips_member_already_travelling_independently():
     assert skipped['data']['person_id'] == child['id']
     assert skipped['data']['reason'] == 'already_travelling'
     assert independent_trip[0]['kind'] == 'travel_started'
+
+
+def test_family_follower_does_not_resume_stale_offering_at_group_destination():
+    from simulation.domain.v8.family_travel import begin_family_travel_request, _start_group_journey
+
+    state = scenario_for_version(13, 61309)
+    guardian = next(person for person in state['people'].values() if person['dependents'])
+    child = state['people'][guardian['dependents'][0]]
+    child['age'] = 6
+    origin = 'lobby'
+    guardian['location'] = child['location'] = origin
+    child['approach'] = {
+        'id': f"approach-{child['id']}-offering",
+        'kind': 'use_offering',
+        'target': 'restaurant',
+        'offering_id': 'restaurant_drink',
+    }
+    state, request = begin_family_travel_request(
+        state, guardian['id'], 'corridor_1', 'travel_to')
+    request = state['family_travel_requests'][request['id']]
+    request['selected_target'] = 'corridor_1'
+
+    state, _ = _start_group_journey(
+        state, request, [guardian['id'], child['id']], Random(61309))
+    child_state = state['people'][child['id']]
+    assert child_state['approach']['kind'] == 'travel_to'
+    assert child_state['approach']['target'] == 'corridor_1'
+
+    child_state['location'] = 'corridor_1'
+    child_state['activity'] = None
+    _, events = complete_approach_v13(state, child['id'], Random(61309))
+
+    assert not any(event.get('kind') == 'offering_unavailable'
+                   for event in events)
