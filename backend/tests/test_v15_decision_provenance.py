@@ -17,7 +17,7 @@ def _run_first_choice(version):
     return resolved, events, request_id, option['id'], request
 
 
-def test_v15_decision_emitted_events_have_exact_request_and_choice_links():
+def test_current_rules_decision_emitted_events_have_exact_request_and_choice_links():
     resolved, events, request_id, option_id, request = _run_first_choice(CURRENT_SIMULATION_VERSION)
 
     assert resolved['version'] == CURRENT_SIMULATION_VERSION
