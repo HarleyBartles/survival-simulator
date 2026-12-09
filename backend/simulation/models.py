@@ -38,6 +38,7 @@ class Moment(models.Model):
     committed_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
+        indexes = [models.Index(fields=['run', 'status', 'id'], name='moment_run_status_id_idx')]
         constraints = [models.UniqueConstraint(fields=['run', 'sequence'], name='unique_run_moment')]
 
 
