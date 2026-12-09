@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 from simulation.domain.v14.tasks import activate_due_tasks, pause_task, release_task
 from simulation.domain.v14.simulation import _start_offering
-from simulation.domain.v4.travel import start_leg
-from simulation.domain.v18_tasks import resolve_option
+from simulation.domain.v4.travel import _resolve_arrival, start_leg
+from simulation.domain.v18_tasks import process_stale_offers, resolve_option
 from simulation.domain.versions import CURRENT_SIMULATION_VERSION, functions_for_version, scenario_for_version
 
 
@@ -137,6 +137,9 @@ def test_accepting_remote_offer_interrupts_existing_travel():
 
     assert any(event['kind'] == 'travel_interrupted' for event in events)
     assert state['people'][worker['id']]['approach']['task_id'] == task['id']
+    assert process_stale_offers(state) == []
+    assert state['role_task_offers'][accept['offer_id']]['status'] == 'accepted'
+    assert state['work_tasks'][task['id']]['status'] == 'offered'
 
 
 def test_due_duty_allows_worker_to_continue_meal_or_interrupt_it():
@@ -287,6 +290,51 @@ def test_direct_claim_does_not_wake_worker_with_expired_offer_for_same_duty():
     assert not any(item.get('kind') == 'role_task_offer_expired'
                    for item in resolved_worker['pending_observations'])
     assert handler['prepare_decisions'](resolved, person_ids=[worker['id']]) == []
+
+
+def test_incapacitated_remote_assignee_releases_accepted_role_duty():
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8507)
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    manager = next(person for person in state['people'].values() if person['role'] == 'manager')
+    worker = next(person for person in state['people'].values()
+                  if person.get('job', {}).get('title') == 'head_chef')
+    other_cook = next(person for person in state['people'].values()
+                      if person.get('job', {}).get('title') == 'cook')
+    task = next(item for item in state['work_tasks'].values()
+                if item['type'] == 'meal_preparation')
+    _move_test_clock_to(state, task['due_at'])
+    task['status'] = 'available'
+    worker['location'] = 'lobby'
+    offer_choice = next(option for option in handler['available_actions'](state, manager['id'])
+                        if option.get('kind') == 'role_task_offer'
+                        and option.get('worker_id') == worker['id'])
+    state, _ = resolve_option(state, manager['id'], offer_choice, None)
+    accept_choice = next(option for option in handler['available_actions'](state, worker['id'])
+                         if option.get('kind') == 'role_task_offer_response'
+                         and option.get('response') == 'accept')
+    state, _ = resolve_option(state, worker['id'], accept_choice, None)
+    worker = state['people'][worker['id']]
+    worker['health'] = 'dead'
+    state['time'] = worker['activity']['ends_at']
+    arrival_events = _resolve_arrival(state, worker['id'], None)
+    stale_offer_events = process_stale_offers(state)
+    task = state['work_tasks'][task['id']]
+    other_cook = state['people'][other_cook['id']]
+    other_cook['location'] = task['location_id']
+
+    other_options = handler['available_actions'](state, other_cook['id'])
+
+    assert arrival_events[0]['data']['reason'] == 'person_unable_to_travel'
+    assert state['role_task_offers'][accept_choice['offer_id']]['status'] == 'expired'
+    assert task['status'] == 'available'
+    assert task.get('assignee_id') is None
+    assert any(event['kind'] == 'role_task_offer_expired' for event in stale_offer_events)
+    assert any(option.get('kind') == 'work_task_claim' and option.get('task_id') == task['id']
+               for option in other_options)
+    supervisor_notice = next(item for item in state['people'][manager['id']]['pending_observations']
+                            if item.get('kind') == 'role_task_offer_expired')
+    assert 'no longer available' in supervisor_notice['description']
+    assert 'dead' not in supervisor_notice['description']
 
 
 def test_filtered_observation_does_not_make_engine_repeat_an_empty_same_time_boundary():

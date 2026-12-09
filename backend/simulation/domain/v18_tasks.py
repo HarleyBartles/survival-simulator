@@ -318,16 +318,36 @@ def _respond_to_offer(state, worker_id, option):
 def process_stale_offers(state):
     events = []
     for offer in sorted(state.get('role_task_offers', {}).values(), key=lambda item: item['id']):
-        if offer.get('status') != 'pending':
+        status = offer.get('status')
+        if status not in ('pending', 'accepted'):
             continue
         task = state.get('work_tasks', {}).get(offer['task_id']) or {}
         eligible = _is_eligible_report(state, offer.get('supervisor_id'),
                                        offer.get('worker_id'), task)
-        if task.get('status') == 'available' and eligible:
+        accepted_assignment = (status == 'accepted' and task.get('status') == 'offered'
+                               and task.get('assignee_id') == offer['worker_id']
+                               and task.get('offer_id') == offer['id']
+                               and not task.get('owner_id'))
+        if status == 'accepted' and accepted_assignment and eligible:
             continue
+        if task.get('status') == 'available' and eligible:
+            if status == 'pending':
+                continue
+        if accepted_assignment and not eligible:
+            task.update({'status': 'available', 'assignee_id': None})
+            task.pop('offer_id', None)
+            task.pop('offered_by', None)
+            task.setdefault('updates', []).append({
+                'time': state['time'], 'actor_id': None, 'from': 'offered',
+                'to': 'available', 'reason': 'offered_worker_no_longer_eligible',
+                'offer_id': offer['id']})
+            worker = state['people'].get(offer['worker_id']) or {}
+            if (worker.get('approach') or {}).get('task_id') == task.get('id'):
+                worker['approach'] = None
         offer.update({'status': 'expired', 'expired_at': state['time']})
         worker_claimed_task = task.get('owner_id') == offer['worker_id']
-        reason = ('worker_claimed_task' if worker_claimed_task else
+        reason = ('offered_worker_no_longer_eligible' if accepted_assignment and not eligible else
+                  'worker_claimed_task' if worker_claimed_task else
                   'worker_or_reporting_eligibility_changed' if not eligible else
                   'task_no_longer_available')
         event = make_event(state, 'role_task_offer_expired',
@@ -344,7 +364,10 @@ def process_stale_offers(state):
                 worker['decision_reasons'] = [reason for reason in worker.get('decision_reasons', [])
                                               if reason != 'role_task_offered']
         else:
-            _notify(state, offer['worker_id'], event, 'The offered duty is no longer available')
+            worker = state['people'].get(offer['worker_id']) or {}
+            if (worker.get('health') != 'dead'
+                    and worker.get('infection', {}).get('status') not in ('turned', 'inactive')):
+                _notify(state, offer['worker_id'], event, 'The offered duty is no longer available')
             _notify(state, offer['supervisor_id'], event, 'The offered duty is no longer available')
         events.append(event)
     return events
