@@ -5,32 +5,32 @@ import pytest
 from simulation.domain.versions import (CURRENT_SIMULATION_VERSION,
                                         SUPPORTED_SIMULATION_VERSIONS,
                                         functions_for_version, scenario_for_version)
-from simulation.domain.v13.intentions import available_decisions_v13
+from simulation.domain.v14.intentions import available_decisions_v14
 from simulation.domain.v8.family_travel import present_dependents
-from simulation.domain.v13.simulation import (_start_offering, advance_v13,
-                                              evolve_moment_v13)
+from simulation.domain.v14.simulation import (_start_offering, advance_v14,
+                                              evolve_moment_v14)
 from simulation.domain.v4.scheduler import eligible_options_v4
 from simulation.domain.v4.interruptions import capture_observations
 from simulation.domain.v1.events import make_event
 from simulation.domain.randomness import restore
-from simulation.domain.v13.scheduler import prepare_decisions_v13
+from simulation.domain.v14.scheduler import prepare_decisions_v14
 
 
-def test_v13_is_the_single_registered_snapshot_and_context_contract():
-    assert CURRENT_SIMULATION_VERSION == 13
-    assert SUPPORTED_SIMULATION_VERSIONS == (13,)
-    state = scenario_for_version(13, 42)
-    handler = functions_for_version(13)
+def test_v14_is_the_single_registered_snapshot_and_context_contract():
+    assert CURRENT_SIMULATION_VERSION == 14
+    assert SUPPORTED_SIMULATION_VERSIONS == (14,)
+    state = scenario_for_version(14, 42)
+    handler = functions_for_version(14)
 
-    assert state['version'] == 13
+    assert state['version'] == 14
     assert state['configuration']['context_semantics_version'] == handler['context_semantics_version']
-    assert handler['simulation_version'] == 13
+    assert handler['simulation_version'] == 14
     with pytest.raises(ValueError, match='Unsupported snapshot version: 11'):
         functions_for_version(11)
 
 
 def test_scenario_defines_stable_location_offerings_without_leaking_world_availability():
-    state = scenario_for_version(13, 42)
+    state = scenario_for_version(14, 42)
     offerings = {offering['id']: offering for offering in state['location_offerings']}
 
     public = {'restaurant_meal', 'restaurant_drink', 'lounge_drink', 'lounge_television',
@@ -58,7 +58,7 @@ def test_scenario_defines_stable_location_offerings_without_leaking_world_availa
 
 
 def test_offering_knowledge_is_public_or_owner_scoped_and_sourced():
-    state = scenario_for_version(13, 42)
+    state = scenario_for_version(14, 42)
     by_id = {person['id']: person for person in state['people'].values()}
     public = {'restaurant_meal', 'restaurant_drink', 'lounge_drink',
               'lounge_television', 'lounge_games'}
@@ -83,14 +83,14 @@ def test_offering_knowledge_is_public_or_owner_scoped_and_sourced():
 
 
 def test_jev_context_projects_only_known_offerings_not_live_stock_or_power():
-    state = scenario_for_version(13, 42)
+    state = scenario_for_version(14, 42)
     guest = next(person for person in state['people'].values()
                  if person['role'] == 'guest' and person['bedroom'] == 'bedroom_1')
     state['resources']['food'] = 0
     state['resources']['water_litres'] = 0
     state['resources']['power'] = False
 
-    context = functions_for_version(13)['perceive'](state, guest['id'])
+    context = functions_for_version(14)['perceive'](state, guest['id'])
     known = {item['id'] for item in context['known_offerings']}
 
     assert {'restaurant_meal', 'lounge_television', 'bedroom_1_sleep'} <= known
@@ -101,7 +101,7 @@ def test_jev_context_projects_only_known_offerings_not_live_stock_or_power():
 
 
 def test_unrelated_arrival_is_recorded_without_waking_or_interrupting_diner():
-    state = scenario_for_version(13, 42)
+    state = scenario_for_version(14, 42)
     observer = next(person for person in state['people'].values() if person['role'] == 'guest')
     arriver = next(person for person in state['people'].values()
                    if person['role'] == 'guest' and person['id'] != observer['id'])
@@ -126,7 +126,7 @@ def test_unrelated_arrival_is_recorded_without_waking_or_interrupting_diner():
 
 def test_arrival_attention_is_deterministic_and_shared_attention_falls_with_crowd():
     def noticed_count(observer_count, active=False):
-        state = scenario_for_version(13, 45)
+        state = scenario_for_version(14, 45)
         participants = list(state['people'].values())[:observer_count + 1]
         arriver, *observers = participants
         for person in state['people'].values():
@@ -154,7 +154,7 @@ def test_arrival_attention_is_deterministic_and_shared_attention_falls_with_crow
 
 
 def test_unobserved_room_entry_outcome_is_not_broadcast_to_every_occupant():
-    state = scenario_for_version(13, 46)
+    state = scenario_for_version(14, 46)
     observer = next(person for person in state['people'].values() if person['role'] == 'guest')
     entrant = next(person for person in state['people'].values()
                    if person['role'] == 'housekeeping')
@@ -166,7 +166,7 @@ def test_unobserved_room_entry_outcome_is_not_broadcast_to_every_occupant():
 
 
 def test_arrival_of_explicit_companionship_target_interrupts_diner_for_decision():
-    state = scenario_for_version(13, 43)
+    state = scenario_for_version(14, 43)
     observer = next(person for person in state['people'].values() if person['role'] == 'guest')
     arriver = next(person for person in state['people'].values()
                    if person['role'] == 'guest' and person['id'] != observer['id'])
@@ -189,7 +189,7 @@ def test_arrival_of_explicit_companionship_target_interrupts_diner_for_decision(
 
 
 def test_arrival_of_separated_family_member_prompts_reunion_decision():
-    state = scenario_for_version(13, 44)
+    state = scenario_for_version(14, 44)
     observer = next(person for person in state['people'].values()
                     if person['role'] == 'guest' and (person.get('guardians') or person.get('dependents')))
     related_ids = observer.get('dependents') or observer.get('guardians')
@@ -214,7 +214,7 @@ def test_arrival_of_separated_family_member_prompts_reunion_decision():
 
 
 def test_arrival_of_family_member_without_existing_separation_is_passive():
-    state = scenario_for_version(13, 47)
+    state = scenario_for_version(14, 47)
     observer = next(person for person in state['people'].values()
                     if person['role'] == 'guest' and person.get('dependents'))
     arriver = state['people'][observer['dependents'][0]]
@@ -237,7 +237,7 @@ def test_arrival_of_family_member_without_existing_separation_is_passive():
 
 
 def test_passive_material_event_is_recorded_without_interrupting_rest_or_waking_jev():
-    state = scenario_for_version(13, 948)
+    state = scenario_for_version(14, 948)
     observer = state['people']['person_1']
     observer['location'] = 'lounge'
     observer['activity'] = {'id': 'rest-passive', 'kind': 'rest', 'status': 'active',
@@ -248,7 +248,7 @@ def test_passive_material_event_is_recorded_without_interrupting_rest_or_waking_
     event = make_event(state, 'power_lost', [], 'lounge', {})
 
     resolved = capture_observations(state, [event])
-    requests = prepare_decisions_v13(resolved)
+    requests = prepare_decisions_v14(resolved)
 
     person = resolved['people'][observer['id']]
     assert any(item['event_id'] == event['id'] for item in person['history'])
@@ -259,7 +259,7 @@ def test_passive_material_event_is_recorded_without_interrupting_rest_or_waking_
 
 
 def test_power_loss_stops_only_an_active_power_dependent_offering():
-    state = scenario_for_version(13, 951)
+    state = scenario_for_version(14, 951)
     watcher = next(person for person in state['people'].values() if person['role'] == 'guest')
     watcher['location'] = 'lounge'
     started, _ = _start_offering(state, watcher['id'], 'lounge_television')
@@ -272,7 +272,7 @@ def test_power_loss_stops_only_an_active_power_dependent_offering():
     events = [event]
 
     resolved = capture_observations(state, events)
-    requests = prepare_decisions_v13(resolved)
+    requests = prepare_decisions_v14(resolved)
 
     person = resolved['people'][watcher['id']]
     request = next(item for item in requests if item['person_id'] == watcher['id'])
@@ -289,7 +289,7 @@ def test_power_loss_stops_only_an_active_power_dependent_offering():
 
 
 def test_witnessed_immediate_threat_interrupts_rest_with_source_linked_response_choices():
-    state = scenario_for_version(13, 950)
+    state = scenario_for_version(14, 950)
     observer, target = state['people']['person_1'], state['people']['person_2']
     observer['location'] = target['location'] = 'lounge'
     observer['intention'] = {'id': 'intent-safety', 'kind': 'safety', 'target': 'room_1',
@@ -303,7 +303,7 @@ def test_witnessed_immediate_threat_interrupts_rest_with_source_linked_response_
     event = make_event(state, 'turned', [target['id']], 'lounge', {})
 
     resolved = capture_observations(state, [event])
-    request = next(item for item in prepare_decisions_v13(resolved)
+    request = next(item for item in prepare_decisions_v14(resolved)
                    if item['person_id'] == observer['id'])
     person = resolved['people'][observer['id']]
 
@@ -316,7 +316,7 @@ def test_witnessed_immediate_threat_interrupts_rest_with_source_linked_response_
 
 
 def test_threat_resolution_wakes_only_observer_with_matching_active_concern():
-    state = scenario_for_version(13, 949)
+    state = scenario_for_version(14, 949)
     concerned, unconcerned, target = (state['people'][person_id]
                                       for person_id in ('person_1', 'person_2', 'person_3'))
     for person in (concerned, unconcerned):
@@ -335,7 +335,7 @@ def test_threat_resolution_wakes_only_observer_with_matching_active_concern():
                        {'target': target['id']})
 
     resolved = capture_observations(state, [event])
-    requests = prepare_decisions_v13(resolved)
+    requests = prepare_decisions_v14(resolved)
     requested_ids = {request['person_id'] for request in requests}
 
     for observer in (concerned, unconcerned):
@@ -357,7 +357,7 @@ def test_same_boundary_motion_attention_is_independent_of_event_order(monkeypatc
                                                            'arrival-b': 0.75}[event['id']])
 
     def run_in_order(event_order):
-        state = scenario_for_version(13, 48)
+        state = scenario_for_version(14, 48)
         observer, arriving_a, arriving_b = list(state['people'].values())[:3]
         for person in state['people'].values():
             person['location'] = 'bedroom_1'
@@ -397,9 +397,9 @@ def test_same_boundary_motion_attention_is_independent_of_event_order(monkeypatc
     assert forward[1] == 'interrupted'
 
 
-def test_v13_needs_have_bounded_seeded_values_and_an_explicit_normalized_scale():
-    state = scenario_for_version(13, 42)
-    contract = functions_for_version(13)['perceive'](state, 'person_1')['decision_contract']
+def test_v14_needs_have_bounded_seeded_values_and_an_explicit_normalized_scale():
+    state = scenario_for_version(14, 42)
+    contract = functions_for_version(14)['perceive'](state, 'person_1')['decision_contract']
     recreation = contract['fields']['person.needs.recreation']
 
     assert all(200 <= person['needs']['hunger'] <= 450 for person in state['people'].values())
@@ -417,7 +417,7 @@ def test_v13_needs_have_bounded_seeded_values_and_an_explicit_normalized_scale()
 
 
 def test_choices_use_known_offerings_and_need_thresholds_without_revealing_stock():
-    state = scenario_for_version(13, 21)
+    state = scenario_for_version(14, 21)
     guest = state['people']['person_1']
     guest['location'] = 'restaurant'
     guest['needs'].update({'hunger': 150, 'thirst': 119, 'recreation': 29})
@@ -425,7 +425,7 @@ def test_choices_use_known_offerings_and_need_thresholds_without_revealing_stock
     state['resources']['water_litres'] = 0
     state['resources']['power'] = False
 
-    options = available_decisions_v13(state, guest['id'])
+    options = available_decisions_v14(state, guest['id'])
 
     meal = next(option for option in options if option.get('offering_id') == 'restaurant_meal')
     assert meal['kind'] == 'offering_use'
@@ -437,13 +437,13 @@ def test_choices_use_known_offerings_and_need_thresholds_without_revealing_stock
 
 
 def test_remote_offering_travel_is_route_and_age_bounded():
-    state = scenario_for_version(13, 21)
+    state = scenario_for_version(14, 21)
     child, guardian = state['people']['person_4'], state['people']['person_3']
     child['needs']['hunger'] = guardian['needs']['hunger'] = 500
     child['location'] = guardian['location'] = 'bedroom_2'
 
-    child_options = available_decisions_v13(state, child['id'])
-    guardian_options = available_decisions_v13(state, guardian['id'])
+    child_options = available_decisions_v14(state, child['id'])
+    guardian_options = available_decisions_v14(state, guardian['id'])
 
     assert child['age'] < 13
     assert not any(option.get('kind') == 'offering_travel' for option in child_options)
@@ -458,14 +458,14 @@ def test_remote_offering_travel_is_route_and_age_bounded():
 
 
 def test_person_specific_unavailability_suppresses_only_that_offering():
-    state = scenario_for_version(13, 22)
+    state = scenario_for_version(14, 22)
     guest = state['people']['person_1']
     guest['location'] = 'lounge'
     guest['needs']['thirst'] = 400
     guest['offering_observations']['lounge_drink'] = {
         'status': 'unavailable', 'observed_at': 10, 'source_event_id': 'event-empty-lounge'}
 
-    options = available_decisions_v13(state, guest['id'])
+    options = available_decisions_v14(state, guest['id'])
 
     assert not any(option.get('offering_id') == 'lounge_drink' for option in options)
     assert any(option.get('offering_id') == 'restaurant_drink'
@@ -473,7 +473,7 @@ def test_person_specific_unavailability_suppresses_only_that_offering():
 
 
 def test_offering_travel_requires_personal_place_and_route_knowledge():
-    state = scenario_for_version(13, 23)
+    state = scenario_for_version(14, 23)
     guest = state['people']['person_1']
     guest['needs']['thirst'] = 400
     guest['location'] = 'lounge'
@@ -481,16 +481,16 @@ def test_offering_travel_requires_personal_place_and_route_knowledge():
                                 if item['offering_id'] != 'restaurant_drink']
 
     assert not any(option.get('offering_id') == 'restaurant_drink'
-                   for option in available_decisions_v13(state, guest['id']))
+                   for option in available_decisions_v14(state, guest['id']))
     guest['known_offerings'].append({'offering_id': 'restaurant_drink',
                                      'source': 'hotel_orientation', 'observed_at': 0})
     guest['known_connections'] = []
     assert not any(option.get('offering_id') == 'restaurant_drink'
-                   for option in available_decisions_v13(state, guest['id']))
+                   for option in available_decisions_v14(state, guest['id']))
 
 
 def test_offering_choice_competes_with_staff_duty_without_replacing_it():
-    state = scenario_for_version(13, 24)
+    state = scenario_for_version(14, 24)
     staff = next(person for person in state['people'].values()
                  if person['role'] == 'housekeeping')
     staff['location'] = 'restaurant'
@@ -498,7 +498,7 @@ def test_offering_choice_competes_with_staff_duty_without_replacing_it():
                           'reason': 'Continue the scheduled hotel duty'}
     staff['needs']['hunger'] = 500
 
-    options = available_decisions_v13(state, staff['id'])
+    options = available_decisions_v14(state, staff['id'])
 
     assert any(option.get('offering_id') == 'restaurant_meal' for option in options)
     assert staff['intention']['kind'] == 'duty'
@@ -506,7 +506,7 @@ def test_offering_choice_competes_with_staff_duty_without_replacing_it():
 
 
 def test_staff_can_meet_a_need_then_reconsider_their_existing_duty():
-    state = scenario_for_version(13, 92)
+    state = scenario_for_version(14, 92)
     staff = next(person for person in state['people'].values()
                  if person['role'] == 'housekeeping')
     staff['location'] = 'restaurant'
@@ -519,10 +519,10 @@ def test_staff_can_meet_a_need_then_reconsider_their_existing_duty():
             other['next_decision_at'] = 100000
             other['pending_observations'] = []
             other['hidden'] = True
-    meal = next(option for option in available_decisions_v13(state, staff['id'])
+    meal = next(option for option in available_decisions_v14(state, staff['id'])
                 if option.get('offering_id') == 'restaurant_meal')
 
-    resolved, _ = evolve_moment_v13(state, [SimpleNamespace(
+    resolved, _ = evolve_moment_v14(state, [SimpleNamespace(
         request_id=staff['id'], request={'person_id': staff['id']},
         answer={'option_id': meal['id']})])
 
@@ -535,15 +535,15 @@ def test_staff_can_meet_a_need_then_reconsider_their_existing_duty():
 
 
 def test_family_offering_travel_carries_selected_offering_into_the_journey():
-    state = scenario_for_version(13, 21)
+    state = scenario_for_version(14, 21)
     guardian, child = state['people']['person_3'], state['people']['person_4']
     guardian['location'] = child['location'] = 'bedroom_2'
     guardian['needs']['hunger'] = 500
-    proposal = next(option for option in available_decisions_v13(state, guardian['id'])
+    proposal = next(option for option in available_decisions_v14(state, guardian['id'])
                     if option.get('kind') == 'family_travel_proposal'
                     and option.get('offering_id') == 'restaurant_meal')
 
-    state, events = evolve_moment_v13(state, [SimpleNamespace(
+    state, events = evolve_moment_v14(state, [SimpleNamespace(
         request_id=guardian['id'], request={'person_id': guardian['id']},
         answer={'option_id': proposal['id']})])
 
@@ -559,7 +559,7 @@ def test_family_offering_travel_carries_selected_offering_into_the_journey():
         if arrived['people'][guardian['id']]['location'] == 'restaurant':
             break
         guardian_activity = arrived['people'][guardian['id']]['activity']
-        arrived, segment_events = advance_v13(
+        arrived, segment_events = advance_v14(
             arrived, guardian_activity['ends_at'], restore(arrived['random_state']))
         arrival_events.extend(segment_events)
     arrived_guardian = arrived['people'][guardian['id']]
@@ -572,7 +572,7 @@ def test_family_offering_travel_carries_selected_offering_into_the_journey():
 
 
 def test_meal_choice_consumes_shared_food_and_completes_with_need_effect():
-    state = scenario_for_version(13, 83)
+    state = scenario_for_version(14, 83)
     person = state['people']['person_1']
     person['location'] = 'restaurant'
     person['needs']['hunger'] = 500
@@ -582,10 +582,10 @@ def test_meal_choice_consumes_shared_food_and_completes_with_need_effect():
             other['next_decision_at'] = 100000
             other['pending_observations'] = []
             other['hidden'] = True
-    meal = next(option for option in available_decisions_v13(state, person['id'])
+    meal = next(option for option in available_decisions_v14(state, person['id'])
                 if option.get('offering_id') == 'restaurant_meal')
 
-    resolved, events = evolve_moment_v13(state, [SimpleNamespace(
+    resolved, events = evolve_moment_v14(state, [SimpleNamespace(
         request_id=person['id'], request={'person_id': person['id']},
         answer={'option_id': meal['id']})])
 
@@ -597,7 +597,7 @@ def test_meal_choice_consumes_shared_food_and_completes_with_need_effect():
 
 
 def test_remote_offering_choice_starts_travel_before_the_activity():
-    state = scenario_for_version(13, 86)
+    state = scenario_for_version(14, 86)
     person = state['people']['person_1']
     person['location'] = 'lounge'
     person['needs']['hunger'] = 500
@@ -607,11 +607,11 @@ def test_remote_offering_choice_starts_travel_before_the_activity():
             other['next_decision_at'] = 100000
             other['pending_observations'] = []
             other['hidden'] = True
-    trip = next(option for option in available_decisions_v13(state, person['id'])
+    trip = next(option for option in available_decisions_v14(state, person['id'])
                 if option.get('kind') == 'offering_travel'
                 and option.get('offering_id') == 'restaurant_meal')
 
-    resolved, events = evolve_moment_v13(state, [SimpleNamespace(
+    resolved, events = evolve_moment_v14(state, [SimpleNamespace(
         request_id=person['id'], request={'person_id': person['id']},
         answer={'option_id': trip['id']})])
 
@@ -621,7 +621,7 @@ def test_remote_offering_choice_starts_travel_before_the_activity():
     assert traveler['needs']['hunger'] == 500
     assert not any(event['kind'] == 'offering_started' for event in events)
 
-    arrived, arrival_events = advance_v13(
+    arrived, arrival_events = advance_v14(
         resolved, traveler['activity']['ends_at'], restore(resolved['random_state']))
 
     assert arrived['people'][person['id']]['location'] == 'restaurant'
@@ -629,7 +629,7 @@ def test_remote_offering_choice_starts_travel_before_the_activity():
     assert any(event['kind'] == 'offering_started'
                and event['data']['offering_id'] == 'restaurant_meal'
                for event in arrival_events)
-    completed, completion_events = advance_v13(
+    completed, completion_events = advance_v14(
         arrived, arrived['people'][person['id']]['activity']['ends_at'],
         restore(arrived['random_state']))
     assert completed['people'][person['id']]['needs']['hunger'] < 500
@@ -639,7 +639,7 @@ def test_remote_offering_choice_starts_travel_before_the_activity():
 
 
 def test_public_offering_records_only_visible_co_present_observers():
-    state = scenario_for_version(13, 95)
+    state = scenario_for_version(14, 95)
     user = state['people']['person_1']
     witness = state['people']['person_2']
     hidden = state['people']['person_3']
@@ -653,10 +653,10 @@ def test_public_offering_records_only_visible_co_present_observers():
             other['next_decision_at'] = 100000
             other['pending_observations'] = []
             other['hidden'] = True
-    meal = next(option for option in available_decisions_v13(state, user['id'])
+    meal = next(option for option in available_decisions_v14(state, user['id'])
                 if option.get('offering_id') == 'restaurant_meal')
 
-    resolved, events = evolve_moment_v13(state, [SimpleNamespace(
+    resolved, events = evolve_moment_v14(state, [SimpleNamespace(
         request_id=user['id'], request={'person_id': user['id']},
         answer={'option_id': meal['id']})])
 
@@ -666,7 +666,7 @@ def test_public_offering_records_only_visible_co_present_observers():
     assert start['data']['participant_ids'] == [user['id']]
     assert start['data']['observed_by'] == [witness['id']]
     assert not any(item.get('event_id') == start['id'] for item in observed)
-    assert eligible_options_v4(resolved, witness['id'], options_for=available_decisions_v13) is None
+    assert eligible_options_v4(resolved, witness['id'], options_for=available_decisions_v14) is None
     assert all(item.get('event_id') != start['id'] for item in observed)
     assert any(item['event_id'] == start['id'] and start['id'] in item['evidence']
                and item['participants'] == [user['id']] for item in witness_history)
@@ -676,7 +676,7 @@ def test_public_offering_records_only_visible_co_present_observers():
 
 
 def test_interrupted_person_is_not_offered_an_offering_while_one_is_active():
-    state = scenario_for_version(13, 96)
+    state = scenario_for_version(14, 96)
     person = state['people']['person_1']
     person['location'] = 'restaurant'
     person['needs']['hunger'] = 600
@@ -696,14 +696,14 @@ def test_interrupted_person_is_not_offered_an_offering_while_one_is_active():
     diner['pending_observations'].append({'event_id': 'arrival-event', 'kind': 'person_arrived',
                                           'time': active['time'], 'location': 'restaurant'})
 
-    options = available_decisions_v13(active, person['id'])
+    options = available_decisions_v14(active, person['id'])
 
     assert diner['activity']['status'] == 'active'
     assert not any(option.get('offering_id') == 'restaurant_meal' for option in options)
 
 
 def test_frozen_meal_choice_fails_if_shared_food_was_taken_first():
-    state = scenario_for_version(13, 84)
+    state = scenario_for_version(14, 84)
     person = state['people']['person_1']
     person['location'] = 'restaurant'
     person['needs']['hunger'] = 500
@@ -713,11 +713,11 @@ def test_frozen_meal_choice_fails_if_shared_food_was_taken_first():
             other['next_decision_at'] = 100000
             other['pending_observations'] = []
             other['hidden'] = True
-    meal = next(option for option in available_decisions_v13(state, person['id'])
+    meal = next(option for option in available_decisions_v14(state, person['id'])
                 if option.get('offering_id') == 'restaurant_meal')
     state['resources']['food'] = 0
 
-    resolved, events = evolve_moment_v13(state, [SimpleNamespace(
+    resolved, events = evolve_moment_v14(state, [SimpleNamespace(
         request_id=person['id'], request={'person_id': person['id']},
         answer={'option_id': meal['id']})])
 
@@ -734,21 +734,21 @@ def test_two_people_contesting_last_meal_cannot_overdraw_or_both_benefit():
     from random import Random
     from simulation.domain.v4.travel import advance_v4
 
-    state = scenario_for_version(13, 89)
+    state = scenario_for_version(14, 89)
     decisions = []
     for person_id in ('person_1', 'person_2'):
         person = state['people'][person_id]
         person['location'] = 'restaurant'
         person['needs']['hunger'] = 500
         person['next_decision_at'] = state['time']
-        option = next(item for item in available_decisions_v13(state, person_id)
+        option = next(item for item in available_decisions_v14(state, person_id)
                       if item.get('offering_id') == 'restaurant_meal')
         decisions.append(SimpleNamespace(request_id=person_id,
                                          request={'person_id': person_id},
                                          answer={'option_id': option['id']}))
     state['resources']['food'] = 1
 
-    resolved, events = evolve_moment_v13(state, decisions)
+    resolved, events = evolve_moment_v14(state, decisions)
 
     assert resolved['resources']['food'] == 0
     assert resolved['people']['person_1']['activity']['kind'] == 'offering'
@@ -765,9 +765,9 @@ def test_interrupted_meal_keeps_only_effect_earned_from_elapsed_progress():
     from random import Random
     from simulation.domain.v4.rules import _cancel_travel
     from simulation.domain.v4.travel import advance_v4
-    from simulation.domain.v13.simulation import _start_offering
+    from simulation.domain.v14.simulation import _start_offering
 
-    state = scenario_for_version(13, 91)
+    state = scenario_for_version(14, 91)
     person = state['people']['person_1']
     person['location'] = 'restaurant'
     person['needs']['hunger'] = 500
@@ -788,7 +788,7 @@ def test_interrupted_meal_keeps_only_effect_earned_from_elapsed_progress():
 def test_replaying_the_same_offering_decision_reproduces_state_and_events():
     from copy import deepcopy
 
-    state = scenario_for_version(13, 93)
+    state = scenario_for_version(14, 93)
     person = state['people']['person_1']
     person['location'] = 'restaurant'
     person['needs']['hunger'] = 500
@@ -799,21 +799,21 @@ def test_replaying_the_same_offering_decision_reproduces_state_and_events():
             other['next_decision_at'] = 100000
             other['pending_observations'] = []
             other['hidden'] = True
-    meal = next(option for option in available_decisions_v13(state, person['id'])
+    meal = next(option for option in available_decisions_v14(state, person['id'])
                 if option.get('offering_id') == 'restaurant_meal')
     decision = SimpleNamespace(request_id=person['id'],
                                request={'person_id': person['id']},
                                answer={'option_id': meal['id']})
 
-    first_state, first_events = evolve_moment_v13(deepcopy(state), [decision])
-    replay_state, replay_events = evolve_moment_v13(deepcopy(state), [decision])
+    first_state, first_events = evolve_moment_v14(deepcopy(state), [decision])
+    replay_state, replay_events = evolve_moment_v14(deepcopy(state), [decision])
 
     assert replay_state == first_state
     assert replay_events == first_events
 
 
 def test_known_television_fails_at_use_when_power_is_unavailable():
-    state = scenario_for_version(13, 87)
+    state = scenario_for_version(14, 87)
     person = state['people']['person_1']
     person['location'] = 'lounge'
     person['needs']['recreation'] = 40
@@ -823,11 +823,11 @@ def test_known_television_fails_at_use_when_power_is_unavailable():
             other['next_decision_at'] = 100000
             other['pending_observations'] = []
             other['hidden'] = True
-    television = next(option for option in available_decisions_v13(state, person['id'])
+    television = next(option for option in available_decisions_v14(state, person['id'])
                       if option.get('offering_id') == 'lounge_television')
     state['resources']['power'] = False
 
-    resolved, events = evolve_moment_v13(state, [SimpleNamespace(
+    resolved, events = evolve_moment_v14(state, [SimpleNamespace(
         request_id=person['id'], request={'person_id': person['id']},
         answer={'option_id': television['id']})])
 
@@ -840,7 +840,7 @@ def test_known_television_fails_at_use_when_power_is_unavailable():
 
 
 def test_known_game_offering_fails_if_required_equipment_is_missing():
-    state = scenario_for_version(13, 90)
+    state = scenario_for_version(14, 90)
     person = state['people']['person_1']
     person['location'] = 'lounge'
     person['needs']['recreation'] = 40
@@ -850,11 +850,11 @@ def test_known_game_offering_fails_if_required_equipment_is_missing():
             other['next_decision_at'] = 100000
             other['pending_observations'] = []
             other['hidden'] = True
-    games = next(option for option in available_decisions_v13(state, person['id'])
+    games = next(option for option in available_decisions_v14(state, person['id'])
                  if option.get('offering_id') == 'lounge_games')
     state['locations']['lounge']['amenities'].remove('games')
 
-    resolved, events = evolve_moment_v13(state, [SimpleNamespace(
+    resolved, events = evolve_moment_v14(state, [SimpleNamespace(
         request_id=person['id'], request={'person_id': person['id']},
         answer={'option_id': games['id']})])
 
@@ -878,10 +878,10 @@ def test_known_game_offering_fails_if_required_equipment_is_missing():
 ])
 def test_each_offering_applies_its_recorded_effect_over_its_duration(
         offering_id, location_id, role, need, duration, effect, cost):
-    from simulation.domain.v13.simulation import _start_offering
+    from simulation.domain.v14.simulation import _start_offering
     from simulation.domain.v4.travel import _accrue_activity_progress
 
-    state = scenario_for_version(13, 88)
+    state = scenario_for_version(14, 88)
     person = (state['people']['person_1'] if role == 'guest'
               else next(item for item in state['people'].values() if item['role'] == role))
     person['location'] = location_id
@@ -908,7 +908,7 @@ def test_need_rates_advance_configured_values_and_only_recreation_is_capped():
     from random import Random
     from simulation.domain.v4.travel import _advance_elapsed, advance_v4
 
-    state = scenario_for_version(13, 85)
+    state = scenario_for_version(14, 85)
     person = state['people']['person_1']
     person['needs'].update({'hunger': 500, 'thirst': 300, 'fatigue': 20, 'recreation': 99})
     person['need_elapsed'] = 0
@@ -930,7 +930,7 @@ def test_need_rates_advance_configured_values_and_only_recreation_is_capped():
     assert not any(event['kind'] == 'urgent_need' and person['id'] in event['actors']
                    and 'hunger' in event['data']['needs'] for event in repeated)
 
-    quiet = scenario_for_version(13, 94)
+    quiet = scenario_for_version(14, 94)
     for other in quiet['people'].values():
         other['next_decision_at'] = 100000
         other['needs']['hunger'] = 100

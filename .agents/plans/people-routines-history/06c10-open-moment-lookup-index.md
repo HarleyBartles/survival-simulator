@@ -64,7 +64,7 @@
 
 - [x] After the reviewed PR merges, update the roadmap row with the final merge commit/PR and mark 6c.10 complete in this 6d follow-up slice.
 - [x] Keep the secondary playback checkpoint and person-history query improvements under stage 6g until refreshed measurement justifies implementation.
-- [ ] Obtain a fresh exact-head subagent review, address findings, publish the PR, merge only after a clean green review, and fast-forward the checkout to merged `main`.
+- [x] Obtain a fresh exact-head subagent review, address findings, publish the PR, merge only after a clean green review, and fast-forward the checkout to merged `main`.
 
 ## Acceptance
 

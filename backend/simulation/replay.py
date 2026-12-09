@@ -76,9 +76,12 @@ def fork_run(run_id, sequence):
         raise ReplayError(str(error)) from error
     if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 0:
         raise ReplayError('A committed moment sequence is required')
-    moments = list(source.moments.filter(status='committed', sequence__lte=sequence).order_by('sequence'))
-    if [moment.sequence for moment in moments] != list(range(sequence + 1)):
+    moment_ids = list(source.moments.filter(status='committed', sequence__lte=sequence)
+                      .order_by('sequence').values_list('id', 'sequence'))
+    if [moment_sequence for _, moment_sequence in moment_ids] != list(range(sequence + 1)):
         raise ReplayError('The requested committed history is incomplete')
+    moments_by_id = Moment.objects.in_bulk(moment_id for moment_id, _ in moment_ids)
+    moments = [moments_by_id[moment_id] for moment_id, _ in moment_ids]
     state = deepcopy(source.initial_state)
     child = SimulationRun.objects.create(status='paused', parent=source, initial_state=deepcopy(state), checkpoint=state)
     for moment in moments:

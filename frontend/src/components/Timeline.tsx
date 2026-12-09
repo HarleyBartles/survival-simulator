@@ -14,6 +14,35 @@ function familySummary(event: SimEvent, people: Map<string, string>) {
     || !event.data.visitor_ids.includes(id)));
   const purpose = value('purpose').replaceAll('_', ' ');
   const statedReason = value('stated_reason');
+  const roomCleaning = room || 'the assigned room';
+  const taskWorker = people.get(value('worker_id')) ?? (value('worker_id') || 'a housekeeper');
+  const managerName = people.get(event.actors[0]) ?? event.actors[0] ?? 'The manager';
+  if (event.kind === 'guest_service_request_delivered')
+    return `${people.get(value('requester_id')) ?? actorNames} requested room cleaning for ${roomCleaning}.`;
+  if (event.kind === 'guest_service_request_forwarded')
+    return `${people.get(event.actors[0]) ?? event.actors[0] ?? 'Reception'} forwarded the room-cleaning request for ${roomCleaning} to ${people.get(event.actors[1]) ?? 'the manager'}.`;
+  if (event.kind === 'guest_service_request_forward_failed')
+    return `The room-cleaning request for ${roomCleaning} was not forwarded because the manager was unavailable.`;
+  if (event.kind === 'guest_service_request_expired')
+    return `The room-cleaning request for ${roomCleaning} expired without a manager response.`;
+  if (event.kind === 'manager_task_created_and_offered')
+    return `${managerName} created a cleaning task for ${roomCleaning} and offered it to ${taskWorker}.`;
+  if (event.kind === 'manager_task_linked_and_offered')
+    return `${managerName} linked the request to an existing cleaning task for ${roomCleaning} and offered it to ${taskWorker}.`;
+  if (event.kind === 'manager_task_linked_to_active_task')
+    return `${actorNames} linked the room-cleaning request for ${roomCleaning} to an active task.`;
+  if (event.kind === 'manager_guest_request_declined')
+    return `${actorNames} declined the room-cleaning request for ${roomCleaning}.`;
+  if (event.kind === 'manager_guest_request_deferred')
+    return `${actorNames} deferred the room-cleaning request for ${roomCleaning}.`;
+  if (event.kind === 'staff_task_offer_accepted')
+    return `${people.get(event.actors[0]) ?? actorNames} accepted the cleaning task for ${roomCleaning}.`;
+  if (event.kind === 'staff_task_offer_declined')
+    return `${people.get(event.actors[0]) ?? actorNames} declined the cleaning task for ${roomCleaning}.`;
+  if (event.kind === 'staff_task_offer_deferred')
+    return `${people.get(event.actors[0]) ?? actorNames} deferred the cleaning task for ${roomCleaning}.`;
+  if (event.kind === 'work_task_completed' && value('task_id').startsWith('clean-'))
+    return `${actorNames} completed room cleaning in ${roomCleaning}.`;
   if (event.kind === 'room_access_requested') {
     const action = purpose === 'emergency shelter' ? 'asked for emergency shelter' : 'asked to visit';
     return `${visitors || actorNames} ${action} in ${room}.`

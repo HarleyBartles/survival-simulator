@@ -60,12 +60,12 @@
 - Consumes: merged v13 snapshot and its current scenario, work-task, intention, perception, scheduler and replay contracts.
 - Produces: `generate_scenario_v14`, `available_decisions_v14`, `perceive_v14`, `prepare_decisions_v14` and `evolve_moment_v14`, registered as the only current version.
 
-- [ ] First write a current-version test proving the registered scenario is v14 and rejects v13 as a run snapshot; run it against v13 to observe the intended failure.
-- [ ] Copy the versioned v13 rule modules into `v14`; change version and context-semantics identifiers and register only v14.
-- [ ] Initialize `guest_service_requests`, request sequence, one available reception-post task (`type`, `department`, `location_id`, status, owner and timestamps), one-offer-per-manager state and a manager-scoped staff roster containing only IDs, names and roles. Add `room_cleaning_at_reception` to each guest's sourced service knowledge, not to global decision options.
-- [ ] Assign a receptionist duty intention and ensure the initial post can be claimed by one receptionist at the reception desk. Keep actual post ownership separate from location and role.
-- [ ] Keep scenario RNG isolated from new request/post state so the existing generated household, names and needs remain unchanged for the same seed.
-- [ ] Update current-version assertions and run focused version, scenario and API creation tests.
+- [x] First write a current-version test proving the registered scenario is v14 and rejects v13 as a run snapshot; run it against v13 to observe the intended failure.
+- [x] Copy the versioned v13 rule modules into `v14`; change version and context-semantics identifiers and register only v14.
+- [x] Initialize `guest_service_requests`, request sequence, one available reception-post task (`type`, `department`, `location_id`, status, owner and timestamps), one-offer-per-manager state and a manager-scoped staff roster containing only IDs, names and roles. Add `room_cleaning_at_reception` to each guest's sourced service knowledge, not to global decision options.
+- [x] Assign a receptionist duty intention and ensure the initial post can be claimed by one receptionist at the reception desk. Keep actual post ownership separate from location and role.
+- [x] Keep scenario RNG isolated from new request/post state so the existing generated household, names and needs remain unchanged for the same seed.
+- [x] Update current-version assertions and run focused version, scenario and API creation tests.
 
 ### Task 2: Implement receptionist post and delivered guest request
 
@@ -80,14 +80,14 @@
 - Consumes: v14 reception-post state, guest location/assigned room, same-location visible people and existing sourced road-inquiry flow.
 - Produces: typed `reception_post_claim`, `guest_service_request`, receptionist response/forward choices and immutable source-linked request events.
 
-- [ ] Add a failing test proving a receptionist can claim the available reception post and a competing same-boundary claim resolves once in stable order.
-- [ ] Generate a `room_cleaning` request option only for an eligible guest physically at reception, with a known assigned room and a visible, on-duty receptionist. Keep road inquiries as their existing separate option.
-- [ ] Resolve the request only if sender and named receptionist are still co-present and eligible. Create one stable request ID, record sender/recipient/type/room/time/source decision, wake only the receptionist, and record both participants' observations and causal event IDs.
-- [ ] Add a receptionist response choice to forward the request only when the manager is physically present. If the manager is absent, retain the request at reception and expose no knowledge or task to the manager.
-- [ ] Deduplicate the request by sender/room/type while pending; expire an unresolved request after four simulation hours using `TASK_REVIEW_DELAY_SECONDS`; record decline, acknowledgement or expiry with a bounded outcome and do not immediately reoffer an unchanged request.
-- [ ] Add person-scoped request context with the manager seeing only directly forwarded reports and the receptionist seeing only requests received at their post. Do not include the request in other guests' context.
-- [ ] Add negative tests for absent/turned receptionist, stale co-presence, no assigned room, duplicate request, absent manager, failed forwarding and a request being hidden from unrelated people.
-- [ ] Run the focused tests and prove at least one delivery/privacy test fails when the co-presence or forwarding guard is removed.
+- [x] Add a failing test proving a receptionist can claim the available reception post and a competing same-boundary claim resolves once in stable order.
+- [x] Generate a `room_cleaning` request option only for an eligible guest physically at reception, with a known assigned room and a visible, on-duty receptionist. Keep road inquiries as their existing separate option.
+- [x] Resolve the request only if sender and named receptionist are still co-present and eligible. Create one stable request ID, record sender/recipient/type/room/time/source decision, wake only the receptionist, and record both participants' observations and causal event IDs.
+- [x] Add a receptionist response choice to forward the request only when the manager is physically present. If the manager is absent, retain the request at reception and expose no knowledge or task to the manager.
+- [x] Deduplicate the request by sender/room/type while pending; expire an unresolved request after four simulation hours using `TASK_REVIEW_DELAY_SECONDS`; record decline, acknowledgement or expiry with a bounded outcome and do not immediately reoffer an unchanged request.
+- [x] Add person-scoped request context with the manager seeing only directly forwarded reports and the receptionist seeing only requests received at their post. Do not include the request in other guests' context.
+- [x] Add negative tests for absent/turned receptionist, stale co-presence, no assigned room, duplicate request, absent manager, failed forwarding and a request being hidden from unrelated people.
+- [x] Run the focused tests and prove at least one delivery/privacy test fails when the co-presence or forwarding guard is removed.
 
 ### Task 3: Let the manager create or link one housekeeping task
 
@@ -103,21 +103,21 @@
 - Consumes: a room-cleaning request directly forwarded by a receptionist and manager-known staff roster.
 - Produces: one sourced housekeeping task, assigned to one named worker with `owner_id=None`, or a link to a pre-existing open room-cleaning task.
 
-- [ ] Add a failing test proving the manager cannot see or act on a request until the receptionist has forwarded it.
-- [ ] Give the manager choices to create a cleaning task for the request's assigned room, link to an existing task for that room, or decline/defer with a reason. If the linked task is scheduled for the future, expedite that same occurrence by setting it due now and record the previous and new due times.
-- [ ] Let the manager choose one named housekeeper from the manager's role roster as the initial offer recipient; do not use their hidden current location, needs, intention or health to choose.
-- [ ] Persist one pending offer at a time. The task records `source_request_id`, `assignee_id`, and assignment event; leave `owner_id` unset until acceptance.
-- [ ] On accept, atomically set owner and reuse the current travel, room-knock, access and timed-cleaning mechanics. On decline, clear the assignee and return the task to the housekeeping work list with a per-worker decline event. On defer, use the existing four-hour task review delay and preserve request linkage.
-- [ ] Prevent duplicate task creation for repeated manager decisions and concurrent requests by checking the request's existing task link and any open task for the room at the shared boundary. Resolve same-time manager/task claims deterministically.
-- [ ] Record task creation/link, offer, acceptance, decline, deferral and completion with stable IDs and source event/decision links. Do not mark the guest informed merely because a task changed state.
-- [ ] Add negative tests for duplicate creation, stale offer response, wrong assignee, acceptance by a different worker, unforwarded source, busy worker, and an urgent personal need or perceived danger making refusal/deferral feasible.
-- [ ] Prove the owner remains unset before acceptance and becomes exactly the selected worker only after the accepted option is applied.
+- [x] Add a failing test proving the manager cannot see or act on a request until the receptionist has forwarded it.
+- [x] Give the manager choices to create a cleaning task for the request's assigned room, link to an existing task for that room, or decline/defer with a reason. If the linked task is scheduled for the future, expedite that same occurrence by setting it due now and record the previous and new due times.
+- [x] Let the manager choose one named housekeeper from the manager's role roster as the initial offer recipient; do not use their hidden current location, needs, intention or health to choose.
+- [x] Persist one pending offer at a time. The task records `source_request_id`, `assignee_id`, and assignment event; leave `owner_id` unset until acceptance.
+- [x] On accept, atomically set owner and reuse the current travel, room-knock, access and timed-cleaning mechanics. On decline, clear the assignee and return the task to the housekeeping work list with a per-worker decline event. On defer, use the existing four-hour task review delay and preserve request linkage.
+- [x] Prevent duplicate task creation for repeated manager decisions and concurrent requests by checking the request's existing task link and any open task for the room at the shared boundary. Resolve same-time manager/task claims deterministically.
+- [x] Record task creation/link, offer, acceptance, decline, deferral and completion with stable IDs and source event/decision links. Do not mark the guest informed merely because a task changed state.
+- [x] Add negative tests for duplicate creation, stale offer response, wrong assignee, acceptance by a different worker, unforwarded source, busy worker, and an urgent personal need or perceived danger making refusal/deferral feasible.
+- [x] Prove the owner remains unset before acceptance and becomes exactly the selected worker only after the accepted option is applied.
 
 ### Task 4: Preserve request results, history, playback and UI clarity
 
 **Files:**
 - Modify: `backend/simulation/domain/v14/simulation.py` and `perception.py`
-- Modify: `backend/simulation/api.py`
+- Modify: `backend/simulation/api.py` and `backend/simulation/replay.py`
 - Modify: `frontend/src/components/Timeline.tsx`
 - Modify: `frontend/src/components/HotelPlayback.tsx` and/or `PersonDetail.tsx` only if an existing state projection cannot show the selected person's request/task result
 - Test: focused backend replay/API and frontend Timeline/PersonDetail tests
@@ -126,18 +126,20 @@
 - Consumes: persisted v14 request/task state, person-specific observations and source-linked events.
 - Produces: selected-moment request state, readable timeline events, person-scoped outcomes and deterministic fork/replay.
 
-- [ ] Record request completion when the linked room task completes, but add the result to the requester’s knowledge/history only if the requester observed the work or received an explicit reply.
-- [ ] Preserve source, sender, recipient, manager forwarding, task assignment, worker answer and task outcome in the event chain; no future 6e trace should need to infer missing links.
-- [ ] Add human-readable Timeline summaries for request received/forwarded, manager task created/linked/offered, worker response and task completion; retain raw IDs and payloads in event detail.
-- [ ] Expose only the selected person's request/task projection in playback/person detail; do not expose requests belonging to other guests. Reuse current map/task presentation if it renders the task type and source accurately.
-- [ ] Add replay/fork coverage proving recorded request, offer and task choices reconstruct exactly without Jev, and a requester who did not observe completion does not learn it through a hidden state update.
-- [ ] Keep long hotel runs behind the existing `integration` marker; no paid provider calls in automated tests.
+- [x] Record request completion when the linked room task completes, but add the result to the requester's knowledge/history only if the requester observed the work or received an explicit reply.
+- [x] Preserve source, sender, recipient, manager forwarding, task assignment, worker answer and task outcome in the event chain; no future 6e trace should need to infer missing links.
+- [x] Add human-readable Timeline summaries for request received/forwarded, manager task created/linked/offered, worker response and task completion; retain raw IDs and payloads in event detail.
+- [x] Expose only the selected person's request/task projection in playback/person detail; do not expose requests belonging to other guests. Reuse current map/task presentation if it renders the task type and source accurately.
+- [x] Fetch ordered moment identifiers before materializing replay snapshots so MySQL does not sort full checkpoint-sized JSON rows in memory.
+- [x] Add replay/fork coverage proving recorded request, offer and task choices reconstruct exactly without Jev, and a requester who did not observe completion does not learn it through a hidden state update.
+- [x] Keep long hotel runs behind the existing `integration` marker; no paid provider calls in automated tests.
 
 ### Task 5: Run bounded end-to-end behavior and close 6d
 
-- [ ] Run focused backend request/task, v13 task behavior, replay and API tests; run frontend Timeline/PersonDetail tests and production build; run the repository-declared pre-commit gate on the staged tree.
-- [ ] Run one bounded real-Jev scenario with a small decision cap to exercise the post/request/forward/manager/worker choices. Stop if the cap is reached, preserve provider failures as recorded failures, and retain no credentials or raw provider packets in Git.
-- [ ] Inspect the request and task events from run creation through manager forwarding and a worker response; confirm behavior is explainable and no unrelated person receives the report.
+- [x] Run focused backend request/task, v13 task behavior, replay and API tests; run frontend Timeline/PersonDetail tests and production build.
+- [ ] Run the repository-declared pre-commit gate on the staged tree.
+- [x] Run one bounded real-Jev scenario with a 180-simulated-second cap to exercise request/forward/manager/worker choices. The post was already claimed in the seeded opening state, so this run did not prove a Jev-selected post claim. Preserve provider failures as recorded failures, and retain no credentials or raw provider packets in Git.
+- [x] Inspect the request and task events from run creation through manager forwarding and a worker response; confirm behavior is explainable and no unrelated person receives the report.
 - [ ] Update this plan, the 6c.10 closeout and roadmap checkboxes; mark 6d complete only after implementation is merged and fresh-reviewed.
 - [ ] Obtain a fresh exact-head subagent review against `REVIEW.md` and ADR-0010, fix material findings, publish a draft PR, mark ready only after green review, merge, and fast-forward the checkout to `main`.
 

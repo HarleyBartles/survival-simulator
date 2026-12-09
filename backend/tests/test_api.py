@@ -30,7 +30,7 @@ def test_roadmap_dashboard_endpoint_is_available_to_the_local_ui(client):
 def test_create_run_and_inspect_hotel_and_person(client):
     created = client.post('/api/runs/', {'seed': 17}, content_type='application/json')
     assert created.status_code == 201
-    assert created.json()['version'] == CURRENT_SIMULATION_VERSION == 13
+    assert created.json()['version'] == CURRENT_SIMULATION_VERSION == 14
     assert WorkerHeartbeat.objects.get(worker='simulation').supported_snapshot_versions == [CURRENT_SIMULATION_VERSION]
     run_id = created.json()['id']
     run = client.get(f'/api/runs/{run_id}/').json()
@@ -302,7 +302,7 @@ def test_playback_exposes_version_and_only_recorded_travel_activity(client):
     run.save(update_fields=['initial_state', 'checkpoint'])
     current = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
     traveler = next(person for person in current['people'] if person['id'] == 'person_1')
-    assert current['version'] == 13
+    assert current['version'] == 14
     assert current['start_time_seconds'] == 18 * 60 * 60
     assert traveler['activity']['kind'] == 'travel'
     assert traveler['activity']['origin'] == 'bedroom_1'
@@ -342,7 +342,9 @@ def test_playback_exposes_the_selected_persons_owned_work_task(client):
     assert projected['work_task'] == {
         key: task.get(key) for key in
         ('id', 'type', 'purpose', 'room_id', 'status', 'owner_id',
-         'progress_seconds', 'duration_seconds', 'due_at', 'review_at')
+         'assignee_id', 'source_request_id', 'source_request_ids',
+         'source_event_id', 'source_decision_option_id', 'progress_seconds',
+         'duration_seconds', 'due_at', 'review_at')
     } | {'waiting_reason': 'Waiting for the room occupant to respond', 'last_outcome': None}
     guest = next(person for person in playback['people'] if person['role'] == 'guest')
     assert guest['work_task'] is None
@@ -369,6 +371,72 @@ def test_playback_exposes_the_selected_persons_owned_work_task(client):
     assert former_worker['work_task']['waiting_reason'] == 'Nobody responded to the knock'
     assert earlier_worker['work_task']['status'] == 'in_progress'
     assert earlier_worker['work_task']['progress_seconds'] == 420
+
+
+def test_playback_projects_request_and_offer_context_only_to_named_participants(client):
+    from copy import deepcopy
+
+    run_id = services.create_run(1914)
+    run = SimulationRun.objects.get(pk=run_id)
+    initial = deepcopy(run.checkpoint)
+    state = deepcopy(initial)
+    guest = next(person for person in state['people'].values() if person['role'] == 'guest')
+    receptionist = next(person for person in state['people'].values() if person['role'] == 'receptionist')
+    manager = next(person for person in state['people'].values() if person['role'] == 'manager')
+    worker = next(person for person in state['people'].values() if person['role'] == 'housekeeping')
+    task = next(task for task in state['work_tasks'].values()
+                if task.get('type') == 'room_cleaning' and task.get('room_id') == guest['bedroom'])
+    request = {
+        'id': 'greq_0001', 'service_type': 'room_cleaning', 'requester_id': guest['id'],
+        'receptionist_id': receptionist['id'], 'manager_id': manager['id'],
+        'room_id': guest['bedroom'], 'status': 'offered', 'created_at': 100,
+        'expires_at': 1000, 'delivery_event_id': 'event_0001',
+        'manager_forward_event_id': 'event_0002', 'task_id': task['id'],
+        'task_link_event_id': 'event_0003',
+    }
+    state['guest_service_requests'] = {request['id']: request}
+    task.update({'status': 'offered', 'owner_id': None, 'assignee_id': worker['id'],
+                 'source_request_id': request['id'], 'source_request_ids': [request['id']],
+                 'source_event_id': 'event_0002', 'source_decision_option_id': 'manager-offer'})
+    offer = {'id': 'offer_0001', 'request_id': request['id'], 'task_id': task['id'],
+             'manager_id': manager['id'], 'worker_id': worker['id'], 'status': 'pending',
+             'created_at': 150, 'event_id': 'event_0004', 'response_event_id': None}
+    state['manager_task_offers'] = {offer['id']: offer}
+    state['pending_manager_task_offer_id'] = offer['id']
+    run.initial_state = initial
+    run.checkpoint = state
+    run.save(update_fields=['initial_state', 'checkpoint'])
+    moment = Moment.objects.create(run=run, sequence=0, time=state['time'], status='committed',
+                                   snapshot=deepcopy(state))
+    Checkpoint.objects.create(run=run, moment=moment, snapshot=deepcopy(state))
+
+    initial_playback = client.get(f'/api/runs/{run_id}/playback/?sequence=-1').json()
+    playback = client.get(f'/api/runs/{run_id}/playback/?sequence=0').json()
+    by_id = {person['id']: person for person in playback['people']}
+
+    assert all(not person['service_requests'] for person in initial_playback['people'])
+    assert by_id[guest['id']]['service_requests'] == [{
+        'id': request['id'], 'service_type': 'room_cleaning', 'requester_id': guest['id'],
+        'receptionist_id': receptionist['id'], 'room_id': guest['bedroom'],
+        'status': 'submitted', 'created_at': 100,
+    }]
+    assert by_id[receptionist['id']]['service_requests'][0]['status'] == 'offered'
+    assert by_id[manager['id']]['service_requests'][0]['task_id'] == task['id']
+    assert by_id[worker['id']]['work_task']['id'] == task['id']
+    assert by_id[worker['id']]['work_task']['owner_id'] is None
+    assert by_id[worker['id']]['task_offers'][0]['id'] == offer['id']
+    unrelated = next(person for person in state['people'].values()
+                     if person['id'] not in {guest['id'], receptionist['id'], manager['id'], worker['id']})
+    assert by_id[unrelated['id']]['service_requests'] == []
+    assert by_id[unrelated['id']]['task_offers'] == []
+    guest_detail = client.get(f"/api/runs/{run_id}/people/{guest['id']}/").json()
+    manager_detail = client.get(f"/api/runs/{run_id}/people/{manager['id']}/").json()
+    unrelated_detail = client.get(f"/api/runs/{run_id}/people/{unrelated['id']}/").json()
+    assert guest_detail['person']['service_requests'][0]['status'] == 'submitted'
+    assert manager_detail['person']['service_requests'][0]['status'] == 'offered'
+    assert any(item['id'] == task['id'] for item in manager_detail['person']['work_tasks'])
+    assert unrelated_detail['person']['service_requests'] == []
+    assert unrelated_detail['person']['task_offers'] == []
 
 
 def test_playback_exposes_offering_needs_and_completion_events_without_private_knowledge(client):

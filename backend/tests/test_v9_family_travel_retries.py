@@ -3,8 +3,8 @@ from random import Random
 import pytest
 
 from simulation.domain.v8.family_travel import resolve_family_option
-from simulation.domain.v13.intentions import available_decisions_v13
-from simulation.domain.v13.scheduler import prepare_decisions_v13
+from simulation.domain.v14.intentions import available_decisions_v14
+from simulation.domain.v14.scheduler import prepare_decisions_v14
 from simulation.domain.versions import scenario_for_version
 
 
@@ -14,7 +14,7 @@ from simulation.domain.versions import scenario_for_version
 ])
 def test_guardian_does_not_repeat_trip_immediately_after_child_disagreement(
         need, offering_id, destination):
-    state = scenario_for_version(13, 62100)
+    state = scenario_for_version(14, 62100)
     guardian = state['people']['person_31']
     child = state['people']['person_34']
     guardian['location'] = child['location'] = 'lobby'
@@ -26,22 +26,22 @@ def test_guardian_does_not_repeat_trip_immediately_after_child_disagreement(
     guardian['next_decision_at'] = state['time']
     child['next_decision_at'] = state['time']
 
-    proposal = next(option for option in available_decisions_v13(state, guardian['id'])
+    proposal = next(option for option in available_decisions_v14(state, guardian['id'])
                     if option.get('kind') == 'family_travel_proposal'
                     and option.get('destination') == destination
                     and option.get('selected_approach') == approach
                     and option.get('offering_id') == offering_id)
     state, events = resolve_family_option(state, guardian['id'], proposal, Random(1))
     request_id = events[0]['data']['request_id']
-    response = next(option for option in available_decisions_v13(state, child['id'])
+    response = next(option for option in available_decisions_v14(state, child['id'])
                     if option.get('kind') == 'family_travel_response'
                     and option['id'] == 'family_travel:hesitate')
     state, _ = resolve_family_option(state, child['id'], response, Random(1))
-    stay = next(option for option in available_decisions_v13(state, guardian['id'])
+    stay = next(option for option in available_decisions_v14(state, guardian['id'])
                 if option['id'] == 'family_travel:stay_with_dependents')
     state, _ = resolve_family_option(state, guardian['id'], stay, Random(1))
 
-    guardian_options = available_decisions_v13(state, guardian['id'])
+    guardian_options = available_decisions_v14(state, guardian['id'])
     assert not any(option.get('kind') == 'family_travel_proposal'
                    and option.get('destination') == destination
                    and option.get('selected_approach') == approach
@@ -55,7 +55,7 @@ def test_guardian_does_not_repeat_trip_immediately_after_child_disagreement(
                                  'choice': 'family_travel:hesitate'}],
             'guardian_choice': 'stay_with_dependents'}}
     assert state['family_travel_requests'][request_id]['status'] == 'cancelled'
-    request = next(request for request in prepare_decisions_v13(state)
+    request = next(request for request in prepare_decisions_v14(state)
                    if request['person_id'] == guardian['id'])
     assert any(attempt['approach'] == approach
                and attempt['outcome'] == 'family_disagreement'
@@ -65,11 +65,11 @@ def test_guardian_does_not_repeat_trip_immediately_after_child_disagreement(
                and option.get('destination') == destination
                and option.get('selected_approach') == approach
                and option.get('offering_id') == offering_id
-               for option in available_decisions_v13(state, guardian['id']))
+               for option in available_decisions_v14(state, guardian['id']))
 
 
 def test_temporary_care_family_trip_respects_disagreement_retry():
-    state = scenario_for_version(13, 62100)
+    state = scenario_for_version(14, 62100)
     caregiver = state['people']['person_31']
     child = state['people']['person_34']
     care_child = next(person for person in state['people'].values()
@@ -88,21 +88,21 @@ def test_temporary_care_family_trip_respects_disagreement_retry():
         'observed_at': state['time'], 'source_id': 'care-retry-sighting',
         'source_kind': 'observed_departure'}
 
-    proposal = next(option for option in available_decisions_v13(state, caregiver['id'])
+    proposal = next(option for option in available_decisions_v14(state, caregiver['id'])
                     if option.get('kind') == 'family_travel_proposal'
                     and option.get('purpose') == 'temporary_care'
                     and option.get('care_search_destination') == 'restaurant')
     state, events = resolve_family_option(state, caregiver['id'], proposal, Random(1))
     request_id = events[0]['data']['request_id']
-    response = next(option for option in available_decisions_v13(state, child['id'])
+    response = next(option for option in available_decisions_v14(state, child['id'])
                     if option.get('kind') == 'family_travel_response'
                     and option['id'] == 'family_travel:hesitate')
     state, _ = resolve_family_option(state, child['id'], response, Random(1))
-    stay = next(option for option in available_decisions_v13(state, caregiver['id'])
+    stay = next(option for option in available_decisions_v14(state, caregiver['id'])
                 if option['id'] == 'family_travel:stay_with_dependents')
     state, _ = resolve_family_option(state, caregiver['id'], stay, Random(1))
 
-    options = available_decisions_v13(state, caregiver['id'])
+    options = available_decisions_v14(state, caregiver['id'])
     assert not any(option.get('kind') == 'family_travel_proposal'
                    and option.get('purpose') == 'temporary_care'
                    and option.get('care_search_destination') == 'restaurant'
