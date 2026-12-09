@@ -1,15 +1,15 @@
-"""Version-sixteen staff organization metadata over the v15 rules."""
+"""Version-eighteen staff organization and duties over v17."""
 
 from contextlib import contextmanager
 from copy import deepcopy
 
-from . import v15
-from . import v16_tasks as role_tasks
-from .v4.scheduler import has_eligible_actor_v4, prepare_decisions_v4
-from .v14.person_state import CONTEXT_SEMANTICS_VERSION, DECISION_CONTEXT_MODE
+from . import v17
+from . import v18_tasks as role_tasks
+from .v4.scheduler import prepare_decisions_v4
+from .v14.person_state import DECISION_CONTEXT_MODE
+from .v17_contract import CONTEXT_SEMANTICS_VERSION as V17_CONTEXT_SEMANTICS_VERSION
+from .v18_contract import CONTEXT_SEMANTICS_VERSION, SIMULATION_VERSION
 
-
-SIMULATION_VERSION = 16
 
 _JOB_BY_ROLE = {
     'manager': ('hotel', 'hotel_manager'),
@@ -24,18 +24,68 @@ _JOB_BY_ROLE = {
 
 
 @contextmanager
-def _v15_state(state):
+def _v17_state(state):
     original = state['version']
-    state['version'] = v15.SIMULATION_VERSION
+    original_semantics = state.get('configuration', {}).get('context_semantics_version')
+    state['version'] = v17.SIMULATION_VERSION
+    state['configuration']['context_semantics_version'] = V17_CONTEXT_SEMANTICS_VERSION
     try:
         yield state
     finally:
         state['version'] = original
+        state['configuration']['context_semantics_version'] = original_semantics
 
 
 def _staff_by_role(state, role):
     return sorted((person for person in state['people'].values()
                    if person.get('role') == role), key=lambda person: person['id'])
+
+
+def _normalize_pressure_contract(context, state):
+    """Keep v18's pressure thresholds and rates on the same scales as person needs."""
+    contract = context.get('decision_contract')
+    if not isinstance(contract, dict):
+        return
+    config = state['configuration']
+    scales = {
+        'hunger': config['fatal_hunger'],
+        'thirst': config['fatal_thirst'],
+        'fatigue': config['travel_fatigue_threshold'],
+        'recreation': 100,
+    }
+    raw_thresholds = contract['thresholds']['urgent_need']
+    raw_rates = config['need_rates_per_hour']
+    contract['thresholds'] = {
+        'urgent_need': {name: round(raw_thresholds[name] / scales[name], 3)
+                        for name in scales},
+        'fatal_need': {'hunger': 1.0, 'thirst': 1.0},
+        'travel_fatigue': 1.0,
+    }
+    contract['need_rates_per_hour'] = {
+        name: round(raw_rates[name] / scales[name], 3) for name in scales
+    }
+    contract['fields']['thresholds'] = {
+        'range': [0, 1],
+        'unit': 'normalized need pressure',
+        'effect': ('Urgent thresholds offer a reason to reconsider choices; fatal hunger or thirst and '
+                   'fatigue travel penalties are applied by the engine.'),
+    }
+    contract['fields']['intention'] = {
+        'null_means': 'No active goal has been chosen at the 18:00 bootstrap handoff.',
+        'meaning': "A person's current declared goal, with any target and status shown in the context.",
+        'choice_semantics': ('An intention_activity option names a goal and a concrete feasible activity; '
+                             'choosing it records the goal and starts that activity in one response. '
+                             'Other intention choices set a goal, and later choices remain limited to '
+                             'engine-generated feasible steps.'),
+        'effect': 'An intention guides choices but does not make an unavailable activity feasible.',
+    }
+    contract['fields']['need_rates_per_hour'] = {
+        'range': [0, 1],
+        'unit': 'normalized need change per game hour',
+        'normalization': 'engine rate divided by the corresponding full-scale need value',
+        'application': ('The engine accumulates these pressures over simulated time and applies activity '
+                        'effects separately; changing pressure alone does not trigger a Jev decision.'),
+    }
 
 
 def _assign_staff_jobs(state):
@@ -57,22 +107,24 @@ def _assign_staff_jobs(state):
                          'supervisor_id': supervisor_id}
 
 
-def generate_scenario_v16(seed):
-    state = v15.generate_scenario_v15(seed)
+def generate_scenario_v18(seed):
+    state = v17.generate_scenario_v17(seed)
     _assign_staff_jobs(state)
     role_tasks.seed_role_duties(state)
     state['version'] = SIMULATION_VERSION
+    state['configuration']['context_semantics_version'] = CONTEXT_SEMANTICS_VERSION
     return state
 
 
-def available_decisions_v16(state, person_id):
-    with _v15_state(state):
-        options = v15.available_decisions_v15(state, person_id)
+def available_decisions_v18(state, person_id):
+    with _v17_state(state):
+        options = v17.available_decisions_v17(state, person_id)
     return options + role_tasks.options_for_person(state, person_id)
 
 
-def perceive_v16(state, person_id, options=None):
-    context = v15.perceive_v15(state, person_id, options)
+def perceive_v18(state, person_id, options=None):
+    context = v17.perceive_v17(state, person_id, options)
+    _normalize_pressure_contract(context, state)
     person = state['people'][person_id]
     job = person.get('job')
     if job:
@@ -130,34 +182,37 @@ def perceive_v16(state, person_id, options=None):
         'fields': 'offered task facts, supervisor identity and source event',
         'effect': 'Visible only to the offer recipient; an offer does not assign ownership.'}
     context['decision_contract']['simulation_version'] = SIMULATION_VERSION
+    context['decision_contract']['id'] = CONTEXT_SEMANTICS_VERSION
     return context
 
 
-def prepare_decisions_v16(state, person_ids=None):
-    with _v15_state(state):
+def prepare_decisions_v18(state, person_ids=None):
+    with _v17_state(state):
         requests = prepare_decisions_v4(
-            state, options_for=available_decisions_v16, person_ids=person_ids)
+            state, options_for=available_decisions_v18, person_ids=person_ids)
     for request in requests:
+        request['options'] = available_decisions_v18(state, request['person_id'])
         request['simulation_version'] = SIMULATION_VERSION
         request['context_semantics_version'] = CONTEXT_SEMANTICS_VERSION
         request['decision_context_mode'] = DECISION_CONTEXT_MODE
-        request['context'] = perceive_v16(state, request['person_id'], request['options'])
+        request['context'] = perceive_v18(state, request['person_id'], request['options'])
     return requests
 
 
-def has_eligible_actor_v16(state):
-    with _v15_state(state):
-        return has_eligible_actor_v4(state)
+def has_eligible_actor_v18(state):
+    with _v17_state(state):
+        return v17.has_eligible_actor_v17(state)
 
 
-def evolve_moment_v16(snapshot, decisions, *, work_delta=None):
-    with _v15_state(snapshot):
-        state, events = v15.evolve_moment_v15(
+def evolve_moment_v18(snapshot, decisions, *, work_delta=None):
+    with _v17_state(snapshot):
+        state, events = v17.evolve_moment_v17(
             snapshot, decisions, work_delta=work_delta,
-            additional_options_for=role_tasks.options_for_person,
+            decision_options_for=available_decisions_v18,
             resolve_additional_option=role_tasks.resolve_option,
             complete_role_duty_fn=role_tasks.complete_role_duty)
     state['version'] = SIMULATION_VERSION
+    state['configuration']['context_semantics_version'] = CONTEXT_SEMANTICS_VERSION
     offer_events = role_tasks.process_stale_offers(state)
     events.extend(offer_events)
     if work_delta is not None:
@@ -168,9 +223,9 @@ def evolve_moment_v16(snapshot, decisions, *, work_delta=None):
     return state, events
 
 
-def build_relationship_update_requests_v16(snapshot, resolved_state, decisions, events):
-    with _v15_state(snapshot), _v15_state(resolved_state):
-        return v15.build_relationship_update_requests_v15(snapshot, resolved_state, decisions, events)
+def build_relationship_update_requests_v18(snapshot, resolved_state, decisions, events):
+    with _v17_state(snapshot), _v17_state(resolved_state):
+        return v17.build_relationship_update_requests_v17(snapshot, resolved_state, decisions, events)
 
 
-validate_weight_update_v16 = v15.validate_weight_update_v15
+validate_weight_update_v18 = v17.validate_weight_update_v17

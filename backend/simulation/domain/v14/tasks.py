@@ -598,7 +598,8 @@ def _transition(state, task, status, kind, actor_id, details):
     update = {'time': state['time'], 'actor_id': actor_id, 'from': details.pop('from'),
               'to': status, **deepcopy(details)}
     task.setdefault('updates', []).append(update)
-    event = make_event(state, kind, [actor_id] if actor_id else [], task.get('room_id'),
+    event = make_event(state, kind, [actor_id] if actor_id else [],
+                       task.get('room_id') or task.get('location_id'),
                        {'task_id': task['id'], 'department': task['department'],
                         'task_type': task['type'], 'room_id': task.get('room_id'),
                         'source_request_id': task.get('source_request_id'),

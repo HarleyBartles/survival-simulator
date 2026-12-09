@@ -1,7 +1,134 @@
 from copy import deepcopy
 from types import SimpleNamespace
 
+from simulation.domain.v14.tasks import pause_task
 from simulation.domain.versions import CURRENT_SIMULATION_VERSION, functions_for_version, scenario_for_version
+
+
+def _move_test_clock_to(state, time):
+    state['time'] = time
+    state['schedule'] = [event for event in state.get('schedule', [])
+                         if event['time'] >= time]
+
+
+def _give_duty_intention(person, time):
+    person['intention'] = {'id': f"test-duty-{person['id']}", 'kind': 'duty',
+                           'target': None, 'status': 'active', 'started_at': time,
+                           'reason': 'test a feasible duty choice'}
+
+
+def test_filtered_observation_does_not_make_engine_repeat_an_empty_same_time_boundary():
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 88201)
+    person = next(person for person in state['people'].values()
+                  if person.get('job', {}).get('title') == 'restaurant_server')
+    for other in state['people'].values():
+        other.update({'next_decision_at': 100, 'activity': None,
+                      'pending_observations': [], 'decision_reasons': []})
+    state.update({'time': 0, 'schedule': []})
+    person.update({
+        'next_decision_at': 1,
+        'activity': {'id': 'test-rest', 'kind': 'offering', 'status': 'active',
+                     'started_at': 0, 'ends_at': 10, 'purpose': 'rest',
+                     'offering_id': 'staff_rest', 'effects': {'fatigue': -25},
+                     'benefit_applied': {}, 'progress_seconds': 0},
+        'intention': {'id': 'rest-1', 'kind': 'rest', 'status': 'active',
+                      'target': None, 'started_at': 0},
+        'pending_observations': [{'kind': 'work_task_became_available', 'time': 0,
+                                  'event_id': 'test-event',
+                                  'task_id': 'duty-restaurant-service-1',
+                                  'description': 'A restaurant duty became available'}],
+    })
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    assert handler['prepare_decisions'](deepcopy(state)) == []
+
+    resolved, _ = handler['evolve_moment'](deepcopy(state), [])
+
+    assert resolved['time'] == 10
+    assert resolved.get('same_time_boundary_count', 0) == 0
+
+
+def test_accepting_role_duty_consumes_trigger_and_defers_next_choice_until_work_can_change():
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 88202)
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    task = next(item for item in state['work_tasks'].values()
+                if item.get('type') == 'security_patrol')
+    person = next(person for person in state['people'].values()
+                  if person.get('job', {}).get('title') == 'security_officer')
+    _move_test_clock_to(state, task['due_at'])
+    for other in state['people'].values():
+        other['next_decision_at'] = task['due_at'] + task['duration_seconds'] + 1
+        other['pending_observations'] = []
+        other['decision_reasons'] = []
+    task['status'] = 'available'
+    person['location'] = task['location_id']
+    person['next_decision_at'] = state['time']
+    person['decision_reasons'] = ['role_duty_available']
+    person['pending_observations'] = [{
+        'kind': 'work_task_became_available', 'time': state['time'],
+        'event_id': 'test-duty-available', 'task_id': task['id'],
+        'description': 'A security duty became available'}]
+    choice = next(option for option in handler['available_actions'](state, person['id'])
+                  if option.get('task_id') == task['id'])
+    request = {'id': f"{state['time']}:{person['id']}",
+               'person_id': person['id'], 'options': [choice]}
+    decision = SimpleNamespace(request_id=request['id'], request=request,
+                               answer={'request_id': request['id'], 'option_id': choice['id']})
+
+    resolved, _ = handler['evolve_moment'](deepcopy(state), [decision])
+    worker = resolved['people'][person['id']]
+
+    assert worker['active_work_task_id'] == task['id']
+    assert worker['activity']['ends_at'] == task['due_at'] + task['duration_seconds']
+    assert worker['next_decision_at'] == worker['activity']['ends_at']
+    assert not worker['pending_observations']
+    assert all(request['person_id'] != person['id']
+               for request in handler['prepare_decisions'](deepcopy(resolved)))
+    pause_event = pause_task(resolved, task['id'], person['id'], 'test interruption')
+    assert pause_event['location'] == task['location_id']
+
+
+def test_role_duty_resume_uses_its_location_instead_of_room_cleaning_fields():
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 88203)
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    task = next(item for item in state['work_tasks'].values()
+                if item.get('type') == 'meal_preparation')
+    worker = next(person for person in state['people'].values()
+                  if person.get('job', {}).get('title') == 'head_chef')
+    _move_test_clock_to(state, task['due_at'])
+    for other in state['people'].values():
+        other['next_decision_at'] = state['time'] + 600
+        other['pending_observations'] = []
+        other['decision_reasons'] = []
+    task.update({'status': 'paused', 'owner_id': worker['id'], 'assignee_id': worker['id'],
+                 'progress_seconds': 240})
+    worker.update({'location': task['location_id'], 'paused_work_task_id': task['id'],
+                   'activity': None, 'next_decision_at': state['time'],
+                   'decision_reasons': ['activity_interrupted']})
+    _give_duty_intention(worker, state['time'])
+
+    options = handler['available_actions'](state, worker['id'])
+    choice = next(option for option in options
+                  if option.get('kind') == 'work_task_resume'
+                  and option.get('task_id') == task['id'])
+    request = {'id': f"{state['time']}:{worker['id']}",
+               'person_id': worker['id'], 'options': options}
+    decision = SimpleNamespace(
+        request_id=request['id'], request=request,
+        answer={'request_id': request['id'], 'option_id': choice['id']})
+
+    resumed, events = handler['evolve_moment'](deepcopy(state), [decision])
+
+    resumed_worker = resumed['people'][worker['id']]
+    resumed_task = resumed['work_tasks'][task['id']]
+    assert resumed_task['status'] == 'in_progress'
+    assert resumed_task['owner_id'] == worker['id']
+    assert resumed_task['progress_seconds'] == 240 + resumed['time'] - state['time']
+    assert resumed_worker['active_work_task_id'] == task['id']
+    assert resumed_worker['activity']['kind'] == 'work_task'
+    assert resumed_worker['activity']['location_id'] == task['location_id']
+    assert resumed_worker['activity']['ends_at'] == state['time'] + task['duration_seconds'] - 240
+    assert any(event['kind'] == 'work_task_resumed'
+               and event['data']['task_id'] == task['id'] for event in events)
 
 
 def test_current_scenario_seeds_typed_evening_duties_for_each_working_department():
@@ -23,6 +150,61 @@ def test_current_scenario_seeds_typed_evening_duties_for_each_working_department
     assert all(task['equipment_requirements'] for task in duties)
 
 
+def test_jev_contract_expresses_bootstrap_need_rates_on_normalized_scales():
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8403)
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    person_id = next(iter(sorted(state['people'])))
+
+    context = handler['prepare_decisions'](state, person_ids=[person_id])[0]['context']
+    contract = context['decision_contract']
+
+    assert contract['need_rates_per_hour'] == {
+        'hunger': 0.03, 'thirst': 0.023, 'fatigue': 0.05, 'recreation': 0.03}
+    assert contract['thresholds'] == {
+        'urgent_need': {'hunger': 0.25, 'thirst': 0.267,
+                        'fatigue': 1.0, 'recreation': 0.3},
+        'fatal_need': {'hunger': 1.0, 'thirst': 1.0},
+        'travel_fatigue': 1.0,
+    }
+    rate_contract = contract['fields']['need_rates_per_hour']
+    assert rate_contract['range'] == [0, 1]
+    assert rate_contract['unit'] == 'normalized need change per game hour'
+    assert 'engine' in rate_contract['application']
+    assert 'does not trigger a Jev decision' in rate_contract['application']
+    assert contract['fields']['thresholds']['range'] == [0, 1]
+    assert context['intention'] is None
+    assert contract['fields']['intention']['null_means'] == (
+        'No active goal has been chosen at the 18:00 bootstrap handoff.')
+    assert 'intention_activity' in contract['fields']['intention']['choice_semantics']
+
+
+def test_safety_intention_requires_personally_perceived_danger():
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8406)
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    person = next(item for item in state['people'].values()
+                  if item['role'] == 'guest' and item['infection']['status'] != 'bitten')
+
+    calm_options = handler['available_actions'](state, person['id'])
+
+    assert not any(option.get('intention_kind') == 'safety'
+                   for option in calm_options)
+
+    person['intention'] = {'id': 'existing-safety', 'kind': 'safety', 'status': 'active',
+                           'started_at': state['time'], 'target': None,
+                           'reason': 'test an unsupported safety wait'}
+    unsupported_wait_options = handler['available_actions'](state, person['id'])
+    assert not any(option.get('id') == 'wait:safety:place' for option in unsupported_wait_options)
+
+    person['pending_observations'].append({
+        'kind': 'zombie_moved', 'time': state['time'],
+        'event_id': 'personally-observed-threat',
+        'description': 'An infected person moved nearby',
+    })
+    dangerous_options = handler['available_actions'](state, person['id'])
+
+    assert any(option.get('id') == 'wait:safety:place' for option in dangerous_options)
+
+
 def test_staff_only_receive_feasible_department_duties_and_acceptance_starts_timed_work():
     state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8402)
     handler = functions_for_version(CURRENT_SIMULATION_VERSION)
@@ -32,12 +214,12 @@ def test_staff_only_receive_feasible_department_duties_and_acceptance_starts_tim
                    if person.get('job', {}).get('title') == 'head_chef')
     other_staff = next(person for person in state['people'].values()
                        if person.get('role') == 'security')
-    state['time'] = task['due_at']
+    _move_test_clock_to(state, task['due_at'])
     task['status'] = 'available'
     kitchen['location'] = task['location_id']
     other_staff['location'] = task['location_id']
-    kitchen['intention']['kind'] = 'duty'
-    other_staff['intention']['kind'] = 'duty'
+    _give_duty_intention(kitchen, state['time'])
+    _give_duty_intention(other_staff, state['time'])
 
     kitchen_options = handler['available_actions'](state, kitchen['id'])
     other_options = handler['available_actions'](state, other_staff['id'])
@@ -73,11 +255,11 @@ def test_simultaneous_claims_resolve_to_one_owner_and_report_the_loser():
     cooks = sorted((person for person in state['people'].values()
                     if person.get('job', {}).get('department') == 'kitchen'),
                    key=lambda person: person['id'])[:2]
-    state['time'] = task['due_at']
+    _move_test_clock_to(state, task['due_at'])
     task['status'] = 'available'
     for person in cooks:
         person['location'] = task['location_id']
-        person['intention']['kind'] = 'duty'
+        _give_duty_intention(person, state['time'])
     decisions = []
     for person in cooks:
         options = handler['available_actions'](state, person['id'])
@@ -103,10 +285,10 @@ def test_staff_can_choose_a_known_route_to_a_department_duty_before_claiming_it(
                 if item.get('type') == 'meal_preparation')
     worker = next(person for person in state['people'].values()
                   if person.get('job', {}).get('title') == 'head_chef')
-    state['time'] = task['due_at']
+    _move_test_clock_to(state, task['due_at'])
     task['status'] = 'available'
     worker['location'] = 'lobby'
-    worker['intention']['kind'] = 'duty'
+    _give_duty_intention(worker, state['time'])
     options = handler['available_actions'](state, worker['id'])
     choice = next(option for option in options if option.get('task_id') == task['id'])
 
@@ -128,7 +310,7 @@ def test_staff_can_choose_a_known_route_to_a_department_duty_before_claiming_it(
 
 def test_arriving_at_a_duty_location_claims_and_starts_the_task():
     from simulation.domain.v14.simulation import complete_approach_v14
-    from simulation.domain.v16_tasks import complete_role_duty
+    from simulation.domain.v18_tasks import complete_role_duty
 
     state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8409)
     task = next(item for item in state['work_tasks'].values()
@@ -139,7 +321,7 @@ def test_arriving_at_a_duty_location_claims_and_starts_the_task():
     task['status'] = 'available'
     worker['approach'] = {'id': 'approach-arrival', 'kind': 'role_task_travel',
                           'task_id': task['id'], 'target': task['location_id']}
-    state['time'] = task['due_at']
+    _move_test_clock_to(state, task['due_at'])
 
     state, events = complete_approach_v14(
         state, worker['id'], complete_role_duty_fn=complete_role_duty)
@@ -162,7 +344,7 @@ def test_due_duty_wakes_only_eligible_workers_who_observe_the_work_list_event():
                   if person.get('job', {}).get('title') == 'head_chef')
     other = next(person for person in state['people'].values()
                  if person.get('role') == 'security')
-    state['time'] = task['due_at']
+    _move_test_clock_to(state, task['due_at'])
     worker['location'] = task['location_id']
     other['location'] = task['location_id']
 
@@ -184,14 +366,14 @@ def test_due_duty_wakes_only_eligible_workers_who_observe_the_work_list_event():
 
 def test_elapsed_meal_preparation_consumes_finite_stock_and_records_its_result():
     from simulation.domain.v14.simulation import complete_approach_v14
-    from simulation.domain.v16_tasks import complete_role_duty
+    from simulation.domain.v18_tasks import complete_role_duty
 
     state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8404)
     task = next(item for item in state['work_tasks'].values()
                 if item.get('type') == 'meal_preparation')
     worker = next(person for person in state['people'].values()
                   if person.get('job', {}).get('title') == 'head_chef')
-    state['time'] = task['due_at'] + task['duration_seconds']
+    _move_test_clock_to(state, task['due_at'] + task['duration_seconds'])
     worker['location'] = task['location_id']
     worker['active_work_task_id'] = task['id']
     task.update({'status': 'in_progress', 'owner_id': worker['id'],
@@ -217,7 +399,7 @@ def test_elapsed_meal_preparation_consumes_finite_stock_and_records_its_result()
 
 
 def test_meal_preparation_fails_explicitly_when_raw_food_is_unavailable():
-    from simulation.domain.v16_tasks import complete_role_duty
+    from simulation.domain.v18_tasks import complete_role_duty
 
     state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8405)
     task = next(item for item in state['work_tasks'].values()
@@ -239,7 +421,7 @@ def test_meal_preparation_fails_explicitly_when_raw_food_is_unavailable():
 
 
 def test_facilities_inspection_blocks_when_required_tools_are_missing():
-    from simulation.domain.v16_tasks import complete_role_duty
+    from simulation.domain.v18_tasks import complete_role_duty
 
     state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8407)
     task = next(item for item in state['work_tasks'].values()

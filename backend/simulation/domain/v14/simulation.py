@@ -512,7 +512,8 @@ def _expire_room_requests(state, *, work_delta=None):
 
 def evolve_moment_v14(snapshot, decisions, *, work_delta=None,
                       record_decision_provenance=False, additional_options_for=None,
-                      resolve_additional_option=None, complete_role_duty_fn=None):
+                      decision_options_for=None, resolve_additional_option=None,
+                      complete_role_duty_fn=None):
     def resolve_one_v14(state, person_id, option_id, rng, offered):
         option = next(item for item in offered if item['id'] == option_id)
         if resolve_additional_option is not None:
@@ -801,6 +802,8 @@ def evolve_moment_v14(snapshot, decisions, *, work_delta=None,
 
     snapshot, cancellation_events = cancel_invalid_family_travel_requests(snapshot)
     def options_for(state, person_id):
+        if decision_options_for is not None:
+            return decision_options_for(state, person_id)
         options = available_decisions_v14(state, person_id)
         return (options + additional_options_for(state, person_id)
                 if additional_options_for is not None else options)

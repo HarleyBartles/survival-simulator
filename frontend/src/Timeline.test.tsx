@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import {render, screen} from '@testing-library/react';
+import {render, screen, within} from '@testing-library/react';
 import {expect, test, vi} from 'vitest';
 import Timeline from './components/Timeline';
 import type {SimEvent} from './types';
@@ -40,4 +40,15 @@ test('timeline explains manager offers and worker responses', () => {
 
   expect(screen.getByText(/Morgan Manager created a cleaning task for bedroom 4 and offered it to Holly Housekeeper\./)).toBeInTheDocument();
   expect(screen.getByText(/Holly Housekeeper accepted the cleaning task for bedroom 4\./)).toBeInTheDocument();
+});
+
+test('timeline renders events without a location', () => {
+  const eventWithoutLocation = {...event('event_0005', 'work_task_paused', ['worker-1'], {}),
+    location: null} as unknown as SimEvent;
+
+  render(<Timeline events={[eventWithoutLocation]} startTimeSeconds={64800} people={names} selectPerson={vi.fn()}/>);
+
+  expect(screen.getByText('work task paused')).toBeInTheDocument();
+  const eventRow = screen.getByText('work task paused').closest('li');
+  expect(within(eventRow!).queryByRole('link')).not.toBeInTheDocument();
 });

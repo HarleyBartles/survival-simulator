@@ -3,7 +3,7 @@ from simulation.domain.versions import (CURRENT_SIMULATION_VERSION, functions_fo
 
 
 def test_current_scenario_adds_deterministic_staff_jobs_without_changing_people_or_families():
-    previous = scenario_for_version(15, 8301)
+    previous = scenario_for_version(17, 8301)
     current = scenario_for_version(CURRENT_SIMULATION_VERSION, 8301)
 
     assert current['version'] == CURRENT_SIMULATION_VERSION

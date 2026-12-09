@@ -556,9 +556,10 @@ def available_decisions_v14(state, person_id, *, _include_intention_switches=Tru
             and (person.get('activity') or {}).get('status') == 'interrupted'):
         if (active_task.get('status') == 'in_progress'
                 and (person.get('activity') or {}).get('kind') == 'work_task'
-                and person.get('location') == active_task.get('room_id')):
+                and person.get('location') == (active_task.get('room_id')
+                                               or active_task.get('location_id'))):
             options.append({'id': f'work_task:resume:{active_task_id}',
-                            'label': 'Resume the interrupted room cleaning',
+                            'label': f"Resume interrupted work: {active_task.get('purpose', 'task')}",
                             'kind': 'work_task_resume', 'task_id': active_task_id})
         options.append({'id': f'work_task:release:{active_task_id}',
                         'label': 'Stop this task and release it for another worker',
@@ -572,7 +573,7 @@ def available_decisions_v14(state, person_id, *, _include_intention_switches=Tru
             and paused_task.get('status') == 'paused'
             and (person.get('activity') or {}).get('status') != 'travelling'):
         options.append({'id': f'work_task:resume:{paused_task_id}',
-                        'label': 'Resume the paused room-cleaning task',
+                        'label': f"Resume paused work: {paused_task.get('purpose', 'task')}",
                         'kind': 'work_task_resume', 'task_id': paused_task_id})
         options.append({'id': f'work_task:release:{paused_task_id}',
                         'label': 'Release the paused task for another worker',

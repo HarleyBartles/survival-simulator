@@ -6,6 +6,7 @@ from .v1.events import make_event
 from .v4.approaches import _start_activity
 from .v4.rules import _cancel_travel
 from .v4.travel import _known_route, start_leg
+from .v14.tasks import _transition, resume_task
 
 
 EVENING_DUTIES = (
@@ -388,12 +389,66 @@ def _claim(state, person_id, task):
     return started, [claim_event, *activity_events, start_event]
 
 
+def _resume_role_duty(state, person_id, task, rng):
+    person = state['people'][person_id]
+    if task.get('owner_id') != person_id:
+        raise ValueError('Only the task owner may resume work')
+    if task.get('status') == 'paused':
+        transition = resume_task(state, task['id'], person_id)
+    elif (task.get('status') == 'in_progress'
+          and (person.get('activity') or {}).get('status') == 'interrupted'):
+        transition = _transition(state, task, 'claimed', 'work_task_resumed', person_id,
+                                 {'from': 'in_progress',
+                                  'progress_seconds': task.get('progress_seconds', 0)})
+    else:
+        raise ValueError('Only paused or interrupted role work may be resumed')
+    if person.get('location') != task.get('location_id'):
+        route = _known_route(state, person, task['location_id'])
+        if not route:
+            raise ValueError('Paused duty location is no longer reachable')
+        person['approach'] = {'id': f"approach-{person_id}-{task['id']}",
+                              'kind': 'role_task_travel', 'task_id': task['id'],
+                              'target': task['location_id'], 'purpose': task['purpose'],
+                              'source_event_id': transition['id']}
+        state, events = start_leg(state, person_id, task['location_id'], 'normal', rng,
+                                  route=route)
+        return state, [transition, *events]
+    return _start_resumed_role_duty(state, person_id, task, transition['id'], rng,
+                                    prefix=[transition])
+
+
+def _start_resumed_role_duty(state, person_id, task, source_event_id, rng=None, *, prefix=None):
+    person = state['people'][person_id]
+    remaining = max(1, task['duration_seconds'] - task.get('progress_seconds', 0))
+    started = _transition(state, task, 'in_progress', 'work_task_started', person_id,
+                          {'from': 'claimed', 'source_event_id': source_event_id})
+    state, events = _start_activity(state, person_id, 'work_task', remaining, rng)
+    person['activity'].update({'task_id': task['id'], 'purpose': task['purpose'],
+                               'location_id': task['location_id'],
+                               'started_progress_seconds': task.get('progress_seconds', 0),
+                               'progress_seconds': task.get('progress_seconds', 0)})
+    person['approach'] = {'id': person['activity']['id'], 'kind': 'work_task',
+                          'task_id': task['id'], 'target': task['location_id'],
+                          'intention_id': (person.get('intention') or {}).get('id')}
+    return state, [*(prefix or []), started, *events]
+
+
 def resolve_option(state, person_id, option, rng):
     if option.get('kind') == 'role_task_offer':
         return _create_offer(state, person_id, option)
     if option.get('kind') == 'role_task_offer_response':
         return _respond_to_offer(state, person_id, option)
     person = state['people'][person_id]
+    if option.get('kind') == 'work_task_resume':
+        task = state.get('work_tasks', {}).get(option.get('task_id'))
+        if task and task.get('source', {}).get('kind') == 'role_duty_schedule':
+            return _resume_role_duty(state, person_id, task, rng)
+    if option.get('kind') in ('work_task_claim', 'work_task_travel'):
+        task_id = option.get('task_id')
+        person['pending_observations'] = [
+            observation for observation in person.get('pending_observations', [])
+            if not (observation.get('kind') == 'work_task_became_available'
+                    and observation.get('task_id') == task_id)]
     current_approach = person.get('approach') or {}
     accepted = next((offer for offer in state.get('role_task_offers', {}).values()
                      if offer.get('worker_id') == person_id
@@ -454,6 +509,10 @@ def complete_role_duty(state, task_id, person_id, *, mode='complete'):
     if mode == 'arrive':
         task = state.get('work_tasks', {}).get(task_id)
         person = state['people'][person_id]
+        if (task and task.get('status') == 'claimed' and task.get('owner_id') == person_id
+                and person.get('location') == task.get('location_id')):
+            return _start_resumed_role_duty(state, person_id, task,
+                                            (person.get('approach') or {}).get('source_event_id'))
         accepted_offer = (state.get('role_task_offers', {}).get(task.get('offer_id'))
                           if task else None)
         accepted_assignment = (task and task.get('status') == 'offered'

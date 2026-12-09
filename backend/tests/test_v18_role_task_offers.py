@@ -11,6 +11,12 @@ def _decision(person_id, options, option_id, time):
                            answer={'request_id': request_id, 'option_id': option_id})
 
 
+def _move_test_clock_to(state, time):
+    state['time'] = time
+    state['schedule'] = [event for event in state.get('schedule', [])
+                         if event['time'] >= time]
+
+
 def test_manager_can_offer_kitchen_work_only_to_direct_report_head_chef():
     state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8501)
     handler = functions_for_version(CURRENT_SIMULATION_VERSION)
@@ -21,7 +27,7 @@ def test_manager_can_offer_kitchen_work_only_to_direct_report_head_chef():
                      if person.get('job', {}).get('title') == 'head_chef')
     cook = next(person for person in state['people'].values()
                 if person.get('job', {}).get('title') == 'cook')
-    state['time'] = task['due_at']
+    _move_test_clock_to(state, task['due_at'])
     task['status'] = 'available'
 
     options = handler['available_actions'](state, manager['id'])
@@ -41,7 +47,8 @@ def test_offer_recipient_can_accept_or_refuse_without_silent_ownership():
     manager = next(person for person in state['people'].values() if person['role'] == 'manager')
     head_chef = next(person for person in state['people'].values()
                      if person.get('job', {}).get('title') == 'head_chef')
-    state['time'] = task['due_at']
+    _move_test_clock_to(state, task['due_at'])
+    head_chef['location'] = task['location_id']
     task['status'] = 'available'
     manager_options = handler['available_actions'](state, manager['id'])
     offer_choice = next(option for option in manager_options
@@ -91,7 +98,7 @@ def test_head_chef_can_offer_only_to_direct_report_cooks():
                      if person.get('job', {}).get('title') == 'head_chef')
     cooks = [person for person in state['people'].values()
              if person.get('job', {}).get('title') == 'cook']
-    state['time'] = task['due_at']
+    _move_test_clock_to(state, task['due_at'])
     task['status'] = 'available'
 
     options = handler['available_actions'](state, head_chef['id'])
@@ -110,7 +117,8 @@ def test_accepting_supervisor_offer_owns_and_starts_the_task():
     manager = next(person for person in state['people'].values() if person['role'] == 'manager')
     head_chef = next(person for person in state['people'].values()
                      if person.get('job', {}).get('title') == 'head_chef')
-    state['time'] = task['due_at']
+    _move_test_clock_to(state, task['due_at'])
+    head_chef['location'] = task['location_id']
     task['status'] = 'available'
     manager_options = handler['available_actions'](state, manager['id'])
     offer_choice = next(option for option in manager_options
@@ -146,7 +154,7 @@ def test_defer_keeps_work_unowned_and_suppresses_reoffer_during_review_delay():
     manager = next(person for person in state['people'].values() if person['role'] == 'manager')
     head_chef = next(person for person in state['people'].values()
                      if person.get('job', {}).get('title') == 'head_chef')
-    state['time'] = task['due_at']
+    _move_test_clock_to(state, task['due_at'])
     task['status'] = 'available'
     manager_options = handler['available_actions'](state, manager['id'])
     offer_choice = next(option for option in manager_options
@@ -182,7 +190,7 @@ def test_offer_expires_if_reporting_eligibility_changes_before_acceptance():
     manager = next(person for person in state['people'].values() if person['role'] == 'manager')
     head_chef = next(person for person in state['people'].values()
                      if person.get('job', {}).get('title') == 'head_chef')
-    state['time'] = task['due_at']
+    _move_test_clock_to(state, task['due_at'])
     task['status'] = 'available'
     options = handler['available_actions'](state, manager['id'])
     choice = next(option for option in options if option.get('kind') == 'role_task_offer'
@@ -203,7 +211,7 @@ def test_offer_expires_if_reporting_eligibility_changes_before_acceptance():
 
 def test_remote_acceptance_reserves_work_until_arrival_then_starts_it():
     from simulation.domain.v14.simulation import complete_approach_v14
-    from simulation.domain.v16_tasks import complete_role_duty
+    from simulation.domain.v18_tasks import complete_role_duty
 
     state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8507)
     handler = functions_for_version(CURRENT_SIMULATION_VERSION)
@@ -212,7 +220,7 @@ def test_remote_acceptance_reserves_work_until_arrival_then_starts_it():
     manager = next(person for person in state['people'].values() if person['role'] == 'manager')
     head_chef = next(person for person in state['people'].values()
                      if person.get('job', {}).get('title') == 'head_chef')
-    state['time'] = task['due_at']
+    _move_test_clock_to(state, task['due_at'])
     task['status'] = 'available'
     manager_options = handler['available_actions'](state, manager['id'])
     create_offer = next(option for option in manager_options
@@ -264,7 +272,7 @@ def test_saved_offer_and_acceptance_choices_replay_identically():
                        if person['role'] == 'manager')
         head_chef = next(person for person in state['people'].values()
                          if person.get('job', {}).get('title') == 'head_chef')
-        state['time'] = task['due_at']
+        _move_test_clock_to(state, task['due_at'])
         task['status'] = 'available'
         options = handler['available_actions'](state, manager['id'])
         choice = next(option for option in options if option.get('kind') == 'role_task_offer'
@@ -289,7 +297,7 @@ def test_saved_offer_and_acceptance_choices_replay_identically():
 
 def test_accepted_remote_offer_expires_if_reporting_eligibility_changes_before_arrival():
     from simulation.domain.v14.simulation import complete_approach_v14
-    from simulation.domain.v16_tasks import complete_role_duty
+    from simulation.domain.v18_tasks import complete_role_duty
 
     state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8509)
     task = next(item for item in state['work_tasks'].values()
