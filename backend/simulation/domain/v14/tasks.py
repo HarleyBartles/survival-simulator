@@ -544,7 +544,7 @@ def available_tasks(state, department, now=None):
                  or task.get('status') == 'scheduled' and task.get('due_at', 0) <= moment)]
 
 
-def activate_due_tasks(state, now=None):
+def activate_due_tasks(state, now=None, *, work_delta=None):
     moment = state['time'] if now is None else now
     events = []
     for task in sorted(state.get('work_tasks', {}).values(), key=lambda item: item['id']):
@@ -555,10 +555,38 @@ def activate_due_tasks(state, now=None):
         task.setdefault('updates', []).append({'time': moment, 'actor_id': None,
                                                'from': 'scheduled', 'to': 'available',
                                                'reason': 'scheduled_due'})
-        events.append(make_event(state, 'work_task_became_available', [], task.get('room_id'),
-                                 {'task_id': task['id'], 'department': task['department'],
-                                  'task_type': task['type'], 'room_id': task.get('room_id'),
-                                  'source': deepcopy(task['source']), 'due_at': task['due_at']}))
+        observers = []
+        if task.get('source', {}).get('kind') == 'role_duty_schedule':
+            eligible = [person for person in state['people'].values()
+                        if person.get('job', {}).get('department') == task.get('department')
+                        and person.get('job', {}).get('title') in task.get('job_titles', ())]
+            observer_ids = {person['id'] for person in eligible}
+            observer_ids.update(person.get('job', {}).get('supervisor_id')
+                                for person in eligible
+                                if person.get('job', {}).get('supervisor_id'))
+            observers = sorted(person_id for person_id in observer_ids
+                               if (person := state['people'].get(person_id))
+                               and not person.get('escaped') and person.get('health') != 'dead'
+                               and person.get('infection', {}).get('status') not in ('turned', 'inactive'))
+        event = make_event(state, 'work_task_became_available', observers,
+                           task.get('room_id') or task.get('location_id'),
+                           {'task_id': task['id'], 'department': task['department'],
+                            'task_type': task['type'], 'room_id': task.get('room_id'),
+                            'location_id': task.get('location_id'),
+                            'source': deepcopy(task['source']), 'due_at': task['due_at'],
+                            'due_reason': task.get('due_reason', 'scheduled_due')})
+        events.append(event)
+        for person_id in observers:
+            person = state['people'][person_id]
+            person['next_decision_at'] = moment
+            person['decision_reasons'] = list(dict.fromkeys(
+                [*person.get('decision_reasons', []), 'role_duty_available']))
+            person.setdefault('pending_observations', []).append({
+                'event_id': event['id'], 'kind': event['kind'], 'time': moment,
+                'location': task.get('location_id'), 'task_id': task['id'],
+                'description': f"A {task['department']} duty became available"})
+            if work_delta is not None:
+                work_delta.record_decision_wakeup(person_id, 'role_duty_available', event['id'])
     state, reopened = review_deferred_tasks(state, moment)
     events.extend(reopened)
     return state, events
@@ -570,7 +598,8 @@ def _transition(state, task, status, kind, actor_id, details):
     update = {'time': state['time'], 'actor_id': actor_id, 'from': details.pop('from'),
               'to': status, **deepcopy(details)}
     task.setdefault('updates', []).append(update)
-    event = make_event(state, kind, [actor_id] if actor_id else [], task.get('room_id'),
+    event = make_event(state, kind, [actor_id] if actor_id else [],
+                       task.get('room_id') or task.get('location_id'),
                        {'task_id': task['id'], 'department': task['department'],
                         'task_type': task['type'], 'room_id': task.get('room_id'),
                         'source_request_id': task.get('source_request_id'),

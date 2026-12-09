@@ -58,11 +58,15 @@ def has_eligible_actor_v15(state):
         return has_eligible_actor_v14(state)
 
 
-def evolve_moment_v15(snapshot, decisions, *, work_delta=None):
+def evolve_moment_v15(snapshot, decisions, *, work_delta=None, additional_options_for=None,
+                      resolve_additional_option=None, complete_role_duty_fn=None):
     with _v14_state(snapshot):
         state, events = evolve_moment_v14(
             snapshot, decisions, work_delta=work_delta,
-            record_decision_provenance=True)
+            record_decision_provenance=True,
+            additional_options_for=additional_options_for,
+            resolve_additional_option=resolve_additional_option,
+            complete_role_duty_fn=complete_role_duty_fn)
     state['version'] = SIMULATION_VERSION
     return state, events
 

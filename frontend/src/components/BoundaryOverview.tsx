@@ -13,7 +13,8 @@ type Trace = {sequence:number; time:number; person_id:string; boundary_status:'o
     answer:{option_id:string}|null; failure:{code:string;message:string;attempts:number}|null}|null;
   before:Record<string,unknown>; after:Record<string,unknown>;
   before_tasks:Record<string,unknown>[]; after_tasks:Record<string,unknown>[];
-  observations:Record<string,unknown>[]; events:{id:string;time:number;kind:string;actors:string[];
+  before_offers:Record<string,unknown>[]; after_offers:Record<string,unknown>[];
+  observations:Record<string,unknown>[]; events:{id:string;time:number;kind:string;causal_relation:string;actors:string[];
     location:string|null;data:Record<string,unknown>}[]};
 
 export default function BoundaryOverview({runId, sequence, startTime, names, onSelectPerson, boundaryLabel}: {
@@ -89,7 +90,35 @@ export default function BoundaryOverview({runId, sequence, startTime, names, onS
           {trace.decision.failure&&<p>Recorded provider failure: {trace.decision.failure.code} · {trace.decision.failure.attempts} attempts · {trace.decision.failure.message}</p>}
           <details><summary>Frozen context and offered choices</summary><pre>{JSON.stringify(trace.decision.request.context,null,2)}</pre><ul>{trace.decision.request.options.map(option=><li key={option.id}>{option.label} ({option.id})</li>)}</ul></details>
         </>:<p>No decision packet for this person at this boundary.</p>}
-        <details><summary>{trace.boundary_status==='open'?'Frozen pre-decision state (no post-commit checkpoint yet)':'Frozen pre-decision snapshot and post-commit checkpoint'}</summary><pre>{JSON.stringify({before:trace.before,after:trace.after,before_tasks:trace.before_tasks,after_tasks:trace.after_tasks,observations:trace.observations,events:trace.events},null,2)}</pre></details>
+        {((trace.before_tasks?.length??0)+(trace.after_tasks?.length??0))>0&&<>
+          <h4>Related work tasks</h4>
+          <ul>{[...(trace.before_tasks??[]).map(task=>({...task,trace_state:'before'})),
+            ...(trace.after_tasks??[]).map(task=>({...task,trace_state:'after'}))].map((rawTask,index)=>{
+              const task=rawTask as Record<string,unknown>&{trace_state:string};
+              return <li key={`${String(task.id)}-${task.trace_state}-${index}`}>
+              {String(task.trace_state)} · {String(task.purpose??task.type??'work')} · {String(task.status)} · task {String(task.id)}
+              {Boolean(task.location_id||task.room_id)&&` · ${String(task.location_id??task.room_id).replaceAll('_',' ')}`}
+              {Boolean(task.result)&&` · result ${JSON.stringify(task.result)}`}
+            </li>})}</ul>
+        </>}
+        {((trace.before_offers?.length??0)+(trace.after_offers?.length??0))>0&&<>
+          <h4>Related staff task offers</h4>
+          <ul>{[...(trace.before_offers??[]).map(offer=>({...offer,trace_state:'before'})),
+            ...(trace.after_offers??[]).map(offer=>({...offer,trace_state:'after'}))].map((rawOffer,index)=>{
+              const offer=rawOffer as Record<string,unknown>&{trace_state:string};
+              return <li key={`${String(offer.id)}-${offer.trace_state}-${index}`}>
+              {String(offer.trace_state)} · {String(offer.status)} · offer {String(offer.id)} · task {String(offer.task_id)}
+            </li>})}</ul>
+        </>}
+        {trace.events.length>0&&<details><summary>Linked task and outcome events ({trace.events.length})</summary>
+          <ol>{trace.events.map((event,index)=><li key={`${event.id}-${index}`}>
+            {event.causal_relation.replaceAll('_',' ')} · {event.kind.replaceAll('_',' ')} · {String(event.id)}
+            {typeof event.data.task_id==='string'&&` · task ${event.data.task_id}`}
+            {typeof event.data.offer_id==='string'&&` · offer ${event.data.offer_id}`}
+            {typeof event.data.reason==='string'&&` · ${event.data.reason.replaceAll('_',' ')}`}
+          </li>)}</ol>
+        </details>}
+        <details><summary>{trace.boundary_status==='open'?'Frozen pre-decision state (no post-commit checkpoint yet)':'Frozen pre-decision snapshot and post-commit checkpoint'}</summary><pre>{JSON.stringify({before:trace.before,after:trace.after,before_tasks:trace.before_tasks,after_tasks:trace.after_tasks,before_offers:trace.before_offers,after_offers:trace.after_offers,observations:trace.observations,events:trace.events},null,2)}</pre></details>
       </>}
     </div>}
   </section>;

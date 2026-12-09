@@ -13,6 +13,8 @@ function familySummary(event: SimEvent, people: Map<string, string>) {
   const hosts = names(event.actors.filter(id => !Array.isArray(event.data.visitor_ids)
     || !event.data.visitor_ids.includes(id)));
   const purpose = value('purpose').replaceAll('_', ' ');
+  const location = typeof event.location === 'string'
+    ? event.location.replaceAll('_', ' ') : '';
   const statedReason = value('stated_reason');
   const roomCleaning = room || 'the assigned room';
   const taskWorker = people.get(value('worker_id')) ?? (value('worker_id') || 'a housekeeper');
@@ -75,10 +77,10 @@ function familySummary(event: SimEvent, people: Map<string, string>) {
   }
   if (event.kind === 'family_travel_started') return `Family travel to ${destination} started with ${actorNames}.`;
   if (event.kind === 'family_travel_interrupted') return `Family travel interrupted: ${value('reason').replaceAll('_', ' ')}.`;
-  if (event.kind === 'family_travel_arrived') return `Family arrived at ${event.location.replaceAll('_', ' ')}.`;
+  if (event.kind === 'family_travel_arrived') return `Family arrived${location ? ` at ${location}` : ''}.`;
   if (event.kind === 'family_help_offered') return `${names(event.actors.slice(0, 1))} offered to help ${names(event.actors.slice(1))}.`;
   if (event.kind === 'family_help_called') return `${actorNames} called for help finding their family.`;
-  if (event.kind === 'family_member_separated') return `${actorNames} became separated at ${event.location.replaceAll('_', ' ')}.`;
+  if (event.kind === 'family_member_separated') return `${actorNames} became separated${location ? ` at ${location}` : ''}.`;
   if (event.kind === 'family_sighting_reported') return `${names(event.actors.slice(0, 1))} heard from ${names(event.actors.slice(1))} that ${names([value('target_person_id')])} was last seen at ${value('location').replaceAll('_', ' ')}.`;
   if (event.kind === 'family_help_refused') return `${names(event.actors.slice(0, 1))} declined an offer of help from ${names(event.actors.slice(1))}.`;
   if (event.kind === 'family_help_offer_expired') return `A help offer for ${names(event.actors.slice(1))} expired before it could be accepted.`;
@@ -87,7 +89,7 @@ function familySummary(event: SimEvent, people: Map<string, string>) {
   if (event.kind === 'family_temporary_care_ended') return `Temporary care ended: ${value('end_reason').replaceAll('_', ' ')}.`;
   if (event.kind === 'family_reunion_search_started') return `${actorNames} started a reunion search toward ${destination}.`;
   if (event.kind === 'family_care_journey_started') return `${actorNames} traveled together to ${destination}.`;
-  if (event.kind === 'family_reunited') return `${actorNames} reunited at ${event.location.replaceAll('_', ' ')}.`;
+  if (event.kind === 'family_reunited') return `${actorNames} reunited${location ? ` at ${location}` : ''}.`;
   if (event.kind === 'recreation_completed') return `${actorNames} finished ${value('activity').replaceAll('_', ' ')}.`;
   return null;
 }
@@ -96,8 +98,8 @@ export default function Timeline({events, startTimeSeconds, more, people, select
   events: SimEvent[]; startTimeSeconds: number; more?: () => void; people: Map<string, string>; selectPerson: (id: string) => void;
 }) {
   return <section><h2>Timeline</h2>{events.length === 0 ? <p>No events yet.</p> : <ol>{events.map(event =>
-    <li key={event.id}><strong>{scenarioClock(startTimeSeconds, event.moment)}</strong> {familySummary(event, people) ?? event.kind.replaceAll('_', ' ')} at{' '}
-      <a href={`#hotel-location-${event.location}`}>{event.location.replaceAll('_', ' ')}</a>{' '}
+    <li key={event.id}><strong>{scenarioClock(startTimeSeconds, event.moment)}</strong> {familySummary(event, people) ?? event.kind.replaceAll('_', ' ')}{' '}
+      {event.location && <>at <a href={`#hotel-location-${event.location}`}>{event.location.replaceAll('_', ' ')}</a>{' '}</>}
       {event.actors.map((actor, index) => <span key={actor}>{index > 0 ? ', ' : ''}
         <button className="timeline-link" onClick={() => selectPerson(actor)}
           aria-label={`View ${people.get(actor) ?? actor}`}>{people.get(actor) ?? actor}</button>

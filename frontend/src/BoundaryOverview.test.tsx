@@ -76,8 +76,24 @@ function personTrace(personId:string,sequence=0,status:'open'|'committed'='commi
     request:{context:{note:`${personId} frozen context`},options:[{id:'stay',label:'Stay'}]},
     answer:status==='open'?null:{option_id:'stay'},failure:null},
   before:{location:'room'},after:status==='open'?null:{location:'room'},
-  before_tasks:[],after_tasks:[],observations:[],events:[]
+  before_tasks:[],after_tasks:[],before_offers:[],after_offers:[],observations:[],events:[]
 }; }
+
+test('shows task offer state and linked task ID in the person trace',async()=>{
+  const offered={id:'offer-12',task_id:'duty-meal-preparation-1',status:'accepted',
+    supervisor_id:'chef',worker_id:'cook'};
+  vi.stubGlobal('fetch',vi.fn(async(url:string)=>url.includes('/people/')
+    ?response({...personTrace('cook'),before_tasks:[{id:offered.task_id,purpose:'Prepare meals',
+      location_id:'kitchen',status:'offered',result:null}],after_tasks:[{id:offered.task_id,
+      purpose:'Prepare meals',location_id:'kitchen',status:'in_progress'}],before_offers:[offered],after_offers:[offered]})
+    :response({...summary(),decision_groups:[{reason:'scheduled_review',count:1,people:[
+      {person_id:'cook',person_name:'Casey Cook',request_id:'0:cook'}]}]})));
+  render(<BoundaryOverview runId="role-work" sequence={0} startTime={64800}
+    names={new Map([['cook','Casey Cook']])} onSelectPerson={()=>{}}/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Casey Cook'}));
+  expect(await screen.findByText(/before · Prepare meals · offered · task duty-meal-preparation-1/)).toBeInTheDocument();
+  expect(screen.getByText(/after · accepted · offer offer-12 · task duty-meal-preparation-1/)).toBeInTheDocument();
+});
 
 test('shows pending decisions from the open boundary summary',async()=>{
   vi.stubGlobal('fetch',vi.fn(async(url:string)=>url.includes('/people/')

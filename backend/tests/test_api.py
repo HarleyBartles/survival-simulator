@@ -346,10 +346,10 @@ def test_playback_exposes_the_selected_persons_owned_work_task(client):
 
     assert projected['work_task'] == {
         key: task.get(key) for key in
-        ('id', 'type', 'purpose', 'room_id', 'status', 'owner_id',
+        ('id', 'type', 'purpose', 'room_id', 'location_id', 'status', 'owner_id',
          'assignee_id', 'source_request_id', 'source_request_ids',
          'source_event_id', 'source_decision_option_id', 'progress_seconds',
-         'duration_seconds', 'due_at', 'review_at')
+         'supervisor_id', 'duration_seconds', 'due_at', 'review_at', 'result')
     } | {'waiting_reason': 'Waiting for the room occupant to respond', 'last_outcome': None}
     guest = next(person for person in playback['people'] if person['role'] == 'guest')
     assert guest['work_task'] is None
@@ -444,7 +444,68 @@ def test_playback_projects_request_and_offer_context_only_to_named_participants(
     assert unrelated_detail['person']['task_offers'] == []
 
 
-def test_playback_exposes_offering_needs_and_completion_events_without_private_knowledge(client):
+def test_playback_and_person_trace_expose_role_duties_only_to_participants(client):
+    from copy import deepcopy
+
+    run_id = services.create_run(1915)
+    run = SimulationRun.objects.get(pk=run_id)
+    state = deepcopy(run.checkpoint)
+    supervisor = next(person for person in state['people'].values()
+                      if person.get('job', {}).get('title') == 'head_chef')
+    worker = next(person for person in state['people'].values()
+                  if person.get('job', {}).get('supervisor_id') == supervisor['id'])
+    unrelated = next(person for person in state['people'].values()
+                     if person.get('role') == 'security')
+    task = next(task for task in state['work_tasks'].values()
+                if task.get('type') == 'meal_preparation')
+    task.update({'status': 'available', 'location_id': 'kitchen'})
+    offer = {'id': 'role-offer-test', 'task_id': task['id'], 'supervisor_id': supervisor['id'],
+             'worker_id': worker['id'], 'status': 'pending', 'created_at': 900,
+             'event_id': 'role-offered-event', 'response_event_id': None}
+    state['role_task_offers'] = {offer['id']: offer}
+    blocked_task = deepcopy(task)
+    blocked_task.update({'id': f"{task['id']}-blocked-example", 'status': 'blocked',
+                         'assignee_id': worker['id'], 'progress_seconds': task['duration_seconds'],
+                         'result': {'status': 'blocked', 'reason': 'missing_food'}})
+    state['work_tasks'][blocked_task['id']] = blocked_task
+    event = {'id': 'role-offered-event', 'moment': state['time'], 'kind': 'role_task_offered',
+             'actors': [supervisor['id'], worker['id']], 'location': 'kitchen',
+             'data': {'task_id': task['id'], 'offer_id': offer['id'], 'supervisor_id': supervisor['id'],
+                      'worker_id': worker['id']}}
+    run.initial_state = deepcopy(state)
+    run.checkpoint = state
+    run.save(update_fields=['initial_state', 'checkpoint'])
+    moment = Moment.objects.create(run=run, sequence=0, time=state['time'], status='committed',
+                                   snapshot=deepcopy(state))
+    Checkpoint.objects.create(run=run, moment=moment, snapshot=deepcopy(state))
+    WorldEvent.objects.create(run=run, moment=moment, sequence=1000000, payload=event)
+
+    playback = client.get(f'/api/runs/{run_id}/playback/?sequence=0').json()
+    by_id = {person['id']: person for person in playback['people']}
+    assert by_id[supervisor['id']]['job']['title'] == 'head_chef'
+    assert by_id[worker['id']]['work_task']['id'] == blocked_task['id']
+    assert by_id[worker['id']]['work_task']['location_id'] == 'kitchen'
+    assert by_id[worker['id']]['work_task']['result'] == {'status': 'blocked', 'reason': 'missing_food'}
+    assert by_id[supervisor['id']]['role_task_offers'][0]['id'] == offer['id']
+    assert by_id[worker['id']]['role_task_offers'][0]['id'] == offer['id']
+    assert by_id[unrelated['id']]['role_task_offers'] == []
+
+    trace = client.get(f"/api/runs/{run_id}/boundaries/0/people/{worker['id']}/").json()
+    assert trace['before_offers'][0]['id'] == offer['id']
+    assert trace['after_offers'][0]['status'] == 'pending'
+    assert any(item['id'] == task['id'] for item in trace['before_tasks'])
+    assert any(item['id'] == event['id'] and item['causal_relation'] == 'role_task'
+               for item in trace['events'])
+    outsider_trace = client.get(f"/api/runs/{run_id}/boundaries/0/people/{unrelated['id']}/").json()
+    assert outsider_trace['before_offers'] == []
+    worker_detail = client.get(f"/api/runs/{run_id}/people/{worker['id']}/").json()['person']
+    outsider_detail = client.get(f"/api/runs/{run_id}/people/{unrelated['id']}/").json()['person']
+    assert worker_detail['role_task_offers'][0]['id'] == offer['id']
+    assert outsider_detail['role_task_offers'] == []
+    assert any(item['id'] == task['id'] for item in worker_detail['work_tasks'])
+
+
+def test_playback_exposes_offering_progress_without_private_knowledge(client):
     from copy import deepcopy
 
     run_id = services.create_run(18)
@@ -479,9 +540,11 @@ def test_playback_exposes_offering_needs_and_completion_events_without_private_k
     assert initial_guest['needs']['hunger'] == 500
     assert finished_guest['needs']['hunger'] < 500
     assert 'known_offerings' not in initial_guest
-    assert any(event['kind'] == 'offering_completed'
+    assert any(event['kind'] == 'offering_started'
                and event['data']['offering_id'] == 'restaurant_meal'
                for event in completed['events'])
+    assert finished_guest['activity']['status'] == 'active'
+    assert finished_guest['activity']['ends_at'] == 1800
 
 
 def test_playback_rejects_unknown_snapshot_version_with_actionable_error(client):

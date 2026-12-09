@@ -41,7 +41,13 @@ def available_decisions_v17(state, person_id):
     if has_perceived_danger:
         danger_filtered = options
     else:
-        danger_filtered = [option for option in options if option.get('id') != 'hide']
+        danger_filtered = [
+            option for option in options
+            if option.get('id') != 'hide'
+            and option.get('id') != 'wait:safety:place'
+            and not (option.get('kind') == 'intention_change'
+                     and option.get('intention_kind') == 'safety')
+        ]
     offerings = {item['id']: item for item in state.get('location_offerings', [])}
     meal_threshold = min((item['need_thresholds'].get('hunger', 0)
                           for item in offerings.values()
@@ -162,7 +168,9 @@ def has_eligible_actor_v17(state):
         return has_eligible_actor_v14(state)
 
 
-def evolve_moment_v17(snapshot, decisions, *, work_delta=None):
+def evolve_moment_v17(snapshot, decisions, *, work_delta=None,
+                      additional_options_for=None, resolve_additional_option=None,
+                      complete_role_duty_fn=None, decision_options_for=None):
     working = deepcopy(snapshot)
     from types import SimpleNamespace
     translated = []
@@ -191,7 +199,11 @@ def evolve_moment_v17(snapshot, decisions, *, work_delta=None):
     with _v14_state(working):
         state, events = evolve_moment_v14(
             working, translated, work_delta=work_delta,
-            record_decision_provenance=True)
+            record_decision_provenance=True,
+            additional_options_for=additional_options_for,
+            decision_options_for=decision_options_for,
+            resolve_additional_option=resolve_additional_option,
+            complete_role_duty_fn=complete_role_duty_fn)
     for event in events:
         data = event.get('data') or {}
         request_id = data.get('decision_request_id')

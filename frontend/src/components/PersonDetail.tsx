@@ -8,10 +8,16 @@ export default function PersonDetail({details, close, onLoadEarlier}: {details: 
   const liveHistory = history.filter(item => item.provenance !== 'generated_background');
   const profileFields = ['traits', 'panic', 'concerns', 'priorities', 'skills', 'health', 'infection', 'needs',
     'knowledge', 'attempts', 'possessions', 'activity', 'known_person_locations', 'known_room_locations',
-    'service_requests', 'task_offers', 'work_tasks',
+    'job', 'service_requests', 'task_offers', 'role_task_offers', 'work_tasks',
     'pending_room_access_request_ids', 'room_access_authority', 'family_separations', 'temporary_care'];
   return <section><div className="heading"><h2>{person.name}</h2><button onClick={close}>Close</button></div>
-    <p>{person.role}{typeof person.age === 'number' ? ` · age ${person.age}` : ''}{person.gender ? ` · ${String(person.gender)}` : ''}</p>
+    <p>{person.role}{typeof person.job === 'object' && person.job !== null
+      ? ` · ${String((person.job as Record<string, unknown>).title).replaceAll('_', ' ')} · ${String((person.job as Record<string, unknown>).department).replaceAll('_', ' ')}` : ''}
+      {typeof person.age === 'number' ? ` · age ${person.age}` : ''}{person.gender ? ` · ${String(person.gender)}` : ''}</p>
+    {typeof person.job === 'object' && person.job !== null
+      && typeof (person.job as Record<string, unknown>).supervisor_id === 'string'
+      && <p>Reports to {relatedPeople.find(relation => relation.person_id === (person.job as Record<string, unknown>).supervisor_id)?.name
+        ?? String((person.job as Record<string, unknown>).supervisor_id)}</p>}
     {typeof person.family_role === 'string' && <p>Family role: {person.family_role}</p>}
     {typeof person.temporary_caregiver_id === 'string' && <p>Temporary caregiver: {relatedPeople.find(relation => relation.person_id === person.temporary_caregiver_id)?.name ?? person.temporary_caregiver_id}</p>}
     {typeof person.temporary_care === 'object' && person.temporary_care !== null && <p>Temporary care: {JSON.stringify(person.temporary_care)}</p>}

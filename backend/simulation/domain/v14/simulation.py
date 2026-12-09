@@ -92,10 +92,17 @@ def _start_offering(state, person_id, offering_id):
     return state, events
 
 
-def complete_approach_v14(state, person_id, rng=None):
+def complete_approach_v14(state, person_id, rng=None, *, complete_role_duty_fn=None):
     person = state['people'][person_id]
     approach = person.get('approach') or {}
     activity = person.get('activity') or {}
+    if (approach.get('kind') == 'role_task_travel'
+            and complete_role_duty_fn is not None):
+        if (person.get('location') != approach.get('target')
+                or activity and (activity.get('kind') != 'travel'
+                                 or activity.get('ends_at', 0) > state['time'])):
+            return state, []
+        return complete_role_duty_fn(state, approach['task_id'], person_id, mode='arrive')
     if approach.get('kind') == 'work_task':
         if activity.get('kind') != 'work_task' or activity.get('ends_at', 0) > state['time']:
             return state, []
@@ -106,6 +113,9 @@ def complete_approach_v14(state, person_id, rng=None):
         person['activity'] = None
         person['approach'] = None
         person['next_decision_at'] = state['time']
+        if (task.get('source', {}).get('kind') == 'role_duty_schedule'
+                and complete_role_duty_fn is not None):
+            return complete_role_duty_fn(state, task_id, person_id)
         person.setdefault('decision_reasons', []).append('work_task_completed')
         return complete_task(state, task_id, person_id)
     if approach.get('kind') == 'use_offering' and activity.get('kind') != 'offering':
@@ -147,6 +157,8 @@ def _start_cleaning_on_entry(state, events):
 
 
 def _pause_owned_task_for_other_choice(state, person_id, option):
+    if option.get('id') == 'continue':
+        return
     if option.get('kind') in {'work_task_claim', 'work_task_key_entry',
                               'work_task_resume', 'work_task_release', 'work_task_defer'}:
         return
@@ -185,11 +197,15 @@ def _release_reception_post_for_other_choice(state, person_id, option):
         state.setdefault('_pending_task_events', []).append(event)
 
 
-def advance_v14(state, until, rng, *, work_delta=None):
-    state, activated = activate_due_tasks(state)
-    state, advanced = advance_v4(state, until, rng, complete_approach_fn=complete_approach_v14,
-                                  work_delta=work_delta)
-    state, due = activate_due_tasks(state)
+def advance_v14(state, until, rng, *, work_delta=None, complete_role_duty_fn=None,
+                decision_options_for=None):
+    state, activated = activate_due_tasks(state, work_delta=work_delta)
+    complete_approach = lambda current, person_id, randomizer: complete_approach_v14(
+        current, person_id, randomizer, complete_role_duty_fn=complete_role_duty_fn)
+    state, advanced = advance_v4(state, until, rng, complete_approach_fn=complete_approach,
+                                  work_delta=work_delta,
+                                  decision_options_for=decision_options_for)
+    state, due = activate_due_tasks(state, work_delta=work_delta)
     request_reviews = review_deferred_guest_service_requests(state)
     expired = expire_guest_service_requests(state)
     return state, [*activated, *advanced, *due, *request_reviews, *expired]
@@ -497,9 +513,15 @@ def _expire_room_requests(state, *, work_delta=None):
 
 
 def evolve_moment_v14(snapshot, decisions, *, work_delta=None,
-                      record_decision_provenance=False):
+                      record_decision_provenance=False, additional_options_for=None,
+                      decision_options_for=None, resolve_additional_option=None,
+                      complete_role_duty_fn=None):
     def resolve_one_v14(state, person_id, option_id, rng, offered):
         option = next(item for item in offered if item['id'] == option_id)
+        if resolve_additional_option is not None:
+            additional = resolve_additional_option(state, person_id, option, rng)
+            if additional is not None:
+                return additional
         person = state['people'][person_id]
         _pause_owned_task_for_other_choice(state, person_id, option)
         _release_reception_post_for_other_choice(state, person_id, option)
@@ -781,8 +803,18 @@ def evolve_moment_v14(snapshot, decisions, *, work_delta=None,
         return state, events
 
     snapshot, cancellation_events = cancel_invalid_family_travel_requests(snapshot)
-    state, events = evolve_moment_v4(snapshot, decisions, options_for=available_decisions_v14,
-                                     resolve_one=resolve_one_v14, advance=advance_v14,
+    def options_for(state, person_id):
+        if decision_options_for is not None:
+            return decision_options_for(state, person_id)
+        options = available_decisions_v14(state, person_id)
+        return (options + additional_options_for(state, person_id)
+                if additional_options_for is not None else options)
+
+    advance = lambda current, until, rng, **kwargs: advance_v14(
+        current, until, rng, complete_role_duty_fn=complete_role_duty_fn,
+        decision_options_for=options_for, **kwargs)
+    state, events = evolve_moment_v4(snapshot, decisions, options_for=options_for,
+                                     resolve_one=resolve_one_v14, advance=advance,
                                      work_delta=work_delta,
                                      record_decision_provenance=record_decision_provenance)
     pending_task_events = state.pop('_pending_task_events', [])
