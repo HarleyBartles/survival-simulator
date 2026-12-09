@@ -474,11 +474,16 @@ def boundary_person_trace(request, run_id, sequence, person_id):
         for boundary_sequence, event_sequence, payload in adjacent_rows:
             data = payload.get('data') or {}
             link = None
+            task_participants = set(payload.get('actors') or [])
+            task_participants.update(data.get('observed_by') or [])
+            task_participants.update(data.get('recipients') or [])
+            task_participants.update((data.get('worker_id'), data.get('supervisor_id')))
             if payload.get('id') in source_event_ids or data.get('source_event_id') in direct_event_ids:
                 link = 'source_event'
             elif data.get('source_activity_id') in activity_ids or data.get('activity_id') in activity_ids:
                 link = 'source_activity'
-            elif data.get('source_task_id') in task_ids or data.get('task_id') in task_ids:
+            elif ((data.get('source_task_id') in task_ids or data.get('task_id') in task_ids)
+                  and person_id in task_participants):
                 link = 'source_task'
             if link:
                 causal_events.append((boundary_sequence, event_sequence, payload, link))

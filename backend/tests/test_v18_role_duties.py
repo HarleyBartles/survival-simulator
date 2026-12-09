@@ -337,6 +337,48 @@ def test_incapacitated_remote_assignee_releases_accepted_role_duty():
     assert 'dead' not in supervisor_notice['description']
 
 
+def test_released_remote_offer_is_not_attached_to_the_next_worker_claim():
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8507)
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    manager = next(person for person in state['people'].values() if person['role'] == 'manager')
+    worker = next(person for person in state['people'].values()
+                  if person.get('job', {}).get('title') == 'head_chef')
+    replacement = next(person for person in state['people'].values()
+                       if person.get('job', {}).get('title') == 'cook')
+    task = next(item for item in state['work_tasks'].values()
+                if item['type'] == 'meal_preparation')
+    _move_test_clock_to(state, task['due_at'])
+    task['status'] = 'available'
+    worker['location'] = 'lobby'
+    offer_choice = next(option for option in handler['available_actions'](state, manager['id'])
+                        if option.get('kind') == 'role_task_offer'
+                        and option.get('worker_id') == worker['id'])
+    state, _ = resolve_option(state, manager['id'], offer_choice, None)
+    accept_choice = next(option for option in handler['available_actions'](state, worker['id'])
+                         if option.get('kind') == 'role_task_offer_response'
+                         and option.get('response') == 'accept')
+    state, _ = resolve_option(state, worker['id'], accept_choice, None)
+    worker = state['people'][worker['id']]
+    task = state['work_tasks'][task['id']]
+    resolve_option(state, worker['id'], {'id': 'choose-rest', 'kind': 'intention_change',
+                                         'intention_kind': 'rest'}, None)
+    task = state['work_tasks'][task['id']]
+    replacement = state['people'][replacement['id']]
+    replacement['location'] = task['location_id']
+    choice = next(option for option in handler['available_actions'](state, replacement['id'])
+                  if option.get('kind') == 'work_task_claim'
+                  and option.get('task_id') == task['id'])
+
+    _, events = resolve_option(state, replacement['id'], choice, None)
+
+    claim = next(event for event in events if event['kind'] == 'work_task_claimed')
+    assert state['role_task_offers'][accept_choice['offer_id']]['status'] == 'released'
+    assert 'offer_id' not in task
+    assert 'offered_by' not in task
+    assert 'offer_id' not in claim['data']
+    assert 'offer_event_id' not in claim['data']
+
+
 def test_filtered_observation_does_not_make_engine_repeat_an_empty_same_time_boundary():
     state = scenario_for_version(CURRENT_SIMULATION_VERSION, 88201)
     person = next(person for person in state['people'].values()

@@ -197,6 +197,12 @@ def _is_eligible_report(state, supervisor_id, worker_id, task):
                 and supervisor.get('role') != 'guest')
 
 
+def _release_task_reservation(task):
+    task.update({'status': 'available', 'assignee_id': None})
+    task.pop('offer_id', None)
+    task.pop('offered_by', None)
+
+
 def _create_offer(state, supervisor_id, option):
     task = state.get('work_tasks', {}).get(option.get('task_id'))
     worker_id = option.get('worker_id')
@@ -282,7 +288,7 @@ def _respond_to_offer(state, worker_id, option):
         route = _known_route(state, worker, task.get('location_id'))
         if route is None:
             offer.update({'status': 'expired', 'expired_at': state['time']})
-            task.update({'status': 'available', 'assignee_id': None})
+            _release_task_reservation(task)
             event = make_event(state, 'role_task_offer_expired',
                                [worker_id, offer['supervisor_id']], worker.get('location'),
                                {'offer_id': offer['id'], 'task_id': task['id'],
@@ -334,9 +340,7 @@ def process_stale_offers(state):
             if status == 'pending':
                 continue
         if accepted_assignment and not eligible:
-            task.update({'status': 'available', 'assignee_id': None})
-            task.pop('offer_id', None)
-            task.pop('offered_by', None)
+            _release_task_reservation(task)
             task.setdefault('updates', []).append({
                 'time': state['time'], 'actor_id': None, 'from': 'offered',
                 'to': 'available', 'reason': 'offered_worker_no_longer_eligible',
@@ -526,7 +530,7 @@ def resolve_option(state, person_id, option, rng):
         cancelled = _cancel_travel(state, person, 'selected_another_activity')
         task = state['work_tasks'].get(accepted['task_id'])
         if task and task.get('status') == 'offered' and task.get('assignee_id') == person_id:
-            task.update({'status': 'available', 'assignee_id': None})
+            _release_task_reservation(task)
         accepted.update({'status': 'released', 'released_at': state['time']})
         event = make_event(state, 'role_task_offer_released',
                            [person_id, accepted['supervisor_id']],
@@ -584,7 +588,7 @@ def complete_role_duty(state, task_id, person_id, *, mode='complete'):
                                and (accepted_offer or {}).get('status') == 'accepted')
         if (accepted_assignment and not _is_eligible_report(
                 state, accepted_offer['supervisor_id'], person_id, task)):
-            task.update({'status': 'available', 'assignee_id': None})
+            _release_task_reservation(task)
             accepted_offer.update({'status': 'expired', 'expired_at': state['time']})
             person['approach'] = None
             event = make_event(state, 'role_task_offer_expired',

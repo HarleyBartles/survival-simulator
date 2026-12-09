@@ -219,6 +219,57 @@ def test_person_boundary_trace_returns_only_that_persons_packet_and_direct_outco
     assert trace['events'][2]['boundary_sequence'] == 1
 
 
+def test_person_trace_does_not_include_another_workers_private_offer_for_same_task(client):
+    run_id = services.create_run(6010)
+    run = SimulationRun.objects.get(pk=run_id)
+    before = deepcopy(run.checkpoint)
+    supervisor = next(person for person in before['people'].values()
+                      if person.get('job', {}).get('title') == 'head_chef')
+    workers = sorted((person for person in before['people'].values()
+                      if person.get('job', {}).get('supervisor_id') == supervisor['id']),
+                     key=lambda item: item['id'])
+    first_worker, second_worker = workers[:2]
+    task = next(task for task in before['work_tasks'].values()
+                if task.get('type') == 'meal_preparation')
+    offer_a = {'id': 'offer-private-a', 'task_id': task['id'],
+               'supervisor_id': supervisor['id'], 'worker_id': first_worker['id'],
+               'status': 'pending', 'created_at': 10, 'event_id': 'event-offer-a'}
+    offer_b = {'id': 'offer-private-b', 'task_id': task['id'],
+               'supervisor_id': supervisor['id'], 'worker_id': second_worker['id'],
+               'status': 'pending', 'created_at': 20, 'event_id': 'event-offer-b'}
+    after_first = deepcopy(before)
+    after_first['role_task_offers'] = {offer_a['id']: offer_a}
+    after_second = deepcopy(after_first)
+    after_second['role_task_offers'][offer_b['id']] = offer_b
+    run.initial_state = deepcopy(before)
+    run.checkpoint = deepcopy(after_second)
+    run.save(update_fields=['initial_state', 'checkpoint'])
+
+    first_moment = Moment.objects.create(run=run, sequence=0, time=10,
+                                         status='committed', snapshot=deepcopy(before))
+    Checkpoint.objects.create(run=run, moment=first_moment, snapshot=deepcopy(after_first))
+    second_moment = Moment.objects.create(run=run, sequence=1, time=20,
+                                          status='committed', snapshot=deepcopy(after_first))
+    Checkpoint.objects.create(run=run, moment=second_moment, snapshot=deepcopy(after_second))
+    WorldEvent.objects.create(run=run, moment=first_moment, sequence=1,
+        payload={'id': 'event-offer-a', 'moment': 10, 'kind': 'role_task_offered',
+                 'actors': [supervisor['id'], first_worker['id']], 'location': 'kitchen',
+                 'data': {'offer_id': offer_a['id'], 'task_id': task['id'],
+                          'supervisor_id': supervisor['id'],
+                          'worker_id': first_worker['id']}})
+    WorldEvent.objects.create(run=run, moment=second_moment, sequence=2,
+        payload={'id': 'event-offer-b', 'moment': 20, 'kind': 'role_task_offered',
+                 'actors': [supervisor['id'], second_worker['id']], 'location': 'kitchen',
+                 'data': {'offer_id': offer_b['id'], 'task_id': task['id'],
+                          'supervisor_id': supervisor['id'],
+                          'worker_id': second_worker['id']}})
+
+    trace = client.get(
+        f'/api/runs/{run_id}/boundaries/0/people/{first_worker["id"]}/').json()
+
+    assert [event['id'] for event in trace['events']] == ['event-offer-a']
+
+
 def test_person_trace_keeps_a_decision_with_no_emitted_event(client):
     run_id = services.create_run(6008)
     run = SimulationRun.objects.get(pk=run_id)
