@@ -137,7 +137,7 @@
 ### Task 5: Run bounded end-to-end behavior and close 6d
 
 - [x] Run focused backend request/task, v13 task behavior, replay and API tests; run frontend Timeline/PersonDetail tests and production build.
-- [ ] Run the repository-declared pre-commit gate on the staged tree.
+- [x] Check the repository for an installed or declared pre-commit gate. None is configured in this checkout; the focused backend/frontend tests and frontend production build above passed, and no full-suite run was added.
 - [x] Run one bounded real-Jev scenario with a 180-simulated-second cap to exercise request/forward/manager/worker choices. The post was already claimed in the seeded opening state, so this run did not prove a Jev-selected post claim. Preserve provider failures as recorded failures, and retain no credentials or raw provider packets in Git.
 - [x] Inspect the request and task events from run creation through manager forwarding and a worker response; confirm behavior is explainable and no unrelated person receives the report.
 - [ ] Update this plan, the 6c.10 closeout and roadmap checkboxes; mark 6d complete only after implementation is merged and fresh-reviewed.
