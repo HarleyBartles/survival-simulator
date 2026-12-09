@@ -2,6 +2,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 from simulation.domain.v14.tasks import activate_due_tasks, pause_task, release_task
+from simulation.domain.v14.simulation import _start_offering
 from simulation.domain.v4.travel import start_leg
 from simulation.domain.v18_tasks import resolve_option
 from simulation.domain.versions import CURRENT_SIMULATION_VERSION, functions_for_version, scenario_for_version
@@ -136,6 +137,93 @@ def test_accepting_remote_offer_interrupts_existing_travel():
 
     assert any(event['kind'] == 'travel_interrupted' for event in events)
     assert state['people'][worker['id']]['approach']['task_id'] == task['id']
+
+
+def test_due_duty_allows_worker_to_continue_meal_or_interrupt_it():
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8501)
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    worker = next(person for person in state['people'].values() if person['role'] == 'restaurant')
+    worker['location'] = 'restaurant'
+    worker['intention'] = {'id': 'meal', 'kind': 'food_water', 'status': 'active',
+                           'started_at': 0, 'target': None}
+    worker['needs']['hunger'] = 400
+    state, _ = _start_offering(state, worker['id'], 'restaurant_meal')
+    _move_test_clock_to(state, 1200)
+    state, _ = activate_due_tasks(state)
+    options = handler['available_actions'](state, worker['id'])
+    continue_option = next(option for option in options if option['id'] == 'continue_current_activity')
+    claim = next(option for option in options if option.get('kind') == 'work_task_claim')
+    continued, _ = resolve_option(deepcopy(state), worker['id'], continue_option, None)
+    assert continued['people'][worker['id']]['activity']['kind'] == 'offering'
+    assert continued['people'][worker['id']]['activity']['ends_at'] == worker['activity']['ends_at']
+    assert handler['prepare_decisions'](continued, person_ids=[worker['id']]) == []
+
+    claimed, events = resolve_option(deepcopy(state), worker['id'], claim, None)
+    assert any(event['kind'] == 'activity_interrupted' for event in events)
+    assert claimed['people'][worker['id']]['activity']['kind'] == 'work_task'
+
+
+def test_worker_can_continue_travel_for_an_accepted_duty():
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8501)
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    worker = next(person for person in state['people'].values()
+                  if person.get('job', {}).get('title') == 'head_chef')
+    manager = next(person for person in state['people'].values() if person['role'] == 'manager')
+    task = next(task for task in state['work_tasks'].values() if task['type'] == 'meal_preparation')
+    _move_test_clock_to(state, task['due_at'])
+    task['status'] = 'available'
+    worker['location'] = 'lobby'
+    _give_duty_intention(worker, state['time'])
+    offer = next(option for option in handler['available_actions'](state, manager['id'])
+                 if option.get('kind') == 'role_task_offer')
+    state, _ = resolve_option(state, manager['id'], offer, None)
+    accept = next(option for option in handler['available_actions'](state, worker['id'])
+                  if option.get('kind') == 'role_task_offer_response' and option['response'] == 'accept')
+    state, _ = resolve_option(state, worker['id'], accept, None)
+    worker = state['people'][worker['id']]
+    worker['pending_observations'].append({'kind': 'urgent_need', 'time': state['time'],
+                                           'description': 'An urgent personal need'})
+    worker['next_decision_at'] = state['time']
+    options = handler['available_actions'](state, worker['id'])
+    choice = next(option for option in options if option['id'] == 'continue')
+    request = {'id': 'continue-duty', 'person_id': worker['id'], 'options': options}
+    decision = SimpleNamespace(request_id=request['id'], request=request,
+                               answer={'request_id': request['id'], 'option_id': choice['id']})
+
+    resolved, _ = handler['evolve_moment'](state, [decision])
+
+    assert resolved['role_task_offers'][accept['offer_id']]['status'] == 'accepted'
+    assert resolved['people'][worker['id']]['approach']['task_id'] == task['id']
+
+
+def test_worker_can_continue_interrupted_role_work_without_pausing_task():
+    state = scenario_for_version(CURRENT_SIMULATION_VERSION, 8501)
+    handler = functions_for_version(CURRENT_SIMULATION_VERSION)
+    worker = next(person for person in state['people'].values()
+                  if person.get('job', {}).get('title') == 'head_chef')
+    task = next(task for task in state['work_tasks'].values() if task['type'] == 'meal_preparation')
+    _move_test_clock_to(state, task['due_at'])
+    task['status'] = 'available'
+    worker['location'] = task['location_id']
+    _give_duty_intention(worker, state['time'])
+    choice = next(option for option in handler['available_actions'](state, worker['id'])
+                  if option.get('kind') == 'work_task_claim')
+    state, _ = resolve_option(state, worker['id'], choice, None)
+    worker = state['people'][worker['id']]
+    worker['activity']['status'] = 'interrupted'
+    worker['pending_observations'].append({'kind': 'urgent_need', 'time': state['time'],
+                                           'description': 'An urgent personal need'})
+    worker['next_decision_at'] = state['time']
+    options = handler['available_actions'](state, worker['id'])
+    choice = next(option for option in options if option['id'] == 'continue')
+    request = {'id': 'continue-work', 'person_id': worker['id'], 'options': options}
+    decision = SimpleNamespace(request_id=request['id'], request=request,
+                               answer={'request_id': request['id'], 'option_id': choice['id']})
+
+    resolved, events = handler['evolve_moment'](state, [decision])
+
+    assert resolved['work_tasks'][task['id']]['status'] == 'in_progress'
+    assert not any(event['kind'] == 'work_task_paused' for event in events)
 
 
 def test_filtered_observation_does_not_make_engine_repeat_an_empty_same_time_boundary():

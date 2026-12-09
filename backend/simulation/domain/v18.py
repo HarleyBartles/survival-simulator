@@ -119,7 +119,18 @@ def generate_scenario_v18(seed):
 def available_decisions_v18(state, person_id):
     with _v17_state(state):
         options = v17.available_decisions_v17(state, person_id)
-    return options + role_tasks.options_for_person(state, person_id)
+    role_options = role_tasks.options_for_person(state, person_id)
+    person = state['people'][person_id]
+    activity = person.get('activity') or {}
+    if (activity.get('status') == 'active' and activity.get('ends_at', 0) > state['time']
+            and any(observation.get('kind') in ('work_task_became_available', 'role_task_offered')
+                    for observation in person.get('pending_observations', []))
+            and any(option.get('kind') in ('work_task_claim', 'work_task_travel',
+                                           'role_task_offer_response')
+                    for option in role_options)):
+        options.append({'id': 'continue_current_activity', 'kind': 'continue_current_activity',
+                        'label': 'Continue the current activity'})
+    return options + role_options
 
 
 def perceive_v18(state, person_id, options=None):

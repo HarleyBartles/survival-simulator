@@ -362,6 +362,7 @@ def _claim(state, person_id, task):
             [*person.get('decision_reasons', []), 'work_task_claim_lost']))
         person['next_decision_at'] = state['time']
         return state, [event]
+    interrupted = _cancel_travel(state, person, 'selected_role_duty') if person.get('activity') else []
     task.update({'status': 'in_progress', 'owner_id': person_id,
                  'assignee_id': person_id, 'started_at': state['time'],
                  'supervisor_id': (person.get('job') or {}).get('supervisor_id')})
@@ -398,7 +399,7 @@ def _claim(state, person_id, task):
     task.setdefault('updates', []).append({'time': state['time'], 'actor_id': person_id,
                                             'from': 'available', 'to': 'in_progress',
                                             'source_event_id': claim_event['id']})
-    return started, [claim_event, *activity_events, start_event]
+    return started, [*interrupted, claim_event, *activity_events, start_event]
 
 
 def _resume_role_duty(state, person_id, task, rng):
@@ -452,6 +453,19 @@ def resolve_option(state, person_id, option, rng):
     if option.get('kind') == 'role_task_offer_response':
         return _respond_to_offer(state, person_id, option)
     person = state['people'][person_id]
+    if option.get('kind') == 'continue_current_activity':
+        activity = person.get('activity') or {}
+        if activity.get('status') != 'active' or activity.get('ends_at', 0) <= state['time']:
+            raise ValueError('There is no active activity to continue')
+        handled = {'work_task_became_available', 'role_task_offered'}
+        person['pending_observations'] = [item for item in person.get('pending_observations', [])
+                                          if item.get('kind') not in handled]
+        person['decision_reasons'] = [reason for reason in person.get('decision_reasons', [])
+                                      if reason not in handled]
+        person['next_decision_at'] = activity['ends_at']
+        return state, [make_event(state, 'interruption_response', [person_id],
+                                  person.get('location'), {'choice': 'continue',
+                                                           'activity_id': activity['id']})]
     if option.get('kind') == 'work_task_resume':
         task = state.get('work_tasks', {}).get(option.get('task_id'))
         if task and task.get('source', {}).get('kind') == 'role_duty_schedule':
@@ -468,9 +482,10 @@ def resolve_option(state, person_id, option, rng):
                      and offer.get('status') == 'accepted'
                      and offer.get('task_id') == current_approach.get('task_id')),
                     None)
-    continuing_accepted_task = (accepted and option.get('kind') in
-                                ('work_task_travel', 'work_task_claim')
-                                and option.get('task_id') == accepted.get('task_id'))
+    continuing_accepted_task = (accepted and (
+        option.get('id') == 'continue' or
+        (option.get('kind') in ('work_task_travel', 'work_task_claim')
+         and option.get('task_id') == accepted.get('task_id'))))
     if (accepted and current_approach.get('kind') == 'role_task_travel'
             and not continuing_accepted_task):
         cancelled = _cancel_travel(state, person, 'selected_another_activity')

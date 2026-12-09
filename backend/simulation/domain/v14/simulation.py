@@ -157,6 +157,8 @@ def _start_cleaning_on_entry(state, events):
 
 
 def _pause_owned_task_for_other_choice(state, person_id, option):
+    if option.get('id') == 'continue':
+        return
     if option.get('kind') in {'work_task_claim', 'work_task_key_entry',
                               'work_task_resume', 'work_task_release', 'work_task_defer'}:
         return
