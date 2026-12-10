@@ -481,6 +481,7 @@ export default function App() {
                   <div className="timeline-marker"><i className={event.kind.includes('decision') ? 'decision' : ''} /></div>
                   <div><div className="timeline-top"><strong>{event.kind.replaceAll('_', ' ')}</strong><time>{event.clock}</time></div>
                     <p>{event.actors.map((code) => run.people.find((person) => person.id === code)?.name || code).join(', ') || event.location || 'World event'}</p>
+                    {event.payload?.reason_code && <small>{event.payload.reason_code.replaceAll('_', ' ')}</small>}
                     {event.causal_event_sequence && <small>Follows event #{event.causal_event_sequence}</small>}
                     {event.causal_decision_id && <small>From decision #{event.causal_decision_id}</small>}
                   </div>

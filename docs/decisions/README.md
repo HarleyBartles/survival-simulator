@@ -29,6 +29,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0019](0019-time-bounded-person-evidence.md) | Bound person-specific evidence by simulation knowledge time | Accepted, amended by 0020 |
 | [0020](0020-person-specific-current-understanding.md) | Derive person-specific current understanding from explicit evidence | Accepted |
 | [0021](0021-choose-intention-and-first-activity-together.md) | Choose an intention and first activity together | Accepted |
+| [0022](0022-record-engine-owned-activity-outcomes.md) | Record engine-owned activity outcomes and recovery | Accepted |
 
 ## Writing and changing decisions
 

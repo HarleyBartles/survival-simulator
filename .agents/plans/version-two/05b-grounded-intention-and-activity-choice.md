@@ -93,7 +93,7 @@ This complements ADR-0002, ADR-0017 and ADR-0018. It does not settle generic act
 - [x] Run focused tests with falsifiable negative checks, backend suite, migration/Django checks, frontend lint/build if packet/API shape changes, and `git diff --check`.
 - [x] Inspect representative guest and staff packets and multiple seeded bootstrap histories; confirm a range of feasible alternatives and no ungrounded purpose patterns. Treat one scripted policy or run as bounded evidence.
 - [x] Refresh feature map and roadmap only from observed code/run evidence; leave service queues, duties and generic failure/recovery pending in 5c and later stages.
-- [ ] Obtain a fresh independent exact-head review, address findings, confirm available checks green, merge the PR into v2 and fast-forward the v2 checkout.
+- [x] Obtain a fresh independent exact-head review, address findings, confirm available checks green, merge PR #55 into v2 at `29a1e30`, and fast-forward the v2 checkout. The final review of `7ef6d1e` was green with no findings; the 78-test backend suite, migration/Django checks, frontend lint/build and diff check passed. Lint retains the unrelated existing warning at `frontend/src/App.jsx:302`.
 
 ## Research and package choice
 

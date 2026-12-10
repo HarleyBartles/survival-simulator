@@ -4,8 +4,9 @@ from copy import deepcopy
 
 import simpy
 
-from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS,
-                         PRESSURE_DEFINITIONS, PressureName)
+from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
+                         ActivityEventName, ActivityFailureReason, ActivityStageName,
+                         ActivityStatusName, PressureName)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 
 
@@ -50,16 +51,23 @@ def advance_to_next_boundary(snapshot):
             resources[key] = simpy.Resource(env, capacity=max(1, location.get("capacities", {}).get(activity_code, 1)))
 
     active = [activity for activity in state["activities"]
-              if activity["status"] in ("running", "waiting_resource")]
+              if activity["status"] in (ActivityStatusName.RUNNING.value,
+                                         ActivityStatusName.WAITING_RESOURCE.value)]
     processes = {}
     completed_activities = []
 
     def work(activity):
         person = people[activity["person_id"]]
+        target = locations.get(activity["target_location_id"])
+        if target is None:
+            raise ValueError(
+                f"Activity {activity['id']} refers to missing target {activity['target_location_id']!r}"
+            )
         route = activity.get("route", [])
         request = None
         try:
-            while activity["stage"] == "travel" and activity["route_index"] < len(route):
+            while (activity["stage"] == ActivityStageName.TRAVEL.value
+                   and activity["route_index"] < len(route)):
                 segment = route[activity["route_index"]]
                 duration = activity.get("remaining_seconds") or segment["seconds"]
                 activity["remaining_seconds"] = duration
@@ -75,36 +83,50 @@ def advance_to_next_boundary(snapshot):
                 if activity["route_index"] < len(route):
                     activity["remaining_seconds"] = route[activity["route_index"]]["seconds"]
                 else:
-                    activity["stage"] = "service"
+                    activity["stage"] = ActivityStageName.SERVICE.value
+
+            if activity["activity_code"] not in target.get("activities", []):
+                activity["status"] = ActivityStatusName.FAILED.value
+                activity["remaining_seconds"] = 0
+                state["events"].append({
+                    "kind": ActivityEventName.FAILED.value, "time": env.now, "person_id": person["id"],
+                    "activity_id": activity["id"], "activity_code": activity["activity_code"],
+                    "location_id": activity["target_location_id"],
+                    "reason_code": ActivityFailureReason.OFFERING_UNAVAILABLE.value,
+                })
+                return
 
             resource = resources.get(_resource_key(activity))
             if resource is not None:
                 request = resource.request()
                 if not request.triggered:
-                    activity["status"] = "waiting_resource"
+                    activity["status"] = ActivityStatusName.WAITING_RESOURCE.value
                 yield request
 
-            activity["status"] = "running"
+            activity["status"] = ActivityStatusName.RUNNING.value
             duration = activity.get("remaining_seconds") or activity["duration_seconds"]
             activity["remaining_seconds"] = duration
             activity["_stage_started_at"] = env.now
             activity["_stage_due_at"] = env.now + duration
             yield env.timeout(duration)
-            activity["status"] = "complete"
+            activity["status"] = ActivityStatusName.COMPLETE.value
             activity["remaining_seconds"] = 0
             activity["completed_at"] = env.now
             person["location_id"] = activity["target_location_id"]
             completed_activities.append(activity)
-            state["events"].append({"kind": "activity_completed", "time": env.now,
+            state["events"].append({"kind": ActivityEventName.COMPLETED.value, "time": env.now,
                                     "person_id": person["id"], "activity_id": activity["id"],
                                     "activity_code": activity["activity_code"],
                                     "location_id": activity["target_location_id"]})
         except simpy.Interrupt as interrupted:
-            due_at = activity.get("_stage_due_at", env.now)
-            activity["remaining_seconds"] = max(0, due_at - env.now)
-            activity["status"] = "interrupted"
+            if activity["status"] == ActivityStatusName.WAITING_RESOURCE.value:
+                activity["remaining_seconds"] = activity["duration_seconds"]
+            else:
+                due_at = activity.get("_stage_due_at", env.now)
+                activity["remaining_seconds"] = max(0, due_at - env.now)
+            activity["status"] = ActivityStatusName.INTERRUPTED.value
             activity["interrupted_at"] = env.now
-            state["events"].append({"kind": "activity_interrupted", "time": env.now,
+            state["events"].append({"kind": ActivityEventName.INTERRUPTED.value, "time": env.now,
                                     "person_id": person["id"], "activity_id": activity["id"],
                                     "reason": str(interrupted.cause)})
         finally:
@@ -128,12 +150,23 @@ def advance_to_next_boundary(snapshot):
     while env.peek() == now:
         env.step()
 
+    if any(event["kind"] == ActivityEventName.FAILED.value and event["time"] == now
+           for event in state["events"]):
+        for activity in active:
+            if activity["status"] == ActivityStatusName.RUNNING.value:
+                activity["remaining_seconds"] = max(0, activity.get("_stage_due_at", now) - now)
+            activity.pop("_stage_started_at", None)
+            activity.pop("_stage_due_at", None)
+        state.pop("interruptions", None)
+        return state
+
     # Capture rates only after all zero-time starts at this boundary have settled.
     interval_rates = {}
     for person in state["people"]:
         activity = next((item for item in active
                          if item["person_id"] == person["id"]
-                         and item["status"] == "running" and item["stage"] == "service"), None)
+                         and item["status"] == ActivityStatusName.RUNNING.value
+                         and item["stage"] == ActivityStageName.SERVICE.value), None)
         ongoing = ACTIVITY_ONGOING_EFFECTS.get(activity["activity_code"], {}) if activity else {}
         interval_rates[person["id"]] = {
             name.value: NEED_RATES_PER_HOUR.get(name.value, 0) + ongoing.get(name.value, 0)
@@ -189,7 +222,7 @@ def advance_to_next_boundary(snapshot):
                     "threshold": threshold,
                 })
     for activity in active:
-        if activity["status"] == "running":
+        if activity["status"] == ActivityStatusName.RUNNING.value:
             activity["remaining_seconds"] = max(0, activity.get("_stage_due_at", next_time) - next_time)
         activity.pop("_stage_started_at", None)
         activity.pop("_stage_due_at", None)

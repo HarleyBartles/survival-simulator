@@ -31,6 +31,31 @@ class ActivityName(StrEnum):
     SHELTER = "shelter"
 
 
+class ActivityStatusName(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    WAITING_RESOURCE = "waiting_resource"
+    COMPLETE = "complete"
+    INTERRUPTED = "interrupted"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class ActivityStageName(StrEnum):
+    TRAVEL = "travel"
+    SERVICE = "service"
+
+
+class ActivityFailureReason(StrEnum):
+    OFFERING_UNAVAILABLE = "offering_unavailable"
+
+
+class ActivityEventName(StrEnum):
+    COMPLETED = "activity_completed"
+    INTERRUPTED = "activity_interrupted"
+    FAILED = "activity_failed"
+
+
 class SettingName(StrEnum):
     PRIVATE = "private"
     COMMUNAL = "communal"

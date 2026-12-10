@@ -2,12 +2,105 @@ from unittest.mock import patch
 
 from django.test import TestCase
 
+from world.codex import ActivityFailureReason
 from world.models import Activity, Boundary, Connection, Person, WorldEvent
 from world.services import _snapshot, advance_run, create_run, freeze_decisions, resolve_decisions
 from world.scenario import create_storm_hotel_run
 
 
 class BoundaryRecoveryTests(TestCase):
+    def test_interrupted_activity_is_persisted_and_reopens_only_its_owner_for_choice(self):
+        run = create_run(person_count=6, seed=20261214, provider="scripted")
+        resolve_decisions(run, provider_name="scripted")
+        run.refresh_from_db()
+        snapshot = _snapshot(run)
+        activity_state = snapshot["activities"][0]
+        activity = Activity.objects.get(pk=activity_state["id"])
+        person = activity.person
+        prior_decision_id = activity.causal_decision_id
+        snapshot["simulation_time"] += 5
+        activity_state["status"] = Activity.Status.INTERRUPTED
+        activity_state["remaining_seconds"] = 10
+        snapshot["events"] = [{
+            "kind": "activity_interrupted", "time": snapshot["simulation_time"],
+            "person_id": person.code, "activity_id": activity.id, "reason": "urgent_need",
+        }]
+
+        with patch("world.services.advance_to_next_boundary", return_value=snapshot):
+            advance_run(run)
+
+        activity.refresh_from_db()
+        event = WorldEvent.objects.get(run=run, kind="activity_interrupted")
+        boundary = Boundary.objects.order_by("-sequence").first()
+        self.assertEqual(activity.status, Activity.Status.INTERRUPTED)
+        self.assertEqual(activity.remaining_seconds, 10)
+        self.assertIsNone(activity.open_token)
+        self.assertEqual(event.causal_decision_id, prior_decision_id)
+        self.assertEqual(list(boundary.decisions.values_list("person_id", flat=True)), [person.id])
+
+    def test_failed_activity_is_persisted_and_reopens_only_its_owner_for_choice(self):
+        run = create_run(person_count=6, seed=20261213, provider="scripted")
+        resolve_decisions(run, provider_name="scripted")
+        person = run.people.get(code="guest-001")
+        Activity.objects.filter(run=run).update(status=Activity.Status.CANCELLED, open_token=None)
+        prior_decision = person.decisions.order_by("id").first()
+        target = run.locations.get(code="restaurant")
+        target.activities = [code for code in target.activities if code != "eat"]
+        target.save(update_fields=["activities"])
+        person.location = target
+        person.hunger = 0.8
+        person.save(update_fields=["location", "hunger"])
+        activity = Activity.objects.create(
+            run=run, person=person, kind="pursue_activity", activity_code="eat",
+            status=Activity.Status.RUNNING, origin=person.location, target=target, route=[],
+            route_index=0, stage="service", created_sequence=999,
+            started_at=run.simulation_time, due_at=run.simulation_time + 600,
+            duration_seconds=600, remaining_seconds=600, open_token=person.code,
+            causal_decision=prior_decision,
+        )
+        run.refresh_from_db()
+        other_request_counts = {
+            other_person.id: other_person.decisions.count()
+            for other_person in run.people.exclude(pk=person.pk)
+        }
+        before = {
+            "time": run.simulation_time,
+            "revision": run.revision,
+            "event_count": run.events.count(),
+            "boundary_count": Boundary.objects.filter(run=run).count(),
+        }
+
+        with patch("world.services.freeze_decisions", side_effect=RuntimeError("freeze failed")):
+            with self.assertRaisesRegex(RuntimeError, "freeze failed"):
+                advance_run(run)
+
+        run.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(run.simulation_time, before["time"])
+        self.assertEqual(run.revision, before["revision"])
+        self.assertEqual(run.events.count(), before["event_count"])
+        self.assertEqual(Boundary.objects.filter(run=run).count(), before["boundary_count"])
+        self.assertEqual(activity.status, Activity.Status.RUNNING)
+
+        result = advance_run(run)
+
+        activity.refresh_from_db()
+        failure = WorldEvent.objects.get(run=run, kind="activity_failed")
+        self.assertEqual(result["simulation_time"], run.simulation_time)
+        self.assertEqual(activity.status, Activity.Status.FAILED)
+        self.assertEqual(failure.payload["activity_id"], activity.id)
+        self.assertEqual(failure.payload["reason_code"], ActivityFailureReason.OFFERING_UNAVAILABLE.value)
+        self.assertEqual(failure.location.code, target.code)
+        self.assertEqual(failure.causal_decision_id, prior_decision.id)
+        boundary = Boundary.objects.order_by("-sequence").first()
+        self.assertEqual(list(boundary.decisions.values_list("person_id", flat=True)), [person.id])
+        packet = boundary.decisions.get(person=person).packet
+        self.assertNotIn("restaurant", {
+            option["target_location_id"] for option in packet["options"]
+        })
+        for person_id, count in other_request_counts.items():
+            self.assertEqual(run.people.get(pk=person_id).decisions.count(), count)
+
     def test_completed_intention_outcome_keeps_its_decision_causal_link(self):
         run = create_run(person_count=6, seed=20261212, provider="scripted")
         resolve_decisions(run, provider_name="scripted")
