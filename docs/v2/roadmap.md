@@ -1,6 +1,6 @@
 # Version-two roadmap
 
-Status: proposed sequence, refreshed 10 December 2026. This roadmap supersedes the scratch prototype's earlier ordering. It is a planning artifact, not blanket approval to execute every stage. Create and refresh a concrete implementation plan just in time against the current branch before each stage.
+Status: active v2 sequence, refreshed 10 December 2026. PR #44 established the imported baseline and closed the bounded same-time/atomic-boundary gate. This roadmap is not blanket approval to execute every later stage; create and refresh an implementation plan against current code before each slice.
 
 V1 baseline: `main@33e223691841d72af9505b4cb6a6f27ec11f533d`. V2 integration target: `codex/version-2-simpy`. The SimPy code and audit framework are being imported on `codex/v2-baseline-import`; completion and behavioral status remain subject to PR review and merge. See the [audit](first-version-audit.md), [feature map](feature-map.md) and [simulation invariants](simulation-invariants.md).
 
@@ -8,9 +8,11 @@ V1 baseline: `main@33e223691841d72af9505b4cb6a6f27ec11f533d`. V2 integration tar
 
 | Stage | Scope and completion evidence | Status |
 | --- | --- | --- |
-| 0. Import and establish v2 baseline | Import the reviewed SimPy application without local databases, secrets, generated output or dependency caches. Normalize repository entry points and document exact local-only limits. Make the feature map and invariants part of normal contributor workflow. | PR #44, integration pending |
-| 1. Boundary scheduler correctness and recovery | Process all same-time due thresholds and outcomes, gather all and only affected people/reasons, accrue needs once, persist state/events/frozen requests atomically, and mark no-future-work runs complete after validating revision and pending boundaries. Demonstrate rollback on freeze failure and stable same-time ordering before expanding behavior. | Implemented in PR #44; fresh review pending |
-| 2. Codex, knowledge and grounded decisions | Establish canonical vocabulary and scalar/vector meanings; define typed person packet and owner-scoped evidence/belief projection; derive eligible options from needs, conditions, knowledge, access and feasibility. Prove irrelevant options are suppressed and useful alternatives vary with person state. | Pending |
+| 0. Import and establish v2 baseline | Import the reviewed SimPy application without local databases, secrets, generated output or dependency caches. Normalize repository entry points and document exact local-only limits. Make the feature map and invariants part of normal contributor workflow. | Complete in PR #44, `d5f2aef` |
+| 1. Same-time boundary correctness and atomic recovery | Process every threshold tied at the earliest simulated time, preserve state/events/frozen choices atomically, and mark no-future-work runs complete after revision and pending-boundary checks. Prove rollback and deterministic ties. | Complete in PR #44, `d5f2aef`; process restart/replay are explicitly not claimed here |
+| 2a. Structured Jev context and grounded option criteria | Send the frozen typed packet as object state, expose each option's label, eligibility reason, setting and estimated duration, remove duplicate pressure values and keep contract identity/version single-sourced. Preserve engine-owned feasibility and owner-scoped knowledge. | In progress on `codex/v2-grounded-options`, Plan 02a |
+| 2b. Codex definitions and drive/situation eligibility | Validate scalar/vector semantics and reusable activity/offering requirements; generate options only from profile, unmet pressure, known opportunity, condition, role/access and reachability. Test why hide/safety/rest and activity alternatives appear or are suppressed. | Pending; refresh after 02a |
+| 2c. Person-specific knowledge lifecycle | Define typed evidence and current understanding, source attribution, stale/corrected/disputed projection, identity beliefs and time-aware queries without rewriting historical decision context. | Pending; refresh after 02b |
 | 3. Seeded bootstrap | Prove multiple distinct but reproducible populations and histories. Keep fixed scenario facts distinct from seed variation, model manager-first road report and staff briefing, 16:00 storm exposure and wetness as a caused condition, and carry activities/travel cleanly into 18:00. | Pending |
 | 4. Hotel topology, movement and inspection | Add physically connected kitchen and staff spaces, route/door/stair semantics and capacity-safe occupancy. Make current location and destination visible and inspectable; preserve geometry across floors. | Pending |
 | 5. Needs, activities and reusable lifecycle | Build activities from codex-defined requirements, duration, effects, resources, completion, failure and interruption. Keep needs, duties and perceived danger competing; let engine timing advance routine work without needless Jev calls. | Pending |
@@ -33,7 +35,7 @@ These items are intentionally sequenced after the core simulation and calm-hotel
 
 ## Sequencing rules
 
-- Do not expand staff, social, family or outbreak behavior until stage 1 proves same-time processing and restart recovery.
+- Do not expand staff, social, family or outbreak behavior until boundary correctness is proven and process restart/replay has a bounded verification plan.
 - Keep the engine responsible for deterministic mechanics and eligible options; Jev supplies person choices. Do not reintroduce scattered unconditional options when a drive, belief, location or feasible activity is absent.
 - Keep observations distinct from decisions, and actual state distinct from each person's knowledge.
 - Capture causal links at implementation time so later trace work is not a retrofit.

@@ -2,8 +2,8 @@
 
 Audit started: 9 December 2026; refreshed 10 December 2026\
 V1 source baseline: `main` at `33e223691841d72af9505b4cb6a6f27ec11f533d` (PR #43 merged)\
-V2 working branch: `codex/version-2-simpy` at `adf2665d3fdbd2ac4e0962d9b080c3b9d7e4c776`\
-V2 prototype reviewed: `Z:/_agent-scratch/survival-simulator/simpy-prototype`, imported on `codex/v2-baseline-import` for review
+V2 working branch: `codex/version-2-simpy` at `d5f2aefca97a77f0005493634ac81288e522bc70` (PR #44 merged)\
+V2 prototype source: `Z:/_agent-scratch/survival-simulator/simpy-prototype`, imported and reviewed on PR #44
 
 This audit separates design intent, code present at the cited v1 baseline, source imported from the v2 scratch prototype, and observed behavior. A passing unit test or an accepted ADR does not by itself establish an end-to-end capability. V1 is retained in Git history. The v2 source import is in a pull request to the v2 integration target; its presence does not establish behavioral acceptance.
 
@@ -63,10 +63,11 @@ The notes below describe the prototype source now imported by the v2 baseline PR
 
 ### Important unknowns and defects to resolve early
 
-1. **Same-time boundary completeness.** The imported baseline emitted only one minimum need threshold and committed state/events before freezing the resulting choices. PR #44 now emits every threshold tied at the earliest time and places state, events and resulting frozen choices in one transaction. Runs with no future work are marked complete after revision and pending-boundary validation. Focused behavioral tests cover simultaneous actors, rollback on freeze failure and terminal status. Process-kill recovery and longer-run replay remain unproven.
-2. **SimPy reconstruction and restart.** The engine is rebuilt from database semantics per operation because generator processes are not serializable. This is an intentional candidate design, but restart between frozen request, provider answer and application has not been demonstrated end-to-end.
-3. **Snapshot and throughput cost.** `_snapshot` and boundary advancement deep-copy world state; the persistence model writes state snapshots. No sustained 100-person run establishes its performance or storage behavior.
-4. **Behavioral coverage.** Audit did not run tests or a real Jev scenario. No proof is claimed for real-provider recovery, deterministic replay, sustained throughput, all interruption paths, role duties, resource conflicts or outbreak behavior.
+1. **Same-time boundary completeness.** The imported baseline emitted only one minimum need threshold and committed state/events before freezing the resulting choices. Merged PR #44 emits every threshold tied at the earliest time and places state, events and resulting frozen choices in one transaction. Runs with no future work are marked complete after revision and pending-boundary validation. Focused behavioral tests cover simultaneous actors, rollback on freeze failure and terminal status. Process-kill recovery and longer-run replay remain unproven.
+2. **Jev packet fidelity.** The current adapter sends JSON serialized as a text string and gives choice criteria only labels, although the frozen packet contains eligibility reasons. Plan 02a updates the wire contract to structured state and concise option details. Full belief projection and catalog semantics remain separate work.
+3. **SimPy reconstruction and restart.** The engine is rebuilt from database semantics per operation because generator processes are not serializable. This is an intentional candidate design, but restart between frozen request, provider answer and application has not been demonstrated end-to-end.
+4. **Snapshot and throughput cost.** `_snapshot` and boundary advancement deep-copy world state; the persistence model writes state snapshots. No sustained 100-person run establishes its performance or storage behavior.
+5. **Behavioral coverage.** No proof is claimed for real-provider recovery, deterministic replay, sustained throughput, all interruption paths, role duties, resource conflicts or outbreak behavior.
 5. **People and opportunities.** Needs and activities are represented, but persistent intentions, richer belief correction, broad staff hierarchy, task lifecycle and resource chains are incomplete. Avoid adding choices through scattered role or pressure conditionals; define codex semantics and eligibility ownership first.
 6. **Operational boundary.** The scratch settings contain a committed development secret and `DEBUG=True`; views use CSRF exemptions and the local Compose configuration exposes development credentials. Keep this prototype bound to loopback/disposable local use. Do not expose it to a network or treat it as deployable.
 

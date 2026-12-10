@@ -1,6 +1,6 @@
 # Plan 00: Import v2 baseline and establish invariants
 
-Status: executing on `codex/v2-baseline-import`, PR #44 base `codex/version-2-simpy`. This PR also includes the pull-forward boundary correctness work in [Plan 01](01-boundary-completeness-and-decision-recovery.md), required by the fresh review of the imported baseline.
+Status: complete; PR #44 merged into `codex/version-2-simpy` as `d5f2aef`. It imported the SimPy baseline and invariants and included the pull-forward boundary correctness work in [Plan 01](01-boundary-completeness-and-decision-recovery.md).
 
 ## Objective
 
@@ -33,5 +33,5 @@ Import the reviewed SimPy hotel application into the v2 repository as its new so
 - [x] Add root `AGENTS.md`, simulation invariants and simulation-modeling skill.
 - [x] Update roadmap Stage 0 status and feature map paths/statuses.
 - [x] Inspect imported file selection and verify generated/cache directories are excluded.
-- [ ] Perform repository-prescribed validation and get a fresh independent review before PR merge.
-- [ ] On green review, open/merge PR into `codex/version-2-simpy`, then fast-forward the target checkout and close this plan.
+- [x] Perform repository-prescribed validation and get a fresh independent review before PR merge.
+- [x] Merge PR #44 into `codex/version-2-simpy` and fast-forward the target checkout to `d5f2aef`.

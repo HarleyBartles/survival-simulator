@@ -1,6 +1,6 @@
 # Plan 01: Boundary completeness and decision recovery
 
-Status: implementation complete on `codex/v2-baseline-import`, PR #44 into `codex/version-2-simpy`; fresh review pending. Written JIT against imported commit `75cf928` after a fresh review identified a crash window. A fresh review of `1285723` also found that the no-future-work return left the persisted run status as `running`; the follow-up now commits completion status under a run lock after revision and pending-boundary checks.
+Status: complete on `codex/version-2-simpy` at `d5f2aef`, merged in PR #44 after fresh green review. Written JIT against imported commit `75cf928` after review identified a crash window. Review of `1285723` found that the no-future-work return left the persisted run status as `running`; the merged follow-up commits completion status under a run lock after revision and pending-boundary checks.
 
 ## Objective
 
@@ -39,4 +39,5 @@ At each earliest simulation time, process every scheduled threshold event at tha
 - [x] Mark no-future-work runs complete under a revision-checked transaction; prove the status path fails before the fix.
 - [x] Run the focused tests and relevant repository checks; inspect database transaction boundaries.
 - [x] Update audit, feature map, roadmap and plan closeout from observed results.
-- [ ] Obtain a fresh green subagent review of the latest PR head before merge into v2.
+- [x] Obtain a fresh green subagent review of the latest PR head before merge into v2.
+- [x] Merge PR #44 into the v2 branch and fast-forward the checkout; process-kill recovery and replay remain future verification rather than a claim of this bounded plan.
