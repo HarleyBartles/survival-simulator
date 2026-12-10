@@ -84,6 +84,33 @@ def bootstrap_fixture():
 
 
 class HotelBootstrapKnowledgeTests(TestCase):
+    def test_overnight_roster_is_on_shift_at_midnight_leaves_and_returns_for_the_storm(self):
+        profiles, locations, connections = bootstrap_fixture()
+        result = simulate_bootstrap_day(profiles, locations, connections, seed=713)
+        overnight = next(profile for profile in profiles
+                         if profile.get("schedule_code") == "overnight_security")
+        events = [event for event in result["events"] if overnight["code"] in event["actors"]]
+
+        in_progress = next(event for event in events if event["kind"] == EVENT["STAFF_SHIFT_IN_PROGRESS"])
+        shift_end = next(event for event in events if event["kind"] == EVENT["STAFF_SHIFT_ENDED"])
+        offsite_arrival = next(event for event in events
+                               if event["kind"] == EVENT["STAFF_OFFSITE_ARRIVAL"])
+        rain = next(event for event in events if event["kind"] == EVENT["WEATHER_EXPOSURE"])
+        hotel_arrival = next(event for event in events if event["kind"] == EVENT["STAFF_HOTEL_ARRIVAL"])
+        night_shift_start = next(event for event in events
+                                 if event["kind"] == EVENT["STAFF_SHIFT_STARTED"]
+                                 and event["time"] == LIVE_START)
+
+        self.assertEqual(in_progress["time"], BOOTSTRAP_START)
+        self.assertEqual(in_progress["location"], overnight["post_code"])
+        self.assertEqual(shift_end["time"], 6 * 3_600)
+        self.assertLessEqual(offsite_arrival["time"], 7 * 3_600)
+        self.assertEqual(rain["time"], STORM_START)
+        self.assertGreaterEqual(hotel_arrival["time"], STORM_START)
+        self.assertLess(hotel_arrival["time"], LIVE_START)
+        self.assertEqual(night_shift_start["time"], LIVE_START)
+        self.assertTrue(result["people"][overnight["code"]]["conditions"]["wet"])
+
     def test_staff_bootstrap_timing_uses_each_assigned_shift(self):
         profiles, locations, connections = bootstrap_fixture()
         result = simulate_bootstrap_day(profiles, locations, connections, seed=713)
@@ -120,6 +147,8 @@ class HotelBootstrapKnowledgeTests(TestCase):
                                      if event["kind"] == EVENT["STAFF_SHIFT_ENDED"])
                     self.assertEqual(shift_end["time"], LIVE_START)
                     self.assertEqual(shift_end["causal_key"], shift_start["key"])
+                    self.assertFalse(any(event["kind"] == EVENT["STAFF_COMMUTE_STARTED"]
+                                         and event["time"] >= LIVE_START for event in events))
 
         handoff = [event["kind"] for event in result["events"] if event["time"] == LIVE_START
                    and event["kind"] in {EVENT["STAFF_SHIFT_ENDED"], EVENT["STAFF_SHIFT_STARTED"]}]
@@ -578,7 +607,7 @@ class HotelBootstrapKnowledgeTests(TestCase):
             exposure_causes = [event_kinds[event.causal_event_sequence] for event in exposure_events]
             self.assertTrue(all(cause in {
                 "guest_checkin_scheduled", "guest_day_outing_started", "guest_travel_to_hotel_started",
-                "staff_shift_scheduled", "staff_commute_started",
+                "staff_shift_scheduled", "staff_commute_started", "staff_arrived_offsite_after_shift",
             } for cause in exposure_causes), exposure_causes)
             for person in run.people.select_related("location"):
                 if person.conditions.get("wet", False):

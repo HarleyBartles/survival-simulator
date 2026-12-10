@@ -10,9 +10,10 @@ from django.db.models.functions import DenseRank, RowNumber
 from django.utils import timezone
 from pydantic import ValidationError
 
-from world.codex import (INTENTION_DEFINITIONS, ActivityEventName, ActivityKindName, ActivityStageName,
+from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, ActivityEventName,
+                         ActivityKindName, ActivityStageName, ActivityName,
                          DecisionEventName,
-                         DecisionPacket, NEED_MODEL_FIELDS, PersonState, StaffJobName,
+                         DecisionOption, DecisionPacket, NEED_MODEL_FIELDS, PersonState, SettingName, StaffJobName,
                          StaffProfile, StaffSupervisor, STAFF_JOB_DEFINITIONS,
                          RoomVisitAccessActionName, RoomVisitAccessOption, RoomVisitEventName,
                          RoomVisitResponseActionName,
@@ -387,7 +388,7 @@ def create_room_visit_request(*, run, requester, task, activity, requested_at, a
 
 
 @transaction.atomic
-def freeze_decisions(run, person_codes=None):
+def freeze_decisions(run, person_codes=None, break_only_person_codes=()):
     run = Run.objects.select_for_update().get(pk=run.pk)
     current = Boundary.objects.filter(run=run).order_by("-sequence").first()
     if current and current.status != Boundary.Status.APPLIED:
@@ -513,12 +514,19 @@ def freeze_decisions(run, person_codes=None):
                 report_estimates[task["code"]] = definition.duration_seconds
             direct_reports.append({**report, "eligible_task_codes": eligible_task_codes,
                                    "report_estimates": report_estimates})
-        if not build_options(state, [_location_state(location) for location in visible_locations],
-                             reachable_location_codes=reachable_codes,
-                             simulation_time=run.simulation_time, staff_tasks=person_tasks,
-                             direct_reports=direct_reports,
-                             room_visit_requests=person_room_visits,
-                             room_visit_access=person_room_access):
+        options = build_options(state, [_location_state(location) for location in visible_locations],
+                                reachable_location_codes=reachable_codes,
+                                simulation_time=run.simulation_time, staff_tasks=person_tasks,
+                                direct_reports=direct_reports,
+                                room_visit_requests=person_room_visits,
+                                room_visit_access=person_room_access)
+        if not options:
+            continue
+        if person.code in break_only_person_codes and not any(
+                isinstance(option, DecisionOption)
+                and option.setting == SettingName.STAFF_ONLY.value
+                and ACTIVITY_DEFINITIONS[ActivityName(option.activity_code)].requires_staff_break_in_staff_space
+                for option in options):
             continue
         request_id = str(uuid.uuid4())
         candidate_contexts.append((person, state, visible_locations, reachable_codes, person_tasks,
@@ -1441,6 +1449,8 @@ def advance_run(run):
 
         next_event_sequence = (current_run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
         affected = set()
+        break_opened = set()
+        independently_affected = set()
         event_rows = []
         available_event_sequences = {}
         task_causal_event_sequences = {}
@@ -1454,14 +1464,18 @@ def advance_run(run):
                                   RoomVisitEventName.DEADLINE_REACHED.value):
                 if person is not None:
                     affected.add(person.code)
+                    independently_affected.add(person.code)
             if (item["kind"] in (StaffScheduleEventName.SHIFT_STARTED.value,
-                                  StaffScheduleEventName.SHIFT_ENDED.value,
-                                  StaffScheduleEventName.BREAK_OPENED.value)
+                                  StaffScheduleEventName.SHIFT_ENDED.value)
                     and person is not None):
                 affected.add(person.code)
+                independently_affected.add(person.code)
+            elif item["kind"] == StaffScheduleEventName.BREAK_OPENED.value and person is not None:
+                break_opened.add(person.code)
             if item["kind"] in (StaffWorkEventName.AVAILABLE.value,
                                  StaffWorkEventName.OFFER_EXPIRED.value):
                 affected.update(item.get("actor_ids", []))
+                independently_affected.update(item.get("actor_ids", []))
             task = tasks.get(item.get("task_id"))
             if (item["kind"] == StaffWorkEventName.OFFER_EXPIRED.value
                     and item.get("outcome") == StaffTaskOfferExpiryOutcomeName.RETURNED_TO_AVAILABLE.value
@@ -1479,7 +1493,9 @@ def advance_run(run):
                                       "causal_decision_id": (item.get("causal_decision_id")
                                                              or item.get("offer_decision_id"))},
                         )
-                affected.update(_eligible_staff_codes(current_run, definition))
+                eligible_codes = _eligible_staff_codes(current_run, definition)
+                affected.update(eligible_codes)
+                independently_affected.update(eligible_codes)
             activity = activities.get(item.get("activity_id"))
             location = locations_by_code.get(item.get("location_id"))
             actor_codes = item.get("actor_ids") or ([person.code] if person else [])
@@ -1531,7 +1547,9 @@ def advance_run(run):
                     arrival_event=arrival_events[str(activity.pk)],
                 )
                 if visit is not None:
-                    affected.update(visit.responses.values_list("person__code", flat=True))
+                    response_codes = set(visit.responses.values_list("person__code", flat=True))
+                    affected.update(response_codes)
+                    independently_affected.update(response_codes)
             elif item["kind"] == RoomVisitEventName.DEADLINE_REACHED.value:
                 visit = RoomVisitRequest.objects.select_for_update().select_related(
                     "requester", "task", "activity",
@@ -1551,6 +1569,7 @@ def advance_run(run):
                 visit.task.save(update_fields=["status"])
                 tasks[visit.task.code].status = StaffTask.Status.PAUSED
                 affected.add(visit.requester.code)
+                independently_affected.add(visit.requester.code)
         if available_event_sequences or task_causal_event_sequences:
             task_causal_event_sequences.update(available_event_sequences)
             new_events = {event.sequence: event for event in current_run.events.filter(
@@ -1561,7 +1580,10 @@ def advance_run(run):
                                       ["status", "owner", "review_at", "review_decision",
                                        "completed_at", "causal_event", "offered_by", "offered_to",
                                        "offer_expires_at"])
-        new_boundary = freeze_decisions(current_run, person_codes=affected)
+        break_only = break_opened - independently_affected
+        affected.update(break_opened)
+        new_boundary = freeze_decisions(current_run, person_codes=affected,
+                                        break_only_person_codes=break_only)
         if not result["events"] and not new_boundary:
             current_run.status = Run.Status.COMPLETE
             current_run.save(update_fields=["status"])

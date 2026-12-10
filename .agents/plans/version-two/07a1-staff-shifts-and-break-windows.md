@@ -1,6 +1,6 @@
 # Stage 7a.1: Staff shifts and break windows
 
-Status: Plan PR #71 merged at `6dd2d93`; implementation is on the active v2 feature branch pending a clean exact-head review. Review fixes keep the staff schedule constraint non-null, ground the bootstrap briefing in staff arrival, align initial task actors with the shift roster, keep report route length out of supervisor criteria, and wake free pressured staff at break opening. The selected two-shift shape is recorded in [ADR-0025](../../../docs/decisions/0025-recurring-staff-shift-schedules.md). Provider selection and live meal service remain subsequent JIT slices.
+Status: Plan PR #71 merged at `6dd2d93`; implementation is on the active v2 feature branch pending a clean exact-head review. Review fixes keep the staff schedule constraint non-null, ground the bootstrap briefing in staff arrival, align initial task actors with the shift roster, keep report route length out of supervisor criteria, and wake free pressured staff at break opening only when the break creates a feasible staff-space activity. The bootstrap now carries the overnight team into midnight, simulates its 00:00-06:00 shift, off-site period, storm return and 18:00 shift start. Provider selection and live meal service remain subsequent JIT slices.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` to complete this plan task by task.
 
@@ -34,6 +34,7 @@ Status: Plan PR #71 merged at `6dd2d93`; implementation is on the active v2 feat
 - A break opening must not wake an unpressured employee or unrelated people, and an employee already executing work must continue it. Cover in Tasks 3 and 4.
 - Staff must not receive restaurant eating choices or staff task claims while off shift; stale frozen choices at a shift boundary must fail safely. Cover in Task 4.
 - Bootstrap must leave all staff inside at 18:00, preserve seeded personal variation, and record a pre-shift meal before both day and overnight shifts without Jev. Cover in Task 2.
+- Bootstrap begins with overnight staff already on duty in the hotel, records their 06:00 handoff and off-site period, and returns them wet after the 16:00 storm so they can reach their post by 18:00. Day staff remain through their 18:00 handoff because the storm prevents departure. Guest overnight stays, meal routines, outings and arrivals remain seeded and causal. Cover in Task 2.
 - Two cooks must not have overlapping scheduled break windows during either service window; validate actual coverage from the typed roster in Task 1.
 
 ## Accepted first-slice rules
@@ -42,7 +43,7 @@ Status: Plan PR #71 merged at `6dd2d93`; implementation is on the active v2 feat
   - **Day 06:00-18:00:** `staff-manager`, `staff-reception`, `staff-housekeeping`, `staff-security-1`, `staff-head-chef`, `staff-cook-1`, `staff-cook-2`.
   - **Overnight 18:00-06:00:** `staff-reception-2`, `staff-security-2`, `staff-cook-3`, `staff-cook-4`.
 - Assign a stable schedule code in the canonical roster and persist it on each staff person. Catalog definitions specify the shift and break interval. Initial break slots are: day manager 13:00-14:00; receptionist 1 10:00-11:00; housekeeper 14:00-15:00; security 1 15:00-16:00; head chef 11:00-12:00; cook 1 10:00-11:00; cook 2 14:00-15:00; overnight receptionist 00:00-01:00; security 2 02:00-03:00; cook 3 20:00-21:00; cook 4 21:00-22:00. No cook break overlaps a meal-service window or another cook's break. A window is an availability interval, not a required break.
-- Existing guests' seed/history variation remains seed-driven. The assigned shift and role coverage are fixed by the hotel scenario; the bootstrap's pre-shift choices and personal history remain generated from each person's needs and seeded randomness.
+- Existing guests' seed/history variation remains seed-driven. The assigned shift and role coverage are fixed by the hotel scenario; the bootstrap's pre-shift choices, off-site interval and personal history remain generated from each person's needs and seeded randomness.
 - During an on-shift break window, a free employee may choose among their normal, pressure-backed staff-area activities. Outside the window, those same activities remain available to an off-shift employee. This plan does not add food to staff-room offerings or live staff meal service; a later service stage supplies live meals as part of the demand-driven meal-service model. Bootstrap-only pre-shift meals are historical activities and do not claim live kitchen service.
 - Work already in progress continues through its chosen duration. New tasks and offers are unavailable off shift. Do not represent a shift change as an activity interruption or task failure.
 
@@ -70,11 +71,11 @@ Status: Plan PR #71 merged at `6dd2d93`; implementation is on the active v2 feat
 - Modify: `world/scenario.py`
 - Test: `world/test_bootstrap.py`
 
-- [x] Make the no-Jev staff bootstrap use the assigned schedule and a per-schedule arrival/meal window. Day staff arrive at the hotel by 04:00, eat in the staff room from 04:00-05:00, and reach their post by 06:00. Overnight staff arrive by 17:00, eat in the staff room from 17:00-18:00, and reach their post by 18:00; the 16:00 storm can make these arrivals wet. These are bootstrap-only pre-shift meals, separate from guest breakfast/lunch windows and future live meal service.
+- [x] Make the no-Jev staff bootstrap use the assigned schedule and a per-schedule arrival/meal window. Day staff arrive at the hotel by 04:00, eat in the staff room from 04:00-05:00 and reach their post by 06:00. At midnight the overnight roster is already at work; it hands over at 06:00 and leaves the hotel before returning for storm shelter. These are bootstrap-only historical routines, separate from guest meal service.
 - [x] Use deterministic per-person random streams and pressure-aware, seeded meal/skip choices; preserve the fixed storm at 16:00, required 18:00 hotel occupancy and seeded variation in meals, arrival, wetness and history. The manager briefing is recorded only after all staff have arrived, so its recipient list matches actual delivery.
-- [x] Ensure day staff work/post activity is recorded during their generated 06:00-18:00 day and the 18:00 live state has day staff off shift and the overnight roster on shift, while everyone is inside the hotel. Bootstrap activity and shift events must be ordered at the boundary and link each pre-shift meal to its choice and outcome.
-- [x] Bump the bootstrap ruleset identity once at its source if the persisted bootstrap contract changed. Do not duplicate version strings in tests, API code or documentation.
-- [x] Prove same seed produces the same staff schedules and bootstrap timeline, distinct seeds vary personal meal/arrival/history choices, and all tested populations reach 18:00 with every person inside. Include boundary cases at 05:59:59, 06:00, 17:59:59 and 18:00.
+- [x] Ensure the overnight crew's carried-in 00:00-06:00 work, off-site arrival, storm return and pre-shift meal are recorded before its 18:00 shift start. Day staff remain inside through the 18:00 shift end because the storm prevents departure. Bootstrap activity and shift events are ordered and causally linked.
+- [x] Bump the bootstrap ruleset identity once at its source when the persisted bootstrap contract changes. Do not duplicate version strings in tests, API code or documentation.
+- [x] Prove same seed produces the same staff schedules and bootstrap timeline, distinct seeds vary personal meal/arrival/history choices, and all tested populations reach 18:00 with every person inside. Cover midnight carried-in duty, the 06:00 departure/handoff, 16:00 storm exposure and 18:00 cutover.
 
 ## Task 3: Schedule live shift and break boundaries
 

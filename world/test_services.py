@@ -70,7 +70,11 @@ class BoundaryRecoveryTests(TestCase):
                 patch("world.services.freeze_decisions", return_value=boundary) as freeze:
             advance_run(run)
 
-        freeze.assert_called_once_with(run, person_codes={staff.code})
+        freeze.assert_called_once()
+        args, kwargs = freeze.call_args
+        self.assertEqual(args, (run,))
+        self.assertEqual(kwargs["person_codes"], {staff.code})
+        self.assertNotIn(staff.code, kwargs["break_only_person_codes"])
 
     def test_break_window_opening_is_recorded_without_waking_an_unpressured_employee(self):
         run = create_storm_hotel_run(person_count=12, seed=20261272, provider="scripted")
@@ -106,6 +110,22 @@ class BoundaryRecoveryTests(TestCase):
         Person.objects.filter(run=run).update(
             hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
         )
+
+        advance_run(run)
+
+        self.assertFalse(run.boundaries.filter(decisions__person=staff).exists())
+
+    def test_break_opening_does_not_wake_unpressured_staff_for_existing_work(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261278, provider="scripted")
+        staff = run.people.get(code="staff-cook-1")
+        run.simulation_time = SECONDS_PER_DAY + 10 * 3_600 - 1
+        run.save(update_fields=["simulation_time"])
+        Person.objects.filter(run=run).update(
+            hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
+        )
+        kitchen = run.locations.get(code="kitchen")
+        staff.location = kitchen
+        staff.save(update_fields=["location"])
 
         advance_run(run)
 

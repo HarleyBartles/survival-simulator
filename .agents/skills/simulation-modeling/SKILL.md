@@ -1,6 +1,6 @@
 ---
 name: simulation-modeling
-description: Use when designing, implementing, reviewing, profiling, or explaining Survival Simulator world rules, individual profiles, drives, scalar/vector meanings, bootstrap variation, perceptions, Jev options, activities, event ordering, causality, replay, or simulation evaluation. Read before changing model behavior; not for ordinary UI styling or unrelated repository work.
+description: Use when designing, implementing, reviewing, profiling, or explaining Survival Simulator world rules, individual profiles, drives, scalar/vector meanings, bootstrap variation, recurring schedules, perceptions, Jev options, activities, event ordering, causality, replay, or simulation evaluation. Read before changing model behavior; not for ordinary UI styling or unrelated repository work.
 ---
 
 # Simulation modeling
@@ -18,6 +18,17 @@ Read [V2 simulation invariants](../../../docs/v2/simulation-invariants.md) first
 7. Update the feature map from code and observed behavior. Refresh the roadmap and plan just in time. Add or supersede an ADR when the durable architecture changes.
 
 Do not use arbitrary random choice as a substitute for a missing profile or cause. Do not add options through scattered special cases when a shared typed definition can express their requirements, effects and outcomes. Keep unknown distinct from false, neutral, stale and disputed.
+
+## Keep bootstrap aligned with live schedules
+
+Whenever a behavior is added or changed that normally occurs during the live simulation, inspect whether it belongs in the pre-live bootstrap too. Recurring schedules, shift handoffs, meals, work routines, travel, arrivals, departures and other ordinary activities should have a fast, deterministic bootstrap analogue when they can happen before cutover. Bootstrap runs without Jev and uses isolated per-person seeded rolls to create broad, varied histories; it should preserve the live rule meanings, eligibility, pressure effects, conditions and causal sequence without replaying every live decision.
+
+- Start with the authoritative schedule/catalog and scenario times. Derive bootstrap transitions from the same definitions used by live simulation; do not duplicate schedule times or create a second ruleset in scattered conditionals.
+- Model the time span on both sides of cutover, including a schedule already underway at bootstrap start, off-site periods, storm or other scenario transitions, arrival before cutover, and whether the person is on or off duty at handoff.
+- Preserve fixed scenario facts while using the seed for person-specific timing, routine choices and outcomes. The same seed and ruleset must reproduce the same bootstrap state and event history; different seeds should vary where variation is intended.
+- Record generated activities and transitions with times, locations, causal links and state effects. At handoff, validate that needs, conditions, intentions, location and active schedules agree with the recorded history and the live engine's rules.
+- Add focused boundary tests plus multiple-seed population checks for replay, meaningful variation, transition timing, arrival/wetness and plausible handoff. Do not claim distribution calibration from seed variation alone.
+- If a behavior is intentionally live-only, document why bootstrap does not apply it and what state is established instead.
 
 ## Model staff organization
 

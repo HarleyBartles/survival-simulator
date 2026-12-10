@@ -55,7 +55,9 @@ EVENT = {
     "CHECKIN_COMPLETED": "guest_checkin_completed",
     "STAFF_COMMUTE_STARTED": "staff_commute_started",
     "STAFF_SHIFT_SCHEDULED": "staff_shift_scheduled",
+    "STAFF_SHIFT_IN_PROGRESS": "staff_shift_in_progress_at_bootstrap_start",
     "STAFF_HOTEL_ARRIVAL": "staff_arrived_at_hotel",
+    "STAFF_OFFSITE_ARRIVAL": "staff_arrived_offsite_after_shift",
     "WEATHER_EXPOSURE": "person_exposed_to_storm_rain",
     "STAFF_ARRIVED": "staff_arrived_for_shift",
     "STAFF_SHIFT_STARTED": StaffScheduleEventName.SHIFT_STARTED.value,
@@ -204,7 +206,10 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             profile["stay_days"] = 0
             profile["bootstrap_mode"] = "staff_shift"
             profile["day_outing_available"] = False
-            profile["location_code"] = OUTSIDE
+            shift = STAFF_SHIFT_DEFINITIONS[STAFF_SCHEDULE_DEFINITIONS[
+                StaffScheduleName(profile["schedule_code"])].shift]
+            profile["location_code"] = (profile["post_code"] if shift.start_seconds > shift.end_seconds
+                                         else OUTSIDE)
         profile["conditions"] = {"wet": False}
         profile["intention"] = None
         profile["intention_cause_key"] = None
@@ -765,6 +770,26 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             # must still be evaluated by the shared codex rules.
             yield from hotel_routine(profile, wake_key)
 
+    def staff_post_until(profile, decision_parent, until, hydration_basis):
+        code = profile["code"]
+        while env.now < until:
+            water_completion_key = yield from local_hydration(profile, decision_parent, hydration_basis)
+            if water_completion_key is not None:
+                decision_parent = water_completion_key
+                continue
+            remaining = until - env.now
+            threshold_wait = seconds_to_threshold(
+                profile["needs"][PressureName.THIRST.value],
+                PRESSURE_DEFINITIONS[PressureName.THIRST].offers_at,
+                _RATES_PER_HOUR[PressureName.THIRST.value],
+            )
+            wait_seconds = remaining if threshold_wait is None else min(remaining, threshold_wait)
+            if wait_seconds <= 0:
+                break
+            yield env.timeout(wait_seconds)
+            accrue(code, env.now)
+        return decision_parent
+
     def staff_process(profile):
         code = profile["code"]
         rng = rngs[code]
@@ -794,6 +819,39 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
         wake_at = commute_start - rng.randint(30 * 60, 90 * 60)
         if wake_at < BOOTSTRAP_START:
             raise ValueError(f"staff bootstrap wake time precedes day one for {code}")
+        if shift.start_seconds > shift.end_seconds:
+            profile["location_code"] = profile["post_code"]
+            scheduled_key = outside_cause.pop(code)
+            shift_in_progress_key = emit(
+                BOOTSTRAP_START, EVENT["STAFF_SHIFT_IN_PROGRESS"], [code], profile["post_code"],
+                causal_key=scheduled_key,
+                payload={"schedule_code": profile["schedule_code"],
+                         "scheduled_shift_start": shift.start_seconds - SECONDS_PER_DAY,
+                         "shift_end": shift.end_seconds})
+            shift_in_progress_key = yield from staff_post_until(
+                profile, shift_in_progress_key, shift.end_seconds,
+                "local_hydration_during_carried_in_overnight_shift")
+            shift_end_key = emit(
+                env.now, EVENT["STAFF_SHIFT_ENDED"], [code], profile["post_code"],
+                causal_key=shift_in_progress_key,
+                payload={"schedule_code": profile["schedule_code"],
+                         "shift_end": shift.end_seconds})
+            if not (yield from move_to(profile, "lobby", shift_end_key)):
+                raise RuntimeError(f"staff post is unreachable from the lobby for {code}")
+            home_travel_seconds = rng.randint(15 * 60, 60 * 60)
+            home_commute_key = emit(
+                env.now, EVENT["STAFF_COMMUTE_STARTED"], [code], None,
+                causal_key=shift_end_key,
+                payload={"from": "lobby", "to": OUTSIDE,
+                         "travel_seconds": home_travel_seconds, "reason": "shift_ended"})
+            yield env.timeout(home_travel_seconds)
+            accrue(code, env.now)
+            profile["location_code"] = OUTSIDE
+            outside_cause[code] = emit(
+                env.now, EVENT["STAFF_OFFSITE_ARRIVAL"], [code], None,
+                causal_key=home_commute_key,
+                payload={"from": "lobby", "to": OUTSIDE,
+                         "travel_seconds": home_travel_seconds})
         _, wake_key = yield from sleep_until_waking(profile, wake_at)
         if env.now < commute_start:
             yield env.timeout(commute_start - env.now)
@@ -928,23 +986,8 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                                         "shift_start": shift.start_seconds})
         profile["_bootstrap_shift_start_key"] = shift_start_key
         shift_event = shift_start_key
-        while env.now < STORM_START:
-            water_completion_key = yield from local_hydration(
-                profile, shift_event, "local_hydration_while_on_shift")
-            if water_completion_key is not None:
-                shift_event = water_completion_key
-                continue
-            remaining = STORM_START - env.now
-            threshold_wait = seconds_to_threshold(
-                profile["needs"][PressureName.THIRST.value],
-                PRESSURE_DEFINITIONS[PressureName.THIRST].offers_at,
-                _RATES_PER_HOUR[PressureName.THIRST.value],
-            )
-            wait_seconds = remaining if threshold_wait is None else min(remaining, threshold_wait)
-            if wait_seconds <= 0:
-                break
-            yield env.timeout(wait_seconds)
-            accrue(code, env.now)
+        yield from staff_post_until(profile, shift_event, STORM_START,
+                                    "local_hydration_while_on_shift")
 
     env = simpy.Environment(initial_time=BOOTSTRAP_START)
     storm_event = env.event()
