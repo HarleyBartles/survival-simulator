@@ -1,8 +1,8 @@
 # Plan 05c: Reusable activity lifecycle and outcomes
 
-Status: In progress on `codex/v2-activity-lifecycle-outcomes`  
-Base: v2 merge `29a1e30` (PR #55)  
-Roadmap: [Version-two roadmap](../../../docs/v2/roadmap.md), Stage 5c  
+Status: In progress on `codex/v2-activity-lifecycle-outcomes`
+Base: v2 merge `29a1e30` (PR #55)
+Roadmap: [Version-two roadmap](../../../docs/v2/roadmap.md), Stage 5c
 Governing constraints: [Simulation invariants](../../../docs/v2/simulation-invariants.md), especially 1, 6-8, 10-13, 15-16
 
 ## Rulings
