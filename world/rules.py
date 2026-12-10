@@ -4,14 +4,17 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          CONTRACT_VERSION, PRESSURE_DEFINITIONS, SETTING_DEFINITIONS,
                          TRAIT_DEFINITIONS, ActivityName, DecisionOption, SettingName,
                          DecisionPacket, PersonState)
+from world.knowledge import EvidenceRecord, KnownEvidence
 
 
-def project_knowledge(owner_id, evidence):
-    """Return only the evidence owned by this person, in a stable order."""
-    rows = [item.model_dump() if hasattr(item, "model_dump") else dict(item)
-            for item in evidence if _value(item, "owner_id") == owner_id]
-    rows.sort(key=lambda row: (row["learned_at"], row["source"], row["subject_id"], row["predicate"]))
-    return [{key: value for key, value in row.items() if key != "owner_id"} for row in rows]
+def project_knowledge(owner_id, evidence, as_of):
+    """Return this person's evidence available by a simulation-time boundary."""
+    records = [EvidenceRecord.model_validate(item.model_dump() if hasattr(item, "model_dump") else item)
+               for item in evidence]
+    records = [item for item in records if item.owner_id == owner_id and item.learned_at <= as_of]
+    records.sort(key=lambda item: (item.learned_at, item.source, item.subject_id, item.predicate))
+    return [KnownEvidence.model_validate(item.model_dump(exclude={"owner_id"}))
+            for item in records[-30:]]
 
 
 def _value(item, key):
@@ -93,6 +96,6 @@ def build_packet(request_id, simulation_time, person, locations, evidence):
                               for option in options},
         setting_definitions={SettingName(option.setting): SETTING_DEFINITIONS[SettingName(option.setting)]
                              for option in options},
-        known_facts=project_knowledge(person.id, evidence),
+        known_evidence=project_knowledge(person.id, evidence, as_of=simulation_time),
         options=options,
     )

@@ -9,6 +9,7 @@ from faker import Faker
 from world.bootstrap import EVENT as BOOTSTRAP_EVENT, simulate_bootstrap_day
 from world.models import Connection, Evidence, Location, Person, Run, WorldEvent
 from world.map_layout import doorway_between, grid_capacity
+from world.knowledge import EvidenceKind
 from world.scenario_contract import BOOTSTRAP_RULESET_ID, LIVE_START, STORM_START
 
 
@@ -220,7 +221,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
                 evidence_specs.append({"event_key": generated["key"], "owner": people_by_code[actor],
                                       "subject_kind": "event", "subject_code": generated["key"],
                                       "predicate": generated["kind"], "value": generated["payload"],
-                                      "kind": Evidence.Kind.EXPERIENCED,
+                                      "kind": EvidenceKind.EXPERIENCED.value,
                                       "source": "seeded_bootstrap_simulation",
                                       "learned_at": generated["time"],
                                       "effective_at": generated["time"]})
@@ -234,7 +235,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
                         "payload": {"road_status": "closed", "source": "weather_service"}})
     evidence_specs.append({"event_key": road_report_key, "owner": manager, "subject_kind": "world",
                            "subject_code": "road", "predicate": "status", "value": "closed",
-                           "kind": Evidence.Kind.REPORTED, "source": "weather_service_update",
+                           "kind": EvidenceKind.REPORTED.value, "source": "weather_service_update",
                            "learned_at": STORM_TIME, "effective_at": STORM_TIME})
     briefing_key = "manager-staff-road-briefing"
     briefing_time = STORM_TIME + 300
@@ -246,7 +247,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
     for person in staff:
         evidence_specs.append({"event_key": briefing_key, "owner": person, "subject_kind": "world",
                                "subject_code": "road", "predicate": "status", "value": "closed",
-                               "kind": Evidence.Kind.REPORTED, "source": "manager_internal_briefing",
+                               "kind": EvidenceKind.REPORTED.value, "source": "manager_internal_briefing",
                                "learned_at": briefing_time, "effective_at": STORM_TIME})
     event_specs.append({"key": "simulation-start", "time": START_TIME, "priority": 9,
                         "kind": "simulation_started", "actors": [], "location": None,

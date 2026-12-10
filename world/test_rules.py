@@ -1,7 +1,8 @@
 from django.test import SimpleTestCase
 from pydantic import ValidationError
 
-from world.codex import EvidenceRecord, PersonState
+from world.codex import PersonState
+from world.knowledge import EvidenceRecord
 from world.rules import build_options, build_packet, project_knowledge
 
 
@@ -123,22 +124,59 @@ class DriveDrivenOptionsTests(SimpleTestCase):
             PersonState(**{**guest().model_dump(), "traits": {"bravery": 0.8}})
 
     def test_evidence_can_keep_a_typed_json_fact_value(self):
-        evidence = EvidenceRecord(owner_id="guest-1", subject_id="road", predicate="status",
-                                  value={"state": "closed"}, kind="reported", source="reception",
-                                  learned_at=50, effective_at=40)
+        evidence = EvidenceRecord(owner_id="guest-1", subject_kind="world", subject_id="road",
+                                  predicate="status", value={"state": "closed"}, kind="reported",
+                                  source="reception", learned_at=-50, effective_at=-60,
+                                  source_event_sequence=7)
 
         self.assertEqual(evidence.value, {"state": "closed"})
+        self.assertEqual(evidence.learned_at, -50)
+        self.assertEqual(evidence.source_event_sequence, 7)
 
-    def test_option_projected_to_person_uses_only_that_persons_evidence(self):
+    def test_evidence_schema_rejects_undeclared_kinds_and_noninteger_time(self):
+        evidence = {"owner_id": "guest-1", "subject_kind": "world", "subject_id": "road",
+                    "predicate": "status", "value": "closed", "kind": "reported",
+                    "source": "reception", "learned_at": 50, "effective_at": 40}
+
+        for field, invalid in (("subject_kind", "person"), ("kind", "heard"),
+                               ("learned_at", "50"), ("effective_at", True)):
+            with self.subTest(field=field), self.assertRaises(ValidationError):
+                EvidenceRecord.model_validate({**evidence, field: invalid})
+
+    def test_knowledge_projection_excludes_future_evidence_and_preserves_time(self):
         evidence = [
-            EvidenceRecord(owner_id="guest-1", subject_id="sam", predicate="role_belief", value="bartender",
-                           kind="experienced", source="served_by_sam", learned_at=20, effective_at=20),
-            EvidenceRecord(owner_id="guest-2", subject_id="sam", predicate="role_belief", value="security",
-                           kind="reported", source="rumour_8", learned_at=21, effective_at=21),
+            EvidenceRecord(owner_id="guest-1", subject_kind="world", subject_id="road", predicate="status",
+                           value="closed", kind="reported", source="manager", learned_at=-600, effective_at=-1200),
+            EvidenceRecord(owner_id="guest-2", subject_kind="world", subject_id="road", predicate="status",
+                           value="open", kind="reported", source="rumour_8", learned_at=101, effective_at=100),
+            EvidenceRecord(owner_id="guest-1", subject_kind="world", subject_id="road", predicate="status",
+                           value="closed", kind="reported", source="manager", learned_at=100, effective_at=100,
+                           source_event_sequence=17),
+            EvidenceRecord(owner_id="guest-1", subject_kind="world", subject_id="road", predicate="status",
+                           value="open", kind="reported", source="later_report", learned_at=101, effective_at=100),
         ]
 
-        view = project_knowledge("guest-1", evidence)
+        view = [item.model_dump(mode="json") for item in
+                build_packet("request-1", 100, guest(), hotel_locations(), evidence).known_evidence]
 
-        self.assertEqual(view, [{"subject_id": "sam", "predicate": "role_belief", "value": "bartender",
-                                 "kind": "experienced", "source": "served_by_sam", "learned_at": 20,
-                                 "effective_at": 20}])
+        self.assertEqual(view, [
+            {"subject_id": "road", "predicate": "status", "value": "closed", "kind": "reported",
+             "subject_kind": "world", "source": "manager", "learned_at": -600,
+             "effective_at": -1200, "source_event_sequence": None},
+            {"subject_id": "road", "predicate": "status", "value": "closed", "kind": "reported",
+             "subject_kind": "world", "source": "manager", "learned_at": 100,
+             "effective_at": 100, "source_event_sequence": 17},
+        ])
+
+    def test_knowledge_projection_keeps_the_most_recent_thirty_evidence_rows(self):
+        evidence = [EvidenceRecord(
+            owner_id="guest-1", subject_kind="event", subject_id=f"event-{time}",
+            predicate="occurred", value={"time": time}, kind="experienced", source="memory",
+            learned_at=time, effective_at=time,
+        ) for time in range(31)]
+
+        view = project_knowledge("guest-1", evidence, as_of=30)
+
+        self.assertEqual(len(view), 30)
+        self.assertEqual(view[0].learned_at, 1)
+        self.assertEqual(view[-1].learned_at, 30)

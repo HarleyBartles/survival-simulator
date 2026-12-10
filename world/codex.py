@@ -1,12 +1,14 @@
 """Typed meanings shared by the simulation engine and decision adapter."""
 
 from enum import StrEnum
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
+from world.knowledge import KnownEvidence
 
-CONTRACT_VERSION = 4
+
+CONTRACT_VERSION = 5
 CONTRACT_ID = "hotel-person-decision"
 
 
@@ -101,7 +103,8 @@ CODEX = {
     "social_opportunity": "A normalized setting scalar: 0 means no social opportunity and 1 means the highest modeled opportunity.",
     "activity_effect": "A signed change to a normalized pressure applied once when an activity completes; the resulting pressure is clamped to 0 through 1.",
     "simulation_time": "Integer simulated seconds since Day 1 00:00, never wall time; 64,800 seconds is Day 1 18:00.",
-    "evidence": "A sourced fact known by one person, learned at one time, about an effective time.",
+    "evidence": "A source-attributed record available to one person; learned time is distinct from the world time it describes.",
+    "evidence_kind": "Observed, reported, experienced, or generated evidence describes how this person acquired the record.",
     "intention": "A person's current chosen goal. It does not grant hidden knowledge or make an action feasible.",
     "opportunity": "An engine-verified action that can address a current pressure or duty.",
     "option": "A specific opportunity eligible for this person now and offered to Jev.",
@@ -236,17 +239,6 @@ class PersonState(TypedModel):
         return values
 
 
-class EvidenceRecord(TypedModel):
-    owner_id: str
-    subject_id: str
-    predicate: str
-    value: Any
-    kind: Literal["observed", "reported", "experienced", "generated"]
-    source: str
-    learned_at: int
-    effective_at: int
-
-
 class DecisionOption(TypedModel):
     id: str
     kind: str
@@ -284,7 +276,7 @@ class DecisionPacket(TypedModel):
     condition_definitions: dict[ConditionName, ConditionDefinition] = Field(default_factory=dict)
     activity_definitions: dict[ActivityName, ActivityDefinition] = Field(default_factory=dict)
     setting_definitions: dict[SettingName, SettingDefinition] = Field(default_factory=dict)
-    known_facts: list[dict]
+    known_evidence: list[KnownEvidence] = Field(max_length=30)
     options: list[DecisionOption] = Field(min_length=1, max_length=255)
 
     @field_validator("contract_id")

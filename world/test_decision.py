@@ -23,8 +23,9 @@ def packet():
         condition_definitions=CONDITION_DEFINITIONS,
         activity_definitions=ACTIVITY_DEFINITIONS,
         setting_definitions=SETTING_DEFINITIONS,
-        known_facts=[{"subject_id": "road", "predicate": "status", "value": "closed",
-                       "kind": "reported", "source": "reception", "learned_at": 10, "effective_at": 10}],
+        known_evidence=[{"subject_kind": "world", "subject_id": "road", "predicate": "status",
+                         "value": "closed", "kind": "reported", "source": "reception",
+                         "learned_at": 10, "effective_at": 10, "source_event_sequence": 1}],
         options=[
             DecisionOption(id="eat", kind="eat", activity_code="eat", setting="dining", reason="hungry",
                            label="Eat at the restaurant", estimated_duration_seconds=300),
@@ -57,7 +58,7 @@ class DecisionProviderTests(SimpleTestCase):
 
     def test_packet_rejects_the_previous_contract_revision(self):
         raw = packet().model_dump(mode="json")
-        raw["contract_version"] = 3
+        raw["contract_version"] = 4
 
         with self.assertRaises(ValidationError):
             DecisionPacket.model_validate(raw)
@@ -117,7 +118,13 @@ class DecisionProviderTests(SimpleTestCase):
                 self.assertIn("not probability", state["terms"]["pressure"])
                 self.assertIn("simulated seconds since Day 1 00:00", state["terms"]["simulation_time"])
                 self.assertIn("64,800 seconds is Day 1 18:00", state["terms"]["simulation_time"])
-                self.assertEqual(state["known_facts"][0]["value"], "closed")
+                self.assertEqual(state.get("known_evidence"), [{
+                    "subject_kind": "world", "subject_id": "road", "predicate": "status",
+                    "value": "closed", "kind": "reported", "source": "reception",
+                    "learned_at": 10, "effective_at": 10, "source_event_sequence": 1,
+                }])
+                self.assertNotIn("known_facts", state)
+                self.assertNotIn("owner_id", state["known_evidence"][0])
                 self.assertNotIn("options", state)
                 self.assertNotIn("pressures", state)
                 self.assertIn("Eat at the restaurant", criteria["eat"])
