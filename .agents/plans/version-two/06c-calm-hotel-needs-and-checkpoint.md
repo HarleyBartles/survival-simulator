@@ -55,7 +55,7 @@
 
 ### Task 1: Define typed local hydration semantics
 
-**Files:** `world/codex.py`, `world/rules.py`, `world/test_rules.py`, `world/test_decision.py`, `world/test_engine.py`.
+**Files:** `world/codex.py`, `world/rules.py`, `world/scenario.py`, `world/bootstrap.py`, `world/test_rules.py`, `world/test_decision.py`, `world/test_engine.py`, `world/test_bootstrap.py`.
 
 - [ ] In `world/test_rules.py::DriveDrivenOptionsTests`, add tests named `test_thirsty_person_gets_local_water_option`, `test_local_only_water_is_not_offered_as_a_remote_destination` and `test_lounge_drink_is_not_a_thirst_option`; in `world/test_decision.py`, assert the typed water label/effect appears in the frozen catalog packet.
 - [ ] Run `python manage.py test world.test_rules.DriveDrivenOptionsTests world.test_decision.DecisionProviderTests`; confirm the new cases fail for the missing local-only semantics before implementation.
@@ -63,6 +63,8 @@
 - [ ] Add a typed `local_only` activity-definition field, defaulting false; make `build_options` suppress remote targets for a local-only activity while preserving a same-location option. Keep this generic property in the typed catalog, not a special case for water in `build_options`.
 - [ ] Prove the remote-target negative test fails for the intended reason by temporarily removing the locality filter, restore it, then rerun the focused command and confirm green.
 - [ ] Set the single canonical `CONTRACT_VERSION` to 13. Search the repository for `drink` and `obtain_drink`; remove stale runtime references while retaining historic evidence/prose that explicitly describes the old model. API/UI labels continue to project from the typed catalog, so no UI-specific label map is added.
+- [ ] Update the existing scenario, bootstrap, and engine test callers to the renamed activity and intention so the repository never ships a dangling live `drink` code. This is a vocabulary-only migration; Task 2 distributes local water to all hotel locations, and Task 3 changes bootstrap routines and histories.
+- [ ] Run `python manage.py test world.test_rules.DriveDrivenOptionsTests world.test_decision.DecisionProviderTests world.test_bootstrap world.test_engine`; confirm the new contract is green and no typed-catalog caller still references the removed identifiers.
 
 ### Task 2: Declare plentiful hotel water and remove the thirst queue
 
