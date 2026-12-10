@@ -1,6 +1,7 @@
 """Typed evidence records shared by persistence and decision boundaries."""
 
 from enum import StrEnum
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
@@ -16,6 +17,36 @@ class EvidenceKind(StrEnum):
 class EvidenceSubjectKind(StrEnum):
     EVENT = "event"
     WORLD = "world"
+
+
+class ClaimPredicate(StrEnum):
+    STATUS = "status"
+
+
+class UnderstandingStatus(StrEnum):
+    CONSISTENT = "consistent"
+    DISPUTED = "disputed"
+    CORRECTED = "corrected"
+
+
+class ClaimResolution(StrEnum):
+    LATEST_EFFECTIVE_TIME = "latest_effective_time"
+
+
+@dataclass(frozen=True)
+class ClaimPolicy:
+    subject_kind: EvidenceSubjectKind
+    predicate: ClaimPredicate
+    resolution: ClaimResolution
+
+
+CLAIM_POLICIES = {
+    (EvidenceSubjectKind.WORLD, ClaimPredicate.STATUS): ClaimPolicy(
+        subject_kind=EvidenceSubjectKind.WORLD,
+        predicate=ClaimPredicate.STATUS,
+        resolution=ClaimResolution.LATEST_EFFECTIVE_TIME,
+    ),
+}
 
 
 EVIDENCE_KIND_LABELS = {
@@ -42,7 +73,30 @@ class KnownEvidence(KnowledgeModel):
     learned_at: StrictInt
     effective_at: StrictInt
     source_event_sequence: StrictInt | None = Field(default=None, ge=1)
+    corrects_event_sequence: StrictInt | None = Field(default=None, ge=1)
+
+
+class EvidenceCitation(KnowledgeModel):
+    value: StrictStr
+    kind: EvidenceKind
+    source: StrictStr
+    learned_at: StrictInt
+    effective_at: StrictInt
+    source_event_sequence: StrictInt | None = Field(default=None, ge=1)
+    corrects_event_sequence: StrictInt | None = Field(default=None, ge=1)
+
+
+class KnownUnderstanding(KnowledgeModel):
+    subject_kind: EvidenceSubjectKind
+    subject_id: StrictStr
+    predicate: ClaimPredicate
+    effective_at: StrictInt
+    status: UnderstandingStatus
+    value: StrictStr | None = None
+    evidence: list[EvidenceCitation] = Field(min_length=1, max_length=30)
 
 
 class EvidenceRecord(KnownEvidence):
     owner_id: StrictStr
+    evidence_id: StrictInt | None = None
+    correction_of_id: StrictInt | None = None

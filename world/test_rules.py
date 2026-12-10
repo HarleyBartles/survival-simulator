@@ -3,7 +3,7 @@ from pydantic import ValidationError
 
 from world.codex import PersonState
 from world.knowledge import EvidenceRecord
-from world.rules import build_options, build_packet, project_knowledge
+from world.rules import build_options, build_packet, project_knowledge, project_understanding
 
 
 def guest(needs=None):
@@ -27,6 +27,109 @@ def hotel_locations():
         {"id": "staff-room", "name": "Staff room", "activities": ["rest", "read"],
          "access_roles": ["staff"], "setting": "staff_only"},
     ]
+
+
+def road_status(owner, value, learned_at, effective_at, source, *, evidence_id=None, correction_of=None):
+    evidence = {
+        "owner_id": owner, "subject_kind": "world", "subject_id": "road", "predicate": "status",
+        "value": value, "kind": "reported", "source": source,
+        "learned_at": learned_at, "effective_at": effective_at,
+    }
+    if evidence_id is not None:
+        evidence["evidence_id"] = evidence_id
+    if correction_of is not None:
+        evidence["correction_of_id"] = correction_of
+    return evidence
+
+
+class PersonalUnderstandingTests(SimpleTestCase):
+    def test_same_status_from_multiple_sources_is_one_consistent_claim(self):
+        claims = project_understanding("guest-1", [
+            road_status("guest-1", "closed", 20, 10, "manager"),
+            road_status("guest-1", "closed", 21, 10, "receptionist"),
+        ], as_of=21)
+
+        self.assertEqual(len(claims), 1)
+        self.assertEqual(claims[0].status, "consistent")
+        self.assertEqual(claims[0].value, "closed")
+        self.assertEqual([source.source for source in claims[0].evidence],
+                         ["manager", "receptionist"])
+
+    def test_same_effective_time_conflict_stays_disputed_instead_of_latest_wins(self):
+        claims = project_understanding("guest-1", [
+            road_status("guest-1", "closed", 20, 10, "manager"),
+            road_status("guest-1", "open", 21, 10, "guest-rumor"),
+        ], as_of=21)
+
+        self.assertEqual(len(claims), 1)
+        self.assertEqual(claims[0].status, "disputed")
+        self.assertIsNone(claims[0].value)
+        self.assertEqual({source.value for source in claims[0].evidence}, {"closed", "open"})
+
+    def test_latest_status_is_current_while_older_time_remains_in_evidence(self):
+        claims = project_understanding("guest-1", [
+            road_status("guest-1", "closed", 20, 10, "manager"),
+            road_status("guest-1", "open", 30, 25, "receptionist"),
+        ], as_of=30)
+
+        self.assertEqual([(claim.effective_at, claim.value, claim.status) for claim in claims],
+                         [(25, "open", "consistent")])
+
+    def test_future_learned_conflict_does_not_change_earlier_understanding(self):
+        evidence = [
+            road_status("guest-1", "closed", 20, 10, "manager"),
+            road_status("guest-1", "open", 30, 10, "receptionist"),
+        ]
+
+        at_20 = project_understanding("guest-1", evidence, as_of=20)
+        at_30 = project_understanding("guest-1", evidence, as_of=30)
+
+        self.assertEqual([(claim.status, claim.value) for claim in at_20], [("consistent", "closed")])
+        self.assertEqual([(claim.status, claim.value) for claim in at_30], [("disputed", None)])
+
+    def test_explicit_correction_revises_projection_but_keeps_source_record(self):
+        original = road_status("guest-1", "open", 20, 10, "manager", evidence_id=12)
+        correction = road_status("guest-1", "closed", 30, 10, "manager-correction",
+                                 evidence_id=19, correction_of=12)
+
+        before = project_understanding("guest-1", [original, correction], as_of=20)
+        after = project_understanding("guest-1", [original, correction], as_of=30)
+
+        self.assertEqual([(claim.status, claim.value) for claim in before], [("consistent", "open")])
+        self.assertEqual([(claim.status, claim.value) for claim in after], [("corrected", "closed")])
+        self.assertEqual([source.source for source in after[0].evidence], ["manager-correction"])
+
+    def test_correction_chain_keeps_only_the_latest_linked_source(self):
+        evidence = [
+            road_status("guest-1", "open", 20, 10, "first", evidence_id=12),
+            road_status("guest-1", "closed", 30, 10, "second", evidence_id=19, correction_of=12),
+            road_status("guest-1", "open", 40, 10, "third", evidence_id=25, correction_of=19),
+        ]
+
+        claims = project_understanding("guest-1", evidence, as_of=40)
+
+        self.assertEqual([(claim.status, claim.value) for claim in claims], [("corrected", "open")])
+        self.assertEqual([source.source for source in claims[0].evidence], ["third"])
+
+    def test_road_status_does_not_expire_without_a_declared_freshness_policy(self):
+        claims = project_understanding("guest-1", [
+            road_status("guest-1", "closed", 10, 10, "manager"),
+        ], as_of=10_000_000)
+
+        self.assertEqual([(claim.status, claim.value) for claim in claims], [("consistent", "closed")])
+
+    def test_undeclared_fact_remains_evidence_without_becoming_a_current_claim(self):
+        evidence = [{
+            "owner_id": "guest-1", "subject_kind": "event", "subject_id": "arrival",
+            "predicate": "occurred", "value": {"place": "lobby"}, "kind": "experienced",
+            "source": "self", "learned_at": 10, "effective_at": 10,
+        }]
+
+        claims = project_understanding("guest-1", evidence, as_of=10)
+        ledger = project_knowledge("guest-1", evidence, as_of=10)
+
+        self.assertEqual(claims, [])
+        self.assertEqual(len(ledger), 1)
 
 
 class DriveDrivenOptionsTests(SimpleTestCase):
@@ -162,10 +265,10 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         self.assertEqual(view, [
             {"subject_id": "road", "predicate": "status", "value": "closed", "kind": "reported",
              "subject_kind": "world", "source": "manager", "learned_at": -600,
-             "effective_at": -1200, "source_event_sequence": None},
+             "effective_at": -1200, "source_event_sequence": None, "corrects_event_sequence": None},
             {"subject_id": "road", "predicate": "status", "value": "closed", "kind": "reported",
              "subject_kind": "world", "source": "manager", "learned_at": 100,
-             "effective_at": 100, "source_event_sequence": 17},
+             "effective_at": 100, "source_event_sequence": 17, "corrects_event_sequence": None},
         ])
 
     def test_knowledge_projection_keeps_the_most_recent_thirty_evidence_rows(self):

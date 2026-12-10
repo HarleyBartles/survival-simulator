@@ -192,6 +192,21 @@ function PersonPanel({ person, detail, onClose }) {
       </div>}
     </div>
     <div className="detail-scroll">
+      <h3>Current understanding</h3>
+      {!detail ? <p className="muted">Loading personal understanding…</p>
+        : !detail.known_understanding?.length ? <p className="muted">No current claims are recorded.</p>
+          : <div className="fact-list">{detail.known_understanding.map((claim, index) =>
+            <article className="fact-card" key={`${claim.subject_kind}-${claim.subject_id}-${claim.predicate}-${index}`}>
+              <div className="fact-main"><strong>{claim.subject_id} · {claim.predicate.replaceAll('_', ' ')}</strong>
+                <span>{claim.status === 'disputed' ? 'Disputed' : claim.status === 'corrected' ? 'Corrected' : 'Consistent'}
+                  {claim.status !== 'disputed' && ` · ${typeof claim.value === 'string' ? claim.value : JSON.stringify(claim.value)}`}</span></div>
+              <div className="fact-source">Describes {formatSimulationTime(claim.effective_at)}</div>
+              {claim.evidence.map((source, sourceIndex) =>
+                <div className="fact-source" key={`${source.source}-${sourceIndex}`}>
+                  {source.value} · {source.kind} by {source.source} · learned {formatSimulationTime(source.learned_at)}
+                  {source.source_event_sequence ? ` · event ${source.source_event_sequence}` : ''}
+                  {source.corrects_event_sequence ? ` · corrects event ${source.corrects_event_sequence}` : ''}
+                </div>)}</article>)}</div>}
       <h3>Evidence available to this person</h3>
       {!detail ? <p className="muted">Loading personal evidence…</p>
         : detail.known_evidence.length === 0 ? <p className="muted">No evidence recorded yet.</p>
@@ -199,7 +214,7 @@ function PersonPanel({ person, detail, onClose }) {
             <article className="fact-card" key={`${fact.predicate}-${index}`}>
               <div className="fact-main"><strong>{fact.predicate.replaceAll('_', ' ')}</strong>
                 <span>{typeof fact.value === 'string' ? fact.value : JSON.stringify(fact.value)}</span></div>
-              <div className="fact-source">{fact.kind} · {fact.source} · learned {formatSimulationTime(fact.learned_at)} · refers to {formatSimulationTime(fact.effective_at)}{fact.source_event_sequence ? ` · event ${fact.source_event_sequence}` : ''}</div>
+              <div className="fact-source">{fact.kind} · {fact.source} · learned {formatSimulationTime(fact.learned_at)} · refers to {formatSimulationTime(fact.effective_at)}{fact.source_event_sequence ? ` · event ${fact.source_event_sequence}` : ''}{fact.corrects_event_sequence ? ` · corrects event ${fact.corrects_event_sequence}` : ''}</div>
             </article>)}</div>}
       <h3>Decision and activity trail</h3>
       {!detail ? null : <div className="fact-list">

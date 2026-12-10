@@ -6,18 +6,18 @@ from datetime import timedelta
 from decimal import Decimal
 
 from django.db import transaction
-from django.db.models import F, Max, Prefetch, Window
-from django.db.models.functions import RowNumber
+from django.db.models import Exists, F, Max, OuterRef, Prefetch, Window
+from django.db.models.functions import DenseRank, RowNumber
 from django.utils import timezone
 from pydantic import ValidationError
 
 from world.codex import DecisionPacket, NEED_MODEL_FIELDS, PersonState
 from world.decision import DecisionError, provider_for
 from world.engine import advance_to_next_boundary
-from world.knowledge import EvidenceRecord
+from world.knowledge import ClaimPredicate, EvidenceRecord, EvidenceSubjectKind
 from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence,
                           Location, Person, Run, WorldEvent)
-from world.rules import build_options, build_packet
+from world.rules import build_options, build_packet, project_understanding
 from world.scenario import create_storm_hotel_run
 
 
@@ -47,7 +47,8 @@ def _person_state(person, activity=None):
 
 def _knowledge(person, as_of):
     records = (Evidence.objects.filter(run_id=person.run_id, owner=person, learned_at__lte=as_of)
-               .select_related("event").order_by("-learned_at", "-id")[:30])
+               .select_related("event", "corrects", "corrects__event")
+               .order_by("-learned_at", "-id")[:30])
     return [_evidence_record(person.code, item) for item in reversed(list(records))]
 
 
@@ -63,19 +64,78 @@ def _knowledge_for_people(run, people, as_of):
                    order_by=[F("learned_at").desc(), F("id").desc()],
                ))
                .filter(owner_rank__lte=30)
-               .select_related("event")
+               .select_related("event", "corrects", "corrects__event")
                .order_by("owner_id", "learned_at", "id"))
     for item in records:
         known[person_codes[item.owner_id]].append(_evidence_record(person_codes[item.owner_id], item))
     return known
 
 
+def _current_evidence_for_people(run, people, as_of):
+    """Fetch every source tied at the latest effective time for each declared fact."""
+    person_codes = {person.pk: person.code for person in people}
+    known = {code: [] for code in person_codes.values()}
+    if not person_codes:
+        return known
+    visible_correction = Evidence.objects.filter(
+        run_id=OuterRef("run_id"), owner_id=OuterRef("owner_id"), corrects_id=OuterRef("pk"),
+        learned_at__lte=as_of,
+    )
+    records = (Evidence.objects.filter(
+        run=run, owner_id__in=person_codes, learned_at__lte=as_of,
+        subject_kind=EvidenceSubjectKind.WORLD.value, predicate=ClaimPredicate.STATUS.value,
+    ).annotate(is_superseded=Exists(visible_correction))
+        .filter(is_superseded=False)
+        .annotate(effective_rank=Window(
+        expression=DenseRank(),
+        partition_by=[F("owner_id"), F("subject_kind"), F("subject_code"), F("predicate")],
+        order_by=F("effective_at").desc(),
+    )).filter(effective_rank=1)
+        .select_related("event", "corrects", "corrects__event")
+        .order_by("owner_id", "subject_code", "predicate", "effective_at", "learned_at", "id"))
+    for item in records:
+        owner_code = person_codes[item.owner_id]
+        known[owner_code].append(_evidence_record(owner_code, item))
+    return known
+
+
 def _evidence_record(owner_code, item):
+    correction_event_sequence = None
+    if item.corrects_id:
+        corrected = item.corrects
+        if (corrected.run_id != item.run_id or corrected.owner_id != item.owner_id
+                or (corrected.subject_kind, corrected.subject_code, corrected.predicate)
+                != (item.subject_kind, item.subject_code, item.predicate)):
+            raise ValueError("Evidence correction must target the same owner's matching fact in the same run")
+        correction_event_sequence = corrected.event.sequence if corrected.event_id else None
     return EvidenceRecord(
         owner_id=owner_code, subject_id=item.subject_code, subject_kind=item.subject_kind,
         predicate=item.predicate, value=item.value, kind=item.kind, source=item.source,
         learned_at=item.learned_at, effective_at=item.effective_at,
         source_event_sequence=item.event.sequence if item.event_id else None,
+        evidence_id=item.pk, correction_of_id=item.corrects_id,
+        corrects_event_sequence=correction_event_sequence,
+    )
+
+
+@transaction.atomic
+def record_corrective_evidence(*, run, owner, event, corrects, value, kind, source,
+                               learned_at, effective_at):
+    """Append a correction while preserving the prior evidence record."""
+    if owner.run_id != run.pk or event.run_id != run.pk or corrects.run_id != run.pk:
+        raise ValueError("Evidence corrections must remain inside one run")
+    if corrects.owner_id != owner.pk:
+        raise ValueError("Evidence corrections must remain inside one person's knowledge")
+    if (corrects.subject_kind != EvidenceSubjectKind.WORLD.value
+            or corrects.predicate != ClaimPredicate.STATUS.value):
+        raise ValueError("This simulation only supports corrections to declared world status claims")
+    if event.simulation_time != learned_at:
+        raise ValueError("Corrective evidence must be learned when its source event occurs")
+    return Evidence.objects.create(
+        run=run, owner=owner, event=event, corrects=corrects,
+        subject_kind=corrects.subject_kind, subject_code=corrects.subject_code,
+        predicate=corrects.predicate, value=value, kind=kind, source=source,
+        learned_at=learned_at, effective_at=effective_at,
     )
 
 
@@ -165,9 +225,13 @@ def freeze_decisions(run, person_codes=None):
     knowledge_by_person = _knowledge_for_people(
         run, [person for person, _, _, _ in candidate_contexts], run.simulation_time,
     )
+    understanding_evidence_by_person = _current_evidence_for_people(
+        run, [person for person, _, _, _ in candidate_contexts], run.simulation_time,
+    )
     candidates = [(person, build_packet(
         request_id, run.simulation_time, state,
         [_location_state(location) for location in visible_locations], knowledge_by_person[person.code],
+        current_evidence=understanding_evidence_by_person[person.code],
     )) for person, state, visible_locations, request_id in candidate_contexts]
 
     sequence = (current.sequence + 1) if current else 1
@@ -482,13 +546,17 @@ def serialize_person(run, code):
     person = run.people.select_related("location").filter(code=code).first()
     if person is None:
         return None
+    evidence = _knowledge(person, run.simulation_time)
+    understanding_evidence = _current_evidence_for_people(run, [person], run.simulation_time)[person.code]
     return {"id": person.code, "name": person.name, "role": person.role, "job_title": person.job_title,
             "party_code": person.party_code, "age": person.age, "gender": person.gender,
             "conditions": person.conditions, "location": person.location.name,
             "needs": {pressure: float(getattr(person, field))
                       for field, pressure in NEED_MODEL_FIELDS.items()}, "traits": person.traits,
-            "known_evidence": [item.model_dump(mode="json")
-                               for item in _knowledge(person, run.simulation_time)],
+            "known_evidence": [item.model_dump(mode="json") for item in evidence],
+            "known_understanding": [item.model_dump(mode="json") for item in
+                                    project_understanding(person.code, understanding_evidence,
+                                                         as_of=run.simulation_time)],
             "decision_history": [{"time": item.boundary.simulation_time, "status": item.status,
                                   "reasons": item.reasons, "answer": item.answer,
                                   "provider_evidence": item.provider_evidence}
