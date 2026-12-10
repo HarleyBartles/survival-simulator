@@ -5,7 +5,7 @@ V1 source baseline: `main` at `33e223691841d72af9505b4cb6a6f27ec11f533d` (PR #43
 V2 working branch: `codex/version-2-simpy` at `d5f2aefca97a77f0005493634ac81288e522bc70` (PR #44 merged)\
 V2 prototype source: `Z:/_agent-scratch/survival-simulator/simpy-prototype`, imported and reviewed on PR #44
 
-This audit separates design intent, code present at the cited v1 baseline, source imported from the v2 scratch prototype, and observed behavior. A passing unit test or an accepted ADR does not by itself establish an end-to-end capability. V1 is retained in Git history. The v2 source import is in a pull request to the v2 integration target; its presence does not establish behavioral acceptance.
+This audit separates design intent, code present at the cited v1 baseline, source imported from the v2 scratch prototype, and observed behavior. A passing unit test or an accepted ADR does not by itself establish an end-to-end capability. V1 is retained in Git history. The v2 source import was merged into the integration target through PR #44; its presence does not establish behavioral acceptance.
 
 See the [feature map](feature-map.md) for a disposition by capability and the [v2 roadmap](roadmap.md) for the proposed sequence. Neither this inventory nor the roadmap is a claim that future work is implemented or authorized for execution.
 
