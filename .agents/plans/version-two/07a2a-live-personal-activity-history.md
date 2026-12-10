@@ -57,13 +57,13 @@ Status: JIT plan refreshed against merged v2 commit `00563f4ac00697ffb07c0b53864
 
 **Interfaces:**
 - Consumes: existing Evidence model, typed knowledge packet and source-linked WorldEvent.
-- Produces: canonical predicates for activity outcomes and room-visit experiences, plus a conditional database uniqueness constraint for event-scoped owner facts.
+- Produces: canonical predicates for activity outcomes and room-visit experiences, plus a database uniqueness constraint for event-scoped owner facts.
 
-- [ ] Add focused tests first for the canonical evidence predicates, existing subject/kind contract, and duplicate `(event, owner, subject_kind, subject_code, predicate)` rejection. Include two distinct predicates for the same event/owner to prove the constraint does not collapse distinct facts. Temporarily remove the new uniqueness constraint and show its negative test fails for that reason; restore it before continuing.
-- [ ] Confirm the live MySQL database has no conflicting historical duplicate keys before applying the migration; do not edit migration history or delete runs to evade a constraint.
-- [ ] Add typed names and codex descriptions for the bounded experience facts and their value meanings. Do not scatter predicate strings across event handlers or invent person facts from the world payload.
-- [ ] Add a conditional unique constraint only for evidence with a source event. Preserve source-less generated/bootstrap evidence and explicit corrections. Ensure identical event/owner/fact identity cannot be duplicated and distinct activity or interaction predicates remain representable.
-- [ ] Generate the forward Django migration, inspect it, apply it to the local schema and verify `/api/health/` reports `schema: current`. Do not add a second hand-maintained schema version.
+- [x] Add focused tests first for the canonical evidence predicates, existing subject/kind contract, and duplicate `(event, owner, subject_kind, subject_code, predicate)` rejection. Include two distinct predicates for the same event/owner to prove the constraint does not collapse distinct facts. The negative test first failed with `IntegrityError not raised` before the constraint was implemented, then passed after the migration.
+- [x] Confirm the live MySQL database has no conflicting historical duplicate keys before applying the migration; do not edit migration history or delete runs to evade a constraint. Verified the grouped duplicate query returned no rows.
+- [x] Add typed names and codex descriptions for the bounded experience facts and their value meanings. Do not scatter predicate strings across event handlers or invent person facts from the world payload.
+- [x] Add a composite unique constraint for `(event, owner, subject_kind, subject_code, predicate)`. Keep `event` nullable: MySQL permits multiple rows with `NULL` in a unique key, so source-less generated/bootstrap evidence and corrections remain representable while event-scoped facts are unique. Ensure distinct activity or interaction predicates remain representable.
+- [x] Generate the forward Django migration, inspect it, apply it to the local schema and verify `/api/health/` reports `schema: current`. Do not add a second hand-maintained schema version.
 
 ### Task 2: Persist each person's terminal activity experience atomically
 

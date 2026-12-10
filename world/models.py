@@ -390,6 +390,10 @@ class Evidence(models.Model):
                                  related_name="corrections")
 
     class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=["event", "owner", "subject_kind", "subject_code", "predicate"],
+            name="evidence_event_owner_fact_unique",
+        )]
         indexes = [
             models.Index(fields=["run", "owner", "subject_kind", "subject_code", "predicate"]),
             models.Index(fields=["run", "owner", "learned_at", "id"], name="evidence_asof_idx"),

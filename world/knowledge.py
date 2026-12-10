@@ -19,6 +19,13 @@ class EvidenceSubjectKind(StrEnum):
     WORLD = "world"
 
 
+class EvidencePredicate(StrEnum):
+    ACTIVITY_OUTCOME = "activity_outcome"
+    ROOM_VISIT_REQUEST = "room_visit_request"
+    ROOM_VISIT_RESPONSE = "room_visit_response"
+    ROOM_VISIT_RESULT = "room_visit_result"
+
+
 class ClaimPredicate(StrEnum):
     STATUS = "status"
 

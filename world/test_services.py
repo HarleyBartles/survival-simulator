@@ -3,6 +3,7 @@ from datetime import timedelta
 from unittest.mock import Mock, patch
 
 from django.db.models import Max
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
 
@@ -26,6 +27,46 @@ from world.services import (_apply_boundary, _snapshot, advance_run, create_run,
                              _resolve_one, _validate_staff_task_scope)
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import LIVE_START, ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY
+
+
+class EventEvidenceIdentityTests(TestCase):
+    def test_event_facts_are_unique_without_collapsing_source_less_facts(self):
+        run = create_run(person_count=12, seed=20261210, provider="scripted")
+        owner = run.people.first()
+        source_event = run.events.first()
+        if source_event is None:
+            source_event = WorldEvent.objects.create(
+                run=run,
+                sequence=1,
+                simulation_time=run.simulation_time,
+                kind="test_event",
+            )
+
+        fact = {
+            "run": run,
+            "owner": owner,
+            "subject_kind": "event",
+            "subject_code": "activity-1",
+            "predicate": "activity_outcome",
+            "value": {"outcome": "completed"},
+            "kind": "experienced",
+            "source": "simulation",
+            "learned_at": run.simulation_time,
+            "effective_at": run.simulation_time,
+            "event": source_event,
+        }
+        original = Evidence.objects.create(**fact)
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Evidence.objects.create(**fact)
+
+        distinct_fact = Evidence.objects.create(**{**fact, "predicate": "different_outcome_fact"})
+        self.assertNotEqual(original.pk, distinct_fact.pk)
+
+        source_less = {**fact, "event": None, "predicate": "generated_history"}
+        first_generated = Evidence.objects.create(**source_less)
+        second_generated = Evidence.objects.create(**source_less)
+        self.assertNotEqual(first_generated.pk, second_generated.pk)
 
 
 class BoundaryRecoveryTests(TestCase):
