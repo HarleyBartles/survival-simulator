@@ -22,6 +22,7 @@ from world.codex import (INTENTION_DEFINITIONS, ActivityEventName, ActivityKindN
                          StaffWorkActionName, StaffWorkEventName, StaffWorkName,
                          StaffScheduleEventName, StaffWorkStatusName, STAFF_WORK_DEFINITIONS,
                          StaffWorkOption, StaffDutyStateName, StaffScheduleName,
+                         STAFF_SHIFT_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS,
                          staff_duty_context, staff_work_fits_shift)
 from world.decision import DecisionError, provider_for
 from world.engine import advance_to_next_boundary
@@ -108,6 +109,29 @@ def _staff_profile_payload(person):
     if profile is None:
         return None
     return profile.model_dump(mode="json")
+
+
+def _staff_schedule_projection(person, simulation_time):
+    """Operator-only current rota state and the next scheduled break window."""
+    if person.role != Person.Role.STAFF:
+        return None
+    schedule_code = StaffScheduleName(person.staff_schedule_code)
+    schedule, duty_state, remaining_shift_seconds = staff_duty_context(schedule_code, simulation_time)
+    shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
+    day_start = simulation_time - simulation_time % SECONDS_PER_DAY
+    clock_time = simulation_time % SECONDS_PER_DAY
+    break_is_open = schedule.break_start_seconds <= clock_time < schedule.break_end_seconds
+    break_day_start = (day_start if break_is_open or clock_time < schedule.break_start_seconds
+                       else day_start + SECONDS_PER_DAY)
+    return {
+        "shift_code": schedule.shift.value,
+        "shift_label": shift.label,
+        "duty_state": duty_state.value,
+        "remaining_shift_seconds": remaining_shift_seconds,
+        "break_available": break_is_open,
+        "next_break_start": break_day_start + schedule.break_start_seconds,
+        "next_break_end": break_day_start + schedule.break_end_seconds,
+    }
 
 
 def _knowledge(person, as_of):
@@ -1642,6 +1666,7 @@ def serialize_run(run):
         "revision": run.revision, "provider": run.provider,
         "people": [{"id": person.code, "name": person.name, "role": person.role,
                     "staff_profile": _staff_profile_payload(person), "party_code": person.party_code,
+                    "staff_schedule": _staff_schedule_projection(person, run.simulation_time),
                     "age": person.age, "gender": person.gender, "conditions": person.conditions,
                     "location_id": person.location.code, "location_name": person.location.name,
                     "floor": person.location.floor,
@@ -1725,6 +1750,7 @@ def serialize_person(run, code):
     room_visit_history.sort(key=lambda item: (item["requested_at"], item["id"]))
     return {"id": person.code, "name": person.name, "role": person.role,
             "staff_profile": _staff_profile_payload(person),
+            "staff_schedule": _staff_schedule_projection(person, run.simulation_time),
             "party_code": person.party_code, "age": person.age, "gender": person.gender,
             "conditions": person.conditions, "location": person.location.name,
             "room_visits": room_visit_history,

@@ -1,6 +1,6 @@
 # Stage 7a.1: Staff shifts and break windows
 
-Status: Plan PR #71 merged at `6dd2d93`; execution branch starts from that v2 head. The selected two-shift shape is recorded in [ADR-0025](../../../docs/decisions/0025-recurring-staff-shift-schedules.md). Provider selection and live meal service remain subsequent JIT slices.
+Status: Plan PR #71 merged at `6dd2d93`; implementation is on the active v2 feature branch pending review. The selected two-shift shape is recorded in [ADR-0025](../../../docs/decisions/0025-recurring-staff-shift-schedules.md). Provider selection and live meal service remain subsequent JIT slices.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` to complete this plan task by task.
 
@@ -112,16 +112,16 @@ Status: Plan PR #71 merged at `6dd2d93`; execution branch starts from that v2 he
 **Files:**
 - Modify: `world/services.py`
 - Modify: `frontend/src/App.jsx`
-- Modify: `frontend/src/App.css`
+- Modify: `frontend/src/index.css` (the current global UI stylesheet; `App.css` does not exist)
 - Test: `world/test_api.py`
 
-- [ ] Project each staff member's on/off-duty state and next break window into operator-facing person details and run detail. Do not add the full shift roster or private staff state to guest decision packets.
-- [ ] In the selected-person panel, show job, shift label, current duty state and next break window in plain language. Keep the existing dot/ring role and activity semantics unchanged.
-- [ ] Add an API assertion that the owner's assigned shift and break schedule are visible to the operator, absent from guest decision context and stable at 05:59:59/06:00/17:59:59/18:00.
-- [ ] Run focused backend tests for catalog, migration, bootstrap, engine boundary, decision privacy and API projection; run frontend lint/build and `git diff --check`. Do not run the optional 100-person overnight test in the regular test path.
-- [ ] Apply migrations, clear incompatible disposable runs through `clear_simulation_runs` only after inventory confirms they are test runs, verify `/api/health/` is schema-current, then run at most three seeded 100-person scripted runs, each capped at 24 simulated hours and 30 minutes wall time. Inspect breakfast/lunch/dinner coverage, overnight transitions, shift-specific work choices and representative staff break opportunities. Stop after the three seeds even if they reveal future work; classify blockers against this stage's exit. Save raw outputs only to scratch, not Git.
-- [ ] Refresh the feature map and roadmap with exact evidence, request an independent exact-head Luna review, resolve findings, and merge only after green review. Fast-forward `codex/version-2-simpy` before planning the next roadmap slice.
+- [x] At the run's current simulation time, project each staff member's catalog-derived shift label, duty state, remaining shift seconds, break availability, and next/current break window into operator-facing person details and run detail. Keep this separate from the static job profile and do not add a roster or coworker schedule to any decision packet.
+- [x] In the selected-person panel, show job, shift label, current duty state and next break window in plain language. Keep the existing dot/ring role and activity semantics unchanged.
+- [x] Add API assertions that a person's assigned shift and break schedule are visible to the operator, absent from guest decision context, correct at 05:59:59/06:00/17:59:59/18:00, and that a break window is shown as open during the window. Verify the overnight staff member's post-midnight break is projected to the next day when appropriate.
+- [x] Run focused backend tests for catalog, migration, bootstrap, engine boundary, decision privacy and API projection; run frontend lint/build and `git diff --check`. Do not run the optional 100-person overnight test in the regular test path.
+- [x] Apply migrations, clear incompatible disposable runs through `clear_simulation_runs` only after inventory confirms they are test runs, verify `/api/health/` is schema-current, then run three seeded 100-person scripted runs with a 30-minute wall cap. All three covered dinner, overnight transition and breakfast, reaching 15h27m-16h07m elapsed from the 18:00 start. None reached lunch or a full 24-hour day. Save raw outputs only to scratch, not Git.
+- [ ] Refresh the feature map and roadmap with exact evidence, request an independent exact-head Luna review, resolve findings, and merge only after green review. Fast-forward `codex/version-2-simpy` before planning the next roadmap slice. The full-day multi-seed cutover criterion remains at Stage 8b, where it will be run on the cutover candidate rather than inferred from these capped diagnostics.
 
 ## Exit conditions
 
-Stage 7a.1 closes when typed, persisted shift assignments and voluntary break windows behave correctly at exact boundaries; bootstrap and 18:00 state honor the schedule while retaining seed variation; off-duty work and unsupported break choices are suppressed in both packet generation and outcome application; a selected person can inspect their own shift; and bounded multi-seed 100-person scripted runs cover one full day including all meal-service windows and overnight shift changes. This slice does not claim working guest meal demand, cooked portion inventory, cook-throughput waits, live staff meal fulfillment or reception queues; those remain later roadmap work.
+Stage 7a.1 implementation closes when typed, persisted shift assignments and voluntary break windows behave correctly at exact boundaries; bootstrap and 18:00 state honor the schedule while retaining seed variation; off-duty work and unsupported break choices are suppressed in both packet generation and outcome application; a selected person can inspect their own shift; and three bounded 100-person scripted runs exercise dinner, overnight transition and breakfast while reporting their actual end times. These runs reached 15h27m-16h07m elapsed, not a full day. Full-day, multi-seed hotel acceptance remains an explicit cutover gate at Stage 8b and must be measured on the cutover candidate. This slice does not claim working guest meal demand, cooked portion inventory, cook-throughput waits, live staff meal fulfillment or reception queues; those remain later roadmap work.

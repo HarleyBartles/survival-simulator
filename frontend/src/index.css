@@ -188,6 +188,8 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .profile-tags { display: flex; flex-wrap: wrap; gap: 5px; padding: 12px 0 14px; border-bottom: 1px solid #edf0f1; }
 .profile-tags span { padding: 4px 7px; border-radius: 4px; background: #f1f5f6; color: #687a84; font-size: 9px; }
 .profile-tags .wet-tag { color: #2476a2; background: #e4f3fa; }
+.staff-schedule-card { display: grid; gap: 5px; margin-top: 10px; padding: 9px 10px; border: 1px solid #e2e9eb; border-radius: 7px; background: #f8fafb; color: #687a84; font-size: 9px; }
+.staff-schedule-card .eyebrow { color: #4e7581; }
 .person-panel h3 { margin: 15px 0 9px; color: #60727c; font: 600 10px var(--mono); letter-spacing: .07em; text-transform: uppercase; }
 .pressure-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
 .pressure-label { display: flex; justify-content: space-between; color: #7c8c94; font-size: 9px; text-transform: capitalize; }
