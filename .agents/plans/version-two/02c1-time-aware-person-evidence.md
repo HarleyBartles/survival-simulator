@@ -36,15 +36,13 @@
 
 W3C PROV-O's entity/activity/agent and derivation concepts fit the existing Evidence/WorldEvent/Person links without requiring RDF. Temporal modeling distinguishes when a claim applies from when it is learned; in this simulation both are logical time, and `learned_at` is not database transaction time. Keep the model deliberately short of full bitemporality. References: [W3C PROV-O](https://www.w3.org/TR/prov-o/), [PROV Primer](https://www.w3.org/TR/prov-primer/), and [Martin Fowler, Bitemporal History](https://martinfowler.com/articles/bitemporal-history.html).
 
-## Task 1: Establish failing as-of and provenance behavior tests
+## Task 1: Project evidence as of a simulation boundary
 
 **Files:** `world/test_rules.py`, `world/test_decision.py`, `world/test_api.py`.
 
-- [ ] Add a `project_knowledge` test with an owner-matching row learned before, at and after the boundary. Assert only before/at are returned; retain a negative bootstrap time and a differing `effective_at`.
-- [ ] Keep an explicit different-owner row and prove it never enters the packet, even when its source/effective time is more recent.
-- [ ] Prove the provider wire state contains `known_evidence` with kind, source and effective time and no misleading `known_facts` alias.
-- [ ] Add a person-detail API case with a future-learned row and a boundary-time row; assert the future row is absent.
-- [ ] Run focused tests before implementation and confirm the missing as-of filter / naming behavior fails for the intended reason. Mutate the cutoff from `<=` to `<` once and observe the exact-boundary case fail, then restore.
+- [x] Add a `project_knowledge` test with an owner-matching row learned before, at and after the boundary. Assert only before/at are returned; retain a negative bootstrap time and a differing `effective_at`.
+- [x] Keep an explicit different-owner row and prove it never enters the projection, even when its source/effective time is more recent.
+- [x] Run the focused test before implementation and observe the missing as-of filter fail. The exact-boundary case also failed when the cutoff was deliberately changed from `<=` to `<`; behavior was restored and the test passed.
 
 ## Task 2: Define one validated evidence envelope
 
@@ -55,6 +53,7 @@ W3C PROV-O's entity/activity/agent and derivation concepts fit the existing Evid
 - [ ] Include source event sequence when present; do not leak owner IDs in the person-scoped Jev projection.
 - [ ] Keep simulation times as signed strict integers so seeded prehistory before Day 1 remains representable.
 - [ ] Add canonical packet terms for the evidence envelope and the distinction between when learned and what time the claim describes.
+- [ ] Prove the provider wire state contains `known_evidence` with kind, source and effective time and no misleading `known_facts` alias.
 
 ## Task 3: Apply the time boundary in packet, API and UI projections
 
@@ -62,6 +61,7 @@ W3C PROV-O's entity/activity/agent and derivation concepts fit the existing Evid
 
 - [ ] Require `as_of` in `project_knowledge`; validate evidence records, enforce owner isolation and `learned_at <= as_of`, then sort stably and retain the 30-row limit.
 - [ ] Query by run and owner, filter `learned_at__lte=as_of`, retrieve at most 30 rows, and select the source event for its stable sequence. Preserve effective time independently.
+- [ ] Add a person-detail API case with a future-learned row and a boundary-time row; assert the future row is absent.
 - [ ] Add the composite evidence index `(run, owner, learned_at, id)` through a Django migration and inspect `sqlmigrate` output. Do not add indexes for unproven future predicates.
 - [ ] Rename `DecisionPacket.known_facts` to typed `known_evidence`, serialize it as JSON in the frozen request, and use the same projection in person detail.
 - [ ] Update the person panel wording/rendering so it calls these sourced records evidence and shows both learned and effective times clearly.
