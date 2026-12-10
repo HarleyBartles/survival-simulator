@@ -12,7 +12,7 @@ from world.scenario_contract import BOOTSTRAP_RULESET_ID
 
 
 def bootstrap_fixture():
-    public = {"food": ["restaurant"], "water": ["lounge"], "recreation": ["lounge"]}
+    public = {"food": ["restaurant"], "recreation": ["lounge"]}
     traits = {"composure": 0.55, "risk_tolerance": 0.45,
               "patience": 0.6, "social_preference": 0.7}
     profiles = [
@@ -63,6 +63,17 @@ def bootstrap_fixture():
 
 
 class HotelBootstrapKnowledgeTests(TestCase):
+    def test_hotel_water_is_offered_at_each_interior_location(self):
+        run = create_storm_hotel_run(person_count=12, seed=61_308)
+
+        locations = list(run.locations.order_by("code"))
+
+        self.assertGreater(len(locations), 0)
+        for location in locations:
+            with self.subTest(location=location.code):
+                self.assertIn("drink_water", location.activities)
+                self.assertGreaterEqual(location.capacities["drink_water"], location.occupant_capacity)
+
     def test_new_runs_get_fresh_seeds_and_explicit_seed_can_replay(self):
         def create(seed=None):
             body = {"provider": "scripted", "person_count": 12}

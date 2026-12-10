@@ -32,6 +32,32 @@ def shared_resource_snapshot():
 
 
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_simultaneous_local_water_activities_do_not_queue(self):
+        state = {
+            "simulation_time": 0,
+            "people": [
+                {"id": person_id, "location_id": "lounge", "needs": {
+                    "hunger": 0.0, "thirst": 0.5, "fatigue": 0.0, "recreation": 0.0}}
+                for person_id in ("p1", "p2")
+            ],
+            "locations": [{"id": "lounge", "activities": ["drink_water"],
+                           "capacities": {"drink_water": 2}}],
+            "connections": [],
+            "activities": [
+                {"id": index, "person_id": person_id, "activity_code": "drink_water",
+                 "target_location_id": "lounge", "route": [], "route_index": 0,
+                 "stage": "service", "status": "running", "remaining_seconds": 60,
+                 "duration_seconds": 60, "created_sequence": index}
+                for index, person_id in enumerate(("p1", "p2"), start=1)
+            ],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 60)
+        self.assertEqual([activity["status"] for activity in result["activities"]], ["complete", "complete"])
+        self.assertTrue(all(person["needs"]["thirst"] < 0.5 for person in result["people"]))
+
     def test_room_visit_arrival_keeps_other_same_time_completion_and_task_events(self):
         state = {
             "simulation_time": 100,

@@ -113,10 +113,10 @@ def _initial_history(profile, rng, stay_days, events):
         wake_time = day * DAY_SECONDS + rng.randint(6 * 3_600, 9 * 3_600)
         leisure_time = day * DAY_SECONDS + rng.randint(18 * 3_600, 22 * 3_600)
         routine_locations = (public_locations if stay_days else
-                             {name: [OUTSIDE] for name in ("food", "water", "recreation")})
+                             {name: [OUTSIDE] for name in ("food", "recreation")})
         routine = [
             (meal_time, "meal", rng.choice(routine_locations["food"])),
-            (water_time, "water", rng.choice(routine_locations["water"])),
+            (water_time, "water", room if stay_days else OUTSIDE),
             (wake_time, "wake", room if stay_days else OUTSIDE),
             (leisure_time, "leisure", rng.choice(routine_locations["recreation"])),
         ]

@@ -70,11 +70,11 @@
 
 **Files:** `world/scenario.py`, `world/test_bootstrap.py`, `world/test_rules.py`, `world/test_engine.py`.
 
-- [ ] Add a scenario test named `test_hotel_water_is_offered_at_each_interior_location` that checks the generated location catalog, including dynamic guest rooms, contains a `drink_water` offering and capacity at least equal to that location's occupant capacity.
-- [ ] Run `python manage.py test world.test_bootstrap.HotelBootstrapKnowledgeTests.test_hotel_water_is_offered_at_each_interior_location`; confirm the expected failure before changing scenario data.
-- [ ] Declare `drink_water` at every hotel interior location, including guest rooms, corridors, stair landings, staff spaces, kitchen, public rooms and staff posts. Each declaration uses capacity no lower than occupant capacity.
-- [ ] Remove the old `drink` lounge activity/capacity and bootstrap public drink destination. Do not add a social alcohol activity or alcohol effects in this plan.
-- [ ] Verify the scenario/catalog accepts each declared activity. In `world/test_engine.py`, add a lifecycle test proving multiple people may hydrate at one location without a capacity wait, then rerun the focused scenario/rules/engine tests.
+- [x] Add a scenario test named `test_hotel_water_is_offered_at_each_interior_location` that checks the generated location catalog, including dynamic guest rooms, contains a `drink_water` offering and capacity at least equal to that location's occupant capacity.
+- [x] Run `python manage.py test world.test_bootstrap.HotelBootstrapKnowledgeTests.test_hotel_water_is_offered_at_each_interior_location`; confirmed 14 generated locations failed before changing scenario data.
+- [x] Declare `drink_water` at every hotel interior location, including guest rooms, corridors, stair landings, staff spaces, kitchen, public rooms and staff posts. Each declaration uses capacity no lower than occupant capacity.
+- [x] Remove the old `drink` lounge activity/capacity and bootstrap public water destination. No social alcohol activity or alcohol effects were added.
+- [x] Verify the scenario/catalog accepts each declared activity. In `world/test_engine.py`, add a lifecycle test proving multiple people may hydrate at one location without a capacity wait; a capacity-one negative run failed because one person remained in service. The focused scenario/rules/engine tests passed (40 tests).
 
 ### Task 3: Generate meal history from windows and individual shift timing
 
