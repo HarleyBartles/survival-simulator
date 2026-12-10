@@ -30,6 +30,8 @@ Capture separate monotonic durations for:
 
 For every boundary, record simulated-time gap (including zero and one-second gaps), decision count by person/reason, offered-option count, event count by kind, query count/time, engine and overall wall time, provider work and current cumulative history counts. Summarize by windows 00:00-00:15, 00:15-00:30, 00:30-01:00, then 01:00-02:00, 02:00-04:00 and later windows up to the bounded run endpoint. Use actual logical seconds, not wall time, to assign windows; report zero-time boundaries separately.
 
+For a resolve pulse, attribute choices, statuses, selected options and reasons to the frozen decision boundary that was current before the provider call. A successful resolve may freeze a later boundary before returning; that new boundary is not the batch just answered.
+
 ## Task 1: Build the opt-in profiler and prove attribution
 
 **Files:**

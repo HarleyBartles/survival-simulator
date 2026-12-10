@@ -420,8 +420,9 @@ class Command(BaseCommand):
             gap = simulation_time - before_time
             observation_started = time.perf_counter()
             event_counts, last_event_sequence = _event_counts(run, last_event_sequence)
-            observations = (_decision_observations(run, boundary_sequence)
-                            if action == "resolve" and boundary_sequence else [])
+            decision_boundary_sequence = before_boundary if action == "resolve" else None
+            observations = (_decision_observations(run, decision_boundary_sequence)
+                            if decision_boundary_sequence else [])
             decision_counts = {}
             reason_counts = {}
             for observation in observations:
@@ -458,6 +459,7 @@ class Command(BaseCommand):
                 "same_time_pulse": gap == 0,
                 "same_time_new_boundary": gap == 0 and boundary_sequence != before_boundary,
                 "boundary_sequence": boundary_sequence, "boundary_status": boundary.get("status"),
+                "decision_boundary_sequence": decision_boundary_sequence,
                 "event_counts_by_kind": event_counts, "decision_counts_by_status": decision_counts,
                 "decision_reasons": reason_counts, "decision_count": len(observations),
                 "decision_observations": observations,
