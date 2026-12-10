@@ -8,6 +8,8 @@
 
 **Architecture:** Reuse Pydantic, already the application's packet validator. Define strict models for shared catalog entries, with bounded scalars, explicit low/high meanings, units and positive activity durations; serialize the same validated models into the person packet and codex endpoint as JSON-mode data. Keep eligibility deterministic in the existing `build_options` function: a location offering, declared activity and setting, sufficient corresponding pressure, role and party permission, and caller-established reachability are all required. Unknown catalog entries are configuration errors, not silently dropped choices. Do not add a generic rule engine or new package.
 
+The bounded catalog decision is recorded in [ADR-0018](../../docs/decisions/0018-typed-codex-catalog.md), amending [ADR-0017](../../docs/decisions/0017-structured-jev-state-and-grounded-option-criteria.md).
+
 **Decision contract:** Add explicit endpoint meanings for each need and trait, clarify that normalized trait and pressure values are model intensities rather than probabilities, describe signed activity effects, and preserve location setting values' normalized semantics. Because the provider packet's catalog meaning changes, bump the numeric packet contract version once in `world/codex.py`; keep contract identity unversioned and clear disposable local runs rather than adding back-compat logic.
 
 **Acceptance:**
@@ -55,9 +57,10 @@
 
 ## Task 4: Close documentation and validate
 
-**Files:** Modify `docs/v2/feature-map.md`, `docs/v2/roadmap.md`, `docs/v2/codex-and-personal-knowledge-design.md`, and this plan.
+**Files:** Modify `docs/v2/feature-map.md`, `docs/v2/roadmap.md`, `docs/v2/codex-and-personal-knowledge-design.md`, `docs/decisions/README.md`, add ADR-0018, and update this plan.
 
 - [x] Mark Plan 02a and Stage 2a complete at PR #45 merge commit `6ff7ecc`. Keep PR #45 evidence distinct from real-provider, replay and recovery claims.
+- [x] Record the typed initial catalog decision in ADR-0018 and link it to ADR-0017; keep future codex scope explicitly open.
 - [x] Update the feature map to state that catalog definitions are now typed and note any uncovered eligibility or behavioral evidence.
 - [x] Run the focused rule/decision/API tests, then `manage.py test world --keepdb`, frontend lint and production build. Preserve only observed warnings. The full backend suite passed (39 tests); frontend lint passed with one pre-existing `react(set-state-in-effect)` warning in `src/App.jsx:242`; production build passed.
 - [x] Run `git diff --check`; confirm no database, generated output, cache or environment files are included.
