@@ -66,7 +66,9 @@ def roadmap_records(markdown, plans):
         if not match or match.group(1).strip().lower() == "stage" or match.group(2).strip() == "---":
             continue
         stage, scope, evidence = (part.strip() for part in match.groups())
-        stage_id = stage.split(".", 1)[0].strip()
+        stage_match = re.match(r"([0-9]+[a-z]?(?:\.[0-9]+[a-z]?)*)", stage.strip())
+        stage_id = stage_match.group(1) if stage_match else stage.strip()
+        compact_stage_id = stage_id.replace(".", "")
         normalized = evidence.lower()
         if normalized.startswith("complete"):
             status = "complete"
@@ -80,7 +82,9 @@ def roadmap_records(markdown, plans):
             status = "pending"
         active_plan = next((plan for plan in plans
                             if plan["status"] == "in progress"
-                            and plan["stage"].startswith(stage_id)), None)
+                            and (plan["stage"] == compact_stage_id
+                                 or ("." not in stage_id
+                                     and plan["stage"].startswith(compact_stage_id)))), None)
         if active_plan:
             status = "active"
         rows.append({
@@ -95,7 +99,8 @@ def roadmap_records(markdown, plans):
 
 
 def percentage(done, total):
-    return round(done * 100 / total) if total else 0
+    # Never display 100% while any checklist item remains open.
+    return done * 100 // total if total else 0
 
 
 def badge(status):
