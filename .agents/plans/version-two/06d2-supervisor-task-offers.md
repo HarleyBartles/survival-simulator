@@ -79,9 +79,9 @@
 - Offer candidates are pairs of one available typed task and one direct report whose job matches the task definition. A due task can be offered by its direct supervisor; no role-specific script is added.
 - Recipient option generation includes only the pending offer whose `offered_to` is the decision owner. An offer to a busy person stays persisted until their next genuine decision and does not interrupt their current activity.
 
-- [ ] Generate supervisor offers only when a real available task and at least one eligible direct report exist; keep personal needs/options in the same packet.
-- [ ] Generate accept/decline only for the target's current pending offer. Suppress the task from all ordinary task claimers while offered.
-- [ ] Test a supervisor with no tasks, an ineligible direct report, a non-supervisor, a recipient with no offer and a busy recipient. Assert no live coworker state enters any packet.
+- [x] Generate supervisor offers only when a real available task and at least one eligible direct report exist; keep personal needs/options in the same packet.
+- [x] Generate accept/decline only for the target's current pending offer. Suppress the task from all ordinary task claimers while offered.
+- [x] Test a supervisor with no tasks, an ineligible direct report, a non-supervisor, a recipient with no offer and a busy recipient. Assert no live coworker state enters any packet.
 
 ### Task 4: Apply offer transitions atomically and schedule expiry
 
