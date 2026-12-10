@@ -10,7 +10,7 @@ from world.knowledge import KnownEvidence, KnownUnderstanding
 from world.scenario_contract import LIVE_START, SECONDS_PER_DAY
 
 
-CONTRACT_VERSION = 16
+CONTRACT_VERSION = 17
 CONTRACT_ID = "hotel-person-decision"
 
 

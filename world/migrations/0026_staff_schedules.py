@@ -54,6 +54,6 @@ class Migration(migrations.Migration):
         migrations.RunPython(assign_staff_schedules, clear_staff_schedules),
         migrations.AddConstraint(
             model_name='person',
-            constraint=models.CheckConstraint(condition=models.Q(models.Q(('role', 'guest'), ('staff_schedule_code__isnull', True)), models.Q(('role', 'staff'), ('staff_schedule_code__in', ['day_manager', 'day_receptionist', 'day_housekeeper', 'day_security', 'day_head_chef', 'day_cook_early', 'day_cook_late', 'overnight_receptionist', 'overnight_security', 'overnight_cook_early', 'overnight_cook_late'])), _connector='OR'), name='person_role_staff_schedule'),
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('role', 'guest'), ('staff_schedule_code__isnull', True)), models.Q(('role', 'staff'), ('staff_schedule_code__in', ['day_manager', 'day_receptionist', 'day_housekeeper', 'day_security', 'day_head_chef', 'day_cook_early', 'day_cook_late', 'overnight_receptionist', 'overnight_security', 'overnight_cook_early', 'overnight_cook_late']), ('staff_schedule_code__isnull', False)), _connector='OR'), name='person_role_staff_schedule'),
         ),
     ]

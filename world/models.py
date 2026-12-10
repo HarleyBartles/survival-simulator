@@ -119,8 +119,8 @@ class Person(models.Model):
             models.CheckConstraint(
                 condition=(
                     Q(role="guest", staff_schedule_code__isnull=True)
-                    | Q(role="staff", staff_schedule_code__in=[schedule.value
-                                                                  for schedule in StaffScheduleName])
+                    | Q(role="staff", staff_schedule_code__isnull=False,
+                        staff_schedule_code__in=[schedule.value for schedule in StaffScheduleName])
                 ),
                 name="person_role_staff_schedule",
             ),

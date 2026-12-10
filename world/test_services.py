@@ -91,13 +91,47 @@ class BoundaryRecoveryTests(TestCase):
             duration_seconds=1_200, remaining_seconds=600, open_token=staff.code,
         )
 
-        with patch("world.services.freeze_decisions") as freeze:
-            advance_run(run)
+        advance_run(run)
 
         activity.refresh_from_db()
         self.assertEqual(activity.status, Activity.Status.RUNNING)
         self.assertEqual(activity.remaining_seconds, 599)
-        freeze.assert_called_once_with(run, person_codes=set())
+        self.assertFalse(run.boundaries.filter(decisions__person=staff).exists())
+
+    def test_free_unpressured_staff_are_not_given_a_break_decision(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261277, provider="scripted")
+        staff = run.people.get(code="staff-reception")
+        run.simulation_time = SECONDS_PER_DAY + 10 * 3_600 - 1
+        run.save(update_fields=["simulation_time"])
+        Person.objects.filter(run=run).update(
+            hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
+        )
+
+        advance_run(run)
+
+        self.assertFalse(run.boundaries.filter(decisions__person=staff).exists())
+
+    def test_break_window_opening_wakes_free_staff_with_a_grounded_pressure(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261274, provider="scripted")
+        staff = run.people.get(code="staff-reception")
+        run.simulation_time = SECONDS_PER_DAY + 10 * 3_600 - 1
+        run.save(update_fields=["simulation_time"])
+        Person.objects.filter(run=run).update(
+            hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
+        )
+        staff.location = run.locations.get(code="staff-room")
+        staff.fatigue = 0.8
+        staff.save(update_fields=["location", "fatigue"])
+
+        result = advance_run(run)
+
+        self.assertEqual(result["simulation_time"], SECONDS_PER_DAY + 10 * 3_600)
+        boundary = run.boundaries.order_by("-sequence").first()
+        self.assertIsNotNone(boundary, "a pressure-backed break option should freeze a decision")
+        request = boundary.decisions.get(person=staff)
+        packet = DecisionPacket.model_validate(request.packet)
+        self.assertTrue(any(isinstance(option, DecisionOption)
+                            and option.id == "rest:staff-room" for option in packet.options))
 
     def test_work_completion_during_break_offers_pressure_backed_staff_room_choices(self):
         run = create_storm_hotel_run(person_count=12, seed=20261273, provider="scripted")

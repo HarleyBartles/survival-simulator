@@ -8,11 +8,11 @@ from django.db import transaction
 from faker import Faker
 
 from world.bootstrap import EVENT as BOOTSTRAP_EVENT, simulate_bootstrap_day
-from world.codex import (ActivityName, StaffJobName, StaffScheduleName, StaffShiftName,
+from world.codex import (ActivityName, StaffDutyStateName, StaffJobName, StaffScheduleName, StaffShiftName,
                          STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
                          StaffWorkEventName, StaffWorkName,
                          STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS, StaffWorkStatusName,
-                         StaffWorkTargetScopeName)
+                         StaffWorkTargetScopeName, staff_duty_context)
 from world.models import Connection, Evidence, Location, Person, Run, StaffTask, WorldEvent
 from world.map_layout import doorway_between, grid_capacity
 from world.knowledge import EvidenceKind
@@ -398,9 +398,18 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
                                    "available_at": available_at, "expires_at": expires_at,
                                    "event_key": event_key})
                 if event_key:
+                    active_workers = [person for person in eligible_people
+                                      if staff_duty_context(person.staff_schedule_code, available_at)[1]
+                                      != StaffDutyStateName.OFF_SHIFT]
+                    active_worker_codes = {person.code for person in active_workers}
+                    active_supervisor_codes = {
+                        person.supervisor.code for person in active_workers if person.supervisor_id
+                        and staff_duty_context(person.supervisor.staff_schedule_code, available_at)[1]
+                        != StaffDutyStateName.OFF_SHIFT
+                    }
                     event_specs.append({"key": event_key, "time": available_at, "priority": 8,
                                         "kind": StaffWorkEventName.AVAILABLE.value,
-                                        "actors": [person.code for person in eligible_people],
+                                        "actors": sorted(active_worker_codes | active_supervisor_codes),
                                         "location": target_code,
                                         "payload": {"task_id": task_code, "task_code": template_code.value,
                                                     "available_at": available_at}})
@@ -413,12 +422,16 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
                            "subject_code": "road", "predicate": "status", "value": "closed",
                            "kind": EvidenceKind.REPORTED.value, "source": "weather_service_update",
                            "learned_at": STORM_TIME, "effective_at": STORM_TIME})
+    staff_arrival_times = {
+        event["actors"][0]: event["time"] for event in bootstrap["events"]
+        if event["kind"] == BOOTSTRAP_EVENT["STAFF_HOTEL_ARRIVAL"]
+    }
     briefing_key = "manager-staff-road-briefing"
-    briefing_time = STORM_TIME + 300
-    event_specs.append({"key": briefing_key, "time": briefing_time, "priority": 0,
+    briefing_time = max(STORM_TIME + 300, max(staff_arrival_times.values()))
+    event_specs.append({"key": briefing_key, "time": briefing_time, "priority": 3,
                         "kind": "manager_shared_road_closure_internally",
                         "actors": [manager.code, *(person.code for person in staff)],
-                        "location": "manager-office", "causal_key": road_report_key,
+                        "location": None, "causal_key": road_report_key,
                         "payload": {"road_status": "closed", "recipients": [person.code for person in staff]}})
     for person in staff:
         evidence_specs.append({"event_key": briefing_key, "owner": person, "subject_kind": "world",

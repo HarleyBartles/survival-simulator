@@ -84,6 +84,35 @@ class StaffTaskOfferPacketTests(TestCase):
         self.assertNotIn("needs", packet["direct_reports"][0])
         self.assertNotIn("conditions", packet["direct_reports"][0])
 
+    def test_supervisor_offer_duration_does_not_expose_report_route_length(self):
+        runs = [create_storm_hotel_run(person_count=20, seed=20261276, provider="scripted")
+                for _ in range(2)]
+        packets = []
+        for index, run in enumerate(runs):
+            run.simulation_time = 17 * 3_600
+            run.save(update_fields=["simulation_time"])
+            run.staff_tasks.filter(status=StaffTask.Status.AVAILABLE).update(
+                available_at=run.simulation_time,
+            )
+            Person.objects.filter(run=run).update(
+                hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
+            )
+            if index == 1:
+                cook = run.people.get(code="staff-cook-1")
+                cook.location = run.locations.get(code="staff-room")
+                cook.save(update_fields=["location"])
+            boundary = freeze_decisions(run, person_codes=["staff-head-chef"])
+            packets.append(boundary.decisions.get(person__code="staff-head-chef").packet)
+
+        offers = [[option for option in packet["options"]
+                   if option["kind"] == "staff_task_offer"
+                   and option["target_person_id"] == "staff-cook-1"] for packet in packets]
+
+        self.assertEqual(len(offers[0]), 1)
+        self.assertEqual(len(offers[1]), 1)
+        self.assertEqual(offers[0][0]["estimated_duration_seconds"],
+                         offers[1][0]["estimated_duration_seconds"])
+
     def test_manager_with_no_due_task_keeps_personal_choices_without_task_offers(self):
         manager = self.run.people.get(code="staff-manager")
         manager.hunger = 0.9

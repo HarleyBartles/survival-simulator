@@ -9,6 +9,7 @@ from world.bootstrap import (EVENT, BootstrapChoiceBasisName, BootstrapMealWindo
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityName, IntentionName, PressureName, StaffScheduleName,
                          STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS)
+from world.models import Run
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, BOOTSTRAP_START, BREAKFAST_WINDOW, LIVE_START,
                                      LUNCH_WINDOW, STORM_START)
@@ -601,10 +602,12 @@ class HotelBootstrapKnowledgeTests(TestCase):
         self.assertEqual(state(first), state(replay))
 
     def test_manager_receives_road_report_then_staff_learn_it_from_him(self):
-        created = self.client.post(reverse("run-list"), data=json.dumps({"provider": "scripted"}),
+        created = self.client.post(reverse("run-list"), data=json.dumps({"provider": "scripted",
+                                                                           "seed": 20261272}),
                                    content_type="application/json")
         run_id = created.json()["id"]
         run = created.json()
+        run_record = Run.objects.get(pk=run_id)
         staff = [person for person in run["people"] if person["role"] == "staff"]
         manager = next(person for person in staff
                        if person["staff_profile"]["job_code"] == "hotel_manager")
@@ -614,10 +617,15 @@ class HotelBootstrapKnowledgeTests(TestCase):
         briefing_recipients = next(event for event in run["events"]
                                    if event["kind"] == "manager_shared_road_closure_internally")[
                                        "payload"]["recipients"]
+        briefing = run_record.events.get(kind="manager_shared_road_closure_internally")
+        arrival_times = {event.actors[0]: event.simulation_time
+                         for event in run_record.events.filter(kind=EVENT["STAFF_HOTEL_ARRIVAL"])}
         self.assertEqual(len(staff), 11)
         self.assertEqual(len(briefing_recipients), 10)
         self.assertEqual(set(briefing_recipients),
                          {person["id"] for person in staff if person["id"] != manager["id"]})
+        self.assertTrue(all(arrival_times[recipient] <= briefing.simulation_time
+                            for recipient in briefing_recipients))
 
         manager_view = self.client.get(reverse("person-detail", args=[run_id, manager["id"]])).json()
         receptionist_view = self.client.get(reverse("person-detail", args=[run_id, receptionist["id"]])).json()
@@ -641,6 +649,14 @@ class HotelBootstrapKnowledgeTests(TestCase):
             self.assertEqual(road_claims[0]["source"], expected_source, person["id"])
 
         report = next(event for event in run["events"] if event["kind"] == "road_closure_report_received")
-        briefing = next(event for event in run["events"] if event["kind"] == "manager_shared_road_closure_internally")
         self.assertEqual(report["time"], manager_report["learned_at"])
-        self.assertEqual(briefing["causal_event_sequence"], report["sequence"])
+        self.assertEqual(briefing.causal_event_sequence, report["sequence"])
+
+    def test_starting_kitchen_task_only_notifies_the_on_shift_cooks(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261275)
+
+        event = next(event for event in run.events.filter(
+            kind="staff_task_available", simulation_time=LIVE_START,
+        ) if event.payload.get("task_code") == "kitchen_preparation")
+
+        self.assertEqual(set(event.actors), {"staff-cook-3", "staff-cook-4"})

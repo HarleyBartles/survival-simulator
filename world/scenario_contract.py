@@ -13,4 +13,4 @@ STAFF_SERVICE_COVERAGE_WINDOWS = (
     ("dinner", (18 * 60 * 60, 20 * 60 * 60)),
 )
 ROOM_VISIT_RESPONSE_WINDOW_SECONDS = 60
-BOOTSTRAP_RULESET_ID = "storm-hotel-bootstrap-v8"
+BOOTSTRAP_RULESET_ID = "storm-hotel-bootstrap-v9"

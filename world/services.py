@@ -510,7 +510,7 @@ def freeze_decisions(run, person_codes=None):
                                              travel_seconds, definition.duration_seconds):
                     continue
                 eligible_task_codes.append(task["code"])
-                report_estimates[task["code"]] = travel_seconds + definition.duration_seconds
+                report_estimates[task["code"]] = definition.duration_seconds
             direct_reports.append({**report, "eligible_task_codes": eligible_task_codes,
                                    "report_estimates": report_estimates})
         if not build_options(state, [_location_state(location) for location in visible_locations],
@@ -1455,7 +1455,8 @@ def advance_run(run):
                 if person is not None:
                     affected.add(person.code)
             if (item["kind"] in (StaffScheduleEventName.SHIFT_STARTED.value,
-                                  StaffScheduleEventName.SHIFT_ENDED.value)
+                                  StaffScheduleEventName.SHIFT_ENDED.value,
+                                  StaffScheduleEventName.BREAK_OPENED.value)
                     and person is not None):
                 affected.add(person.code)
             if item["kind"] in (StaffWorkEventName.AVAILABLE.value,

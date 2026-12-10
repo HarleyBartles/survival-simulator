@@ -64,6 +64,10 @@ class StaffIdentityTests(TestCase):
             with transaction.atomic():
                 Person.objects.filter(pk=staff.pk).update(staff_schedule_code="unlisted_schedule")
 
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Person.objects.filter(pk=staff.pk).update(staff_schedule_code=None)
+
     def test_roster_has_day_and_overnight_coverage_for_service_roles(self):
         by_code = {member.code: member for member in STAFF_ROSTER}
         self.assertEqual(Counter(STAFF_SCHEDULE_DEFINITIONS[member.schedule_code].shift
