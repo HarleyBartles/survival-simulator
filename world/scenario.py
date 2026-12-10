@@ -1,0 +1,268 @@
+"""Seeded storm-hotel scenario and its no-Jev SimPy bootstrap."""
+
+import random
+import secrets
+
+from django.db import transaction
+from faker import Faker
+
+from world.bootstrap import EVENT as BOOTSTRAP_EVENT, simulate_bootstrap_day
+from world.models import Connection, Evidence, Location, Person, Run, WorldEvent
+from world.map_layout import doorway_between, grid_capacity
+from world.scenario_contract import BOOTSTRAP_RULESET_ID, LIVE_START, STORM_START
+
+
+START_TIME = LIVE_START
+STORM_TIME = STORM_START
+FLOOR_COUNT = 3
+STAFF_COUNT = 5
+
+
+def _event(run, spec, sequence_by_key, locations):
+    return WorldEvent(
+        run=run,
+        sequence=sequence_by_key[spec["key"]],
+        simulation_time=spec["time"],
+        kind=spec["kind"],
+        actors=spec["actors"],
+        location=locations.get(spec.get("location")),
+        causal_event_sequence=sequence_by_key.get(spec.get("causal_key")),
+        payload=spec["payload"],
+    )
+
+
+@transaction.atomic
+def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
+    if not STAFF_COUNT + 1 <= person_count <= 100:
+        raise ValueError(f"person_count must be between {STAFF_COUNT + 1} and 100")
+    if seed is None:
+        seed = secrets.randbits(31)
+    if type(seed) is not int or not 0 <= seed < 2**31:
+        raise ValueError("seed must be an integer from 0 through 2147483647")
+    run = Run.objects.create(seed=seed, provider=provider, simulation_time=START_TIME,
+                             bootstrap_ruleset=BOOTSTRAP_RULESET_ID)
+    rng = random.Random(seed)
+    fake = Faker("en_US")
+    fake.seed_instance(seed)
+
+    location_specs = [
+        ("lobby", "Lobby", 0, 800, 400, 300, 140, 100, ["read"], {}, ["guest", "staff"], "", "quiet_public"),
+        ("reception", "Reception", 0, 800, 250, 200, 150, 20, [], {}, ["guest", "staff"], "", "quiet_public"),
+        ("manager-office", "Manager's office", 0, 1000, 250, 220, 150, 8, [], {}, ["staff"], "", "staff_only"),
+        ("staff-room", "Staff room", 0, 1220, 250, 200, 150, 12, ["read", "watch_tv", "rest"],
+         {"read": 4, "watch_tv": 4, "rest": 4}, ["staff"], "", "staff_only"),
+        ("security-post", "Security post", 0, 500, 540, 300, 150, 12, [], {}, ["staff"], "", "staff_only"),
+        ("corridor-f0", "Ground floor corridor", 0, 100, 400, 700, 140, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
+        ("restaurant", "Restaurant", 0, 100, 0, 250, 400, 100, ["eat"], {"eat": 4}, ["guest", "staff"], "", "dining"),
+        ("lounge", "Lounge", 0, 350, 0, 250, 400, 100, ["drink", "watch_tv", "play_games", "read"],
+         {"drink": 2, "watch_tv": 4, "play_games": 4, "read": 4}, ["guest", "staff"], "", "communal"),
+        ("stairs-f0", "Ground floor stairs", 0, 0, 390, 100, 160, 80, [], {}, ["guest", "staff"], "", "quiet_public"),
+    ]
+    for floor in range(1, FLOOR_COUNT):
+        location_specs.extend([
+            (f"stairs-f{floor}", f"Floor {floor} stairs", floor, 0, 390, 100, 160, 80, [], {}, ["guest", "staff"], "", "quiet_public"),
+            (f"corridor-f{floor}", f"Floor {floor} corridor", floor, 100, 400, 100, 140, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
+        ])
+    locations = {
+        code: Location.objects.create(
+            run=run, code=code, name=name, floor=floor, x=x + width / 2, y=y + height / 2,
+            map_geometry={"x": x, "y": y, "width": width, "height": height},
+            occupant_capacity=occupant_capacity, activities=activities, capacities=capacities,
+            access_roles=access_roles, party_code=party_code, setting=setting)
+        for code, name, floor, x, y, width, height, occupant_capacity, activities, capacities,
+        access_roles, party_code, setting in location_specs
+    }
+    edges = [
+        ("lobby", "corridor-f0", 45), ("reception", "lobby", 30),
+        ("manager-office", "reception", 30), ("manager-office", "staff-room", 30),
+        ("security-post", "corridor-f0", 35),
+        ("corridor-f0", "restaurant", 50), ("corridor-f0", "lounge", 55),
+        ("corridor-f0", "stairs-f0", 35),
+    ]
+    for floor in range(1, FLOOR_COUNT):
+        edges.extend([(f"stairs-f{floor - 1}", f"stairs-f{floor}", 75),
+                      (f"stairs-f{floor}", f"corridor-f{floor}", 35)])
+
+    guest_count = person_count - STAFF_COUNT
+    parties = []
+    room_geometries_by_floor = {floor: [] for floor in range(1, FLOOR_COUNT)}
+    remaining = guest_count
+    room_index = 0
+    while remaining:
+        size = min(remaining, rng.choices([1, 2, 3], [5, 4, 1])[0])
+        party_code = f"party-{len(parties) + 1:03}"
+        surname = fake.last_name()
+        while any(party["surname"] == surname for party in parties):
+            surname = f"{fake.last_name()}-{len(parties) + 1}"
+        floor = 1 + room_index % (FLOOR_COUNT - 1)
+        room_code = f"room-{room_index + 1:03}"
+        floor_room_index = room_index // 2
+        column = floor_room_index // 2
+        is_upper = floor_room_index % 2 == 0
+        room_x = 100 + column * 105
+        room_y = 245 if is_upper else 540
+        room_geometry = {"x": room_x, "y": room_y, "width": 105, "height": 155}
+        if size > grid_capacity(room_geometry):
+            raise ValueError("A guest room footprint is too small for its party")
+        room_geometries_by_floor[floor].append(room_geometry)
+        locations[room_code] = Location.objects.create(
+            run=run, code=room_code, name=f"Room {room_index + 1}", floor=floor,
+            x=room_x + 52.5, y=room_y + 77.5,
+            map_geometry=room_geometry,
+            occupant_capacity=size, activities=["rest", "watch_tv", "read"],
+            capacities={"rest": size, "watch_tv": size, "read": size},
+            access_roles=["guest", "staff"], party_code=party_code, setting="private",
+        )
+        edges.append((room_code, f"corridor-f{floor}", 25 + rng.randrange(20)))
+        parties.append({"code": party_code, "surname": surname, "room": room_code, "size": size})
+        room_index += 1
+        remaining -= size
+
+    for floor, room_geometries in room_geometries_by_floor.items():
+        corridor = locations[f"corridor-f{floor}"]
+        geometry = corridor.map_geometry.copy()
+        if room_geometries:
+            geometry["width"] = max(item["x"] + item["width"] for item in room_geometries) - geometry["x"]
+        corridor.map_geometry = geometry
+        corridor.x = geometry["x"] + geometry["width"] / 2
+        corridor.occupant_capacity = min(corridor.occupant_capacity, grid_capacity(geometry))
+        corridor.save(update_fields=["map_geometry", "x", "occupant_capacity"])
+
+    if any(location.occupant_capacity > grid_capacity(location.map_geometry)
+           for location in locations.values()):
+        raise ValueError("A hotel space footprint is too small for its declared physical occupancy")
+
+    for origin, destination, duration in edges:
+        door = doorway_between(locations[origin].map_geometry, locations[destination].map_geometry)
+        Connection.objects.create(run=run, origin=locations[origin], destination=locations[destination],
+                                  travel_seconds=duration, door=door)
+        Connection.objects.create(run=run, origin=locations[destination], destination=locations[origin],
+                                  travel_seconds=duration, door=door)
+
+    public_locations = {
+        "food": ["restaurant"], "drink": ["lounge"], "recreation": ["lounge"],
+    }
+    profiles = []
+    guest_number = 1
+    for party in parties:
+        for _ in range(party["size"]):
+            gender = rng.choice(["female", "male", "nonbinary"])
+            first_name = (fake.first_name_female() if gender == "female" else
+                          fake.first_name_male() if gender == "male" else fake.first_name())
+            traits = {name: round(rng.uniform(0.1, 0.95), 3)
+                      for name in ("composure", "risk_tolerance", "patience", "social_preference")}
+            profiles.append({"code": f"guest-{guest_number:03}", "party_code": party["code"],
+                             "name": f"{first_name} {party['surname']}", "role": Person.Role.GUEST,
+                             "job_title": "", "age": rng.randint(18, 78), "gender": gender,
+                             "room_code": party["room"], "traits": traits,
+                             "bootstrap_public_locations": public_locations})
+            guest_number += 1
+
+    staff_specs = [
+        ("staff-manager", "Hotel Manager", "male", "manager-office"),
+        ("staff-reception", "Receptionist", "female", "reception"),
+        ("staff-housekeeping", "Housekeeper", "male", "corridor-f0"),
+        ("staff-security-1", "Security Officer", "male", "security-post"),
+        ("staff-security-2", "Security Officer", "female", "lobby"),
+    ]
+    for code, job_title, gender, post_code in staff_specs:
+        name = fake.name_female() if gender == "female" else fake.name_male()
+        traits = {trait: round(rng.uniform(0.1, 0.95), 3)
+                  for trait in ("composure", "risk_tolerance", "patience", "social_preference")}
+        profiles.append({"code": code, "party_code": "", "name": name, "role": Person.Role.STAFF,
+                         "job_title": job_title, "age": rng.randint(24, 62), "gender": gender,
+                         "post_code": post_code, "traits": traits,
+                         "bootstrap_public_locations": public_locations})
+
+    profile_inputs = [{**profile, "traits": profile["traits"]} for profile in profiles]
+    bootstrap = simulate_bootstrap_day(
+        profile_inputs,
+        [{"code": location.code, "name": location.name, "activities": location.activities,
+          "capacities": location.capacities, "access_roles": location.access_roles,
+          "party_code": location.party_code or None, "setting": location.setting}
+         for location in locations.values()],
+        [{"origin": origin, "destination": destination, "travel_seconds": duration}
+         for origin, destination, duration in edges]
+        + [{"origin": destination, "destination": origin, "travel_seconds": duration}
+           for origin, destination, duration in edges],
+        seed,
+    )
+
+    people_by_code = {}
+    for profile in profiles:
+        state = bootstrap["people"][profile["code"]]
+        people_by_code[profile["code"]] = Person.objects.create(
+            run=run, code=profile["code"], party_code=profile["party_code"], name=profile["name"],
+            role=profile["role"], job_title=profile["job_title"], age=profile["age"],
+            gender=profile["gender"], location=locations[state["location_code"]],
+            conditions=state["conditions"], hunger=state["needs"]["hunger"],
+            thirst=state["needs"]["thirst"], fatigue=state["needs"]["fatigue"],
+            recreation=state["needs"]["recreation"], perceived_danger=state["needs"]["danger"],
+            traits=profile["traits"],
+        )
+
+    event_specs = [{"key": "storm-start", "time": STORM_TIME, "priority": 0,
+                    "kind": "storm_shelter_started", "actors": [], "location": None,
+                    "payload": {"all_offsite_people_must_return_by": "18:00:00"}}]
+    evidence_specs = []
+    for generated in bootstrap["events"]:
+        spec = {**generated, "priority": 2}
+        event_specs.append(spec)
+        if generated["actors"] and generated["kind"] in {
+                BOOTSTRAP_EVENT["STAY_STARTED"], BOOTSTRAP_EVENT["PRIOR_ROUTINE"],
+                BOOTSTRAP_EVENT["CHOICE"], BOOTSTRAP_EVENT["ACTIVITY_COMPLETED"],
+                BOOTSTRAP_EVENT["OUTING_STARTED"], BOOTSTRAP_EVENT["OUTING_RETURNED"],
+                BOOTSTRAP_EVENT["HOTEL_ARRIVAL"], BOOTSTRAP_EVENT["CHECKIN_COMPLETED"],
+                BOOTSTRAP_EVENT["WEATHER_EXPOSURE"],
+                BOOTSTRAP_EVENT["WOKE"]}:
+            actor = generated["actors"][0]
+            if actor in people_by_code:
+                evidence_specs.append({"event_key": generated["key"], "owner": people_by_code[actor],
+                                      "subject_kind": "event", "subject_code": generated["key"],
+                                      "predicate": generated["kind"], "value": generated["payload"],
+                                      "kind": Evidence.Kind.EXPERIENCED,
+                                      "source": "seeded_bootstrap_simulation",
+                                      "learned_at": generated["time"],
+                                      "effective_at": generated["time"]})
+
+    manager = people_by_code["staff-manager"]
+    staff = [person for person in people_by_code.values() if person.role == Person.Role.STAFF and person != manager]
+    road_report_key = "road-closure-report"
+    event_specs.append({"key": road_report_key, "time": STORM_TIME, "priority": 1,
+                        "kind": "road_closure_report_received", "actors": [manager.code],
+                        "location": "manager-office",
+                        "payload": {"road_status": "closed", "source": "weather_service"}})
+    evidence_specs.append({"event_key": road_report_key, "owner": manager, "subject_kind": "world",
+                           "subject_code": "road", "predicate": "status", "value": "closed",
+                           "kind": Evidence.Kind.REPORTED, "source": "weather_service_update",
+                           "learned_at": STORM_TIME, "effective_at": STORM_TIME})
+    briefing_key = "manager-staff-road-briefing"
+    briefing_time = STORM_TIME + 300
+    event_specs.append({"key": briefing_key, "time": briefing_time, "priority": 0,
+                        "kind": "manager_shared_road_closure_internally",
+                        "actors": [manager.code, *(person.code for person in staff)],
+                        "location": "manager-office", "causal_key": road_report_key,
+                        "payload": {"road_status": "closed", "recipients": [person.code for person in staff]}})
+    for person in staff:
+        evidence_specs.append({"event_key": briefing_key, "owner": person, "subject_kind": "world",
+                               "subject_code": "road", "predicate": "status", "value": "closed",
+                               "kind": Evidence.Kind.REPORTED, "source": "manager_internal_briefing",
+                               "learned_at": briefing_time, "effective_at": STORM_TIME})
+    event_specs.append({"key": "simulation-start", "time": START_TIME, "priority": 9,
+                        "kind": "simulation_started", "actors": [], "location": None,
+                        "payload": {"clock": "18:00:00", "storm_shelter": True,
+                                    "bootstrap_ruleset": BOOTSTRAP_RULESET_ID}})
+
+    event_specs.sort(key=lambda item: (item["time"], item.get("priority", 2), item["key"]))
+    sequence_by_key = {item["key"]: sequence for sequence, item in enumerate(event_specs, start=1)}
+    WorldEvent.objects.bulk_create([_event(run, item, sequence_by_key, locations) for item in event_specs])
+    persisted_events = {event.sequence: event for event in run.events.all()}
+    event_by_key = {key: persisted_events[sequence] for key, sequence in sequence_by_key.items()}
+    Evidence.objects.bulk_create([
+        Evidence(run=run, owner=item["owner"], event=event_by_key[item["event_key"]],
+                 subject_kind=item["subject_kind"], subject_code=item["subject_code"],
+                 predicate=item["predicate"], value=item["value"], kind=item["kind"],
+                 source=item["source"], learned_at=item["learned_at"], effective_at=item["effective_at"])
+        for item in evidence_specs
+    ])
+    return run

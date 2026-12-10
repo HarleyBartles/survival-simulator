@@ -1,0 +1,211 @@
+from django.db import models
+from django.db.models import Q
+
+from world.codex import SettingName
+from world.scenario_contract import BOOTSTRAP_RULESET_ID
+
+
+class Run(models.Model):
+    class Status(models.TextChoices):
+        READY = "ready", "Ready"
+        RUNNING = "running", "Running"
+        PAUSED = "paused", "Paused"
+        COMPLETE = "complete", "Complete"
+
+    scenario = models.CharField(max_length=120, default="storm_hotel")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.READY)
+    simulation_time = models.PositiveBigIntegerField(default=64_800)
+    revision = models.PositiveIntegerField(default=0)
+    seed = models.PositiveIntegerField(default=1)
+    bootstrap_ruleset = models.CharField(max_length=80, default=BOOTSTRAP_RULESET_ID)
+    provider = models.CharField(max_length=16, default="scripted")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class Location(models.Model):
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="locations")
+    code = models.CharField(max_length=80)
+    name = models.CharField(max_length=120)
+    floor = models.SmallIntegerField(default=0)
+    x = models.DecimalField(max_digits=7, decimal_places=2)
+    y = models.DecimalField(max_digits=7, decimal_places=2)
+    activities = models.JSONField(default=list)
+    capacities = models.JSONField(default=dict)
+    access_roles = models.JSONField(default=list)
+    party_code = models.CharField(max_length=80, blank=True)
+    setting = models.CharField(max_length=24, choices=[(item.value, item.value) for item in SettingName],
+                               default=SettingName.QUIET_PUBLIC.value)
+    map_geometry = models.JSONField(default=dict)
+    occupant_capacity = models.PositiveSmallIntegerField(default=1)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["run", "code"], name="unique_run_location_code")]
+
+
+class Connection(models.Model):
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="connections")
+    origin = models.ForeignKey(Location, on_delete=models.CASCADE, related_name="outgoing")
+    destination = models.ForeignKey(Location, on_delete=models.CASCADE, related_name="incoming")
+    travel_seconds = models.PositiveIntegerField()
+    door = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["origin", "destination"], name="unique_route_edge")]
+        indexes = [models.Index(fields=["run", "origin"])]
+
+
+class Person(models.Model):
+    class Role(models.TextChoices):
+        GUEST = "guest", "Guest"
+        STAFF = "staff", "Staff"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="people")
+    code = models.CharField(max_length=80)
+    party_code = models.CharField(max_length=80, blank=True)
+    name = models.CharField(max_length=120)
+    role = models.CharField(max_length=16, choices=Role.choices)
+    job_title = models.CharField(max_length=80, blank=True)
+    age = models.PositiveSmallIntegerField()
+    gender = models.CharField(max_length=16)
+    conditions = models.JSONField(default=dict)
+    location = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="occupants")
+    hunger = models.DecimalField(max_digits=4, decimal_places=3, default=0)
+    thirst = models.DecimalField(max_digits=4, decimal_places=3, default=0)
+    fatigue = models.DecimalField(max_digits=4, decimal_places=3, default=0)
+    recreation = models.DecimalField(max_digits=4, decimal_places=3, default=0)
+    perceived_danger = models.DecimalField(max_digits=4, decimal_places=3, default=0)
+    traits = models.JSONField(default=dict)
+    intention = models.CharField(max_length=120, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_person_code"),
+            *[
+                models.CheckConstraint(condition=Q(**{f"{field}__gte": 0, f"{field}__lte": 1}),
+                                       name=f"person_{field}_normalized")
+                for field in ("hunger", "thirst", "fatigue", "recreation", "perceived_danger")
+            ],
+        ]
+
+
+class Activity(models.Model):
+    class Status(models.TextChoices):
+        QUEUED = "queued", "Queued"
+        RUNNING = "running", "Running"
+        WAITING_RESOURCE = "waiting_resource", "Waiting for resource"
+        COMPLETE = "complete", "Complete"
+        INTERRUPTED = "interrupted", "Interrupted"
+        CANCELLED = "cancelled", "Cancelled"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="activities")
+    person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name="activities")
+    kind = models.CharField(max_length=40)
+    activity_code = models.CharField(max_length=40, blank=True)
+    status = models.CharField(max_length=24, choices=Status.choices, default=Status.QUEUED)
+    origin = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="activities_from")
+    target = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="activities_to")
+    route = models.JSONField(default=list)
+    route_index = models.PositiveSmallIntegerField(default=0)
+    stage = models.CharField(max_length=24, default="travel")
+    created_sequence = models.PositiveIntegerField()
+    started_at = models.PositiveBigIntegerField()
+    due_at = models.PositiveBigIntegerField()
+    duration_seconds = models.PositiveIntegerField(default=0)
+    remaining_seconds = models.PositiveIntegerField(default=0)
+    completed_at = models.PositiveBigIntegerField(null=True, blank=True)
+    interrupted_at = models.PositiveBigIntegerField(null=True, blank=True)
+    open_token = models.CharField(max_length=80, null=True, blank=True)
+    causal_decision = models.ForeignKey("DecisionRequest", on_delete=models.SET_NULL,
+                                        null=True, blank=True, related_name="activities")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "open_token"], name="one_open_activity_token_per_run"),
+        ]
+        indexes = [
+            models.Index(fields=["run", "status", "due_at"]),
+            models.Index(fields=["run", "person", "created_sequence"]),
+        ]
+
+
+class Boundary(models.Model):
+    class Status(models.TextChoices):
+        FROZEN = "frozen", "Frozen"
+        ANSWERED = "answered", "Answered"
+        APPLIED = "applied", "Applied"
+        STALE = "stale", "Stale"
+        FAILED = "failed", "Failed"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="boundaries")
+    sequence = models.PositiveIntegerField()
+    simulation_time = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.FROZEN)
+    base_revision = models.PositiveIntegerField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["run", "sequence"], name="unique_run_boundary")]
+
+
+class DecisionRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        CLAIMED = "claimed", "Claimed"
+        ANSWERED = "answered", "Answered"
+        FAILED = "failed", "Failed"
+        APPLIED = "applied", "Applied"
+
+    boundary = models.ForeignKey(Boundary, on_delete=models.CASCADE, related_name="decisions")
+    person = models.ForeignKey(Person, on_delete=models.PROTECT, related_name="decisions")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    packet = models.JSONField()
+    reasons = models.JSONField(default=list)
+    causal_event_sequences = models.JSONField(default=list)
+    answer = models.JSONField(null=True, blank=True)
+    provider_evidence = models.JSONField(default=dict)
+    attempt_count = models.PositiveSmallIntegerField(default=0)
+    claim_token = models.CharField(max_length=36, blank=True)
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    error_code = models.CharField(max_length=48, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["boundary", "person"], name="one_decision_per_boundary_person")]
+        indexes = [models.Index(fields=["boundary", "status", "id"])]
+
+
+class Evidence(models.Model):
+    class Kind(models.TextChoices):
+        OBSERVED = "observed", "Observed"
+        REPORTED = "reported", "Reported"
+        EXPERIENCED = "experienced", "Experienced"
+        GENERATED = "generated", "Generated background"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="evidence")
+    owner = models.ForeignKey(Person, on_delete=models.CASCADE, related_name="known_evidence")
+    subject_kind = models.CharField(max_length=16)
+    subject_code = models.CharField(max_length=80)
+    predicate = models.CharField(max_length=80)
+    value = models.JSONField()
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    source = models.CharField(max_length=120)
+    learned_at = models.BigIntegerField()
+    effective_at = models.BigIntegerField()
+    event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT, null=True, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["run", "owner", "subject_kind", "subject_code", "predicate"])]
+
+
+class WorldEvent(models.Model):
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="events")
+    sequence = models.PositiveIntegerField()
+    simulation_time = models.BigIntegerField()
+    kind = models.CharField(max_length=80)
+    actors = models.JSONField(default=list)
+    location = models.ForeignKey(Location, on_delete=models.SET_NULL, null=True, blank=True)
+    causal_event_sequence = models.PositiveIntegerField(null=True, blank=True)
+    causal_decision = models.ForeignKey(DecisionRequest, on_delete=models.SET_NULL, null=True, blank=True)
+    payload = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["run", "sequence"], name="unique_run_event")]
+        indexes = [models.Index(fields=["run", "simulation_time", "sequence"])]

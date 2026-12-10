@@ -1,0 +1,139 @@
+import json
+
+from django.db import DatabaseError
+from django.http import JsonResponse
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_http_methods
+from pydantic import ValidationError
+
+from world.codex import CODEX, CONDITION_DEFINITIONS, CONTRACT_ID, CONTRACT_VERSION, PRESSURE_DEFINITIONS, TRAIT_DEFINITIONS
+from world.decision import DecisionError
+from world.models import Run
+from world.services import (advance_run, clock_label, create_run, resolve_decisions,
+                            serialize_person, serialize_run)
+
+
+def _body(request):
+    try:
+        value = json.loads(request.body or b"{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ValueError("Request body must be valid JSON") from None
+    if not isinstance(value, dict):
+        raise ValueError("Request body must be a JSON object")
+    return value
+
+
+def _error(error):
+    code = getattr(error, "code", "invalid_request")
+    status = 502 if code in ("provider_unavailable", "authentication") else (
+        400 if code in ("invalid_request", "invalid_provider", "invalid_configuration") else 409)
+    return JsonResponse({"error": code, "message": str(error)}, status=status)
+
+
+@require_http_methods(["GET"])
+def health(request):
+    return JsonResponse({"status": "ok", "database": "mysql", "engine": "simpy"})
+
+
+@require_http_methods(["GET"])
+def codex(request):
+    return JsonResponse({"contract_id": CONTRACT_ID, "contract_version": CONTRACT_VERSION,
+                         "terms": CODEX, "pressures": PRESSURE_DEFINITIONS,
+                         "traits": TRAIT_DEFINITIONS, "conditions": CONDITION_DEFINITIONS})
+
+
+@csrf_exempt
+@require_http_methods(["GET", "POST"])
+def run_list(request):
+    if request.method == "GET":
+        return JsonResponse({"runs": [{"id": item.pk, "scenario": item.scenario, "status": item.status,
+                                       "simulation_time": item.simulation_time,
+                                       "clock": clock_label(item.simulation_time), "provider": item.provider,
+                                       "seed": item.seed}
+                              for item in Run.objects.order_by("-id")[:50]]})
+    try:
+        body = _body(request)
+        provider = body.get("provider", "scripted")
+        person_count = body.get("person_count", 12)
+        seed = body.get("seed")
+        if provider not in ("scripted", "jev"):
+            raise ValueError("provider must be scripted or jev")
+        if type(person_count) is not int or (seed is not None and type(seed) is not int):
+            raise ValueError("person_count must be an integer and a supplied seed must be an integer")
+        if not 6 <= person_count <= 100:
+            raise ValueError("person_count must be between 6 and 100")
+        if seed is not None and not 0 <= seed < 2**31:
+            raise ValueError("seed must be an integer from 0 through 2147483647")
+        run = create_run(person_count=person_count, seed=seed, provider=provider)
+        return JsonResponse(serialize_run(run), status=201)
+    except (ValueError, DatabaseError) as error:
+        return _error(error)
+
+
+@csrf_exempt
+@require_http_methods(["GET"])
+def run_detail(request, run_id):
+    run = Run.objects.filter(pk=run_id).first()
+    if run is None:
+        return JsonResponse({"error": "not_found"}, status=404)
+    return JsonResponse(serialize_run(run))
+
+
+@csrf_exempt
+@require_http_methods(["GET"])
+def person_detail(request, run_id, person_code):
+    run = Run.objects.filter(pk=run_id).first()
+    if run is None:
+        return JsonResponse({"error": "not_found"}, status=404)
+    result = serialize_person(run, person_code)
+    return JsonResponse(result) if result is not None else JsonResponse({"error": "not_found"}, status=404)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def run_resolve(request, run_id):
+    run = Run.objects.filter(pk=run_id).first()
+    if run is None:
+        return JsonResponse({"error": "not_found"}, status=404)
+    try:
+        body = _body(request)
+        result = resolve_decisions(run, body.get("provider"))
+        return JsonResponse(result, status=202 if result["waiting_for_provider"] else 200)
+    except (DecisionError, ValueError, ValidationError) as error:
+        return _error(error)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def run_advance(request, run_id):
+    run = Run.objects.filter(pk=run_id).first()
+    if run is None:
+        return JsonResponse({"error": "not_found"}, status=404)
+    try:
+        result = advance_run(run)
+        result["clock"] = clock_label(result["simulation_time"])
+        return JsonResponse(result)
+    except (DecisionError, ValueError) as error:
+        return _error(error)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def run_pause(request, run_id):
+    run = Run.objects.filter(pk=run_id).first()
+    if run is None:
+        return JsonResponse({"error": "not_found"}, status=404)
+    run.status = Run.Status.PAUSED
+    run.save(update_fields=["status"])
+    return JsonResponse({"id": run.pk, "status": run.status})
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def run_resume(request, run_id):
+    run = Run.objects.filter(pk=run_id).first()
+    if run is None:
+        return JsonResponse({"error": "not_found"}, status=404)
+    run.status = Run.Status.RUNNING
+    run.save(update_fields=["status"])
+    return JsonResponse({"id": run.pk, "status": run.status})

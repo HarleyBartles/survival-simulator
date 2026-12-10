@@ -1,0 +1,441 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    ...options,
+  })
+  const value = await response.json()
+  if (!response.ok) throw new Error(value.message || value.error || `Request failed (${response.status})`)
+  return value
+}
+
+function displayPressure(value) {
+  return `${Math.round(value * 100)}%`
+}
+
+function floorWithMostPeople(run) {
+  const counts = new Map()
+  for (const person of run.people) counts.set(person.floor, (counts.get(person.floor) || 0) + 1)
+  return [...counts].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0] ?? 0
+}
+
+function HotelMap({ run, floor, onSelectPerson, selectedId }) {
+  const mapScrollRef = useRef(null)
+  const [containerWidth, setContainerWidth] = useState(800)
+  const [zoom, setZoom] = useState(null)
+  const locations = useMemo(() => new Map(run.locations.map((item) => [item.id, item])), [run.locations])
+  const visibleLocations = run.locations.filter((item) => item.floor === floor)
+  const mapReady = visibleLocations.every(({ map_geometry: box }) => box &&
+    ['x', 'y', 'width', 'height'].every((key) => Number.isFinite(box[key])))
+  const membersByLocation = useMemo(() => {
+    const groups = new Map()
+    for (const person of run.people) {
+      const list = groups.get(person.location_id) || []
+      list.push(person)
+      groups.set(person.location_id, list)
+    }
+    return groups
+  }, [run.people])
+  useEffect(() => {
+    if (!mapReady) return undefined
+    const element = mapScrollRef.current
+    if (!element) return undefined
+    const observer = new ResizeObserver(([entry]) => setContainerWidth(entry.contentRect.width))
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [mapReady])
+  if (!mapReady) {
+    return <div className="map-unavailable" role="status">
+      This run predates the dimensioned floor plan. Create a new run to view its hotel layout.
+    </div>
+  }
+  const bounds = visibleLocations.map(({ map_geometry: box }) => box)
+  const minX = Math.min(...bounds.map((box) => box.x))
+  const minY = Math.min(...bounds.map((box) => box.y))
+  const maxX = Math.max(...bounds.map((box) => box.x + box.width))
+  const maxY = Math.max(...bounds.map((box) => box.y + box.height))
+  const padding = 40
+  const viewWidth = maxX - minX + padding * 2
+  const viewHeight = maxY - minY + padding * 2
+  const fitScale = Math.min(1, containerWidth / viewWidth)
+  const scale = zoom ?? fitScale
+  const visibleEdges = run.connections.filter((edge) => {
+    const from = locations.get(edge.origin)
+    const to = locations.get(edge.destination)
+    return from && to && from.floor === floor && to.floor === floor && edge.origin < edge.destination
+  })
+
+  return (
+    <>
+      <div className="map-tools" aria-label="Floor plan zoom controls">
+        <button type="button" onClick={() => setZoom(null)} aria-label="Fit floor plan to container">Fit</button>
+        <button type="button" onClick={() => setZoom(Math.max(fitScale, scale / 1.25))} aria-label="Zoom out">−</button>
+        <output aria-live="polite">{Math.round(scale * 100)}%</output>
+        <button type="button" onClick={() => setZoom(Math.min(2.5, scale * 1.25))} aria-label="Zoom in">+</button>
+        <button type="button" onClick={() => setZoom(1)} aria-label="Show floor plan at full scale">100%</button>
+      </div>
+      <div className="map-scroll" ref={mapScrollRef}>
+      <svg className="hotel-map" width={viewWidth * scale} height={viewHeight * scale}
+        viewBox={`${minX - padding} ${minY - padding} ${viewWidth} ${viewHeight}`}
+        role="img" aria-label={`Top-down hotel floor ${floor}`}>
+        <defs>
+          <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
+            <circle cx="1" cy="1" r="1" fill="#d8e0e5" opacity=".55" />
+          </pattern>
+        </defs>
+        <rect x={minX - padding} y={minY - padding} width={viewWidth} height={viewHeight} fill="url(#grid)" />
+        {visibleLocations.map((location) => {
+          const box = location.map_geometry
+          const occupants = membersByLocation.get(location.id) || []
+          const columns = Math.max(1, Math.ceil(Math.sqrt(occupants.length)))
+          const rows = Math.ceil(occupants.length / columns)
+          const pitch = 11
+          const firstX = box.x + box.width / 2 - ((columns - 1) * pitch) / 2
+          const firstY = box.y + box.height / 2 - ((rows - 1) * pitch) / 2 + 12
+          return <g key={location.id}>
+            <rect x={box.x} y={box.y} width={box.width} height={box.height}
+              className={`space-footprint ${(location.activities || []).length ? 'service-space' : ''} ${location.id.includes('corridor') ? 'corridor-space' : ''}`} />
+            <text x={box.x + 12} y={box.y + 20} className="space-label">
+              {location.id.startsWith('stairs-') ? 'Stairs' : location.name}
+            </text>
+            <text x={box.x + box.width - 12} y={box.y + 20} textAnchor="end"
+              className={`occupancy-label ${occupants.length > location.occupant_capacity ? 'over-capacity' : ''}`}>
+              {occupants.length}/{location.occupant_capacity}
+            </text>
+            {(location.activities || []).length > 0 && <text x={box.x + 12} y={box.y + box.height - 12}
+              className="activity-label">{location.activities.join(' · ')}</text>}
+            {occupants.map((person, index) => {
+              const cx = firstX + (index % columns) * pitch
+              const cy = firstY + Math.floor(index / columns) * pitch
+              return <g key={person.id} className="person-marker" role="button" tabIndex="0"
+                aria-label={`${person.name}, ${person.role}, ${person.activity?.stage || person.intention || 'available'}`}
+                onClick={() => onSelectPerson(person.id)}
+                onKeyDown={(event) => event.key === 'Enter' && onSelectPerson(person.id)}>
+                <title>{person.name} · {person.role === 'staff' ? person.job_title : 'Guest'} · {person.intention || 'No current intention'}</title>
+                <circle cx={cx} cy={cy} r={selectedId === person.id ? 10 : 8}
+                  className={`marker-ring ${person.role} ${person.activity?.stage === 'travel' ? 'moving' : person.activity ? 'working' : 'idle'}`} />
+                <circle cx={cx} cy={cy} r="5.5" className={`marker-core ${person.role}`} />
+              </g>
+            })}
+          </g>
+        })}
+        {visibleEdges.map((edge) => {
+          const door = edge.door
+          const from = locations.get(edge.origin).map_geometry
+          const inwardX = from.x + from.width / 2 > door.x ? -1 : 1
+          const inwardY = from.y + from.height / 2 > door.y ? -1 : 1
+          return <g key={`door-${edge.origin}-${edge.destination}`}>
+            <line x1={door.x - (door.axis === 'horizontal' ? 10 : 0)}
+              y1={door.y - (door.axis === 'vertical' ? 10 : 0)}
+              x2={door.x + (door.axis === 'horizontal' ? 10 : 0)}
+              y2={door.y + (door.axis === 'vertical' ? 10 : 0)} className="door-gap" />
+            <line x1={door.x} y1={door.y}
+              x2={door.x + (door.axis === 'vertical' ? inwardX * 18 : 0)}
+              y2={door.y + (door.axis === 'horizontal' ? inwardY * 18 : 0)} className="door-leaf" />
+          </g>
+        })}
+        <text x={minX} y={minY - 16} className="floor-caption">FLOOR {floor} · DIMENSIONED SPACE · DOORS SHOWN AT WALL OPENINGS</text>
+      </svg>
+      </div>
+    </>
+  )
+}
+
+function PersonPanel({ person, detail, onClose }) {
+  if (!person) return <section className="panel person-panel empty-panel">
+    <div className="empty-icon">◌</div><h2>Select a person</h2>
+    <p>Inspect their current needs, intention, activity and the facts they personally know.</p>
+  </section>
+
+  const party = person.party_code ? person.party_code.replace('party-', 'Party ') : null
+  const activity = person.activity
+
+  return <section className="panel person-panel">
+    <div className="panel-heading">
+      <div><div className="eyebrow">{person.role === 'staff' ? person.job_title : 'Hotel guest'}</div>
+        <h2>{person.name}</h2></div>
+      <button className="icon-button" onClick={onClose} aria-label="Close person details">×</button>
+    </div>
+    <div className="profile-tags">
+      <span>{person.age} years</span>{party && <span>{party}</span>}
+      {person.conditions?.wet && <span className="wet-tag">Wet from the storm</span>}
+      <span>{person.location_name}</span>
+    </div>
+    <h3>Pressure</h3>
+    <div className="pressure-grid">
+      {Object.entries(person.needs).filter(([name]) => name !== 'danger').map(([name, value]) =>
+        <div className="pressure" key={name}>
+          <div className="pressure-label"><span>{name}</span><b>{displayPressure(value)}</b></div>
+          <div className="pressure-track"><div className={`pressure-fill ${name}`} style={{ width: displayPressure(value) }} /></div>
+        </div>)}
+      <div className="pressure danger-pressure">
+        <div className="pressure-label"><span>perceived danger</span><b>{displayPressure(person.needs.danger)}</b></div>
+        <div className="pressure-track"><div className="pressure-fill danger" style={{ width: displayPressure(person.needs.danger) }} /></div>
+      </div>
+    </div>
+    <div className="intent-card">
+      <div className="eyebrow">Current intention</div>
+      <strong>{person.intention || 'None'}</strong>
+      {activity && <div className="activity-line">
+        <span className={`activity-state ${activity.stage}`}>{activity.stage === 'travel' ? 'Moving' : activity.status}</span>
+        <span>{activity.target}</span><span>{activity.remaining_seconds}s left in this step</span>
+      </div>}
+    </div>
+    <div className="detail-scroll">
+      <h3>What this person knows</h3>
+      {!detail ? <p className="muted">Loading personal evidence…</p>
+        : detail.known_facts.length === 0 ? <p className="muted">No recorded facts yet.</p>
+          : <div className="fact-list">{detail.known_facts.slice(-12).reverse().map((fact, index) =>
+            <article className="fact-card" key={`${fact.predicate}-${index}`}>
+              <div className="fact-main"><strong>{fact.predicate.replaceAll('_', ' ')}</strong>
+                <span>{typeof fact.value === 'string' ? fact.value : JSON.stringify(fact.value)}</span></div>
+              <div className="fact-source">{fact.kind} · {fact.source} · learned {fact.learned_at}s</div>
+            </article>)}</div>}
+      <h3>Decision and activity trail</h3>
+      {!detail ? null : <div className="fact-list">
+        {detail.decision_history.slice(-6).reverse().map((item, index) => <article className="fact-card" key={`d-${index}`}>
+          <div className="fact-main"><strong>{item.answer?.option_id || 'Choice pending'}</strong>
+            <span>{item.status} · {item.time}s</span></div>
+          <div className="fact-source">{item.reasons.join(' · ')}</div>
+        </article>)}
+        {detail.activities.slice(-6).reverse().map((item, index) => <article className="fact-card" key={`a-${index}`}>
+          <div className="fact-main"><strong>{item.activity_code || item.kind}</strong><span>{item.status}</span></div>
+          <div className="fact-source">Started {item.started_at}s · caused by decision {item.causal_decision_id || '—'}</div>
+        </article>)}
+      </div>}
+    </div>
+  </section>
+}
+
+export default function App() {
+  const [run, setRun] = useState(null)
+  const [runs, setRuns] = useState([])
+  const [personDetail, setPersonDetail] = useState(null)
+  const [selectedId, setSelectedId] = useState(null)
+  const [floor, setFloor] = useState(0)
+  const [provider, setProvider] = useState('scripted')
+  const [personCount, setPersonCount] = useState(12)
+  const [seed, setSeed] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [playing, setPlaying] = useState(false)
+  const [error, setError] = useState('')
+  const playLock = useRef(false)
+  const selectedPerson = run?.people.find((person) => person.id === selectedId)
+  const runId = run?.id
+  const selectedPersonDetail = personDetail?.id === selectedId && personDetail?._runId === runId
+    ? personDetail : null
+
+  const refreshRuns = useCallback(async () => {
+    const value = await api('/api/runs/')
+    setRuns(value.runs)
+  }, [])
+
+  const loadRun = useCallback(async (id) => {
+    const value = await api(`/api/runs/${id}/`)
+    setRun(value)
+    setFloor(value.locations.some((item) => item.floor === floor) ? floor : 0)
+    if (selectedId && !value.people.some((person) => person.id === selectedId)) setSelectedId(null)
+    await refreshRuns()
+  }, [floor, refreshRuns, selectedId])
+
+  useEffect(() => { refreshRuns().catch((reason) => setError(reason.message)) }, [refreshRuns])
+  useEffect(() => {
+    if (!selectedId || !runId) return undefined
+    let active = true
+    api(`/api/runs/${runId}/people/${selectedId}/`)
+      .then((value) => active && setPersonDetail({ ...value, _runId: runId }))
+      .catch((reason) => active && setError(reason.message))
+    return () => { active = false }
+  }, [selectedId, runId, run?.revision])
+
+  const createRun = async () => {
+    setBusy(true); setError(''); setPlaying(false)
+    try {
+      const request = { provider, person_count: personCount }
+      if (seed !== '') request.seed = Number(seed)
+      const value = await api('/api/runs/', { method: 'POST', body: JSON.stringify(request) })
+      setRun(value); setFloor(floorWithMostPeople(value)); setSelectedId(null); setPersonDetail(null)
+      await refreshRuns()
+    } catch (reason) { setError(reason.message) }
+    finally { setBusy(false) }
+  }
+
+  const resolve = async () => {
+    if (!run) return
+    setBusy(true); setError('')
+    try {
+      await api(`/api/runs/${run.id}/resolve/`, { method: 'POST', body: JSON.stringify({ provider }) })
+      await loadRun(run.id)
+    } catch (reason) { setError(reason.message) }
+    finally { setBusy(false) }
+  }
+
+  const advance = async () => {
+    if (!run) return
+    setBusy(true); setError('')
+    try {
+      await api(`/api/runs/${run.id}/advance/`, { method: 'POST', body: '{}' })
+      await loadRun(run.id)
+    } catch (reason) { setError(reason.message) }
+    finally { setBusy(false) }
+  }
+
+  const pulse = useCallback(async () => {
+    if (!run || playLock.current) return
+    playLock.current = true
+    try {
+      const outstanding = run.pending_decisions.some((decision) => ['pending', 'failed'].includes(decision.status))
+      if (outstanding) {
+        await api(`/api/runs/${run.id}/resolve/`, { method: 'POST', body: JSON.stringify({ provider }) })
+      } else {
+        const result = await api(`/api/runs/${run.id}/advance/`, { method: 'POST', body: '{}' })
+        if (result.no_future_work) setPlaying(false)
+      }
+      const value = await api(`/api/runs/${run.id}/`)
+      setRun(value)
+      await refreshRuns()
+    } catch (reason) { setError(reason.message); setPlaying(false) }
+    finally { playLock.current = false }
+  }, [run, provider, refreshRuns])
+
+  useEffect(() => {
+    if (!playing) return undefined
+    const timer = window.setInterval(() => { if (!busy) pulse() }, provider === 'jev' ? 650 : 450)
+    return () => window.clearInterval(timer)
+  }, [playing, busy, pulse, provider])
+
+  const togglePause = async () => {
+    if (!run) return
+    const action = run.status === 'paused' ? 'resume' : 'pause'
+    try { await api(`/api/runs/${run.id}/${action}/`, { method: 'POST', body: '{}' }); await loadRun(run.id) }
+    catch (reason) { setError(reason.message) }
+  }
+
+  const selectPerson = (id) => { setSelectedId(id); setPersonDetail(null) }
+  const pendingCount = run?.pending_decisions.filter((item) => item.status !== 'applied').length || 0
+  const activities = run?.people.filter((person) => person.activity).length || 0
+
+  return <main className="app-shell">
+    <header className="topbar">
+      <a className="brand" href="#top" aria-label="Hotel simulation">
+        <span className="brand-mark">H</span><span>STORM HOTEL <small>SIMULATION LAB</small></span>
+      </a>
+      <div className="run-picker">
+        <label htmlFor="run-select">RUN</label>
+        <select id="run-select" value={run?.id || ''} onChange={(event) => event.target.value && loadRun(event.target.value)}>
+          <option value="">Choose a run</option>
+          {runs.map((item) => <option value={item.id} key={item.id}>Run {item.id} · {item.clock} · {item.status}</option>)}
+        </select>
+      </div>
+      <div className="top-actions">
+        <label className="select-wrap"><span>DECISION MODE</span>
+          <select value={provider} onChange={(event) => setProvider(event.target.value)}>
+            <option value="scripted">Scripted · free</option><option value="jev">Jev · live calls</option>
+          </select>
+        </label>
+        <label className="count-wrap"><span>PEOPLE</span>
+          <select value={personCount} onChange={(event) => setPersonCount(Number(event.target.value))}>
+            <option value={12}>12</option><option value={30}>30</option><option value={100}>100</option>
+          </select>
+        </label>
+        <label className="seed-wrap"><span>SEED · blank is random</span>
+          <input inputMode="numeric" type="number" min="0" max="2147483647" value={seed}
+            onChange={(event) => setSeed(event.target.value)} placeholder="Random" />
+        </label>
+        <button className="primary-button" onClick={createRun} disabled={busy}>New simulation <span>＋</span></button>
+      </div>
+    </header>
+
+    {!run ? <section className="welcome panel">
+      <div className="eyebrow">DISCRETE EVENT HOTEL MODEL</div>
+      <h1>A small world,<br />under pressure.</h1>
+      <p>Build a procedurally generated hotel, seed the start-of-evening history, and inspect what each person knows and chooses.</p>
+      <button className="primary-button" onClick={createRun} disabled={busy}>Create a 12-person run <span>→</span></button>
+      <div className="welcome-notes"><span>SIMPY EVENT LOOP</span><span>DJANGO + MYSQL STATE</span><span>JEV DECISIONS OPTIONAL</span></div>
+    </section> : <>
+      <section className="run-strip">
+        <div className="run-title"><div className="eyebrow">{run.scenario.replaceAll('_', ' ').toUpperCase()} · RUN {run.id} · SEED {run.seed} · {run.bootstrap_ruleset}</div>
+          <h1>Storm shelter</h1></div>
+        <div className="time-readout"><span>SIMULATION CLOCK</span><strong>{run.clock}</strong><small>DAY {run.day} · {run.simulation_time.toLocaleString()}s elapsed</small></div>
+        <div className="run-status"><i className={`status-light ${run.status}`} />{run.status}</div>
+        <div className="run-controls">
+          <button className="control-button play-button" onClick={() => setPlaying(!playing)} disabled={busy || run.status === 'complete'}>
+            {playing ? 'Ⅱ Pause playback' : '▶ Play'}
+          </button>
+          <button className="control-button" onClick={togglePause} disabled={busy}>{run.status === 'paused' ? 'Resume' : 'Pause'}</button>
+          <button className="control-button" onClick={pendingCount ? resolve : advance} disabled={busy || playing}>
+            {busy ? 'Working…' : pendingCount ? `Resolve ${pendingCount} decisions` : 'Next boundary →'}
+          </button>
+        </div>
+      </section>
+
+      {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={() => setError('')}>Dismiss</button></div>}
+      {pendingCount > 0 && <section className="decision-banner">
+        <span className="decision-icon">◇</span><div><strong>{pendingCount} frozen person decisions</strong>
+          <small>Each packet contains only that person's profile, current pressures, own evidence and eligible options.</small></div>
+        <button onClick={resolve} disabled={busy}>{busy ? 'Waiting…' : `Ask ${provider === 'jev' ? 'Jev' : 'scripted policy'}`}</button>
+      </section>}
+
+      <div className="workspace">
+        <section className="main-column">
+          <div className="board-heading">
+            <div><div className="eyebrow">LIVE FLOOR PLAN</div><h2>Where everyone is</h2></div>
+            <div className="board-meta"><span>{run.counts.people} people</span><span>{activities} in activity</span>
+              <select value={floor} onChange={(event) => setFloor(Number(event.target.value))} aria-label="Select hotel floor">
+                {[...new Set(run.locations.map((item) => item.floor))].sort().map((item) =>
+                  <option value={item} key={item}>Floor {item}</option>)}
+              </select>
+            </div>
+          </div>
+          <div className="panel map-panel">
+            <div className="legend">
+              <span><i className="legend-dot guest" />Guest</span><span><i className="legend-dot staff" />Staff</span>
+              <span><i className="legend-ring idle" />Available</span><span><i className="legend-ring moving" />Moving</span>
+              <span><i className="legend-ring working" />Working</span><span><i className="legend-ring danger" />Danger</span>
+            </div>
+            <HotelMap run={run} floor={floor} onSelectPerson={selectPerson} selectedId={selectedId} />
+            <div className="map-caption"><span>Room and corridor occupancy updates at each event boundary.</span>
+              <span>Dots: role · Rings: current activity</span></div>
+          </div>
+
+          <div className="lower-grid">
+            <section className="panel people-panel">
+              <div className="section-head"><div><div className="eyebrow">PEOPLE</div><h2>At the hotel</h2></div>
+                <span className="count-pill">{run.people.length}</span></div>
+              <div className="people-list">
+                {run.people.map((person) => <button className={`person-row ${selectedId === person.id ? 'selected' : ''}`}
+                  key={person.id} onClick={() => selectPerson(person.id)}>
+                  <span className={`mini-person ${person.role}`}><i className={person.activity?.stage || 'idle'} /></span>
+                  <span className="person-row-copy"><strong>{person.name}</strong>
+                    <small>{person.role === 'staff' ? person.job_title : person.party_code || 'Guest'} · {person.location_name}</small></span>
+                  <span className="person-row-need">{Math.round(Math.max(...Object.values(person.needs)) * 100)}%</span>
+                </button>)}
+              </div>
+            </section>
+            <section className="panel timeline-panel">
+              <div className="section-head"><div><div className="eyebrow">CAUSAL HISTORY</div><h2>Recent events</h2></div>
+                <span className="count-pill">{run.counts.events}</span></div>
+              <div className="timeline-list">
+                {[...run.events].reverse().slice(0, 16).map((event) => <article className="timeline-item" key={event.sequence}>
+                  <div className="timeline-marker"><i className={event.kind.includes('decision') ? 'decision' : ''} /></div>
+                  <div><div className="timeline-top"><strong>{event.kind.replaceAll('_', ' ')}</strong><time>{event.clock}</time></div>
+                    <p>{event.actors.map((code) => run.people.find((person) => person.id === code)?.name || code).join(', ') || event.location || 'World event'}</p>
+                    {event.causal_event_sequence && <small>Follows event #{event.causal_event_sequence}</small>}
+                    {event.causal_decision_id && <small>From decision #{event.causal_decision_id}</small>}
+                  </div>
+                </article>)}
+              </div>
+            </section>
+          </div>
+        </section>
+        <aside className="side-column">
+          <PersonPanel person={selectedPerson} detail={selectedPersonDetail} onClose={() => setSelectedId(null)} />
+        </aside>
+      </div>
+      <footer className="app-footer"><span>SIMPY CLOCK · {run.simulation_time}s</span>
+        <span>REVISION {run.revision} · {run.counts.activities} recorded activities · {run.counts.evidence} evidence records</span>
+      </footer>
+    </>}
+  </main>
+}

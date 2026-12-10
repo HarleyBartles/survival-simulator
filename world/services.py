@@ -1,0 +1,467 @@
+"""Transactional persistence and immutable decision-boundary services."""
+
+import heapq
+import uuid
+from datetime import timedelta
+from decimal import Decimal
+
+from django.db import transaction
+from django.db.models import Max, Prefetch
+from django.utils import timezone
+from pydantic import ValidationError
+
+from world.codex import DecisionPacket, NEED_MODEL_FIELDS, PersonState
+from world.decision import DecisionError, provider_for
+from world.engine import advance_to_next_boundary
+from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence,
+                          Location, Person, Run, WorldEvent)
+from world.rules import build_options, build_packet
+from world.scenario import create_storm_hotel_run
+
+
+OPEN_ACTIVITY_STATUSES = (Activity.Status.QUEUED, Activity.Status.RUNNING, Activity.Status.WAITING_RESOURCE)
+OPEN_DECISION_STATUSES = (DecisionRequest.Status.PENDING, DecisionRequest.Status.CLAIMED,
+                           DecisionRequest.Status.FAILED)
+
+
+def clock_label(simulation_time):
+    _, seconds = divmod(simulation_time, 86_400)
+    hour, seconds = divmod(seconds, 3_600)
+    minute, second = divmod(seconds, 60)
+    return f"{hour:02}:{minute:02}:{second:02}"
+
+
+def _person_state(person, activity=None):
+    return PersonState(
+        id=person.code, name=person.name, role=person.role, job_title=person.job_title or None,
+        party_code=person.party_code or None, age=person.age, gender=person.gender,
+        conditions=person.conditions,
+        location_id=person.location.code,
+        needs={pressure: float(getattr(person, field)) for field, pressure in NEED_MODEL_FIELDS.items()},
+        traits={key: float(value) for key, value in person.traits.items()},
+        intention=person.intention or None, activity_id=str(activity.pk) if activity else None,
+    )
+
+
+def _knowledge(person):
+    records = Evidence.objects.filter(owner=person).order_by("-learned_at", "-id")[:30]
+    return [{"owner_id": person.code, "subject_id": item.subject_code,
+             "subject_kind": item.subject_kind, "predicate": item.predicate, "value": item.value,
+             "kind": item.kind, "source": item.source, "learned_at": item.learned_at,
+             "effective_at": item.effective_at}
+            for item in reversed(list(records))]
+
+
+def _adjacency(run):
+    graph = {}
+    for origin_code, destination_code, seconds in Connection.objects.filter(run=run).values_list(
+            "origin__code", "destination__code", "travel_seconds"):
+        graph.setdefault(origin_code, []).append((destination_code, seconds))
+    return graph
+
+
+def route_between(graph, origin_id, destination_id):
+    if origin_id == destination_id:
+        return []
+    costs = {origin_id: 0}
+    previous = {}
+    queue = [(0, origin_id)]
+    while queue:
+        cost, current = heapq.heappop(queue)
+        if cost != costs[current]:
+            continue
+        if current == destination_id:
+            break
+        for neighbor, seconds in graph.get(current, []):
+            candidate = cost + seconds
+            if candidate < costs.get(neighbor, float("inf")):
+                costs[neighbor] = candidate
+                previous[neighbor] = (current, seconds)
+                heapq.heappush(queue, (candidate, neighbor))
+    if destination_id not in previous:
+        return None
+    path = []
+    current = destination_id
+    while current != origin_id:
+        parent, seconds = previous[current]
+        path.append({"to": current, "seconds": seconds})
+        current = parent
+    return list(reversed(path))
+
+
+def _location_state(location):
+    return {"id": location.code, "name": location.name, "floor": location.floor,
+            "x": float(location.x), "y": float(location.y),
+            "activities": location.activities, "capacities": location.capacities,
+            "access_roles": location.access_roles or [Person.Role.GUEST, Person.Role.STAFF],
+            "party_code": location.party_code or None, "setting": location.setting}
+
+
+def _reachable_locations(person, locations, graph):
+    return [location for location in locations
+            if route_between(graph, person.location.code, location.code) is not None]
+
+
+@transaction.atomic
+def create_run(*, person_count=12, seed=None, provider="scripted"):
+    run = create_storm_hotel_run(person_count=person_count, seed=seed, provider=provider)
+    freeze_decisions(run)
+    return run
+
+
+@transaction.atomic
+def freeze_decisions(run, person_codes=None):
+    run = Run.objects.select_for_update().get(pk=run.pk)
+    current = Boundary.objects.filter(run=run).order_by("-sequence").first()
+    if current and current.status != Boundary.Status.APPLIED:
+        return current
+
+    locations = list(run.locations.order_by("id"))
+    location_states = [_location_state(location) for location in locations]
+    graph = _adjacency(run)
+    open_people = set(Activity.objects.filter(run=run, status__in=OPEN_ACTIVITY_STATUSES)
+                      .values_list("person_id", flat=True))
+    people_query = run.people.exclude(pk__in=open_people).select_related("location").order_by("id")
+    if person_codes is not None:
+        people_query = people_query.filter(code__in=person_codes)
+    candidates = []
+    for person in people_query:
+        state = _person_state(person)
+        visible_locations = _reachable_locations(person, locations, graph)
+        if not build_options(state, [_location_state(location) for location in visible_locations]):
+            continue
+        request_id = str(uuid.uuid4())
+        packet = build_packet(request_id, run.simulation_time, state,
+                              [_location_state(location) for location in visible_locations], _knowledge(person))
+        candidates.append((person, packet))
+    if not candidates:
+        return None
+
+    sequence = (current.sequence + 1) if current else 1
+    boundary = Boundary.objects.create(run=run, sequence=sequence,
+                                       simulation_time=run.simulation_time,
+                                       base_revision=run.revision)
+    actor_codes = [person.code for person, _ in candidates]
+    causal = list(run.events.filter(simulation_time=run.simulation_time)
+                  .order_by("sequence").values_list("sequence", "actors"))
+    for person, packet in candidates:
+        causal_sequences = [sequence for sequence, actors in causal if person.code in actors]
+        DecisionRequest.objects.create(
+            boundary=boundary, person=person, packet=packet.model_dump(mode="json"),
+            reasons=[option.reason for option in packet.options],
+            causal_event_sequences=causal_sequences,
+        )
+    return boundary
+
+
+def _snapshot(run):
+    people = list(run.people.select_related("location").order_by("id"))
+    active = list(run.activities.filter(status__in=OPEN_ACTIVITY_STATUSES)
+                  .select_related("person", "target").order_by("created_sequence", "id"))
+    return {
+        "simulation_time": run.simulation_time,
+        "people": [{"id": person.code, "location_id": person.location.code,
+                    "needs": {pressure: float(getattr(person, field))
+                              for field, pressure in NEED_MODEL_FIELDS.items()}} for person in people],
+        "locations": [_location_state(location) for location in run.locations.order_by("id")],
+        "connections": [{"origin": edge.origin.code, "destination": edge.destination.code,
+                         "travel_seconds": edge.travel_seconds}
+                        for edge in run.connections.select_related("origin", "destination").order_by("id")],
+        "activities": [{"id": item.id, "person_id": item.person.code,
+                        "activity_code": item.activity_code, "target_location_id": item.target.code,
+                        "route": item.route, "route_index": item.route_index,
+                        "stage": item.stage, "status": item.status,
+                        "remaining_seconds": item.remaining_seconds,
+                        "duration_seconds": item.duration_seconds,
+                        "created_sequence": item.created_sequence,
+                        "started_at": item.started_at, "due_at": item.due_at}
+                       for item in active],
+    }
+
+
+def _claim_decision(decision_id):
+    token = str(uuid.uuid4())
+    now = timezone.now()
+    with transaction.atomic():
+        decision = DecisionRequest.objects.select_for_update().get(pk=decision_id)
+        if decision.status in (DecisionRequest.Status.ANSWERED, DecisionRequest.Status.APPLIED):
+            return None
+        stale_claim = (decision.status == DecisionRequest.Status.CLAIMED
+                       and decision.claimed_at and decision.claimed_at < now - timedelta(minutes=2))
+        if decision.status == DecisionRequest.Status.CLAIMED and not stale_claim:
+            return None
+        decision.status = DecisionRequest.Status.CLAIMED
+        decision.claim_token = token
+        decision.claimed_at = now
+        decision.attempt_count += 1
+        decision.error_code = ""
+        decision.save(update_fields=["status", "claim_token", "claimed_at", "attempt_count", "error_code"])
+    return token
+
+
+def _resolve_one(decision_id, provider):
+    decision = DecisionRequest.objects.select_related("person", "boundary__run").get(pk=decision_id)
+    token = _claim_decision(decision.id)
+    if token is None:
+        return False
+    try:
+        packet = DecisionPacket.model_validate(decision.packet)
+        answer, evidence = provider.choose(packet)
+    except (DecisionError, ValidationError) as error:
+        with transaction.atomic():
+            DecisionRequest.objects.filter(pk=decision.id, claim_token=token).update(
+                status=DecisionRequest.Status.FAILED,
+                error_code=getattr(error, "code", "invalid_packet"),
+                provider_evidence={"provider": provider.name, "error": getattr(error, "code", "invalid_packet")},
+            )
+        raise
+    with transaction.atomic():
+        decision = DecisionRequest.objects.select_for_update().get(pk=decision.id)
+        if decision.claim_token != token or decision.status != DecisionRequest.Status.CLAIMED:
+            raise DecisionError("stale_claim", "Decision request ownership changed while Jev was responding")
+        decision.answer = answer.model_dump(mode="json")
+        decision.provider_evidence = evidence
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "provider_evidence", "status"])
+    return True
+
+
+def _apply_boundary(boundary_id):
+    with transaction.atomic():
+        boundary = Boundary.objects.select_for_update().select_related("run").get(pk=boundary_id)
+        run = Run.objects.select_for_update().get(pk=boundary.run_id)
+        if boundary.status == Boundary.Status.APPLIED:
+            raise DecisionError("already_applied", "This decision boundary was already applied")
+        if boundary.base_revision != run.revision:
+            boundary.status = Boundary.Status.STALE
+            boundary.save(update_fields=["status"])
+            raise DecisionError("stale_boundary", "The frozen state changed before its choices were applied")
+        decisions = list(boundary.decisions.select_related("person", "person__location").order_by("person_id"))
+        if not decisions or any(item.status != DecisionRequest.Status.ANSWERED for item in decisions):
+            return 0
+        graph = _adjacency(run)
+        next_activity_sequence = (run.activities.aggregate(value=Max("created_sequence"))["value"] or 0) + 1
+        next_event_sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
+        created = 0
+        for request in decisions:
+            packet = DecisionPacket.model_validate(request.packet)
+            selected = next((option for option in packet.options if option.id == request.answer["option_id"]), None)
+            if selected is None:
+                raise DecisionError("invalid_answer", "Stored answer no longer matches frozen options")
+            person = request.person
+            person.intention = selected.label
+            person.save(update_fields=["intention"])
+            if selected.kind != "continue":
+                target_code = selected.target_location_id or person.location.code
+                target = Location.objects.get(run=run, code=target_code)
+                route = route_between(graph, person.location.code, target.code)
+                if route is None:
+                    raise DecisionError("infeasible_choice", "The frozen target is no longer reachable")
+                stage = "travel" if route else "service"
+                remaining = route[0]["seconds"] if route else selected.estimated_duration_seconds
+                Activity.objects.create(
+                    run=run, person=person, kind="pursue_activity", activity_code=selected.activity_code,
+                    status=Activity.Status.RUNNING, origin=person.location, target=target,
+                    route=route, route_index=0, stage=stage, created_sequence=next_activity_sequence,
+                    started_at=run.simulation_time, due_at=run.simulation_time + remaining,
+                    duration_seconds=selected.estimated_duration_seconds, remaining_seconds=remaining,
+                    open_token=person.code, causal_decision=request,
+                )
+                next_activity_sequence += 1
+                created += 1
+            WorldEvent.objects.create(
+                run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
+                kind="decision_applied", actors=[person.code], location=person.location,
+                causal_decision=request,
+                payload={"option_id": selected.id, "label": selected.label,
+                         "intention": person.intention, "reason": selected.reason},
+            )
+            next_event_sequence += 1
+            request.status = DecisionRequest.Status.APPLIED
+            request.save(update_fields=["status"])
+        boundary.status = Boundary.Status.APPLIED
+        boundary.save(update_fields=["status"])
+        run.revision += 1
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["revision", "status"])
+        return created
+
+
+def resolve_decisions(run, provider_name=None):
+    boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
+    if boundary is None or boundary.status == Boundary.Status.APPLIED:
+        raise DecisionError("no_pending_boundary", "There is no unapplied decision boundary")
+    provider = provider_for(provider_name or run.provider)
+    for decision in boundary.decisions.order_by("id"):
+        if decision.status not in (DecisionRequest.Status.ANSWERED, DecisionRequest.Status.APPLIED):
+            _resolve_one(decision.id, provider)
+    boundary.refresh_from_db()
+    if boundary.decisions.exclude(status=DecisionRequest.Status.ANSWERED).exclude(
+            status=DecisionRequest.Status.APPLIED).exists():
+        return {"applied": False, "waiting_for_provider": True, "activities_started": 0}
+    started = _apply_boundary(boundary.id)
+    return {"applied": True, "waiting_for_provider": False, "activities_started": started}
+
+
+def advance_run(run):
+    run.refresh_from_db()
+    if run.status == Run.Status.PAUSED:
+        raise DecisionError("run_paused", "Resume the run before advancing it")
+    boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
+    if boundary and boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+        raise DecisionError("decision_pending", "Resolve the frozen decision boundary before advancing")
+    source_revision = run.revision
+    result = advance_to_next_boundary(_snapshot(run))
+    if result.get("no_future_work"):
+        with transaction.atomic():
+            current_run = Run.objects.select_for_update().get(pk=run.pk)
+            if current_run.revision != source_revision:
+                raise DecisionError("stale_state", "The run changed while SimPy was advancing")
+            pending_boundary = Boundary.objects.filter(run=current_run).exclude(
+                status__in=(Boundary.Status.APPLIED, Boundary.Status.STALE),
+            ).exists()
+            if not pending_boundary:
+                current_run.status = Run.Status.COMPLETE
+                current_run.save(update_fields=["status"])
+        return {"simulation_time": run.simulation_time, "event_count": 0, "no_future_work": True}
+    with transaction.atomic():
+        current_run = Run.objects.select_for_update().get(pk=run.pk)
+        if current_run.revision != source_revision:
+            raise DecisionError("stale_state", "The run changed while SimPy was advancing")
+        current_run.simulation_time = result["simulation_time"]
+        current_run.revision += 1
+        people_by_code = {person.code: person for person in current_run.people.select_related("location")}
+        locations_by_code = {location.code: location for location in current_run.locations.all()}
+        changed_people = []
+        for snapshot_person in result["people"]:
+            person = people_by_code[snapshot_person["id"]]
+            person.location_id = locations_by_code[snapshot_person["location_id"]].id
+            for field, pressure in NEED_MODEL_FIELDS.items():
+                setattr(person, field, Decimal(f"{snapshot_person['needs'][pressure]:.3f}"))
+            changed_people.append(person)
+        Person.objects.bulk_update(changed_people, ["location", *NEED_MODEL_FIELDS.keys()])
+
+        snapshot_activities = {item["id"]: item for item in result["activities"]}
+        activities = {item.id: item for item in current_run.activities.filter(pk__in=snapshot_activities)
+                      .select_related("causal_decision")}
+        for activity_id, item in snapshot_activities.items():
+            activity = activities[activity_id]
+            activity.status = item["status"]
+            activity.stage = item["stage"]
+            activity.route_index = item["route_index"]
+            activity.remaining_seconds = item["remaining_seconds"]
+            activity.due_at = result["simulation_time"] + item["remaining_seconds"]
+            if item["status"] == Activity.Status.COMPLETE:
+                activity.completed_at = result["simulation_time"]
+                activity.open_token = None
+            elif item["status"] == Activity.Status.INTERRUPTED:
+                activity.interrupted_at = result["simulation_time"]
+                activity.open_token = None
+        Activity.objects.bulk_update(
+            activities.values(),
+            ["status", "stage", "route_index", "remaining_seconds", "due_at",
+             "completed_at", "interrupted_at", "open_token"],
+        )
+
+        next_event_sequence = (current_run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
+        affected = set()
+        event_rows = []
+        for item in result["events"]:
+            person = people_by_code.get(item.get("person_id"))
+            if item["kind"] in ("activity_completed", "activity_interrupted", "pressure_threshold_reached"):
+                affected.add(person.code)
+            activity = activities.get(item.get("activity_id"))
+            location = locations_by_code.get(item.get("location_id"))
+            event_rows.append(WorldEvent(
+                run=current_run, sequence=next_event_sequence, simulation_time=item["time"], kind=item["kind"],
+                actors=[person.code] if person else [], location=location,
+                causal_decision=activity.causal_decision if activity else None,
+                payload={key: value for key, value in item.items()
+                         if key not in ("kind", "time", "person_id", "location_id")},
+            ))
+            next_event_sequence += 1
+        WorldEvent.objects.bulk_create(event_rows)
+        current_run.save(update_fields=["simulation_time", "revision"])
+        new_boundary = freeze_decisions(current_run, person_codes=affected)
+        if not result["events"] and not new_boundary:
+            current_run.status = Run.Status.COMPLETE
+            current_run.save(update_fields=["status"])
+    return {"simulation_time": result["simulation_time"], "event_count": len(result["events"]),
+            "new_decisions": new_boundary.decisions.count() if new_boundary else 0,
+            "no_future_work": False}
+
+
+def serialize_run(run):
+    people = list(run.people.select_related("location").prefetch_related(
+        Prefetch("activities", queryset=Activity.objects.filter(status__in=OPEN_ACTIVITY_STATUSES).select_related("target"),
+                 to_attr="open_activities")).order_by("id"))
+    latest_boundary = run.boundaries.order_by("-sequence").first()
+    pending = []
+    if latest_boundary and latest_boundary.status != Boundary.Status.APPLIED:
+        pending = [{"id": item.id, "person_id": item.person.code, "person_name": item.person.name,
+                    "status": item.status, "reasons": item.reasons, "packet": item.packet,
+                    "attempt_count": item.attempt_count, "error_code": item.error_code}
+                   for item in latest_boundary.decisions.select_related("person").order_by("id")]
+    events = [{"sequence": event.sequence, "time": event.simulation_time, "clock": clock_label(event.simulation_time),
+               "kind": event.kind, "actors": event.actors, "location": event.location.name if event.location else None,
+               "causal_event_sequence": event.causal_event_sequence,
+               "causal_decision_id": event.causal_decision_id, "payload": event.payload}
+              for event in run.events.select_related("location").order_by("-sequence")[:150]][::-1]
+    return {
+        "id": run.pk, "scenario": run.scenario, "status": run.status,
+        "simulation_time": run.simulation_time, "clock": clock_label(run.simulation_time),
+        "seed": run.seed, "bootstrap_ruleset": run.bootstrap_ruleset,
+        "day": run.simulation_time // 86_400 + 1,
+        "revision": run.revision, "provider": run.provider,
+        "people": [{"id": person.code, "name": person.name, "role": person.role,
+                    "job_title": person.job_title, "party_code": person.party_code,
+                    "age": person.age, "gender": person.gender, "conditions": person.conditions,
+                    "location_id": person.location.code, "location_name": person.location.name,
+                    "floor": person.location.floor,
+                    "needs": {pressure: float(getattr(person, field))
+                              for field, pressure in NEED_MODEL_FIELDS.items()},
+                    "traits": person.traits, "intention": person.intention,
+                    "activity": ({"kind": person.open_activities[0].kind,
+                                  "activity_code": person.open_activities[0].activity_code,
+                                  "status": person.open_activities[0].status,
+                                  "stage": person.open_activities[0].stage,
+                                  "target": person.open_activities[0].target.name,
+                                  "remaining_seconds": person.open_activities[0].remaining_seconds}
+                                 if person.open_activities else None)} for person in people],
+        "locations": [_location_state(location) | {"name": location.name,
+                                                     "map_geometry": location.map_geometry,
+                                                     "occupant_capacity": location.occupant_capacity}
+                      for location in run.locations.order_by("floor", "y", "x")],
+        "connections": [{"origin": edge.origin.code, "destination": edge.destination.code,
+                         "travel_seconds": edge.travel_seconds, "door": edge.door}
+                        for edge in run.connections.select_related("origin", "destination").order_by("id")],
+        "pending_decisions": pending,
+        "latest_boundary": ({"sequence": latest_boundary.sequence, "status": latest_boundary.status,
+                             "simulation_time": latest_boundary.simulation_time}
+                            if latest_boundary else None),
+        "events": events,
+        "counts": {"people": len(people), "events": run.events.count(),
+                   "evidence": run.evidence.count(), "activities": run.activities.count()},
+    }
+
+
+def serialize_person(run, code):
+    person = run.people.select_related("location").filter(code=code).first()
+    if person is None:
+        return None
+    return {"id": person.code, "name": person.name, "role": person.role, "job_title": person.job_title,
+            "party_code": person.party_code, "age": person.age, "gender": person.gender,
+            "conditions": person.conditions, "location": person.location.name,
+            "needs": {pressure: float(getattr(person, field))
+                      for field, pressure in NEED_MODEL_FIELDS.items()}, "traits": person.traits,
+            "known_facts": _knowledge(person),
+            "decision_history": [{"time": item.boundary.simulation_time, "status": item.status,
+                                  "reasons": item.reasons, "answer": item.answer,
+                                  "provider_evidence": item.provider_evidence}
+                                 for item in person.decisions.select_related("boundary").order_by("id")],
+            "activities": [{"kind": item.kind, "activity_code": item.activity_code, "status": item.status,
+                            "started_at": item.started_at, "completed_at": item.completed_at,
+                            "causal_decision_id": item.causal_decision_id}
+                           for item in person.activities.select_related("causal_decision").order_by("created_sequence")],
+            "events": [{"sequence": event.sequence, "time": event.simulation_time, "kind": event.kind,
+                        "payload": event.payload} for event in run.events.filter(actors__contains=[person.code]).order_by("sequence")]}

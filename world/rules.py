@@ -1,0 +1,88 @@
+"""Deterministic eligibility rules for person-specific opportunities."""
+
+from world.codex import (ACTIVITY_DEFINITIONS, CONDITION_DEFINITIONS, CONTRACT_ID,
+                         CONTRACT_VERSION, PRESSURE_DEFINITIONS, SETTING_DEFINITIONS,
+                         TRAIT_DEFINITIONS, ActivityName, DecisionOption,
+                         DecisionPacket, PersonState)
+
+
+def project_knowledge(owner_id, evidence):
+    """Return only the evidence owned by this person, in a stable order."""
+    rows = [item.model_dump() if hasattr(item, "model_dump") else dict(item)
+            for item in evidence if _value(item, "owner_id") == owner_id]
+    rows.sort(key=lambda row: (row["learned_at"], row["source"], row["subject_id"], row["predicate"]))
+    return [{key: value for key, value in row.items() if key != "owner_id"} for row in rows]
+
+
+def _value(item, key):
+    return getattr(item, key) if hasattr(item, key) else item[key]
+
+
+def build_options(person: PersonState, locations: list[dict]) -> list[DecisionOption]:
+    """Match pressures to catalogued activities in accessible, reachable spaces."""
+    options = []
+    for location in sorted(locations, key=lambda item: item["id"]):
+        if person.role not in location.get("access_roles", ["guest", "staff"]):
+            continue
+        if (person.role == "guest" and location.get("party_code")
+                and location["party_code"] != person.party_code):
+            continue
+        for activity_code in sorted(set(location.get("activities", []))):
+            try:
+                activity_name = ActivityName(activity_code)
+                definition = ACTIVITY_DEFINITIONS[activity_name]
+            except ValueError:
+                continue
+            pressure_name = definition["pressure"]
+            threshold = PRESSURE_DEFINITIONS[pressure_name]["offers_at"]
+            pressure = person.needs.get(pressure_name)
+            if pressure is None or not threshold <= pressure <= 1:
+                continue
+            same_location = location["id"] == person.location_id
+            if same_location:
+                label = definition["local_label"]
+                option_kind = activity_name.value
+                target = None
+            else:
+                label = definition["remote_label"].format(location=location["name"])
+                option_kind = "go_to_activity"
+                target = location["id"]
+            setting = location.get("setting", "quiet_public")
+            setting_definition = SETTING_DEFINITIONS.get(setting)
+            if setting_definition is None:
+                continue
+            label = f"{label} ({setting_definition['meaning']})"
+            options.append(DecisionOption(
+                id=f"{activity_name.value}:{target or location['id']}",
+                kind=option_kind,
+                target_location_id=target,
+                activity_code=activity_name.value,
+                setting=setting,
+                reason=(f"{pressure_name} pressure is {pressure:.2f}; {activity_name.value} is available "
+                        f"in this {setting} setting"),
+                label=label,
+                estimated_duration_seconds=definition["duration_seconds"],
+            ))
+    return options
+
+
+def build_packet(request_id, simulation_time, person, locations, evidence):
+    options = build_options(person, locations)
+    if not options:
+        raise ValueError("a person without an eligible opportunity has no decision packet")
+    return DecisionPacket(
+        request_id=request_id,
+        contract_id=CONTRACT_ID,
+        contract_version=CONTRACT_VERSION,
+        simulation_time=simulation_time,
+        person=person,
+        pressures=person.needs,
+        pressure_definitions=PRESSURE_DEFINITIONS,
+        trait_definitions=TRAIT_DEFINITIONS,
+        condition_definitions=CONDITION_DEFINITIONS,
+        activity_definitions={option.activity_code: ACTIVITY_DEFINITIONS[ActivityName(option.activity_code)]
+                              for option in options},
+        setting_definitions={option.setting: SETTING_DEFINITIONS[option.setting] for option in options},
+        known_facts=project_knowledge(person.id, evidence),
+        options=options,
+    )
