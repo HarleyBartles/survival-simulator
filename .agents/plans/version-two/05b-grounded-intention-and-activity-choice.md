@@ -21,7 +21,7 @@ Represent a person's broad purpose separately from the activity they use to purs
 - `Person.intention` and `PersonState.intention` are free-text fields. `world/services.py::_apply_boundary` stores `selected.label`, so the current value repeats the concrete action label and is not a broad goal.
 - `world/rules.py::build_options` checks only pressure threshold, declared activity, role/party access and graph reachability. It does not distinguish known locations from locations a person could physically access. `DecisionOption` has an activity code and reason, but no intention code.
 - `ActivityDefinition` and its Pydantic catalog in `world/codex.py` already define pressure association, completion and ongoing effects, duration and labels. Pressure calculation and integration are now shared after PR #54.
-- Bootstrap in `world/bootstrap.py` uses `build_options` and seeded weighted choices, but choice events record the activity only. It attaches a public-location offer map during generation, but that fact is not persisted into live state. Ordinary routines stop at the storm boundary; no active SimPy process is serialized into the live run.
+- At plan start, bootstrap in `world/bootstrap.py` used `build_options` and seeded weighted choices, but choice events recorded only the activity. It attached a public-location offer map during generation, but that fact was not persisted into live state. Ordinary routines stop at the storm boundary; no active SimPy process is serialized into the live run.
 - `world/decision.py` sends one `choice` question per frozen person packet and validates the selected option ID. The packet contract version and bootstrap ruleset identity each have one source of truth.
 - The current hotel has five staff and no full duty/task model. This plan does not introduce staff duties, service queues, infection, or a general-purpose planner.
 
@@ -90,9 +90,9 @@ This complements ADR-0002, ADR-0017 and ADR-0018. It does not settle generic act
 
 ### Task 4: Validate and close Stage 5b
 
-- [ ] Run focused tests with falsifiable negative checks, backend suite, migration/Django checks, frontend lint/build if packet/API shape changes, and `git diff --check`.
-- [ ] Inspect representative guest and staff packets and multiple seeded bootstrap histories; confirm a range of feasible alternatives and no ungrounded purpose patterns. Treat one scripted policy or run as bounded evidence.
-- [ ] Refresh feature map and roadmap only from observed code/run evidence; leave service queues, duties and generic failure/recovery pending in 5c and later stages.
+- [x] Run focused tests with falsifiable negative checks, backend suite, migration/Django checks, frontend lint/build if packet/API shape changes, and `git diff --check`.
+- [x] Inspect representative guest and staff packets and multiple seeded bootstrap histories; confirm a range of feasible alternatives and no ungrounded purpose patterns. Treat one scripted policy or run as bounded evidence.
+- [x] Refresh feature map and roadmap only from observed code/run evidence; leave service queues, duties and generic failure/recovery pending in 5c and later stages.
 - [ ] Obtain a fresh independent exact-head review, address findings, confirm available checks green, merge the PR into v2 and fast-forward the v2 checkout.
 
 ## Research and package choice

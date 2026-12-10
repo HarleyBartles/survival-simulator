@@ -389,6 +389,10 @@ class HotelRunApiTests(TestCase):
         self.assertIn("lounge", guest_packet["person"]["known_location_codes"])
         self.assertIn("room-001", guest_packet["person"]["known_location_codes"])
         self.assertNotIn("staff-room", guest_packet["person"]["known_location_codes"])
+        staff_packet = next(request["packet"] for request in detail["pending_decisions"]
+                            if request["packet"]["person"]["role"] == "staff")
+        self.assertIn("lounge", staff_packet["person"]["known_location_codes"])
+        self.assertIn("staff-room", staff_packet["person"]["known_location_codes"])
 
     def test_scripted_answers_apply_once_and_advance_with_simpy_time(self):
         created = self.client.post(
