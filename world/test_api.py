@@ -390,6 +390,10 @@ class HotelRunApiTests(TestCase):
         self.assertTrue(any(code.startswith("room-")
                             for code in guest_packet["person"]["known_location_codes"]))
         self.assertNotIn("staff-room", guest_packet["person"]["known_location_codes"])
+        self.assertNotIn("reachable_location_codes", guest_packet["person"])
+        self.assertNotIn("staff-room", {
+            option["target_location_id"] for option in guest_packet["options"]
+        })
         staff_packet = next(request["packet"] for request in detail["pending_decisions"]
                             if request["packet"]["person"]["role"] == "staff")
         self.assertIn("lounge", staff_packet["person"]["known_location_codes"])

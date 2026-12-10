@@ -3,7 +3,23 @@ from pydantic import ValidationError
 
 from world.codex import DecisionOption, PersonState
 from world.knowledge import EvidenceRecord
-from world.rules import build_options, build_packet, project_knowledge, project_understanding
+from world.rules import (build_options as evaluate_options, build_packet as freeze_packet,
+                         project_knowledge, project_understanding)
+
+
+def build_options(person, locations, reachable_location_codes=None):
+    """Treat unqualified test fixtures as connected; route tests specify the set explicitly."""
+    reachable = ({location["id"] for location in locations}
+                 if reachable_location_codes is None else reachable_location_codes)
+    return evaluate_options(person, locations, reachable_location_codes=reachable)
+
+
+def build_packet(request_id, simulation_time, person, locations, evidence, current_evidence=None):
+    return freeze_packet(
+        request_id, simulation_time, person, locations, evidence,
+        reachable_location_codes={location["id"] for location in locations},
+        current_evidence=current_evidence,
+    )
 
 
 def guest(needs=None):
@@ -11,7 +27,6 @@ def guest(needs=None):
         id="guest-1", name="Sam", role="guest", age=34, gender="nonbinary",
         party_code="party-a", conditions={"wet": True}, location_id="room-a",
         known_location_codes=["room-a", "lounge"],
-        reachable_location_codes=["room-a", "lounge"],
         needs=needs or {"hunger": 0.15, "thirst": 0.1, "fatigue": 0.1,
                         "recreation": 0.7, "danger": 0.05},
         traits={"composure": 0.7, "risk_tolerance": 0.5, "social_preference": 0.5},
@@ -180,8 +195,7 @@ class DriveDrivenOptionsTests(SimpleTestCase):
 
     def test_staff_can_access_guest_room_even_when_it_is_party_assigned(self):
         person = guest().model_copy(update={"id": "staff-1", "role": "staff", "party_code": None,
-                                            "known_location_codes": ["room-a", "room-b", "lounge", "staff-room"],
-                                            "reachable_location_codes": ["room-a", "room-b", "lounge", "staff-room"]})
+                                            "known_location_codes": ["room-a", "room-b", "lounge", "staff-room"]})
 
         options = build_options(person, hotel_locations())
 
@@ -200,7 +214,6 @@ class DriveDrivenOptionsTests(SimpleTestCase):
     def test_known_location_still_requires_separate_role_access(self):
         person = guest().model_copy(update={
             "known_location_codes": ["room-a", "lounge", "staff-room"],
-            "reachable_location_codes": ["room-a", "lounge", "staff-room"],
         })
 
         options = build_options(person, hotel_locations())
@@ -208,9 +221,7 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         self.assertNotIn("staff-room", {option.target_location_id for option in options})
 
     def test_known_accessible_location_still_requires_a_current_route(self):
-        person = guest().model_copy(update={"reachable_location_codes": ["room-a"]})
-
-        options = build_options(person, hotel_locations())
+        options = build_options(guest(), hotel_locations(), reachable_location_codes=["room-a"])
 
         self.assertNotIn("lounge", {option.target_location_id for option in options})
 
@@ -233,7 +244,6 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         low_danger = guest(needs={"hunger": 0.0, "thirst": 0.0, "fatigue": 0.0,
                                   "recreation": 0.0, "danger": 0.199})
         low_danger = low_danger.model_copy(update={"known_location_codes": ["room-a", "lounge", "lobby"]})
-        low_danger = low_danger.model_copy(update={"reachable_location_codes": ["room-a", "lounge", "lobby"]})
         at_threshold = low_danger.model_copy(update={"needs": {**low_danger.needs, "danger": 0.2}})
 
         self.assertNotIn("shelter", {option.activity_code for option in build_options(low_danger, locations)})

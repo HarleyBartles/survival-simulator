@@ -35,14 +35,13 @@ def clock_label(simulation_time):
     return f"{hour:02}:{minute:02}:{second:02}"
 
 
-def _person_state(person, activity=None, reachable_location_codes=None):
+def _person_state(person, activity=None):
     return PersonState(
         id=person.code, name=person.name, role=person.role, job_title=person.job_title or None,
         party_code=person.party_code or None, age=person.age, gender=person.gender,
         conditions=person.conditions,
         location_id=person.location.code,
         known_location_codes=person.known_location_codes,
-        reachable_location_codes=reachable_location_codes or [],
         needs={pressure: float(getattr(person, field)) for field, pressure in NEED_MODEL_FIELDS.items()},
         traits={key: float(value) for key, value in person.traits.items()},
         intention=person.intention or None, activity_id=str(activity.pk) if activity else None,
@@ -219,25 +218,28 @@ def freeze_decisions(run, person_codes=None):
     candidate_contexts = []
     for person in people_query:
         visible_locations = _reachable_locations(person, locations, graph)
-        state = _person_state(person, reachable_location_codes=[location.code for location in visible_locations])
-        if not build_options(state, [_location_state(location) for location in visible_locations]):
+        reachable_codes = {location.code for location in visible_locations}
+        state = _person_state(person)
+        if not build_options(state, [_location_state(location) for location in visible_locations],
+                             reachable_location_codes=reachable_codes):
             continue
         request_id = str(uuid.uuid4())
-        candidate_contexts.append((person, state, visible_locations, request_id))
+        candidate_contexts.append((person, state, visible_locations, reachable_codes, request_id))
     if not candidate_contexts:
         return None
 
     knowledge_by_person = _knowledge_for_people(
-        run, [person for person, _, _, _ in candidate_contexts], run.simulation_time,
+        run, [person for person, _, _, _, _ in candidate_contexts], run.simulation_time,
     )
     understanding_evidence_by_person = _current_evidence_for_people(
-        run, [person for person, _, _, _ in candidate_contexts], run.simulation_time,
+        run, [person for person, _, _, _, _ in candidate_contexts], run.simulation_time,
     )
     candidates = [(person, build_packet(
         request_id, run.simulation_time, state,
         [_location_state(location) for location in visible_locations], knowledge_by_person[person.code],
+        reachable_location_codes=reachable_codes,
         current_evidence=understanding_evidence_by_person[person.code],
-    )) for person, state, visible_locations, request_id in candidate_contexts]
+    )) for person, state, visible_locations, reachable_codes, request_id in candidate_contexts]
 
     sequence = (current.sequence + 1) if current else 1
     boundary = Boundary.objects.create(run=run, sequence=sequence,

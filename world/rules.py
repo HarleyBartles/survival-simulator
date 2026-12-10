@@ -90,7 +90,7 @@ def _value(item, key):
     return getattr(item, key) if hasattr(item, key) else item[key]
 
 
-def build_options(person: PersonState, locations: list[dict]) -> list[DecisionOption]:
+def build_options(person: PersonState, locations: list[dict], *, reachable_location_codes) -> list[DecisionOption]:
     """Match pressures to catalogued activities in accessible, reachable spaces."""
     options = []
     for location in sorted(locations, key=lambda item: item["id"]):
@@ -111,7 +111,7 @@ def build_options(person: PersonState, locations: list[dict]) -> list[DecisionOp
                 raise ValueError(f"Location {location['id']} offers undeclared activity {activity_code!r}") from error
         if location["id"] not in person.known_location_codes:
             continue
-        if location["id"] not in person.reachable_location_codes:
+        if location["id"] not in reachable_location_codes:
             continue
         if person.role not in location.get("access_roles", ["guest", "staff"]):
             continue
@@ -158,8 +158,9 @@ def build_options(person: PersonState, locations: list[dict]) -> list[DecisionOp
     return options
 
 
-def build_packet(request_id, simulation_time, person, locations, evidence, current_evidence=None):
-    options = build_options(person, locations)
+def build_packet(request_id, simulation_time, person, locations, evidence, *,
+                 reachable_location_codes, current_evidence=None):
+    options = build_options(person, locations, reachable_location_codes=reachable_location_codes)
     if not options:
         raise ValueError("a person without an eligible opportunity has no decision packet")
     return DecisionPacket(

@@ -252,7 +252,6 @@ class PersonState(TypedModel):
     conditions: dict[str, StrictBool] = Field(default_factory=dict)
     location_id: str
     known_location_codes: list[str] = Field(default_factory=list)
-    reachable_location_codes: list[str] = Field(default_factory=list)
     needs: dict[str, NormalizedScalar]
     traits: dict[str, NormalizedScalar]
     intention: IntentionName | None = None
@@ -277,13 +276,6 @@ class PersonState(TypedModel):
     def unique_known_locations(cls, values):
         if len(values) != len(set(values)):
             raise ValueError("known location codes must be unique")
-        return values
-
-    @field_validator("reachable_location_codes")
-    @classmethod
-    def unique_reachable_locations(cls, values):
-        if len(values) != len(set(values)):
-            raise ValueError("reachable location codes must be unique")
         return values
 
     @field_validator("traits")

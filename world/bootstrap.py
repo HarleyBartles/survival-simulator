@@ -246,10 +246,10 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             age=profile["age"], gender=profile["gender"],
             conditions=profile["conditions"], location_id=profile["location_code"],
             known_location_codes=profile.get("known_location_codes", []),
-            reachable_location_codes=[item["id"] for item in reachable],
             needs=profile["needs"], traits=profile["traits"],
         )
-        return build_options(state, reachable)
+        return build_options(state, reachable,
+                             reachable_location_codes={item["id"] for item in reachable})
 
     def choose_option(profile, options, *, extra=None):
         rng = rngs[profile["code"]]
