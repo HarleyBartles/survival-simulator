@@ -2,11 +2,13 @@
 
 import random
 import secrets
+from dataclasses import dataclass
 
 from django.db import transaction
 from faker import Faker
 
 from world.bootstrap import EVENT as BOOTSTRAP_EVENT, simulate_bootstrap_day
+from world.codex import StaffJobName, STAFF_JOB_DEFINITIONS
 from world.models import Connection, Evidence, Location, Person, Run, WorldEvent
 from world.map_layout import doorway_between, grid_capacity
 from world.knowledge import EvidenceKind
@@ -16,7 +18,71 @@ from world.scenario_contract import BOOTSTRAP_RULESET_ID, LIVE_START, STORM_STAR
 START_TIME = LIVE_START
 STORM_TIME = STORM_START
 FLOOR_COUNT = 3
-STAFF_COUNT = 5
+MAX_PERSON_COUNT = 100
+
+
+@dataclass(frozen=True)
+class StaffRosterMember:
+    code: str
+    job_code: StaffJobName
+    gender: str
+    post_code: str
+    supervisor_code: str | None
+
+
+STAFF_ROSTER = (
+    StaffRosterMember("staff-manager", StaffJobName.HOTEL_MANAGER, "male", "manager-office", None),
+    StaffRosterMember("staff-reception", StaffJobName.RECEPTIONIST, "female", "reception", "staff-manager"),
+    StaffRosterMember("staff-reception-2", StaffJobName.RECEPTIONIST, "male", "reception", "staff-manager"),
+    StaffRosterMember("staff-housekeeping", StaffJobName.HOUSEKEEPER, "male", "corridor-f0", "staff-manager"),
+    StaffRosterMember("staff-security-1", StaffJobName.SECURITY_OFFICER, "male", "security-post", "staff-manager"),
+    StaffRosterMember("staff-security-2", StaffJobName.SECURITY_OFFICER, "female", "lobby", "staff-manager"),
+    StaffRosterMember("staff-head-chef", StaffJobName.HEAD_CHEF, "female", "kitchen", "staff-manager"),
+    StaffRosterMember("staff-cook-1", StaffJobName.COOK, "male", "kitchen", "staff-head-chef"),
+    StaffRosterMember("staff-cook-2", StaffJobName.COOK, "female", "kitchen", "staff-head-chef"),
+    StaffRosterMember("staff-cook-3", StaffJobName.COOK, "male", "kitchen", "staff-head-chef"),
+    StaffRosterMember("staff-cook-4", StaffJobName.COOK, "female", "kitchen", "staff-head-chef"),
+)
+STAFF_COUNT = len(STAFF_ROSTER)
+MINIMUM_PERSON_COUNT = STAFF_COUNT + 1
+
+
+def validate_staff_roster(roster=STAFF_ROSTER):
+    by_code = {member.code: member for member in roster}
+    if len(by_code) != len(roster):
+        raise ValueError("staff roster person codes must be unique")
+    if any(member.job_code not in STAFF_JOB_DEFINITIONS for member in roster):
+        raise ValueError("staff roster contains an unknown job code")
+    managers = [member for member in roster if member.job_code == StaffJobName.HOTEL_MANAGER]
+    if len(managers) != 1 or managers[0].supervisor_code is not None:
+        raise ValueError("staff roster must have one unsupervised hotel manager")
+    for member in roster:
+        if member is managers[0]:
+            continue
+        supervisor = by_code.get(member.supervisor_code)
+        if supervisor is None:
+            raise ValueError(f"staff supervisor is missing for {member.code}")
+        if member.supervisor_code == member.code:
+            raise ValueError(f"staff member cannot supervise themself: {member.code}")
+    for member in roster:
+        seen = set()
+        current = member
+        while current.supervisor_code is not None:
+            if current.code in seen:
+                raise ValueError("staff reporting graph cannot contain a cycle")
+            seen.add(current.code)
+            current = by_code.get(current.supervisor_code)
+            if current is None:
+                raise ValueError("staff supervisor is missing from the roster")
+    for member in roster:
+        if member is managers[0]:
+            continue
+        supervisor = by_code[member.supervisor_code]
+        expected_supervisor = (StaffJobName.HEAD_CHEF if member.job_code == StaffJobName.COOK
+                               else StaffJobName.HOTEL_MANAGER)
+        if supervisor.job_code != expected_supervisor:
+            raise ValueError(f"invalid direct supervisor for {member.code}")
+    return roster
 
 
 def _event(run, spec, sequence_by_key, locations):
@@ -34,8 +100,9 @@ def _event(run, spec, sequence_by_key, locations):
 
 @transaction.atomic
 def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
-    if not STAFF_COUNT + 1 <= person_count <= 100:
-        raise ValueError(f"person_count must be between {STAFF_COUNT + 1} and 100")
+    validate_staff_roster()
+    if not MINIMUM_PERSON_COUNT <= person_count <= MAX_PERSON_COUNT:
+        raise ValueError(f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_PERSON_COUNT}")
     if seed is None:
         seed = secrets.randbits(31)
     if type(seed) is not int or not 0 <= seed < 2**31:
@@ -160,7 +227,8 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
                       for name in ("composure", "risk_tolerance", "patience", "social_preference")}
             profiles.append({"code": f"guest-{guest_number:03}", "party_code": party["code"],
                              "name": f"{first_name} {party['surname']}", "role": Person.Role.GUEST,
-                             "job_title": "", "age": rng.randint(18, 78), "gender": gender,
+                             "job_code": None, "supervisor_code": None,
+                             "age": rng.randint(18, 78), "gender": gender,
                              "room_code": party["room"], "traits": traits,
                              "known_location_codes": sorted(
                                  {location.code for location in locations.values()
@@ -169,24 +237,18 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
                              "bootstrap_public_locations": public_locations})
             guest_number += 1
 
-    staff_specs = [
-        ("staff-manager", "Hotel Manager", "male", "manager-office"),
-        ("staff-reception", "Receptionist", "female", "reception"),
-        ("staff-housekeeping", "Housekeeper", "male", "corridor-f0"),
-        ("staff-security-1", "Security Officer", "male", "security-post"),
-        ("staff-security-2", "Security Officer", "female", "lobby"),
-    ]
-    for code, job_title, gender, post_code in staff_specs:
-        name = fake.name_female() if gender == "female" else fake.name_male()
+    for member in STAFF_ROSTER:
+        name = fake.name_female() if member.gender == "female" else fake.name_male()
         traits = {trait: round(rng.uniform(0.1, 0.95), 3)
                   for trait in ("composure", "risk_tolerance", "patience", "social_preference")}
-        profiles.append({"code": code, "party_code": "", "name": name, "role": Person.Role.STAFF,
-                         "job_title": job_title, "age": rng.randint(24, 62), "gender": gender,
-                         "post_code": post_code, "traits": traits,
+        profiles.append({"code": member.code, "party_code": "", "name": name, "role": Person.Role.STAFF,
+                         "job_code": member.job_code.value, "supervisor_code": member.supervisor_code,
+                         "age": rng.randint(24, 62), "gender": member.gender,
+                         "post_code": member.post_code, "traits": traits,
                          "known_location_codes": sorted(
                              {location.code for location in locations.values()
                               if Person.Role.STAFF in location.known_to_roles}
-                             | {post_code}),
+                             | {member.post_code}),
                          "bootstrap_public_locations": public_locations})
 
     profile_inputs = [{**profile, "traits": profile["traits"]} for profile in profiles]
@@ -207,9 +269,10 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
     people_by_code = {}
     for profile in profiles:
         state = bootstrap["people"][profile["code"]]
+        supervisor = people_by_code.get(profile.get("supervisor_code"))
         people_by_code[profile["code"]] = Person.objects.create(
             run=run, code=profile["code"], party_code=profile["party_code"], name=profile["name"],
-            role=profile["role"], job_title=profile["job_title"], age=profile["age"],
+            role=profile["role"], job_code=profile["job_code"], supervisor=supervisor, age=profile["age"],
             gender=profile["gender"], location=locations[state["location_code"]],
             known_location_codes=profile["known_location_codes"],
             conditions=state["conditions"], hunger=state["needs"]["hunger"],

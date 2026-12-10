@@ -1,7 +1,8 @@
 from django.db import models
 from django.db.models import Q
 
-from world.codex import ActivityStageName, ActivityStatusName, SettingName
+from world.codex import (ActivityStageName, ActivityStatusName, SettingName,
+                         StaffJobName, STAFF_JOB_DEFINITIONS)
 from world.knowledge import EVIDENCE_KIND_CHOICES, EVIDENCE_SUBJECT_KIND_CHOICES
 from world.pressures import PRESSURE_DECIMAL_PLACES
 from world.scenario_contract import BOOTSTRAP_RULESET_ID
@@ -71,7 +72,11 @@ class Person(models.Model):
     party_code = models.CharField(max_length=80, blank=True)
     name = models.CharField(max_length=120)
     role = models.CharField(max_length=16, choices=Role.choices)
-    job_title = models.CharField(max_length=80, blank=True)
+    job_code = models.CharField(max_length=32, null=True, blank=True,
+                                choices=[(job.value, STAFF_JOB_DEFINITIONS[job].title)
+                                         for job in StaffJobName])
+    supervisor = models.ForeignKey("self", on_delete=models.PROTECT, null=True, blank=True,
+                                   related_name="direct_reports")
     age = models.PositiveSmallIntegerField()
     gender = models.CharField(max_length=16)
     conditions = models.JSONField(default=dict)
@@ -93,6 +98,17 @@ class Person(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["run", "code"], name="unique_run_person_code"),
+            models.CheckConstraint(
+                condition=(
+                    Q(role="guest", job_code__isnull=True, supervisor__isnull=True)
+                    | Q(role="staff", job_code=StaffJobName.HOTEL_MANAGER.value,
+                        supervisor__isnull=True)
+                    | Q(role="staff", job_code__in=[job.value for job in StaffJobName
+                                                     if job != StaffJobName.HOTEL_MANAGER],
+                        supervisor__isnull=False)
+                ),
+                name="person_role_staff_identity",
+            ),
             *[
                 models.CheckConstraint(condition=Q(**{f"{field}__gte": 0, f"{field}__lte": 1}),
                                        name=f"person_{field}_normalized")

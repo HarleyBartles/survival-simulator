@@ -20,8 +20,13 @@ def bootstrap_fixture():
          "age": 37, "gender": "nonbinary", "room_code": "room-1", "traits": traits.copy(),
          "known_location_codes": ["room-1", "corridor-f1", "lobby", "restaurant", "lounge"],
          "bootstrap_public_locations": public},
+        {"code": "staff-manager", "name": "Casey Example", "role": "staff", "party_code": "",
+         "age": 52, "gender": "male", "job_code": "hotel_manager", "post_code": "security-post",
+         "known_location_codes": ["security-post", "corridor-f1", "lobby", "restaurant", "lounge"],
+         "traits": traits.copy(), "bootstrap_public_locations": public},
         {"code": "staff-1", "name": "Taylor Example", "role": "staff", "party_code": "",
-         "age": 42, "gender": "female", "job_title": "Security Officer", "post_code": "security-post",
+         "age": 42, "gender": "female", "job_code": "security_officer", "post_code": "security-post",
+         "supervisor_code": "staff-manager",
          "known_location_codes": ["security-post", "corridor-f1", "lobby", "restaurant", "lounge"],
          "traits": traits.copy(), "bootstrap_public_locations": public},
     ]
@@ -209,9 +214,19 @@ class HotelBootstrapKnowledgeTests(TestCase):
                                    content_type="application/json")
         run_id = created.json()["id"]
         run = created.json()
-        manager = next(person for person in run["people"] if person["job_title"] == "Hotel Manager")
-        receptionist = next(person for person in run["people"] if person["job_title"] == "Receptionist")
+        staff = [person for person in run["people"] if person["role"] == "staff"]
+        manager = next(person for person in staff
+                       if person["staff_profile"]["job_code"] == "hotel_manager")
+        receptionist = next(person for person in staff
+                            if person["staff_profile"]["job_code"] == "receptionist")
         guest = next(person for person in run["people"] if person["role"] == "guest")
+        briefing_recipients = next(event for event in run["events"]
+                                   if event["kind"] == "manager_shared_road_closure_internally")[
+                                       "payload"]["recipients"]
+        self.assertEqual(len(staff), 11)
+        self.assertEqual(len(briefing_recipients), 10)
+        self.assertEqual(set(briefing_recipients),
+                         {person["id"] for person in staff if person["id"] != manager["id"]})
 
         manager_view = self.client.get(reverse("person-detail", args=[run_id, manager["id"]])).json()
         receptionist_view = self.client.get(reverse("person-detail", args=[run_id, receptionist["id"]])).json()
@@ -226,6 +241,13 @@ class HotelBootstrapKnowledgeTests(TestCase):
         self.assertEqual(staff_report["source"], "manager_internal_briefing")
         self.assertGreater(staff_report["learned_at"], manager_report["learned_at"])
         self.assertFalse(any(item["subject_id"] == "road" for item in guest_view["known_evidence"]))
+        for person in staff:
+            detail = self.client.get(reverse("person-detail", args=[run_id, person["id"]])).json()
+            road_claims = [item for item in detail["known_evidence"] if item["subject_id"] == "road"]
+            self.assertEqual(len(road_claims), 1, person["id"])
+            expected_source = ("weather_service_update" if person["id"] == manager["id"]
+                               else "manager_internal_briefing")
+            self.assertEqual(road_claims[0]["source"], expected_source, person["id"])
 
         report = next(event for event in run["events"] if event["kind"] == "road_closure_report_received")
         briefing = next(event for event in run["events"] if event["kind"] == "manager_shared_road_closure_internally")

@@ -7,6 +7,7 @@ Before changing simulation behavior, option generation, state, time, persistence
 3. Write or refresh a just-in-time implementation plan against the branch being changed. Do not treat later roadmap stages as approved executable plans.
 4. Apply the [simulation-modeling skill](.agents/skills/simulation-modeling/SKILL.md) for modeling and behavior changes, and the [ADR workflow](.agents/skills/adr-workflow/SKILL.md) for durable architecture decisions.
 5. Keep causal explanations visible from a person's observed situation and pressures, through eligible options and choice, to mechanical outcome.
+6. For staff organization, follow [ADR-0010](docs/decisions/0010-shared-staff-tasks-and-housekeeping-entry.md) and [ADR-0015](docs/decisions/0015-explicit-staff-reporting-and-role-work.md): derive titles and departments from the typed job catalog, expose only the decision owner's role and direct supervisor, and keep reporting separate from access, trust, knowledge, task acceptance and coworkers' live state.
 
 The active integration target is `codex/version-2-simpy`. Feature work should use a short-lived branch and a pull request into that branch. Merge only after a fresh, independent review is green and required checks are green; then fast-forward the v2 checkout before the next roadmap slice.
 

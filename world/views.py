@@ -13,6 +13,7 @@ from world.decision import DecisionError
 from world.models import Run
 from world.services import (advance_run, clock_label, create_run, resolve_decisions,
                             serialize_person, serialize_run)
+from world.scenario import MAX_PERSON_COUNT, MINIMUM_PERSON_COUNT
 
 
 def _body(request):
@@ -66,8 +67,8 @@ def run_list(request):
             raise ValueError("provider must be scripted or jev")
         if type(person_count) is not int or (seed is not None and type(seed) is not int):
             raise ValueError("person_count must be an integer and a supplied seed must be an integer")
-        if not 6 <= person_count <= 100:
-            raise ValueError("person_count must be between 6 and 100")
+        if not MINIMUM_PERSON_COUNT <= person_count <= MAX_PERSON_COUNT:
+            raise ValueError(f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_PERSON_COUNT}")
         if seed is not None and not 0 <= seed < 2**31:
             raise ValueError("seed must be an integer from 0 through 2147483647")
         run = create_run(person_count=person_count, seed=seed, provider=provider)

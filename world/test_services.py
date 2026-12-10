@@ -10,7 +10,7 @@ from world.scenario import create_storm_hotel_run
 
 class BoundaryRecoveryTests(TestCase):
     def test_interrupted_activity_is_persisted_and_reopens_only_its_owner_for_choice(self):
-        run = create_run(person_count=6, seed=20261214, provider="scripted")
+        run = create_run(person_count=12, seed=20261214, provider="scripted")
         resolve_decisions(run, provider_name="scripted")
         run.refresh_from_db()
         snapshot = _snapshot(run)
@@ -39,7 +39,7 @@ class BoundaryRecoveryTests(TestCase):
         self.assertEqual(list(boundary.decisions.values_list("person_id", flat=True)), [person.id])
 
     def test_failed_activity_is_persisted_and_reopens_only_its_owner_for_choice(self):
-        run = create_run(person_count=6, seed=20261213, provider="scripted")
+        run = create_run(person_count=12, seed=20261213, provider="scripted")
         resolve_decisions(run, provider_name="scripted")
         person = run.people.get(code="guest-001")
         Activity.objects.filter(run=run).update(status=Activity.Status.CANCELLED, open_token=None)
@@ -102,7 +102,7 @@ class BoundaryRecoveryTests(TestCase):
             self.assertEqual(run.people.get(pk=person_id).decisions.count(), count)
 
     def test_completed_intention_outcome_keeps_its_decision_causal_link(self):
-        run = create_run(person_count=6, seed=20261212, provider="scripted")
+        run = create_run(person_count=12, seed=20261212, provider="scripted")
         resolve_decisions(run, provider_name="scripted")
         person = run.people.get(code="guest-001")
         room = run.locations.get(party_code=person.party_code)
@@ -118,9 +118,9 @@ class BoundaryRecoveryTests(TestCase):
         activity.route = []
         activity.route_index = 0
         activity.stage = "service"
-        activity.duration_seconds = 1_200
-        activity.remaining_seconds = 1_200
-        activity.due_at = run.simulation_time + 1_200
+        activity.duration_seconds = 1
+        activity.remaining_seconds = 1
+        activity.due_at = run.simulation_time + 1
         activity.save(update_fields=["activity_code", "status", "origin", "target", "route",
                                      "route_index", "stage", "duration_seconds", "remaining_seconds", "due_at"])
         run.activities.exclude(pk=activity.pk).update(status=Activity.Status.CANCELLED, open_token=None)
@@ -136,7 +136,7 @@ class BoundaryRecoveryTests(TestCase):
         self.assertEqual(completion.causal_decision_id, activity.causal_decision_id)
 
     def test_unreachable_known_lounge_does_not_enter_frozen_options(self):
-        run = create_storm_hotel_run(person_count=6, seed=20261211, provider="scripted")
+        run = create_storm_hotel_run(person_count=12, seed=20261211, provider="scripted")
         person = run.people.get(code="guest-001")
         person.recreation = 0.8
         person.save(update_fields=["recreation"])
@@ -152,7 +152,7 @@ class BoundaryRecoveryTests(TestCase):
         self.assertNotIn("lounge", offered_targets)
 
     def test_boundary_persists_the_selected_intention_code_from_engine_state(self):
-        run = create_run(person_count=6, seed=20261210, provider="scripted")
+        run = create_run(person_count=12, seed=20261210, provider="scripted")
         resolve_decisions(run, provider_name="scripted")
         person = run.people.order_by("id").first()
         person.intention = "recreation"
@@ -174,7 +174,7 @@ class BoundaryRecoveryTests(TestCase):
         self.assertEqual(event.payload["intention"], "recreation")
 
     def test_run_is_marked_complete_when_no_future_work_remains(self):
-        run = create_run(person_count=6, seed=20261209, provider="scripted")
+        run = create_run(person_count=12, seed=20261209, provider="scripted")
         resolve_decisions(run, provider_name="scripted")
 
         with patch("world.services.advance_to_next_boundary", return_value={"no_future_work": True}):
@@ -185,7 +185,7 @@ class BoundaryRecoveryTests(TestCase):
         self.assertEqual(run.status, run.Status.COMPLETE)
 
     def test_same_time_pressure_events_freeze_one_decision_per_eligible_person(self):
-        run = create_run(person_count=6, seed=20261209, provider="scripted")
+        run = create_run(person_count=12, seed=20261209, provider="scripted")
         resolve_decisions(run, provider_name="scripted")
         due_people = list(Person.objects.filter(run=run, role=Person.Role.GUEST).order_by("id")[:2])
         due_codes = [person.code for person in due_people]
@@ -217,7 +217,7 @@ class BoundaryRecoveryTests(TestCase):
                          {result["simulation_time"]})
 
     def test_state_and_events_roll_back_when_decision_freezing_fails(self):
-        run = create_run(person_count=6, seed=20261209, provider="scripted")
+        run = create_run(person_count=12, seed=20261209, provider="scripted")
         resolve_decisions(run, provider_name="scripted")
         run.refresh_from_db()
         before = {

@@ -9,7 +9,8 @@ import random
 import simpy
 
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
-                         SETTING_DEFINITIONS, IntentionName, PersonState, PressureName, SettingName)
+                         SETTING_DEFINITIONS, IntentionName, PersonState, PressureName, SettingName,
+                         StaffJobName, StaffProfile, StaffSupervisor, STAFF_JOB_DEFINITIONS)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.rules import build_options
 from world.scenario_contract import BOOTSTRAP_START, LIVE_START, STORM_START
@@ -240,9 +241,22 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                                   "access_roles": item.get("access_roles", ["guest", "staff"]),
                                   "known_to_roles": item.get("known_to_roles", []),
                                   "party_code": item.get("party_code"), "setting": item.get("setting")})
+        staff_profile = None
+        if profile["role"] == "staff":
+            job_code = StaffJobName(profile["job_code"])
+            job = STAFF_JOB_DEFINITIONS[job_code]
+            supervisor_profile = people.get(profile.get("supervisor_code"))
+            supervisor = None
+            if supervisor_profile:
+                supervisor_job_code = StaffJobName(supervisor_profile["job_code"])
+                supervisor = StaffSupervisor(id=supervisor_profile["code"],
+                                             name=supervisor_profile["name"],
+                                             job_code=supervisor_job_code)
+            staff_profile = StaffProfile(job_code=job_code, title=job.title,
+                                         department=job.department, reports_to=supervisor)
         state = PersonState(
             id=profile["code"], name=profile["name"], role=profile["role"],
-            job_title=profile.get("job_title") or None, party_code=profile.get("party_code") or None,
+            staff_profile=staff_profile, party_code=profile.get("party_code") or None,
             age=profile["age"], gender=profile["gender"],
             conditions=profile["conditions"], location_id=profile["location_code"],
             known_location_codes=profile.get("known_location_codes", []),
@@ -517,7 +531,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             yield env.timeout(arrival - env.now)
         profile["location_code"] = profile["post_code"]
         emit(env.now, EVENT["STAFF_ARRIVED"], [code], profile["post_code"],
-             payload={"job_title": profile["job_title"], "shift_arrival": int(env.now)})
+             payload={"job_code": profile["job_code"], "shift_arrival": int(env.now)})
 
     env = simpy.Environment(initial_time=BOOTSTRAP_START)
     storm_event = env.event()
