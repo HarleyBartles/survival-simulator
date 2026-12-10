@@ -9,7 +9,7 @@ from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictInt, field
 from world.knowledge import KnownEvidence, KnownUnderstanding
 
 
-CONTRACT_VERSION = 9
+CONTRACT_VERSION = 10
 CONTRACT_ID = "hotel-person-decision"
 
 
@@ -83,6 +83,23 @@ class TraitName(StrEnum):
     SOCIAL_PREFERENCE = "social_preference"
 
 
+class DepartmentName(StrEnum):
+    MANAGEMENT = "management"
+    FRONT_DESK = "front_desk"
+    HOUSEKEEPING = "housekeeping"
+    SECURITY = "security"
+    KITCHEN = "kitchen"
+
+
+class StaffJobName(StrEnum):
+    HOTEL_MANAGER = "hotel_manager"
+    RECEPTIONIST = "receptionist"
+    HOUSEKEEPER = "housekeeper"
+    SECURITY_OFFICER = "security_officer"
+    HEAD_CHEF = "head_chef"
+    COOK = "cook"
+
+
 class TypedModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -121,6 +138,31 @@ class TraitDefinition(TypedModel):
     zero: str
     one: str
     mechanical_effect: str
+
+
+class StaffJobDefinition(TypedModel):
+    title: str
+    department: DepartmentName
+
+
+class StaffSupervisor(TypedModel):
+    id: str
+    name: str
+    job_code: StaffJobName
+
+
+class StaffProfile(TypedModel):
+    job_code: StaffJobName
+    title: str
+    department: DepartmentName
+    reports_to: StaffSupervisor | None
+
+    @model_validator(mode="after")
+    def catalog_values_match_job(self):
+        definition = STAFF_JOB_DEFINITIONS[self.job_code]
+        if self.title != definition.title or self.department != definition.department:
+            raise ValueError("staff title and department must match the canonical job catalog")
+        return self
 
 
 class ConditionDefinition(TypedModel):
@@ -162,6 +204,10 @@ CODEX = {
     "outcome": "The recorded result of resolving an activity or event.",
     "observation": "A fact a person directly perceived; being nearby is not proof they noticed it.",
     "report": "A sourced claim received from another person; it is not direct observation.",
+    "staff_profile": "A staff member's own catalogued job and department plus their one direct supervisor; it grants no access, trust, hidden knowledge, task acceptance, or information about other workers' live state.",
+    "job_code": "The stable identifier for a role in the canonical staff job catalog; its display title and department are derived from that catalog.",
+    "department": "The organizational area assigned by the canonical staff job catalog; it does not imply additional authority or room access.",
+    "reports_to": "The named direct supervisor this staff member knows; it does not include coworkers or subordinate state.",
 }
 
 PRESSURE_DEFINITIONS = {
@@ -243,6 +289,14 @@ CONDITION_DEFINITIONS = {
                                            meaning="This person got wet while outside during the storm",
                                            effect="descriptive condition only in this prototype"),
 }
+STAFF_JOB_DEFINITIONS = {
+    StaffJobName.HOTEL_MANAGER: StaffJobDefinition(title="Hotel Manager", department=DepartmentName.MANAGEMENT),
+    StaffJobName.RECEPTIONIST: StaffJobDefinition(title="Receptionist", department=DepartmentName.FRONT_DESK),
+    StaffJobName.HOUSEKEEPER: StaffJobDefinition(title="Housekeeper", department=DepartmentName.HOUSEKEEPING),
+    StaffJobName.SECURITY_OFFICER: StaffJobDefinition(title="Security Officer", department=DepartmentName.SECURITY),
+    StaffJobName.HEAD_CHEF: StaffJobDefinition(title="Head Chef", department=DepartmentName.KITCHEN),
+    StaffJobName.COOK: StaffJobDefinition(title="Cook", department=DepartmentName.KITCHEN),
+}
 INTENTION_DEFINITIONS = {
     IntentionName.OBTAIN_FOOD: IntentionDefinition(
         pressure=PressureName.HUNGER, label="Get food", meaning="Reduce the person's hunger by eating."),
@@ -270,7 +324,7 @@ class PersonState(TypedModel):
     id: str
     name: str
     role: Literal["guest", "staff"]
-    job_title: str | None = None
+    staff_profile: StaffProfile | None = None
     party_code: str | None = None
     age: int = Field(ge=0, le=120)
     gender: Literal["female", "male", "nonbinary"]
@@ -309,6 +363,28 @@ class PersonState(TypedModel):
         if not set(values).issubset({item.value for item in TraitName}):
             raise ValueError("person traits must use declared trait names")
         return values
+
+    @model_validator(mode="after")
+    def staff_profile_matches_role(self):
+        if self.role == "staff" and self.staff_profile is None:
+            raise ValueError("staff decision state must include its own staff profile")
+        if self.role == "guest" and self.staff_profile is not None:
+            raise ValueError("guest decision state cannot include a staff profile")
+        if self.role == "staff":
+            profile = self.staff_profile
+            if profile.job_code == StaffJobName.HOTEL_MANAGER:
+                if profile.reports_to is not None:
+                    raise ValueError("hotel manager must not have a direct supervisor")
+            else:
+                if profile.reports_to is None:
+                    raise ValueError("staff decision state must identify its direct supervisor")
+                if profile.reports_to.id == self.id:
+                    raise ValueError("staff member cannot report to themself")
+                expected_supervisor = (StaffJobName.HEAD_CHEF if profile.job_code == StaffJobName.COOK
+                                       else StaffJobName.HOTEL_MANAGER)
+                if profile.reports_to.job_code != expected_supervisor:
+                    raise ValueError("staff direct supervisor does not match the reporting structure")
+        return self
 
 
 class DecisionOption(TypedModel):

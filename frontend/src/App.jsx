@@ -167,10 +167,10 @@ function HotelMap({ run, floor, onSelectPerson, selectedId }) {
           return occupants.slice(0, grid.display_count).map((person, index) => {
             const { x: cx, y: cy } = grid.slots[index]
             return <g key={person.id} className="person-marker" role="button" tabIndex="0"
-              aria-label={`${person.name}, ${person.role}, ${person.activity?.stage || person.intention_label || 'available'}`}
+              aria-label={`${person.name}, ${person.role === 'staff' ? person.staff_profile?.title || 'Staff' : 'Guest'}, ${person.activity?.stage || person.intention_label || 'available'}`}
               onClick={() => onSelectPerson(person.id)}
               onKeyDown={(event) => event.key === 'Enter' && onSelectPerson(person.id)}>
-              <title>{person.name} · {person.role === 'staff' ? person.job_title : 'Guest'} · At {person.location_name}
+              <title>{person.name} · {person.role === 'staff' ? person.staff_profile?.title : 'Guest'} · At {person.location_name}
                 {person.activity?.stage === 'travel' ? ` · Going to ${person.activity.target}` : ''}
                 {person.intention_label ? ` · ${person.intention_label}` : ' · No current intention'}</title>
               <circle cx={cx} cy={cy} r={selectedId === person.id ? grid.selected_marker_radius : grid.marker_radius}
@@ -197,12 +197,14 @@ function PersonPanel({ person, detail, onClose }) {
 
   return <section className="panel person-panel">
     <div className="panel-heading">
-      <div><div className="eyebrow">{person.role === 'staff' ? person.job_title : 'Hotel guest'}</div>
+      <div><div className="eyebrow">{person.role === 'staff' ? person.staff_profile?.title : 'Hotel guest'}</div>
         <h2>{person.name}</h2></div>
       <button className="icon-button" onClick={onClose} aria-label="Close person details">×</button>
     </div>
     <div className="profile-tags">
       <span>{person.age} years</span>{party && <span>{party}</span>}
+      {person.staff_profile && <span>{person.staff_profile.department.replaceAll('_', ' ')}</span>}
+      {person.staff_profile?.reports_to && <span>Reports to {person.staff_profile.reports_to.name}</span>}
       {person.conditions?.wet && <span className="wet-tag">Wet from the storm</span>}
       <span>{person.location_name}</span>
     </div>
@@ -468,7 +470,7 @@ export default function App() {
                   key={person.id} onClick={() => selectPerson(person.id)}>
                   <span className={`mini-person ${person.role}`}><i className={person.activity?.stage || 'idle'} /></span>
                   <span className="person-row-copy"><strong>{person.name}</strong>
-                    <small>{person.role === 'staff' ? person.job_title : person.party_code || 'Guest'} · {person.location_name}</small></span>
+                    <small>{person.role === 'staff' ? person.staff_profile?.title : person.party_code || 'Guest'} · {person.location_name}</small></span>
                   <span className="person-row-need">{Math.round(Math.max(...Object.values(person.needs)) * 100)}%</span>
                 </button>)}
               </div>

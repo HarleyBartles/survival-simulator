@@ -11,7 +11,8 @@ from django.utils import timezone
 from pydantic import ValidationError
 
 from world.codex import (INTENTION_DEFINITIONS, ActivityEventName, ActivityStageName,
-                         DecisionPacket, NEED_MODEL_FIELDS, PersonState)
+                         DecisionPacket, NEED_MODEL_FIELDS, PersonState, StaffJobName,
+                         StaffProfile, StaffSupervisor, STAFF_JOB_DEFINITIONS)
 from world.decision import DecisionError, provider_for
 from world.engine import advance_to_next_boundary
 from world.knowledge import ClaimPredicate, EvidenceRecord, EvidenceSubjectKind
@@ -37,7 +38,7 @@ def clock_label(simulation_time):
 
 def _person_state(person, activity=None):
     return PersonState(
-        id=person.code, name=person.name, role=person.role, job_title=person.job_title or None,
+        id=person.code, name=person.name, role=person.role, staff_profile=_staff_profile(person),
         party_code=person.party_code or None, age=person.age, gender=person.gender,
         conditions=person.conditions,
         location_id=person.location.code,
@@ -46,6 +47,39 @@ def _person_state(person, activity=None):
         traits={key: float(value) for key, value in person.traits.items()},
         intention=person.intention or None, activity_id=str(activity.pk) if activity else None,
     )
+
+
+def _staff_profile(person):
+    if person.role != Person.Role.STAFF:
+        return None
+    job_code = StaffJobName(person.job_code)
+    job = STAFF_JOB_DEFINITIONS[job_code]
+    supervisor = None
+    if job_code == StaffJobName.HOTEL_MANAGER and person.supervisor_id is not None:
+        raise ValueError("hotel manager must not have a direct supervisor")
+    if job_code != StaffJobName.HOTEL_MANAGER and person.supervisor_id is None:
+        raise ValueError("staff member is missing their direct supervisor")
+    if person.supervisor_id is not None:
+        if person.supervisor.run_id != person.run_id or person.supervisor.role != Person.Role.STAFF:
+            raise ValueError("staff reporting links must stay within the same run and staff roster")
+        expected_supervisor = (StaffJobName.HEAD_CHEF if job_code == StaffJobName.COOK
+                               else StaffJobName.HOTEL_MANAGER)
+        supervisor_job = StaffJobName(person.supervisor.job_code)
+        if supervisor_job != expected_supervisor:
+            raise ValueError("staff direct supervisor does not match the reporting structure")
+        if person.supervisor_id == person.pk:
+            raise ValueError("staff member cannot report to themself")
+        supervisor = StaffSupervisor(id=person.supervisor.code, name=person.supervisor.name,
+                                     job_code=supervisor_job)
+    return StaffProfile(job_code=job_code, title=job.title, department=job.department,
+                        reports_to=supervisor)
+
+
+def _staff_profile_payload(person):
+    profile = _staff_profile(person)
+    if profile is None:
+        return None
+    return profile.model_dump(mode="json")
 
 
 def _knowledge(person, as_of):
@@ -212,7 +246,7 @@ def freeze_decisions(run, person_codes=None):
     graph = _adjacency(run)
     open_people = set(Activity.objects.filter(run=run, status__in=OPEN_ACTIVITY_STATUSES)
                       .values_list("person_id", flat=True))
-    people_query = run.people.exclude(pk__in=open_people).select_related("location").order_by("id")
+    people_query = run.people.exclude(pk__in=open_people).select_related("location", "supervisor").order_by("id")
     if person_codes is not None:
         people_query = people_query.filter(code__in=person_codes)
     candidate_contexts = []
@@ -341,7 +375,8 @@ def _apply_boundary(boundary_id):
             boundary.status = Boundary.Status.STALE
             boundary.save(update_fields=["status"])
             raise DecisionError("stale_boundary", "The frozen state changed before its choices were applied")
-        decisions = list(boundary.decisions.select_related("person", "person__location").order_by("person_id"))
+        decisions = list(boundary.decisions.select_related(
+            "person", "person__location", "person__supervisor").order_by("person_id"))
         if not decisions or any(item.status != DecisionRequest.Status.ANSWERED for item in decisions):
             return 0
         graph = _adjacency(run)
@@ -506,7 +541,7 @@ def advance_run(run):
 
 
 def serialize_run(run):
-    people = list(run.people.select_related("location").prefetch_related(
+    people = list(run.people.select_related("location", "supervisor").prefetch_related(
         Prefetch("activities", queryset=Activity.objects.filter(status__in=OPEN_ACTIVITY_STATUSES).select_related(
             "origin", "target"),
                  to_attr="open_activities")).order_by("id"))
@@ -533,7 +568,7 @@ def serialize_run(run):
         "day": run.simulation_time // 86_400 + 1,
         "revision": run.revision, "provider": run.provider,
         "people": [{"id": person.code, "name": person.name, "role": person.role,
-                    "job_title": person.job_title, "party_code": person.party_code,
+                    "staff_profile": _staff_profile_payload(person), "party_code": person.party_code,
                     "age": person.age, "gender": person.gender, "conditions": person.conditions,
                     "location_id": person.location.code, "location_name": person.location.name,
                     "floor": person.location.floor,
@@ -581,12 +616,13 @@ def serialize_run(run):
 
 
 def serialize_person(run, code):
-    person = run.people.select_related("location").filter(code=code).first()
+    person = run.people.select_related("location", "supervisor").filter(code=code).first()
     if person is None:
         return None
     evidence = _knowledge(person, run.simulation_time)
     understanding_evidence = _current_evidence_for_people(run, [person], run.simulation_time)[person.code]
-    return {"id": person.code, "name": person.name, "role": person.role, "job_title": person.job_title,
+    return {"id": person.code, "name": person.name, "role": person.role,
+            "staff_profile": _staff_profile_payload(person),
             "party_code": person.party_code, "age": person.age, "gender": person.gender,
             "conditions": person.conditions, "location": person.location.name,
             "intention": person.intention or None,

@@ -18,3 +18,11 @@ Read [V2 simulation invariants](../../../docs/v2/simulation-invariants.md) first
 7. Update the feature map from code and observed behavior. Refresh the roadmap and plan just in time. Add or supersede an ADR when the durable architecture changes.
 
 Do not use arbitrary random choice as a substitute for a missing profile or cause. Do not add options through scattered special cases when a shared typed definition can express their requirements, effects and outcomes. Keep unknown distinct from false, neutral, stale and disputed.
+
+## Model staff organization
+
+- Use the canonical typed job catalog for job identity and derive display title and department from it. Do not introduce free-text role labels or duplicate department fields.
+- Store one direct supervisor relationship for organizational structure. Validate that reporting stays within one run, has no self-link or cycle, and matches the declared scenario hierarchy.
+- A person's packet may identify only their own job and direct supervisor. Do not send direct reports, coworkers' location, activity, needs, health or private observations.
+- Keep job identity and reporting separate from social trust, room access, location knowledge, task acceptance and voluntary decisions. Reporting lines alone do not wake anyone or force an action.
+- Read [ADR-0010](../../../docs/decisions/0010-shared-staff-tasks-and-housekeeping-entry.md) and [ADR-0015](../../../docs/decisions/0015-explicit-staff-reporting-and-role-work.md) before changing staff duties or reporting behavior.

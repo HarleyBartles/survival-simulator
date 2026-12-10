@@ -16,8 +16,19 @@ MINIMUM_MARKER_CLEARANCE = 2
 
 
 class HotelRunApiTests(TestCase):
+    def test_create_run_rejects_population_that_cannot_include_one_guest(self):
+        response = self.client.post(
+            reverse("run-list"),
+            data=json.dumps({"provider": "scripted", "person_count": 11, "seed": 22}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("between 12 and 100", response.json()["message"])
+        self.assertEqual(Run.objects.count(), 0)
+
     def test_frozen_packets_summarize_only_the_decision_owners_road_knowledge(self):
-        run = create_run(person_count=6, seed=19, provider="scripted")
+        run = create_run(person_count=12, seed=19, provider="scripted")
         decisions = {item.person.code: item.packet for item in
                      run.boundaries.order_by("sequence").first().decisions.select_related("person")}
 
@@ -26,10 +37,18 @@ class HotelRunApiTests(TestCase):
         self.assertEqual([(claim["subject_id"], claim["status"], claim["value"])
                           for claim in manager_claims], [("road", "consistent", "closed")])
         self.assertEqual(guest_claims, [])
+        manager_profile = decisions["staff-manager"]["person"]["staff_profile"]
+        self.assertEqual(manager_profile["job_code"], "hotel_manager")
+        self.assertIsNone(manager_profile["reports_to"])
+        self.assertNotIn("direct_reports", manager_profile)
+        manager_profile = decisions["staff-manager"]["person"]["staff_profile"]
+        self.assertEqual(manager_profile["job_code"], "hotel_manager")
+        self.assertIsNone(manager_profile["reports_to"])
+        self.assertNotIn("direct_reports", manager_profile)
 
     def test_person_detail_exposes_disputed_current_claim_with_both_sources(self):
         created = self.client.post(reverse("run-list"),
-                                   data=json.dumps({"provider": "scripted", "person_count": 6, "seed": 22}),
+                                   data=json.dumps({"provider": "scripted", "person_count": 12, "seed": 22}),
                                    content_type="application/json")
         self.assertEqual(created.status_code, 201)
         run = Run.objects.get(pk=created.json()["id"])
@@ -50,7 +69,7 @@ class HotelRunApiTests(TestCase):
         self.assertEqual({item["source"] for item in claim["evidence"]}, {"weather_service", "guest_rumor"})
 
     def test_correction_changes_current_view_without_mutating_frozen_packet_or_evidence(self):
-        run = create_run(person_count=6, seed=21, provider="scripted")
+        run = create_run(person_count=12, seed=21, provider="scripted")
         owner = Person.objects.get(run=run, code="staff-manager")
         decision = owner.decisions.order_by("id").first()
         frozen_packet = decision.packet
@@ -83,8 +102,8 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(detail["known_evidence"][-1]["corrects_event_sequence"], source_event.sequence)
 
     def test_correction_cannot_cross_owner_or_run_boundaries(self):
-        first = create_run(person_count=6, seed=18, provider="scripted")
-        second = create_run(person_count=6, seed=17, provider="scripted")
+        first = create_run(person_count=12, seed=18, provider="scripted")
+        second = create_run(person_count=12, seed=17, provider="scripted")
         owner = first.people.get(code="staff-manager")
         other_person = first.people.get(code="guest-001")
         second_owner = second.people.get(code="staff-manager")
@@ -114,7 +133,7 @@ class HotelRunApiTests(TestCase):
             )
 
     def test_correction_link_restricts_individual_source_deletion(self):
-        run = create_run(person_count=6, seed=24, provider="scripted")
+        run = create_run(person_count=12, seed=24, provider="scripted")
         owner = run.people.get(code="staff-manager")
         source_event = run.events.order_by("sequence").first()
         original = Evidence.objects.create(
@@ -138,7 +157,7 @@ class HotelRunApiTests(TestCase):
             original.delete()
 
     def test_current_claim_batch_is_one_owner_scoped_as_of_query(self):
-        run = create_run(person_count=6, seed=20, provider="scripted")
+        run = create_run(person_count=12, seed=20, provider="scripted")
         people = list(run.people.filter(code__in=["staff-manager", "staff-receptionist"]).order_by("id"))
 
         with self.assertNumQueries(1):
@@ -152,7 +171,7 @@ class HotelRunApiTests(TestCase):
 
     def test_person_detail_excludes_evidence_learned_after_simulation_time(self):
         created = self.client.post(reverse("run-list"),
-                                   data=json.dumps({"provider": "scripted", "person_count": 6, "seed": 23}),
+                                   data=json.dumps({"provider": "scripted", "person_count": 12, "seed": 23}),
                                    content_type="application/json")
         self.assertEqual(created.status_code, 201)
         run = Run.objects.get(pk=created.json()["id"])
@@ -176,7 +195,7 @@ class HotelRunApiTests(TestCase):
 
     def test_candidate_evidence_batch_is_owner_scoped_time_bounded_and_capped(self):
         created = self.client.post(reverse("run-list"),
-                                   data=json.dumps({"provider": "scripted", "person_count": 6, "seed": 24}),
+                                   data=json.dumps({"provider": "scripted", "person_count": 12, "seed": 24}),
                                    content_type="application/json")
         self.assertEqual(created.status_code, 201)
         run = Run.objects.get(pk=created.json()["id"])
@@ -341,7 +360,7 @@ class HotelRunApiTests(TestCase):
         self.assertGreaterEqual(grid_capacity(locations["corridor-f0"]["map_geometry"]), 100)
 
     def test_run_detail_exposes_the_saved_travel_route_without_moving_the_person(self):
-        run = create_run(person_count=6, seed=20261209, provider="scripted")
+        run = create_run(person_count=12, seed=20261209, provider="scripted")
         person = run.people.order_by("id").first()
         target = run.locations.get(code="restaurant")
         graph = {}
@@ -433,7 +452,7 @@ class HotelRunApiTests(TestCase):
         def create_and_resolve():
             created = self.client.post(
                 reverse("run-list"),
-                data=json.dumps({"provider": "scripted", "person_count": 6, "seed": 20261209}),
+                data=json.dumps({"provider": "scripted", "person_count": 12, "seed": 20261209}),
                 content_type="application/json",
             )
             self.assertEqual(created.status_code, 201)
