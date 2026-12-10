@@ -17,7 +17,7 @@ from world.models import Connection, Evidence, Location, Person, Run, StaffTask,
 from world.map_layout import doorway_between, grid_capacity
 from world.knowledge import EvidenceKind
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START, STAFF_SERVICE_COVERAGE_WINDOWS,
-                                    STORM_START)
+                                    STORM_START, STORM_START_EVENT_KEY)
 
 
 START_TIME = LIVE_START
@@ -134,6 +134,10 @@ def validate_staff_roster(roster=STAFF_ROSTER):
 
 
 def _event(run, spec, sequence_by_key, locations):
+    payload = dict(spec["payload"])
+    presence_cause_key = payload.pop("presence_cause_key", None)
+    if presence_cause_key is not None:
+        payload["presence_cause_event_sequence"] = sequence_by_key[presence_cause_key]
     return WorldEvent(
         run=run,
         sequence=sequence_by_key[spec["key"]],
@@ -142,7 +146,7 @@ def _event(run, spec, sequence_by_key, locations):
         actors=spec["actors"],
         location=locations.get(spec.get("location")),
         causal_event_sequence=sequence_by_key.get(spec.get("causal_key")),
-        payload=spec["payload"],
+        payload=payload,
     )
 
 
@@ -341,12 +345,11 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
             traits=profile["traits"], intention=state.get("intention") or "",
         )
 
-    event_specs = [{"key": "storm-start", "time": STORM_TIME, "priority": 0,
-                    "kind": "storm_shelter_started", "actors": [], "location": None,
-                    "payload": {"all_offsite_people_must_return_by": "18:00:00"}}]
+    event_specs = []
     evidence_specs = []
     for generated in bootstrap["events"]:
-        spec = {**generated, "priority": 2}
+        priority = 0 if generated["key"] == STORM_START_EVENT_KEY else 2
+        spec = {**generated, "priority": priority}
         event_specs.append(spec)
         if generated["actors"] and generated["kind"] in {
                 BOOTSTRAP_EVENT["STAY_STARTED"], BOOTSTRAP_EVENT["PRIOR_ROUTINE"],

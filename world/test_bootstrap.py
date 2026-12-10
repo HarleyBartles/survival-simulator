@@ -1,9 +1,11 @@
 import json
 from copy import deepcopy
+from unittest.mock import patch
 
 from django.test import TestCase
 from django.urls import reverse
 
+from world import bootstrap
 from world.bootstrap import (EVENT, BootstrapChoiceBasisName, BootstrapMealWindowName,
                              BootstrapOpportunityName, SLEEP_RECOVERY_PER_HOUR, _initial_history,
                              _person_rng, simulate_bootstrap_day)
@@ -85,6 +87,33 @@ def bootstrap_fixture():
 
 
 class HotelBootstrapKnowledgeTests(TestCase):
+    def test_overnight_hydration_does_not_cross_the_six_am_handoff(self):
+        initial_history = bootstrap._initial_history
+
+        def force_second_drink_near_handoff(profile, rng, stay_days, events):
+            needs = initial_history(profile, rng, stay_days, events)
+            if profile["code"] == "staff-cook-3":
+                needs[PressureName.THIRST.value] = integrate_pressure(
+                    0, PRESSURE_DEFINITIONS[PressureName.THIRST].growth_per_hour, 8_469)
+            return needs
+
+        with patch("world.bootstrap._initial_history", side_effect=force_second_drink_near_handoff):
+            run = create_storm_hotel_run(person_count=100, seed=12)
+
+        hydration = list(run.events.filter(
+            actors__contains=["staff-cook-3"],
+            kind=EVENT["ACTIVITY_STARTED"],
+            payload__activity_code=ActivityName.DRINK_WATER.value,
+        ).order_by("simulation_time"))
+
+        self.assertEqual([event.simulation_time for event in hydration], [6_531])
+        completion = run.events.get(
+            actors__contains=["staff-cook-3"],
+            kind=EVENT["ACTIVITY_COMPLETED"],
+            causal_event_sequence=hydration[0].sequence,
+        )
+        self.assertEqual(completion.simulation_time, 6_591)
+
     def test_overnight_shift_handoff_stays_at_its_scheduled_time(self):
         run = create_storm_hotel_run(person_count=100, seed=12)
         staff_events = list(run.events.filter(actors__contains=["staff-cook-3"]).order_by("sequence"))
@@ -135,6 +164,34 @@ class HotelBootstrapKnowledgeTests(TestCase):
             with self.subTest(schedule=profile["schedule_code"]):
                 actual, expected = fatigue_at_start(profile)
                 self.assertEqual(actual, expected)
+
+    def test_overnight_prior_shift_water_history_is_at_the_assigned_post(self):
+        profiles, _, _ = bootstrap_fixture()
+        overnight = next(profile for profile in profiles
+                         if profile.get("schedule_code") == "overnight_security")
+        events = []
+
+        _initial_history(overnight, _person_rng(713, overnight["code"]), 0, events)
+        prior_water = next(event for event in events
+                           if event["kind"] == EVENT["PRIOR_ROUTINE"]
+                           and event["payload"]["activity"] == "water")
+
+        self.assertEqual(prior_water["location"], overnight["post_code"])
+
+    def test_storm_exposure_links_storm_and_prior_outside_presence(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261272)
+        storm = run.events.get(kind="storm_shelter_started")
+        exposure = next(event for event in run.events.filter(kind=EVENT["WEATHER_EXPOSURE"])
+                        if "staff-cook-3" in event.actors)
+        commute = next(event for event in run.events.filter(kind=EVENT["STAFF_COMMUTE_STARTED"])
+                       if "staff-cook-3" in event.actors
+                       and event.payload.get("reason") == "storm_shelter_before_shift")
+
+        self.assertEqual(exposure.causal_event_sequence, storm.sequence)
+        presence_cause = run.events.get(sequence=exposure.payload["presence_cause_event_sequence"])
+        self.assertEqual(presence_cause.kind, EVENT["STAFF_OFFSITE_ARRIVAL"])
+        self.assertIn("staff-cook-3", presence_cause.actors)
+        self.assertEqual(commute.causal_event_sequence, exposure.sequence)
 
     def test_overnight_roster_is_on_shift_at_midnight_leaves_and_returns_for_the_storm(self):
         profiles, locations, connections = bootstrap_fixture()
@@ -676,12 +733,17 @@ class HotelBootstrapKnowledgeTests(TestCase):
             self.assertEqual(exposed_codes, {
                 person.code for person in run.people.all() if person.conditions.get("wet", False)
             })
-            event_kinds = dict(run.events.values_list("sequence", "kind"))
-            exposure_causes = [event_kinds[event.causal_event_sequence] for event in exposure_events]
+            event_by_sequence = {event.sequence: event for event in run.events.all()}
+            exposure_causes = [event_by_sequence[event.causal_event_sequence].kind
+                               for event in exposure_events]
+            presence_causes = [event_by_sequence[event.payload["presence_cause_event_sequence"]].kind
+                               for event in exposure_events]
+            self.assertTrue(all(cause == "storm_shelter_started" for cause in exposure_causes),
+                            exposure_causes)
             self.assertTrue(all(cause in {
                 "guest_checkin_scheduled", "guest_day_outing_started", "guest_travel_to_hotel_started",
                 "staff_shift_scheduled", "staff_commute_started", "staff_arrived_offsite_after_shift",
-            } for cause in exposure_causes), exposure_causes)
+            } for cause in presence_causes), presence_causes)
             for person in run.people.select_related("location"):
                 if person.conditions.get("wet", False):
                     self.assertIn(person.code, exposed_codes)

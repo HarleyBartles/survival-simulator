@@ -16,7 +16,8 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          staff_duty_context)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.rules import build_options
-from world.scenario_contract import BOOTSTRAP_START, LIVE_START, MEAL_WINDOWS, SECONDS_PER_DAY, STORM_START
+from world.scenario_contract import (BOOTSTRAP_START, LIVE_START, MEAL_WINDOWS, SECONDS_PER_DAY,
+                                    STORM_START, STORM_START_EVENT_KEY)
 
 
 DAY_SECONDS = SECONDS_PER_DAY
@@ -59,6 +60,7 @@ EVENT = {
     "STAFF_HOTEL_ARRIVAL": "staff_arrived_at_hotel",
     "STAFF_OFFSITE_ARRIVAL": "staff_arrived_offsite_after_shift",
     "WEATHER_EXPOSURE": "person_exposed_to_storm_rain",
+    "STORM_STARTED": "storm_shelter_started",
     "STAFF_ARRIVED": "staff_arrived_for_shift",
     "STAFF_SHIFT_STARTED": StaffScheduleEventName.SHIFT_STARTED.value,
     "STAFF_SHIFT_ENDED": StaffScheduleEventName.SHIFT_ENDED.value,
@@ -146,11 +148,16 @@ def _initial_history(profile, rng, stay_days, events):
             water_time = day * DAY_SECONDS + rng.randint(19 * 3_600, 22 * 3_600)
             wake_time = day * DAY_SECONDS + rng.randint(6 * 3_600, 9 * 3_600)
             leisure_time = day * DAY_SECONDS + rng.randint(18 * 3_600, 22 * 3_600)
-        routine_locations = (public_locations if stay_days else
-                             {name: [OUTSIDE] for name in ("food", "recreation")})
+        if overnight_staff:
+            routine_locations = {"food": ["staff-room"], "recreation": [OUTSIDE]}
+            water_location = profile["post_code"]
+        else:
+            routine_locations = (public_locations if stay_days else
+                                 {name: [OUTSIDE] for name in ("food", "recreation")})
+            water_location = room if stay_days else OUTSIDE
         routine = [
             (meal_time, "meal", rng.choice(routine_locations["food"])),
-            (water_time, "water", room if stay_days else OUTSIDE),
+            (water_time, "water", water_location),
             (wake_time, "wake", room if stay_days else OUTSIDE),
             (leisure_time, "leisure", rng.choice(routine_locations["recreation"])),
         ]
@@ -204,6 +211,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
     last_updated = {code: BOOTSTRAP_START for code in people}
     outside_cause = {}
     storm_event = None
+    storm_start_key = None
     resources = {}
 
     for profile in people.values():
@@ -260,19 +268,26 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                     profile["needs"].get(need, 0), effective_rate, elapsed)
         last_updated[code] = at
 
-    def expose_to_rain(code, cause_key):
+    def expose_to_rain(code, presence_cause_key):
         profile = people[code]
         if profile["conditions"].get("wet"):
             return profile.get("_weather_exposure_key")
+        if storm_start_key is None:
+            raise RuntimeError("rain exposure cannot occur before the storm event is recorded")
         profile["conditions"]["wet"] = True
-        exposure_key = emit(env.now, EVENT["WEATHER_EXPOSURE"], [code], None, causal_key=cause_key,
-                            payload={"condition": "wet", "cause": "outdoors_after_storm_start"})
+        exposure_key = emit(
+            env.now, EVENT["WEATHER_EXPOSURE"], [code], None, causal_key=storm_start_key,
+            payload={"condition": "wet", "cause": "outdoors_after_storm_start",
+                     "presence_cause_key": presence_cause_key})
         profile["_weather_exposure_key"] = exposure_key
         return exposure_key
 
     def storm_process():
-        nonlocal storm_event
+        nonlocal storm_event, storm_start_key
         yield env.timeout(STORM_START)
+        storm_start_key = emit(
+            env.now, EVENT["STORM_STARTED"], [], None, key=STORM_START_EVENT_KEY,
+            payload={"all_offsite_people_must_return_by": "18:00:00"})
         storm_event.succeed()
         for profile in people.values():
             if profile["location_code"] == OUTSIDE:
