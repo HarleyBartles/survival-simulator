@@ -1,0 +1,137 @@
+# Stage 6d.2: Supervisor task offers Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use `subagent-driven-development` (recommended) or `executing-plans` to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Let a supervisor offer an existing due staff task to one direct report, and let that person decide whether to accept it, without forcing work or exposing unrelated coworker state.
+
+**Architecture:** Treat an offer as a temporary reservation on an already-generated task, not as task ownership or new work. Persist offer state on the task, record each offer and response as causal events, and use the existing typed task eligibility, Jev decision boundary, claim transaction, and SimPy activity lifecycle. The recipient sees only their offer; a supervisor sees only stable direct-report identity/job eligibility and due task facts needed to choose a recipient.
+
+**Tech Stack:** Django, MySQL, React, SimPy, Pydantic codex, existing Jev adapter.
+
+**Spec:** [Version-two roadmap, Stage 6d.2](../../../docs/v2/roadmap.md); [simulation invariants](../../../docs/v2/simulation-invariants.md); [feature map](../../../docs/v2/feature-map.md); [ADR-0010](../../../docs/decisions/0010-shared-staff-tasks-and-housekeeping-entry.md); [ADR-0015](../../../docs/decisions/0015-explicit-staff-reporting-and-role-work.md).
+
+**Execution Strategy:** `executing-plans` - offer state, typed options, frozen packets, atomic transitions, causal inspection and frontend display share one lifecycle and privacy boundary. Keep them in one inline sequence so no intermediate branch exposes a partially working ownership path; a subagent-driven split would add handoffs across tightly coupled state transitions.
+
+## Global Constraints
+
+- The engine creates feasible task opportunities from typed rules; Jev chooses among them.
+- A task offer never changes its owner. Only the recipient's recorded acceptance may claim it.
+- Supervisors can see only direct reports' stable identity/job eligibility and due task facts required for an offer; no coworker live state or private knowledge.
+- The recipient sees only their own offer and task facts needed to accept or decline it.
+- An offered task is unavailable to other claimers until it is accepted, declined, or expires.
+- Accepting work uses the existing task claim and activity path; it cannot bypass job, access, knowledge, reachability, or one-task ownership rules.
+- Use the existing reliable department work-list delivery from ADR-0010. Do not add radios, phones, communication failures, ad hoc task creation without a typed trigger, or paused-task handover in this stage.
+- Preserve SimPy logical time, stable same-time processing, frozen decision packets, causal events, run isolation, replay and bounded Jev request size.
+
+## Review Focus
+
+- **Roster privacy:** a supervisor offer packet contains direct reports' stable identity/job only, never their location, activity, needs, health, or private knowledge. Tests assert both inclusion and suppression.
+- **Offer versus ownership:** an offer does not claim work; only the target's acceptance changes task owner and starts work. Decline/expiry returns the task to the pool.
+- **Single live offer:** an offered task cannot also be accepted by another eligible worker, and an expired/stale offer cannot be accepted later.
+- **Wakeup without interruption:** a busy recipient is not interrupted; their offer is available at their next genuine decision if it remains valid.
+- **Bounded growth:** manager/head-chef options are measured in the 100-person request sample and remain below the 75 KB Jev guard without arbitrary truncation.
+
+---
+
+### Task 1: Close the 6d.1 gate and align the operating doctrine
+
+**Files:**
+- Modify: `.agents/plans/version-two/06d1-feasible-jev-options-and-packet-scale.md`
+- Modify: `docs/v2/roadmap.md`
+- Modify: `docs/v2/feature-map.md`
+- Modify: `docs/v2/simulation-invariants.md`
+- Modify: `.agents/skills/simulation-modeling/SKILL.md`
+
+- [x] Record the green exact-head review and PR #65 merge commit in the completed 6d.1 plan and roadmap.
+- [x] Clarify the narrow, task-specific direct-report packet exception consistently in the invariant and simulation-modeling skill. Keep all live coworker-state exclusions.
+- [x] Split paused-task handover to Stage 6d.3. Defer new ad hoc task creation until a typed operational trigger exists, such as future meal demand; 6d.2 operates only on tasks already produced by typed work rules.
+
+### Task 2: Add typed offers and durable offer state
+
+**Files:**
+- Modify: `world/codex.py`
+- Modify: `world/models.py`
+- Create: `world/migrations/0024_staff_task_offers.py`
+- Test: `world/test_decision.py`
+- Test: `world/test_staff_offers.py`
+
+**Interfaces:**
+- Add a typed `StaffDirectReportContext` containing only stable person ID, name and job code, plus a typed supervisor-offer option carrying task ID, direct-report person ID, task code/status, reason and action.
+- Add typed recipient accept/decline options carrying only the offer addressed to that person.
+- Add an `OFFERED` task status plus nullable `offered_by`, `offered_to` and `offer_expires_at` fields. Enforce in the database that `OFFERED` tasks have no owner and complete offer fields, and that all non-offered statuses clear those fields. Validate same-run supervisor and target relationships in the application transaction.
+- Add canonical offer-created, accepted, declined and expired event kinds in the codex.
+
+- [ ] Add enum-backed action/status/event values and typed option models; extend `DecisionPacket` validation so malformed offers, self-assignments, invalid jobs and actions for the wrong status are rejected.
+- [ ] Add model fields and constraints, generate a real forward migration, and confirm the migration applies on MySQL. Do not edit migration history or add a hand-written schema version.
+- [ ] Add decision-model tests for option serialization/validation and model/service tests for status/field consistency. Test each invalid transition by asserting its actual rejection.
+
+### Task 3: Generate person-centred supervisor and recipient options
+
+**Files:**
+- Modify: `world/rules.py`
+- Modify: `world/services.py`
+- Test: `world/test_rules.py`
+- Test: `world/test_staff_offers.py`
+- Test: `world/test_api.py`
+
+**Interfaces:**
+- Extend the option builder with `direct_reports` containing only stable `id`, `name`, and `job_code` fields for the decision owner's direct reports.
+- Offer candidates are pairs of one available typed task and one direct report whose job matches the task definition. A due task can be offered by its direct supervisor; no role-specific script is added.
+- Recipient option generation includes only the pending offer whose `offered_to` is the decision owner. An offer to a busy person stays persisted until their next genuine decision and does not interrupt their current activity.
+
+- [ ] Generate supervisor offers only when a real available task and at least one eligible direct report exist; keep personal needs/options in the same packet.
+- [ ] Generate accept/decline only for the target's current pending offer. Suppress the task from all ordinary task claimers while offered.
+- [ ] Test a supervisor with no tasks, an ineligible direct report, a non-supervisor, a recipient with no offer and a busy recipient. Assert no live coworker state enters any packet.
+
+### Task 4: Apply offer transitions atomically and schedule expiry
+
+**Files:**
+- Modify: `world/services.py`
+- Modify: `world/engine.py`
+- Modify: `world/views.py`
+- Test: `world/test_staff_offers.py`
+- Test: `world/test_engine.py`
+- Test: `world/test_api.py`
+
+**Interfaces:**
+- Offer creation records the supervisor decision and causal offer event, reserves the task, and queues the target for a decision when they are idle.
+- Acceptance validates the frozen task/offer revision, target, direct supervisor, role, task scope, owner limit and reachability before one transaction records acceptance, claims the task and starts the existing timed work activity.
+- Decline and expiry clear the reservation and restore `AVAILABLE` (or `EXPIRED` when the task's own deadline has passed). Use the existing typed review interval bounded by `task.expires_at`; no arbitrary wall-clock timeout.
+
+- [ ] Implement offer, accept, decline and expiry transitions under the existing run/task row locks. Record each result with its decision and causal offer event; make retries idempotent.
+- [ ] Add offer-expiry time to the deterministic due-work schedule. At equal times, expire before exposing ordinary claim options; the old target cannot accept after expiry.
+- [ ] Prove a supervisor cannot offer another supervisor's task, an ineligible job cannot accept, and two same-boundary claimant/offer decisions cannot both obtain one task. A losing frozen choice records a causal conflict and does not roll back the winning outcome or fail the boundary; stale/duplicate responses leave one valid outcome.
+- [ ] Prove an offer received during an activity neither interrupts that activity nor forces a decision; the offer is presented at the next activity completion boundary if it has not expired.
+
+### Task 5: Make offers visible in run inspection
+
+**Files:**
+- Modify: `world/services.py`
+- Modify: `frontend/src/App.jsx`
+- Modify: `frontend/src/App.css`
+- Test: `world/test_api.py`
+- Test: `world/test_staff_offers.py`
+
+- [ ] Include active offer status, giver, recipient, expiry and task in the operator run-detail projection without changing Jev packet privacy.
+- [ ] Show the pending offer in the target person's inspection and the causal create/accept/decline/expiry event sequence. Keep existing map/activity display unchanged.
+- [ ] Verify API projections do not reveal unrelated coworker needs, location, health, activity or private knowledge.
+
+### Task 6: Validate packet scale and live task choice
+
+**Files:**
+- Modify: `.agents/plans/version-two/06d2-supervisor-task-offers.md`
+- Modify: `docs/v2/feature-map.md`
+- Modify: `docs/v2/roadmap.md`
+
+- [ ] Add falsifiable engine/API coverage for no-task suppression, eligible supervisor offer, wrong-recipient suppression, acceptance, decline, expiration, simultaneous task conflict, idempotency, privacy and non-interruption.
+- [ ] Run focused tests: `python manage.py test world.test_decision world.test_rules world.test_staff_offers world.test_engine world.test_api`.
+- [ ] Inspect `python manage.py showmigrations --plan`, apply `python manage.py migrate`, restart Django, and verify `Invoke-RestMethod http://127.0.0.1:8011/api/health/` reports `schema: current`. If the migration invalidates the disposable local runs, use `python manage.py clear_simulation_runs` (already authorized) and create a fresh run.
+- [ ] Run `npm --prefix frontend run lint`, `npm --prefix frontend run build` and `git diff --check`; do not claim the existing lint warning is new if it remains at its current location.
+- [ ] Run a bounded current-v2 100-person scenario with real Jev from the live 18:00 start through the first due kitchen-preparation offer: the Head Chef is supervisor for four Cook reports and the typed preparation occurrence is due at 18:00. Record task/option counts, maximum exact serialized request bytes, offer response and causal outcome. If the task is not actually available in the run, diagnose the state and use a fresh seed; never fabricate a task to force coverage.
+- [ ] Update this plan, the feature map and roadmap with measured scope/limits, obtain fresh exact-head subagent review, resolve findings, and open/merge the implementation PR into `codex/version-2-simpy` only on a green review. Fast-forward the integration checkout.
+
+## Explicitly deferred
+
+- Creating an ad hoc task without a declared need or causal trigger. Introduce such work with Stage 7 meal/reception demand or a later scenario rule.
+- Handover of a paused, partly completed task. Stage 6d.3 must preserve remaining work and historical activity/person ownership without restarting, rewriting or stealing active work.
+- Radios, phones, unreliable communication, shift rotation, staff meal breaks, service queues, room service, generalized economy, outbreak behavior, and an arbitrary option cap.
