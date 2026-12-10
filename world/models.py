@@ -142,6 +142,7 @@ class Activity(models.Model):
     route_index = models.PositiveSmallIntegerField(default=0)
     stage = models.CharField(max_length=24, default=ActivityStageName.TRAVEL.value)
     created_sequence = models.PositiveIntegerField()
+    resource_requested_at = models.PositiveBigIntegerField(null=True, blank=True)
     started_at = models.PositiveBigIntegerField()
     due_at = models.PositiveBigIntegerField()
     duration_seconds = models.PositiveIntegerField(default=0)

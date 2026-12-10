@@ -310,13 +310,15 @@ class ReconstructedSimPyTests(SimpleTestCase):
             "activities": [{"id": 1, "person_id": "p1", "activity_code": "eat",
                             "target_location_id": "restaurant", "route": [], "route_index": 0,
                             "stage": "service", "status": "running", "remaining_seconds": 600,
-                            "duration_seconds": 600, "created_sequence": 1}],
+                            "duration_seconds": 600, "created_sequence": 1,
+                            "resource_requested_at": 123}],
         }
 
         result = advance_to_next_boundary(state)
 
         self.assertEqual(result["simulation_time"], 300)
         self.assertEqual(result["activities"][0]["status"], "failed")
+        self.assertIsNone(result["activities"][0]["resource_requested_at"])
         self.assertEqual(result["people"][0]["needs"]["hunger"], 0.8)
         self.assertEqual(result["events"], [{
             "kind": "activity_failed", "time": 300, "person_id": "p1", "activity_id": 1,
@@ -375,6 +377,8 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertEqual(interrupted["simulation_time"], 5)
         self.assertEqual(activities[2]["status"], "interrupted")
         self.assertEqual(activities[2]["remaining_seconds"], 10)
+        self.assertIsNone(activities[2]["resource_requested_at"])
+        self.assertEqual(activities[3]["resource_requested_at"], 0)
         self.assertEqual(len(observed_resources), 1)
         self.assertEqual(observed_resources[0].count, 1)
         self.assertEqual(len(observed_resources[0].queue), 1)
@@ -382,6 +386,77 @@ class ReconstructedSimPyTests(SimpleTestCase):
         released = advance_to_next_boundary(interrupted)
         activities = {item["id"]: item for item in released["activities"]}
         self.assertEqual(released["simulation_time"], 10)
+        self.assertEqual(activities[3]["status"], "running")
+        self.assertEqual(activities[3]["remaining_seconds"], 10)
+
+    def test_existing_resource_holder_precedes_earlier_created_waiter_after_rebuild(self):
+        state = shared_resource_snapshot()
+        state["simulation_time"] = 100
+        waiter, holder = state["activities"]
+        waiter.update(status="waiting_resource", remaining_seconds=10, resource_requested_at=90)
+        holder.update(status="running", remaining_seconds=4, resource_requested_at=80)
+
+        result = advance_to_next_boundary(state)
+
+        activities = {item["id"]: item for item in result["activities"]}
+        self.assertEqual(result["simulation_time"], 104)
+        self.assertEqual(activities[holder["id"]]["status"], "complete")
+        self.assertIsNone(activities[holder["id"]]["resource_requested_at"])
+        self.assertEqual(activities[waiter["id"]]["status"], "running")
+        self.assertEqual(activities[waiter["id"]]["remaining_seconds"], 10)
+        self.assertEqual(activities[waiter["id"]]["resource_requested_at"], 90)
+
+    def test_same_time_arrivals_use_activity_creation_sequence_as_queue_tiebreak(self):
+        state = shared_resource_snapshot()
+        state["people"][0]["location_id"] = "corridor"
+        state["people"][1]["location_id"] = "corridor"
+        state["locations"].append({"id": "corridor", "activities": [], "capacities": {}})
+        for activity in state["activities"]:
+            activity.update(route=[{"to": "lounge", "seconds": 5}], route_index=0,
+                            stage="travel", status="running", remaining_seconds=5,
+                            duration_seconds=10, resource_requested_at=None)
+
+        arrivals = advance_to_next_boundary(state)
+
+        activities = {item["id"]: item for item in arrivals["activities"]}
+        self.assertEqual(arrivals["simulation_time"], 5)
+        self.assertEqual([event["person_id"] for event in arrivals["events"]
+                          if event["kind"] == "person_arrived"], ["p1", "p2"])
+        self.assertEqual(activities[1]["status"], "running")
+        self.assertEqual(activities[2]["status"], "waiting_resource")
+        self.assertEqual(activities[2]["resource_requested_at"], 5)
+
+        service = advance_to_next_boundary(arrivals)
+        activities = {item["id"]: item for item in service["activities"]}
+        self.assertEqual(service["simulation_time"], 15)
+        self.assertEqual(activities[1]["status"], "complete")
+        self.assertEqual(activities[2]["status"], "running")
+        self.assertEqual(activities[2]["remaining_seconds"], 10)
+
+    def test_resource_capacity_restores_first_two_requests_and_keeps_next_waiter_queued(self):
+        state = shared_resource_snapshot()
+        state["simulation_time"] = 100
+        state["locations"][0]["capacities"]["eat"] = 2
+        state["people"].append({"id": "p3", "location_id": "lounge", "needs": {
+            "hunger": 0.8, "thirst": 0.0, "fatigue": 0.0, "recreation": 0.0,
+        }})
+        first, second = state["activities"]
+        first.update(status="running", remaining_seconds=5, resource_requested_at=80)
+        second.update(status="running", remaining_seconds=7, resource_requested_at=81)
+        state["activities"].append({
+            "id": 3, "person_id": "p3", "activity_code": "eat", "target_location_id": "lounge",
+            "route": [], "route_index": 0, "stage": "service", "status": "waiting_resource",
+            "remaining_seconds": 10, "duration_seconds": 10, "created_sequence": 3,
+            "resource_requested_at": 82,
+        })
+
+        result = advance_to_next_boundary(state)
+
+        activities = {item["id"]: item for item in result["activities"]}
+        self.assertEqual(result["simulation_time"], 105)
+        self.assertEqual(activities[first["id"]]["status"], "complete")
+        self.assertEqual(activities[second["id"]]["status"], "running")
+        self.assertEqual(activities[second["id"]]["remaining_seconds"], 2)
         self.assertEqual(activities[3]["status"], "running")
         self.assertEqual(activities[3]["remaining_seconds"], 10)
 
