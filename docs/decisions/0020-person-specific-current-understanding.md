@@ -30,7 +30,7 @@ Do not expire the road status without a scenario rule. Do not apply source ranki
 ## Consequences
 
 - Claims are explainable through source and simulation-time references. Explicit correction revises later understanding while preserving prior evidence and frozen decisions.
-- The database gains a protected self-reference from corrective evidence to the evidence it supersedes. Writes and projection enforce same-run and same-owner scope.
+- The database gains a restricted self-reference from corrective evidence to the evidence it supersedes. A single source record cannot be deleted while a correction points to it. Writes and projection enforce same-run and same-owner scope. Whole-run purge behavior remains subject to the run lifecycle's aggregate cleanup path.
 - Packet schema changes and requires a contract-version increment. Previous packet/run compatibility is not supported during v2 iteration.
 - A separate batched current-claim query adds bounded query work. The latest-30 raw evidence cap remains intact; performance and packet size must be measured as additional fact policies are introduced.
 - The claim policy registry remains deliberately small. New current fact types must define temporal resolution, disagreement, correction and any justified freshness semantics before they are included.

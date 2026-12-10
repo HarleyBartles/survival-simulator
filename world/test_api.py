@@ -1,5 +1,6 @@
 import json
 
+from django.db.models.deletion import RestrictedError
 from django.test import TestCase
 from django.urls import reverse
 
@@ -108,6 +109,30 @@ class HotelRunApiTests(TestCase):
                 kind=EvidenceKind.REPORTED.value, source="invalid-run-correction",
                 learned_at=owner_event.simulation_time, effective_at=owner_event.simulation_time,
             )
+
+    def test_correction_link_restricts_individual_source_deletion(self):
+        run = create_run(person_count=6, seed=24, provider="scripted")
+        owner = run.people.get(code="staff-manager")
+        source_event = run.events.order_by("sequence").first()
+        original = Evidence.objects.create(
+            run=run, owner=owner, subject_kind="world", subject_code="road", predicate="status",
+            value="open", kind=EvidenceKind.REPORTED.value, source="incorrect-report",
+            event=source_event, learned_at=run.simulation_time, effective_at=run.simulation_time,
+        )
+        correction_event = WorldEvent.objects.create(
+            run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
+            simulation_time=run.simulation_time, kind="road_status_correction",
+            actors=[owner.code], payload={},
+        )
+        correction = record_corrective_evidence(
+            run=run, owner=owner, event=correction_event, corrects=original, value="closed",
+            kind=EvidenceKind.REPORTED.value, source="official-correction",
+            learned_at=run.simulation_time, effective_at=run.simulation_time,
+        )
+        self.assertEqual(correction.corrects_id, original.pk)
+
+        with self.assertRaises(RestrictedError):
+            original.delete()
 
     def test_current_claim_batch_is_one_owner_scoped_as_of_query(self):
         run = create_run(person_count=6, seed=20, provider="scripted")
