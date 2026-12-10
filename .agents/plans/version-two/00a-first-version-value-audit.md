@@ -12,24 +12,26 @@
 
 ## Task 1: Make the v1 audit source-traceable
 
-- [ ] Inventory implemented v1 simulation behavior, user-facing tools, operations, decisions, experiments, and future designs with source paths.
-- [ ] Distinguish the active v18 path from behavior that exists only in earlier versioned modules, especially the disabled child path.
-- [ ] Record material limits without presenting a test, ADR, design, or one measured run as proof of general behavior.
-- [ ] Add a disposition for every v1 ADR 0001-0016 without rewriting historical ADR rationale.
+- [x] Inventory implemented v1 simulation behavior, user-facing tools, operations, decisions, experiments, and future designs with source paths.
+- [x] Distinguish the active v18 path from behavior that exists only in earlier versioned modules, especially the disabled child path.
+- [x] Record material limits without presenting a test, ADR, design, or one measured run as proof of general behavior.
+- [x] Add a disposition for every v1 ADR 0001-0016 without rewriting historical ADR rationale.
 
 ## Task 2: Reconcile feature map and roadmap
 
-- [ ] Give the feature map an explicit evidence label and a v2 disposition for each capability; use keep, adapt, defer, reconsider or drop consistently.
-- [ ] Carry forward the reusable contracts (engine feasibility and Jev choice, person-scoped knowledge, seeded history, timed activity, causal records, replay, inspectability) while explicitly rejecting v1's scenario-specific option/offer/duty switches as the v2 framework.
-- [ ] Include the v1 product surfaces that matter to the operator: run lifecycle and readiness, clock/progress, timeline, person inspection, map playback, boundary trace, pause/stop, replay/fork and announcement workflow.
-- [ ] Retain deferred family/child, queueing, staff communications, gradual illness, witness responses, escape and social-story work without moving these into the current implementation slice.
-- [ ] Close Plan 02c.1 now that PR #47 has merged at `89b6b1f`; keep later evidence-belief work pending.
+- [x] Give the feature map an explicit evidence label and a v2 disposition for each capability; use keep, adapt, defer, reconsider or drop consistently.
+- [x] Carry forward the reusable contracts (engine feasibility and Jev choice, person-scoped knowledge, seeded history, timed activity, causal records, replay, inspectability) while explicitly rejecting v1's scenario-specific option/offer/duty switches as the v2 framework.
+- [x] Include the v1 product surfaces that matter to the operator: run lifecycle and readiness, clock/progress, timeline, person inspection, map playback, boundary trace, pause/stop, replay/fork and announcement workflow.
+- [x] Retain deferred family/child, queueing, staff communications, gradual illness, witness responses, escape and social-story work without moving these into the current implementation slice.
+- [x] Carry forward isolated profile/history RNG and persisted-generation replay contracts, plus checkpoint and query measurements with workload limits, into the invariants, map and later performance gate.
+- [x] Preserve the relationship experiment's concrete comparisons (Noul+Score vs Choice/combined questions; immediate vs deferred outcome interpretation) after the full current roadmap.
+- [x] Close Plan 02c.1 now that PR #47 has merged at `89b6b1f`; keep later evidence-belief work pending.
 
 ## Task 3: Verify the audit artifact
 
-- [ ] Check all referenced file paths against the pinned v1/v2 refs, ADR IDs, PR numbers and current v2 branch.
-- [ ] Ensure documentation states what the v1 evidence does not establish and that the map informs future JIT plans rather than authorizing all future work.
-- [ ] Run `git diff --check` and review the resulting audit, map and roadmap changes for internal contradictions.
+- [x] Check all referenced file paths against the pinned v1/v2 refs, ADR IDs, PR numbers and current v2 branch.
+- [x] Ensure documentation states what the v1 evidence does not establish and that the map informs future JIT plans rather than authorizing all future work.
+- [x] Run `git diff --check` and review the resulting audit, map and roadmap changes for internal contradictions.
 - [ ] Commit the audit artifacts, open a PR into `codex/version-2-simpy`, obtain a fresh independent review of its exact final head, merge when green, and fast-forward the integration checkout.
 
 ## Research and change boundaries

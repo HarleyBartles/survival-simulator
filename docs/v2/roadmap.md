@@ -4,6 +4,10 @@ Status: active v2 sequence, refreshed 10 December 2026. PR #44 established the i
 
 V1 baseline: `main@33e223691841d72af9505b4cb6a6f27ec11f533d`. V2 integration target: `codex/version-2-simpy`. The SimPy code and audit framework were imported and merged through PR #44; behavior beyond the bounded baseline remains subject to its stage-specific evidence and review. See the [audit](first-version-audit.md), [feature map](feature-map.md) and [simulation invariants](simulation-invariants.md).
 
+## Baseline audit
+
+The first-version code, accepted ADRs, designs, measurements and unfinished proposals are being reconciled into the [feature map](feature-map.md), pinned to v1 `main@33e2236` and v2 `codex/version-2-simpy@89b6b1f`. Audit and disposition close in PR #48. The old roadmap is historical evidence; it is not copied as the v2 execution sequence.
+
 ## Current sequence
 
 | Stage | Scope and completion evidence | Status |
@@ -20,7 +24,7 @@ V1 baseline: `main@33e223691841d72af9505b4cb6a6f27ec11f533d`. V2 integration tar
 | 5. Needs, activities and reusable lifecycle | Build activities from codex-defined requirements, duration, effects, resources, completion, failure and interruption. Keep needs, duties and perceived danger competing; let engine timing advance routine work without needless Jev calls. | Pending |
 | 6. Staff roles, duties and shared tasks | Add data-driven job titles, reporting, recurring duties and task ownership. Prove at least meal preparation and timed housekeeping, including room access/consent, uncertainty when no one answers, completion and interruption. Keep manager -> head chef -> cooks and two receptionists as adjustable scenario data. | Pending |
 | 7. Reception service and request chains | Add capacity-limited service with observable queues, patience and a feasible leave/return option; then one request-to-task chain such as room service. Record participants' own observations and causal outcomes. | Pending |
-| 8. Calm-hotel behavior and longitudinal performance | Run a useful calm interval across representative roles and people. Inspect whether needs are met, duties complete, choices vary sensibly, and interruptions work. Measure successive simulated-time windows, Jev/provider wait, decisions, engine time, snapshots/history, DB work and memory; identify regressions before outbreak complexity. | Pending gate |
+| 8. Calm-hotel behavior and longitudinal performance | Run a useful calm interval across representative roles and people. Inspect whether needs are met, duties complete, choices vary sensibly, and interruptions work. Measure successive simulated-time windows, Jev/provider wait, decisions, engine time, snapshots/history, DB work and memory; identify regressions before outbreak complexity. Add a bounded persistence evaluation of full snapshots, periodic checkpoints plus complete ordered deltas, and cached playback reconstruction; validate exact pre-decision and post-boundary reconstruction, same-time ordering, crash recovery, restart, replay and forks before choosing any checkpoint interval. Refresh v1 query leads by looking up run-scoped moments before unique checkpoint/event IDs, and measure whether typed/indexed person identity benefits paginated history enough to justify storage and write costs. | Pending gate |
 | 9. Outbreak and witnessed danger | Add progressive infection symptoms, delayed death/turning, attacks and witness-specific feasible choices. Engine owns durations and physical outcomes; people act on perceived and known risk, condition and relationships. | Future |
 | 10. Escape, outside response and outcome | Add routes, attempts, outside-world response and final escape/stay states. Keep rescue uncertain or absent according to scenario rules. | Future |
 
@@ -31,7 +35,7 @@ These items are intentionally sequenced after the core simulation and calm-hotel
 - Family and child agency, guardianship, separation, reunification and age-aware independent choices.
 - Reception queues beyond the first usable service model, room service and richer shared-resource conflicts.
 - Shifts, staff handover, internal phones/radios, communication networks and channel failure.
-- Relationship-weight update experiment, shared work, named requests, social encounters, memories and evidence-linked emergent stories, including a future read-only story interface.
+- Relationship-weight update experiment: compare the Noul+Score baseline with Choice and combined-question approaches, and immediate versus deferred interpretation of outcomes, using recorded scenarios before choosing relationship fields or update timing. Then consider shared work, named requests, social encounters, memories and evidence-linked emergent stories, including a future read-only story interface. This stays after the complete current roadmap, including stages 9 and 10.
 - Degrading objects and conditions such as food spoilage, batteries, prepared food and consumption.
 - Reusable simulation-modeling skill and codex governance, refreshed alongside the actual code contracts.
 
