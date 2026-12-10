@@ -7,8 +7,8 @@ import random
 
 import simpy
 
-from world.codex import (ACTIVITY_DEFINITIONS, PRESSURE_DEFINITIONS, SETTING_DEFINITIONS,
-                         PersonState, PressureName, SettingName)
+from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
+                         SETTING_DEFINITIONS, IntentionName, PersonState, PressureName, SettingName)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.rules import build_options
 from world.scenario_contract import BOOTSTRAP_START, LIVE_START, STORM_START
@@ -16,6 +16,7 @@ from world.scenario_contract import BOOTSTRAP_START, LIVE_START, STORM_START
 
 DAY_SECONDS = 24 * 60 * 60
 OUTSIDE = "offsite"
+DAY_OUTING_OPPORTUNITY = "day_outing"
 SLEEP_RECOVERY_PER_HOUR = 0.072
 
 EVENT = {
@@ -24,6 +25,8 @@ EVENT = {
     "CHOICE": "bootstrap_choice_made",
     "ACTIVITY_STARTED": "bootstrap_activity_started",
     "ACTIVITY_COMPLETED": "bootstrap_activity_completed",
+    "INTENTION_COMPLETED": "bootstrap_intention_completed",
+    "INTENTION_UNSUPPORTED": "bootstrap_intention_no_longer_supported",
     "OUTING_STARTED": "guest_day_outing_started",
     "OUTING_RETURNED": "guest_day_outing_returned",
     "CHECKIN_STARTED": "guest_travel_to_hotel_started",
@@ -44,8 +47,6 @@ _ONGOING_EFFECTS_PER_HOUR = {
     activity.value: {need.value: amount for need, amount in definition.ongoing_effects_per_hour.items()}
     for activity, definition in ACTIVITY_DEFINITIONS.items()
 }
-_ACTIVITY_PRESSURE = {activity.value: definition.pressure.value
-                      for activity, definition in ACTIVITY_DEFINITIONS.items()}
 _THRESHOLDS = {name.value: definition.offers_at for name, definition in PRESSURE_DEFINITIONS.items()
                if name != PressureName.DANGER}
 
@@ -176,6 +177,8 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             profile["day_outing_available"] = False
             profile["location_code"] = OUTSIDE
         profile["conditions"] = {"wet": False}
+        profile["intention"] = None
+        profile["intention_cause_key"] = None
         profile["needs"] = _initial_history(profile, rng, profile["stay_days"], events)
         profile["_traits"] = profile.get("traits", {})
         profile["_returning"] = False
@@ -248,7 +251,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
         rng = rngs[profile["code"]]
         weighted = []
         for option in options:
-            pressure_name = _ACTIVITY_PRESSURE.get(option.activity_code, "")
+            pressure_name = INTENTION_DEFINITIONS[option.intention_code].pressure.value
             pressure = profile["needs"].get(pressure_name, 0)
             weight = max(0.02, pressure)
             social_opportunity = SETTING_DEFINITIONS[SettingName(option.setting)].social_opportunity
@@ -269,6 +272,13 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                 selected = candidate
                 break
         return selected, [{"id": item[0], "weight": round(item[1], 4)} for item in weighted]
+
+    def pair_evidence(options):
+        return [{"id": option.id, "intention_code": option.intention_code.value,
+                 "activity_code": option.activity_code,
+                 "target_location_id": option.target_location_id,
+                 "reason": option.reason}
+                for option in options]
 
     def move_to(profile, destination, cause_key):
         code = profile["code"]
@@ -339,10 +349,17 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                 continue
             selected, offered = choose_option(profile, options)
             option = selected[2]
+            previous_intention = profile.get("intention")
+            profile["intention"] = option.intention_code.value
             choice_key = emit(env.now, EVENT["CHOICE"], [code], profile["location_code"],
                               causal_key=decision_parent,
-                              payload={"offered": offered, "selected": option.id,
+                              payload={"offered": offered, "eligible_pairs": pair_evidence(options),
+                                       "selected": option.id,
+                                       "prior_intention": previous_intention,
+                                       "intention_code": profile["intention"],
+                                       "activity_code": option.activity_code,
                                        "basis": "need_pressure_weighted_seeded_choice"})
+            profile["intention_cause_key"] = choice_key
             target = option.target_location_id or profile["location_code"]
             if option.target_location_id:
                 yield from move_to(profile, target, choice_key)
@@ -368,6 +385,18 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                                   payload={"activity_code": option.activity_code, "setting": option.setting,
                                            "target": target,
                                            "needs_after": profile["needs"]})
+            intention_code = profile.get("intention")
+            if intention_code:
+                intention = INTENTION_DEFINITIONS[IntentionName(intention_code)]
+                pressure = intention.pressure.value
+                threshold = PRESSURE_DEFINITIONS[intention.pressure].offers_at
+                if profile["needs"].get(pressure, 0) < threshold:
+                    emit(env.now, EVENT["INTENTION_COMPLETED"], [code], target,
+                         causal_key=completion_key,
+                         payload={"intention_code": intention_code, "pressure": pressure,
+                                  "pressure_value": profile["needs"][pressure], "threshold": threshold})
+                    profile["intention"] = None
+                    profile["intention_cause_key"] = None
             decision_parent = completion_key
 
     def guest_process(profile):
@@ -418,14 +447,27 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             recreation = profile["needs"].get("recreation", 0)
             risk = float(profile["traits"].get("risk_tolerance", 0.5))
             outing_weight = max(0.1, 0.25 + recreation + risk * 0.5)
-            extras.append(("day_outing", outing_weight, {"kind": "outing"}))
+            extras.append((DAY_OUTING_OPPORTUNITY, outing_weight, {"kind": "outing"}))
         options = activity_options(profile)
         selected, offered = choose_option(profile, options, extra=extras)
         if selected is not None and isinstance(selected[2], dict) and selected[2].get("kind") == "outing":
+            previous_intention = profile.get("intention")
+            profile["intention"] = IntentionName.RECREATION.value
             choice_key = emit(env.now, EVENT["CHOICE"], [code], profile["room_code"],
                               causal_key=wake_key,
-                              payload={"offered": offered, "selected": "day_outing",
+                              payload={"offered": offered,
+                                       "eligible_pairs": pair_evidence(options) + [{
+                                           "id": DAY_OUTING_OPPORTUNITY,
+                                           "intention_code": profile["intention"],
+                                           "activity_code": DAY_OUTING_OPPORTUNITY,
+                                           "reason": "A day outing is available under this person's seeded routine and current profile.",
+                                       }],
+                                       "selected": DAY_OUTING_OPPORTUNITY,
+                                       "prior_intention": previous_intention,
+                                       "intention_code": profile["intention"],
+                                       "activity_code": DAY_OUTING_OPPORTUNITY,
                                        "basis": "seeded_routine_opportunity_and_profile"})
+            profile["intention_cause_key"] = choice_key
             depart_at = max(env.now + 10 * 60, rng.randint(8 * 3_600, 10 * 3_600))
             yield env.timeout(max(0, depart_at - env.now))
             moved = yield from move_to(profile, "lobby", choice_key)
@@ -482,8 +524,21 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
         accrue(code, LIVE_START)
         if profile["location_code"] == OUTSIDE:
             raise RuntimeError(f"bootstrap left {code} outside the hotel at 18:00")
+        intention_code = profile.get("intention")
+        if intention_code:
+            intention = INTENTION_DEFINITIONS[IntentionName(intention_code)]
+            pressure = intention.pressure.value
+            threshold = PRESSURE_DEFINITIONS[intention.pressure].offers_at
+            if profile["needs"].get(pressure, 0) < threshold:
+                emit(LIVE_START, EVENT["INTENTION_UNSUPPORTED"], [code], profile["location_code"],
+                     causal_key=profile.get("intention_cause_key"),
+                     payload={"intention_code": intention_code, "pressure": pressure,
+                              "pressure_value": profile["needs"][pressure], "threshold": threshold})
+                profile["intention"] = None
+                profile["intention_cause_key"] = None
         profile.pop("_traits", None)
         profile.pop("_returning", None)
+        profile.pop("intention_cause_key", None)
         profile.pop("bootstrap_public_locations", None)
     events.sort(key=lambda item: (item["time"], item["key"]))
     return {"people": people, "events": events, "simulation_time": LIVE_START,

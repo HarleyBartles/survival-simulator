@@ -7,6 +7,10 @@ from world.pressures import PRESSURE_DECIMAL_PLACES
 from world.scenario_contract import BOOTSTRAP_RULESET_ID
 
 
+def current_bootstrap_ruleset_id():
+    return BOOTSTRAP_RULESET_ID
+
+
 class Run(models.Model):
     class Status(models.TextChoices):
         READY = "ready", "Ready"
@@ -19,7 +23,7 @@ class Run(models.Model):
     simulation_time = models.PositiveBigIntegerField(default=64_800)
     revision = models.PositiveIntegerField(default=0)
     seed = models.PositiveIntegerField(default=1)
-    bootstrap_ruleset = models.CharField(max_length=80, default=BOOTSTRAP_RULESET_ID)
+    bootstrap_ruleset = models.CharField(max_length=80, default=current_bootstrap_ruleset_id)
     provider = models.CharField(max_length=16, default="scripted")
     created_at = models.DateTimeField(auto_now_add=True)
 

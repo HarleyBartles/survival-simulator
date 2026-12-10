@@ -31,7 +31,7 @@ Represent a person's broad purpose separately from the activity they use to purs
 - A decision option is a concrete pair: `intention_code` plus one declared `activity_code` at a reachable, known and access-permitted location. Multiple activities/settings may pursue the same purpose. Preserve each pair's existing eligibility reason and duration.
 - With no active intention, offer eligible pairs across the person's currently threshold-eligible pressures. Jev chooses both the purpose and first activity in that one call. If an active intention exists, include it in the packet as current context; the engine still derives feasible pairs from current pressures and options, and a new selected pair may change the purpose when another grounded need is relevant. Do not force continuation when a person's state no longer supports it.
 - When an activity completes, clear the active intention only if its corresponding pressure is now below its defined offer threshold; otherwise retain it until a later choice or material state change. An interrupted activity does not apply its completion effect. Do not add a second paused-intention slot in this slice.
-- During bootstrap, use the existing per-person seeded RNG to choose from the same typed pair representation. Record the intention code, activity, eligible alternatives and selection basis on the existing causal choice event. Preserve RNG stream ownership, event order and need progression. Persist an active intention at the 18:00 handoff only when its pressure still meets the intention threshold; otherwise leave it unset.
+- During bootstrap, use the existing per-person seeded RNG to choose from the same typed pair representation. Record the intention code, activity, eligible alternatives and selection basis on the existing causal choice event. Carry the selected purpose while its pressure remains supported; after completion, record its causal completion or clear it at the 18:00 handoff if unsupported. Preserve RNG stream ownership, event order and need progression. The day-outing routine opportunity remains bootstrap-only and is explicitly labelled as such in its choice evidence; it is not a live hotel activity offering. Update the centralized bootstrap ruleset identity because the generated choice history and handoff state change.
 - Add no generalized requirement language or separate rules package. Keep the existing typed Pydantic catalog and deterministic eligibility function; introduce shared definitions only where they eliminate a duplicate or ambiguous meaning. Represent static hotel knowledge explicitly: guests know public areas and their assigned room; staff know public areas and their assigned work spaces. Keep this separate from physical access. Do not infer knowledge of transient occupancy, locked doors, unseen resources or private spaces, and do not claim that dynamic owner-scoped location beliefs are solved here.
 - Keep provider latency outside simulation time and leave one decision per person/frozen boundary. Existing ScriptedProvider behavior may be updated to read the typed purpose/pressure association, but it remains a deterministic test policy, not a behavioral benchmark.
 
@@ -84,9 +84,9 @@ This complements ADR-0002, ADR-0017 and ADR-0018. It does not settle generic act
 
 ### Task 3: Carry seeded purpose through bootstrap
 
-- [ ] Use the existing isolated per-person RNG to select a typed pair in bootstrap without Jev; record intention, activity, alternatives and basis in existing choice events.
-- [ ] Preserve the current storm and handoff rules; persist a live-start intention only when its supporting pressure remains above threshold.
-- [ ] Prove same-seed equality, cross-seed variation, name independence, unchanged manager/staff briefing and correct 18:00 handoff semantics.
+- [x] Use the existing isolated per-person RNG to select a typed pair in bootstrap without Jev; record intention, activity, alternatives and basis in existing choice events.
+- [x] Preserve the current storm and handoff rules; persist a live-start intention only when its supporting pressure remains above threshold.
+- [x] Prove same-seed equality, cross-seed variation, name independence, unchanged manager/staff briefing and correct 18:00 handoff semantics.
 
 ### Task 4: Validate and close Stage 5b
 

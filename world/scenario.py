@@ -215,7 +215,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
             conditions=state["conditions"], hunger=state["needs"]["hunger"],
             thirst=state["needs"]["thirst"], fatigue=state["needs"]["fatigue"],
             recreation=state["needs"]["recreation"], perceived_danger=state["needs"]["danger"],
-            traits=profile["traits"],
+            traits=profile["traits"], intention=state.get("intention") or "",
         )
 
     event_specs = [{"key": "storm-start", "time": STORM_TIME, "priority": 0,
@@ -228,6 +228,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
         if generated["actors"] and generated["kind"] in {
                 BOOTSTRAP_EVENT["STAY_STARTED"], BOOTSTRAP_EVENT["PRIOR_ROUTINE"],
                 BOOTSTRAP_EVENT["CHOICE"], BOOTSTRAP_EVENT["ACTIVITY_COMPLETED"],
+                BOOTSTRAP_EVENT["INTENTION_COMPLETED"], BOOTSTRAP_EVENT["INTENTION_UNSUPPORTED"],
                 BOOTSTRAP_EVENT["OUTING_STARTED"], BOOTSTRAP_EVENT["OUTING_RETURNED"],
                 BOOTSTRAP_EVENT["HOTEL_ARRIVAL"], BOOTSTRAP_EVENT["CHECKIN_COMPLETED"],
                 BOOTSTRAP_EVENT["WEATHER_EXPOSURE"],
