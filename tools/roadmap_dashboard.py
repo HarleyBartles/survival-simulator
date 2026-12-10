@@ -65,6 +65,18 @@ def roadmap_records(markdown, plans):
             return "complete"
         return "pending"
 
+    def evidence_status(evidence):
+        normalized = evidence.lower()
+        if normalized.startswith("complete"):
+            return "complete"
+        if normalized.startswith("future"):
+            return "future"
+        if normalized.startswith("pending"):
+            return "pending"
+        if any(word in normalized for word in ("in progress", "is next", "next;", "next,")):
+            return "active"
+        return "pending"
+
     in_table = False
     for line in markdown.splitlines():
         if line.startswith("## Current sequence"):
@@ -81,7 +93,6 @@ def roadmap_records(markdown, plans):
         stage_match = re.match(r"([0-9]+[a-z]?(?:\.[0-9]+[a-z]?)*)", stage.strip())
         stage_id = stage_match.group(1) if stage_match else stage.strip()
         compact_stage_id = stage_id.replace(".", "")
-        normalized = evidence.lower()
         exact_plans = plans_by_stage.get(compact_stage_id, [])
         child_suffixes = re.findall(
             rf"(?<![0-9a-z]){re.escape(stage_id)}\.(\d+[a-z]?(?:\.\d+[a-z]?)*)",
@@ -95,6 +106,12 @@ def roadmap_records(markdown, plans):
 
         if exact_plans:
             status = aggregate_status(exact_plans)
+            if status == "pending":
+                # An unchecked JIT plan can still be the current roadmap work
+                # while its implementation checklist is waiting to start.
+                status = evidence_status(evidence)
+                if status == "complete":
+                    status = "pending"
             active_plan = next((plan for plan in exact_plans
                                 if plan["status"] == "in progress"), None)
         elif child_stages:
@@ -105,16 +122,7 @@ def roadmap_records(markdown, plans):
             if active_plan:
                 status = "active"
         else:
-            if normalized.startswith("complete"):
-                status = "complete"
-            elif normalized.startswith("future"):
-                status = "future"
-            elif normalized.startswith("pending"):
-                status = "pending"
-            elif any(word in normalized for word in ("in progress", "is next", "next;", "next,")):
-                status = "active"
-            else:
-                status = "pending"
+            status = evidence_status(evidence)
             active_plan = None
         rows.append({
             "stage": stage,
