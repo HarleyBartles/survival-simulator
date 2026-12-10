@@ -3,7 +3,10 @@ from pydantic import ValidationError
 
 from world.codex import (ActivityName, DecisionOption, PersonState, RoomVisitAccessActionName,
                          RoomVisitAccessOption, RoomVisitResponseActionName,
-                         RoomVisitResponseOption, StaffJobName, StaffWorkName, StaffWorkOption)
+                         RoomVisitResponseOption, StaffJobName, StaffScheduleDefinition,
+                         StaffScheduleName, StaffShiftDefinition, StaffShiftName,
+                         StaffWorkName, StaffWorkOption, STAFF_SCHEDULE_DEFINITIONS,
+                         STAFF_SHIFT_DEFINITIONS)
 from world.knowledge import EvidenceRecord
 from world.rules import (build_options as evaluate_options, build_packet as freeze_packet,
                          project_knowledge, project_understanding)
@@ -32,6 +35,33 @@ def work_packet(request_id, simulation_time, person, locations, staff_tasks,
         request_id, simulation_time, person, locations, [],
         reachable_location_codes=reachable, staff_tasks=staff_tasks,
     )
+
+
+class StaffScheduleCatalogTests(SimpleTestCase):
+    def test_catalog_defines_two_twelve_hour_shifts_and_typed_break_windows(self):
+        day = STAFF_SHIFT_DEFINITIONS[StaffShiftName.DAY]
+        overnight = STAFF_SHIFT_DEFINITIONS[StaffShiftName.OVERNIGHT]
+
+        self.assertEqual((day.start_seconds, day.end_seconds), (6 * 3_600, 18 * 3_600))
+        self.assertEqual((overnight.start_seconds, overnight.end_seconds), (18 * 3_600, 6 * 3_600))
+        self.assertEqual(set(STAFF_SCHEDULE_DEFINITIONS), set(StaffScheduleName))
+        for schedule in STAFF_SCHEDULE_DEFINITIONS.values():
+            self.assertEqual(schedule.break_end_seconds - schedule.break_start_seconds, 3_600)
+
+    def test_catalog_models_reject_zero_length_shifts_and_non_hour_breaks(self):
+        with self.assertRaisesRegex(ValidationError, "nonzero duration"):
+            StaffShiftDefinition(
+                label="Invalid shift", meaning="Test fixture",
+                start_seconds=6 * 3_600, end_seconds=6 * 3_600,
+            )
+
+        with self.assertRaisesRegex(ValidationError, "one hour"):
+            StaffScheduleDefinition(
+                shift=StaffShiftName.DAY,
+                job_code=StaffJobName.COOK,
+                break_start_seconds=10 * 3_600,
+                break_end_seconds=10 * 3_600 + 30 * 60,
+            )
 
 
 def guest(needs=None):

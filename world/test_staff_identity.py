@@ -1,11 +1,15 @@
 from collections import Counter
 from dataclasses import replace
 
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 from pydantic import ValidationError
 
-from world.codex import DepartmentName, PersonState, StaffJobName, StaffProfile
+from world.codex import (DepartmentName, PersonState, StaffJobName, StaffProfile,
+                         StaffScheduleName, StaffShiftName, STAFF_SCHEDULE_DEFINITIONS)
+from world.models import Person
 from world.scenario import STAFF_ROSTER, create_storm_hotel_run, validate_staff_roster
+from world.scenario_contract import STAFF_SERVICE_COVERAGE_WINDOWS
 from world.services import _person_state, _staff_profile
 
 
@@ -36,6 +40,78 @@ class StaffIdentityTests(TestCase):
         self.assertEqual(cook_reports, {f"staff-cook-{index}" for index in range(1, 5)})
         self.assertTrue(all(person.job_code is None and person.supervisor_id is None
                             for person in people.values() if person.role == "guest"))
+
+    def test_hotel_run_assigns_a_schedule_to_every_staff_member_only(self):
+        run = create_storm_hotel_run(person_count=100, seed=3813)
+        staff = list(run.people.filter(role="staff"))
+        guests = list(run.people.filter(role="guest"))
+
+        self.assertEqual(len(staff), 11)
+        self.assertTrue(all(person.staff_schedule_code for person in staff))
+        self.assertTrue(all(person.staff_schedule_code is None for person in guests))
+
+    def test_database_rejects_a_schedule_for_a_guest_and_an_unknown_schedule(self):
+        run = create_storm_hotel_run(person_count=12, seed=3814)
+        staff = run.people.filter(role="staff").order_by("code").first()
+        guest = run.people.get(role="guest")
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Person.objects.filter(pk=guest.pk).update(
+                    staff_schedule_code=staff.staff_schedule_code)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Person.objects.filter(pk=staff.pk).update(staff_schedule_code="unlisted_schedule")
+
+    def test_roster_has_day_and_overnight_coverage_for_service_roles(self):
+        by_code = {member.code: member for member in STAFF_ROSTER}
+        self.assertEqual(Counter(STAFF_SCHEDULE_DEFINITIONS[member.schedule_code].shift
+                                 for member in STAFF_ROSTER), {
+            StaffShiftName.DAY: 7,
+            StaffShiftName.OVERNIGHT: 4,
+        })
+        self.assertEqual(STAFF_SCHEDULE_DEFINITIONS[by_code["staff-reception"].schedule_code].shift,
+                         StaffShiftName.DAY)
+        self.assertEqual(STAFF_SCHEDULE_DEFINITIONS[by_code["staff-reception-2"].schedule_code].shift,
+                         StaffShiftName.OVERNIGHT)
+        self.assertEqual(STAFF_SCHEDULE_DEFINITIONS[by_code["staff-security-1"].schedule_code].shift,
+                         StaffShiftName.DAY)
+        self.assertEqual(STAFF_SCHEDULE_DEFINITIONS[by_code["staff-security-2"].schedule_code].shift,
+                         StaffShiftName.OVERNIGHT)
+        for code in ("staff-cook-1", "staff-cook-2"):
+            self.assertEqual(STAFF_SCHEDULE_DEFINITIONS[by_code[code].schedule_code].shift,
+                             StaffShiftName.DAY)
+        for code in ("staff-cook-3", "staff-cook-4"):
+            self.assertEqual(STAFF_SCHEDULE_DEFINITIONS[by_code[code].schedule_code].shift,
+                             StaffShiftName.OVERNIGHT)
+
+    def test_each_meal_service_window_has_a_cook_not_on_break(self):
+        by_code = {member.code: member for member in STAFF_ROSTER}
+        cook_codes_by_window = (
+            ("staff-cook-1", "staff-cook-2"),
+            ("staff-cook-1", "staff-cook-2"),
+            ("staff-cook-3", "staff-cook-4"),
+        )
+        for ((_, (window_start, window_end)), cook_codes) in zip(
+                STAFF_SERVICE_COVERAGE_WINDOWS, cook_codes_by_window, strict=True):
+            for code in cook_codes:
+                schedule = STAFF_SCHEDULE_DEFINITIONS[by_code[code].schedule_code]
+                self.assertFalse(schedule.break_start_seconds < window_end
+                                 and schedule.break_end_seconds > window_start,
+                                 f"{code} is scheduled for break during {window_start}-{window_end}")
+
+    def test_roster_rejects_a_schedule_for_an_incompatible_job(self):
+        changed = [
+            replace(member, schedule_code=StaffScheduleName.DAY_COOK_EARLY)
+            if member.code == "staff-reception-2" else
+            replace(member, schedule_code=StaffScheduleName.OVERNIGHT_RECEPTIONIST)
+            if member.code == "staff-cook-1" else member
+            for member in STAFF_ROSTER
+        ]
+
+        with self.assertRaisesRegex(ValueError, "schedule does not match the job"):
+            validate_staff_roster(changed)
 
     def test_staff_decision_profile_contains_only_own_role_and_direct_supervisor(self):
         run = create_storm_hotel_run(person_count=12, seed=44)

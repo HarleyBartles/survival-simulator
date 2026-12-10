@@ -1,12 +1,12 @@
 # Stage 7a.1: Staff shifts and break windows
 
-Status: JIT plan refreshed against `codex/version-2-simpy@62f9616` after PR #70. The selected two-shift shape is recorded in [ADR-0025](../../../docs/decisions/0025-recurring-staff-shift-schedules.md); Stage 7a.2 remains JIT work after this slice merges.
+Status: Plan PR #71 merged at `6dd2d93`; execution branch starts from that v2 head. The selected two-shift shape is recorded in [ADR-0025](../../../docs/decisions/0025-recurring-staff-shift-schedules.md). Provider selection and live meal service remain subsequent JIT slices.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` to complete this plan task by task.
 
 **Goal:** Model a two-shift hotel rota and voluntary, person-specific break windows so staff work options and personal choices follow their own schedule.
 
-**Architecture:** Store one typed shift assignment with each staff profile and derive on-duty and break-window status from authoritative simulation time. The engine records shift transitions and offers ordinary pressure-backed activities during a person's break window; it does not force a break or add a generic `take a break` choice. This first slice establishes schedule and eligibility mechanics; Stage 7a.2 will connect guest and staff meal requests to cooked servings and finite cook capacity.
+**Architecture:** Store one typed shift assignment with each staff profile and derive on-duty and break-window status from authoritative simulation time. The engine records shift transitions and offers ordinary pressure-backed activities during a person's break window; it does not force a break or add a generic `take a break` choice. This first slice establishes schedule and eligibility mechanics; a later service slice will connect guest and staff meal requests to cooked servings and finite cook capacity.
 
 **Tech Stack:** Django, MySQL, Pydantic catalog models, SimPy event boundaries, React person inspection.
 
@@ -43,7 +43,7 @@ Status: JIT plan refreshed against `codex/version-2-simpy@62f9616` after PR #70.
   - **Overnight 18:00-06:00:** `staff-reception-2`, `staff-security-2`, `staff-cook-3`, `staff-cook-4`.
 - Assign a stable schedule code in the canonical roster and persist it on each staff person. Catalog definitions specify the shift and break interval. Initial break slots are: day manager 13:00-14:00; receptionist 1 10:00-11:00; housekeeper 14:00-15:00; security 1 15:00-16:00; head chef 11:00-12:00; cook 1 10:00-11:00; cook 2 14:00-15:00; overnight receptionist 00:00-01:00; security 2 02:00-03:00; cook 3 20:00-21:00; cook 4 21:00-22:00. No cook break overlaps a meal-service window or another cook's break. A window is an availability interval, not a required break.
 - Existing guests' seed/history variation remains seed-driven. The assigned shift and role coverage are fixed by the hotel scenario; the bootstrap's pre-shift choices and personal history remain generated from each person's needs and seeded randomness.
-- During an on-shift break window, a free employee may choose among their normal, pressure-backed staff-area activities. Outside the window, those same activities remain available to an off-shift employee. This plan does not add food to staff-room offerings or live staff meal service; 7a.2 supplies live meals as part of the demand-driven meal-service model. Bootstrap-only pre-shift meals are historical activities and do not claim live kitchen service.
+- During an on-shift break window, a free employee may choose among their normal, pressure-backed staff-area activities. Outside the window, those same activities remain available to an off-shift employee. This plan does not add food to staff-room offerings or live staff meal service; a later service stage supplies live meals as part of the demand-driven meal-service model. Bootstrap-only pre-shift meals are historical activities and do not claim live kitchen service.
 - Work already in progress continues through its chosen duration. New tasks and offers are unavailable off shift. Do not represent a shift change as an activity interruption or task failure.
 
 ## Task 1: Define canonical rota and persist staff assignment
@@ -55,11 +55,11 @@ Status: JIT plan refreshed against `codex/version-2-simpy@62f9616` after PR #70.
 - Create: `world/migrations/<next>_staff_shift_assignment.py`
 - Test: `world/test_staff_identity.py`, `world/test_rules.py`
 
-- [ ] Add typed day/overnight shift names and validated definitions with start/end seconds and semantics. Add typed break-window definitions and assign one slot per staff member in the single canonical `STAFF_ROSTER` data structure.
-- [ ] Add nullable `Person.staff_schedule_code`; its typed catalog definition contains shift code and break interval. Enforce guests have no schedule and staff have a valid schedule. Extend roster validation so every staff member has exactly one valid schedule and the expected 7/4 day/overnight coverage.
-- [ ] Add a data migration that assigns existing staff rows by stable roster code before the role/schedule constraint is installed. New run creation must always assign a schedule; no application fallback should guess a missing code.
-- [ ] Add a migration/API test proving a guest cannot carry a staff schedule, an unknown schedule is rejected, and the fixed role split covers breakfast, lunch and dinner with at least one cook on duty.
-- [ ] Before declaring the constraints complete, temporarily remove the schedule-validation condition and show the negative case accepts an invalid assignment; restore it and show the test fails for that reason.
+- [x] Add typed day/overnight shift names and validated definitions with start/end seconds and semantics. Add typed break-window definitions and assign one slot per staff member in the single canonical `STAFF_ROSTER` data structure.
+- [x] Add nullable `Person.staff_schedule_code`; its typed catalog definition contains shift code and break interval. Enforce guests have no schedule and staff have a valid schedule. Extend roster validation so every staff member has exactly one valid schedule and the expected 7/4 day/overnight coverage.
+- [x] Add a data migration that assigns existing staff rows by stable roster code before the role/schedule constraint is installed. New run creation must always assign a schedule; no application fallback should guess a missing code.
+- [x] Add a migration/API test proving a guest cannot carry a staff schedule, an unknown schedule is rejected, and the fixed role split covers breakfast, lunch and dinner with at least one cook on duty.
+- [x] Before declaring the constraints complete, temporarily remove the schedule-validation condition and show the negative case accepts an invalid assignment; restore it and show the test fails for that reason.
 
 ## Task 2: Align seeded bootstrap with the rota
 
@@ -117,8 +117,8 @@ Status: JIT plan refreshed against `codex/version-2-simpy@62f9616` after PR #70.
 - [ ] Add an API assertion that the owner's assigned shift and break schedule are visible to the operator, absent from guest decision context and stable at 05:59:59/06:00/17:59:59/18:00.
 - [ ] Run focused backend tests for catalog, migration, bootstrap, engine boundary, decision privacy and API projection; run frontend lint/build and `git diff --check`. Do not run the optional 100-person overnight test in the regular test path.
 - [ ] Apply migrations, clear incompatible disposable runs through `clear_simulation_runs` only after inventory confirms they are test runs, verify `/api/health/` is schema-current, then run at most three seeded 100-person scripted runs, each capped at 24 simulated hours and 30 minutes wall time. Inspect breakfast/lunch/dinner coverage, overnight transitions, shift-specific work choices and representative staff break opportunities. Stop after the three seeds even if they reveal future work; classify blockers against this stage's exit. Save raw outputs only to scratch, not Git.
-- [ ] Refresh the feature map and roadmap with exact evidence, request an independent exact-head Luna review, resolve findings, and merge only after green review. Fast-forward `codex/version-2-simpy` before planning 7a.2.
+- [ ] Refresh the feature map and roadmap with exact evidence, request an independent exact-head Luna review, resolve findings, and merge only after green review. Fast-forward `codex/version-2-simpy` before planning the next roadmap slice.
 
 ## Exit conditions
 
-Stage 7a.1 closes when typed, persisted shift assignments and voluntary break windows behave correctly at exact boundaries; bootstrap and 18:00 state honor the schedule while retaining seed variation; off-duty work and unsupported break choices are suppressed in both packet generation and outcome application; a selected person can inspect their own shift; and multi-seed 100-person scripted runs cover one full day including all meal-service windows and overnight shift changes. This slice does not claim working guest meal demand, cooked portion inventory, cook-throughput waits, staff meal fulfillment or reception queues; those belong to 7a.2 and 7b.
+Stage 7a.1 closes when typed, persisted shift assignments and voluntary break windows behave correctly at exact boundaries; bootstrap and 18:00 state honor the schedule while retaining seed variation; off-duty work and unsupported break choices are suppressed in both packet generation and outcome application; a selected person can inspect their own shift; and bounded multi-seed 100-person scripted runs cover one full day including all meal-service windows and overnight shift changes. This slice does not claim working guest meal demand, cooked portion inventory, cook-throughput waits, live staff meal fulfillment or reception queues; those remain later roadmap work.
