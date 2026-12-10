@@ -1,0 +1,37 @@
+# Plan 00a: Audit v1 value and dispositions for v2
+
+> **For agentic workers:** This is a documentation-only plan. Keep source audit evidence separate from the application implementation.
+
+**Goal:** Turn the v1 code, accepted decisions, designs, measurements and operating experience into a trustworthy feature map and a value-ordered v2 roadmap.
+
+**Sources of record:** V1 `origin/main@33e223691841d72af9505b4cb6a6f27ec11f533d`; v2 integration base `codex/version-2-simpy@89b6b1fb95ec6561742164a9cec314026d0fbc14`. Review files through those refs, not whichever work branch or historical plan happens to be checked out.
+
+**Architecture:** Documentation only. Do not import v1 code or preserve old snapshot formats, version dispatch, or run compatibility. Classify each capability by its evidence: active v1 behavior, inactive/historical implementation, accepted decision, design-only proposal, measured result, or known failure/limit. Then choose a v2 disposition: keep, adapt, defer, reconsider or drop. Keep the existing roadmap order unless audit evidence justifies an explicit change.
+
+**Inputs:** `docs/v2/first-version-audit.md`, `docs/v2/feature-map.md`, `docs/v2/roadmap.md`, `docs/v2/simulation-invariants.md`, v1 ADRs 0001-0016, v1 specifications and historical roadmap, and read-only source audits of v1 code.
+
+## Task 1: Make the v1 audit source-traceable
+
+- [ ] Inventory implemented v1 simulation behavior, user-facing tools, operations, decisions, experiments, and future designs with source paths.
+- [ ] Distinguish the active v18 path from behavior that exists only in earlier versioned modules, especially the disabled child path.
+- [ ] Record material limits without presenting a test, ADR, design, or one measured run as proof of general behavior.
+- [ ] Add a disposition for every v1 ADR 0001-0016 without rewriting historical ADR rationale.
+
+## Task 2: Reconcile feature map and roadmap
+
+- [ ] Give the feature map an explicit evidence label and a v2 disposition for each capability; use keep, adapt, defer, reconsider or drop consistently.
+- [ ] Carry forward the reusable contracts (engine feasibility and Jev choice, person-scoped knowledge, seeded history, timed activity, causal records, replay, inspectability) while explicitly rejecting v1's scenario-specific option/offer/duty switches as the v2 framework.
+- [ ] Include the v1 product surfaces that matter to the operator: run lifecycle and readiness, clock/progress, timeline, person inspection, map playback, boundary trace, pause/stop, replay/fork and announcement workflow.
+- [ ] Retain deferred family/child, queueing, staff communications, gradual illness, witness responses, escape and social-story work without moving these into the current implementation slice.
+- [ ] Close Plan 02c.1 now that PR #47 has merged at `89b6b1f`; keep later evidence-belief work pending.
+
+## Task 3: Verify the audit artifact
+
+- [ ] Check all referenced file paths against the pinned v1/v2 refs, ADR IDs, PR numbers and current v2 branch.
+- [ ] Ensure documentation states what the v1 evidence does not establish and that the map informs future JIT plans rather than authorizing all future work.
+- [ ] Run `git diff --check` and review the resulting audit, map and roadmap changes for internal contradictions.
+- [ ] Commit the audit artifacts, open a PR into `codex/version-2-simpy`, obtain a fresh independent review of its exact final head, merge when green, and fast-forward the integration checkout.
+
+## Research and change boundaries
+
+No new software package or architecture decision is required for a source audit. Use external research later when a concrete v2 implementation choice needs it. Any actual v2 architectural choice belongs in an ADR in the PR that introduces it. Do not add a development receipt or test result file.
