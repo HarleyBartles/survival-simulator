@@ -114,7 +114,7 @@
 **Files:**
 - Modify: `world/services.py`
 - Modify: `frontend/src/App.jsx`
-- Modify: `frontend/src/App.css`
+- Modify: `frontend/src/index.css`
 - Test: `world/test_api.py`
 - Test: `world/test_staff_offers.py`
 
