@@ -1,12 +1,19 @@
+import json
+from unittest.mock import AsyncMock, patch
+
+import httpx
 from django.test import SimpleTestCase
 from pydantic import ValidationError
+from asgiref.sync import async_to_sync
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          CONTRACT_VERSION, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS, TRAIT_DEFINITIONS, DecisionOption,
                          DecisionPacket, IntentionName, PersonState, RoomVisitAccessActionName,
                          StaffWorkName)
-from world.decision import DecisionError, JevProvider, ScriptedProvider
+from world.decision import (DecisionError, JevProvider, ScriptedProvider, SystemOneProvider,
+                            build_decision_body, provider_for)
+from world.systemone_context import verify_context_profile
 
 
 def packet():
@@ -76,6 +83,128 @@ def task_packet(*, action="accept", status="available", owner=None):
 
 
 class DecisionProviderTests(SimpleTestCase):
+    def test_provider_for_system_one_returns_a_local_provider(self):
+        provider = provider_for("system_one")
+
+        self.assertEqual(provider.name, "system_one")
+
+    def test_system_one_sends_the_frozen_state_and_exact_offered_choice_ids(self):
+        typed = packet()
+        expected_body, _ = build_decision_body(typed, "d1:3b")
+        requests = []
+
+        def handler(request):
+            if request.url.path == "/api/version":
+                return httpx.Response(200, json={"version": "0.40.21"})
+            if request.url.path == "/api/tags":
+                return httpx.Response(200, json={"models": [{
+                    "name": "d1:3b", "digest": "8c2d9ddae4413c38b183644320b6f4bca4c5f629ae9e5104c3b13a150ed85e7e",
+                }]})
+            if request.url.path == "/api/show":
+                return httpx.Response(200, json={"model_info": {
+                    "tokenizer.chat_template.systemone": "template is checked by the profile validator",
+                }})
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": [{"name": "d1:3b", "context_length": 16384}]})
+            if request.url.path == "/v1/systemone":
+                body = json.loads(request.content)
+                requests.append(body)
+                ids = list(body["questions"][typed.request_id]["criteria"])
+                return httpx.Response(200, json={"model": "d1:3b", "usage": {
+                    "input_tokens": 4321, "output_tokens": 0,
+                }, "answers": {typed.request_id: {"type": "choice", "choice": ids[0],
+                    "probabilities": {ids[0]: 0.7, ids[1]: 0.3}, "confidence": 0.7}}})
+            return httpx.Response(404)
+
+        with patch("world.systemone_context.count_prompt_tokens", return_value=4321), \
+                patch("world.systemone_context.verify_context_profile"):
+            answer, _ = async_to_sync(SystemOneProvider(
+                base_url="http://ollama.test", transport=httpx.MockTransport(handler),
+            ).choose)(typed)
+
+        self.assertEqual(answer.option_id, typed.options[0].id)
+        self.assertEqual(requests, [expected_body])
+        self.assertEqual(requests[0]["state"], typed.model_dump(mode="json", exclude={"options"}))
+        self.assertEqual(set(requests[0]["questions"]), {typed.request_id})
+        self.assertEqual(set(requests[0]["questions"][typed.request_id]["criteria"]),
+                         {option.id for option in typed.options})
+        self.assertEqual(requests[0]["state"]["person"]["id"], typed.person.id)
+
+    def test_system_one_refuses_context_at_the_limit_before_network_inference(self):
+        calls = []
+        transport = httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(500))
+        with patch("world.systemone_context.count_prompt_tokens", return_value=16384):
+            with self.assertRaises(DecisionError) as error:
+                async_to_sync(SystemOneProvider(transport=transport).choose)(packet())
+
+        self.assertEqual(error.exception.code, "local_context_limit")
+        self.assertEqual(calls, [])
+
+    def test_system_one_admits_the_largest_verified_prompt_below_context(self):
+        packet_value = packet()
+        calls = []
+
+        def handler(request):
+            if request.url.path != "/v1/systemone":
+                return httpx.Response(500)
+            calls.append(request)
+            ids = list(packet_value.model_dump(mode="json")["options"][0:2])
+            option_ids = [item["id"] for item in ids]
+            return httpx.Response(200, json={"model": "d1:3b", "usage": {
+                "input_tokens": 16383, "output_tokens": 0,
+            }, "answers": {packet_value.request_id: {"type": "choice", "choice": option_ids[0],
+                "probabilities": {option_ids[0]: 0.6, option_ids[1]: 0.4}, "confidence": 0.6}}})
+
+        with patch("world.systemone_context.count_prompt_tokens", return_value=16383), \
+                patch.object(SystemOneProvider, "_verify_profile", new=AsyncMock()):
+            answer, evidence = async_to_sync(SystemOneProvider(
+                transport=httpx.MockTransport(handler),
+            ).choose)(packet_value)
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(answer.option_id, "eat")
+        self.assertEqual(evidence["prompt_tokens"], 16383)
+
+    def test_system_one_rejects_probability_keys_that_do_not_match_the_packet(self):
+        typed = packet()
+
+        def handler(request):
+            ids = [option.id for option in typed.options]
+            return httpx.Response(200, json={"model": "d1:3b", "usage": {
+                "input_tokens": 4321, "output_tokens": 0,
+            }, "answers": {typed.request_id: {"type": "choice", "choice": ids[0],
+                "probabilities": {ids[0]: 1.0, "unoffered": 0.0}, "confidence": 1.0}}})
+
+        with patch("world.systemone_context.count_prompt_tokens", return_value=4321), \
+                patch.object(SystemOneProvider, "_verify_profile", new=AsyncMock()):
+            with self.assertRaises(DecisionError) as error:
+                async_to_sync(SystemOneProvider(transport=httpx.MockTransport(handler)).choose)(typed)
+
+        self.assertEqual(error.exception.code, "invalid_answer")
+
+    def test_system_one_rejects_one_choice_without_calling_ollama(self):
+        source = packet()
+        invalid_packets = [source.model_copy(update={"options": [source.options[0]]})]
+        too_many = [source.options[index % len(source.options)].model_copy(update={"id": f"choice-{index}"})
+                    for index in range(27)]
+        invalid_packets.append(source.model_copy(update={"options": too_many}))
+
+        for typed in invalid_packets:
+            with self.subTest(option_count=len(typed.options)):
+                calls = []
+                transport = httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(500))
+                with self.assertRaises(DecisionError) as error:
+                    async_to_sync(SystemOneProvider(transport=transport).choose)(typed)
+                self.assertEqual(error.exception.code, "local_choice_limit")
+                self.assertEqual(calls, [])
+
+    def test_system_one_rejects_an_unverified_model_digest(self):
+        with self.assertRaises(DecisionError) as error:
+            verify_context_profile(model="d1:3b", model_digest="different-model-digest",
+                                   template="", context_tokens=16384, version="0.40.21")
+
+        self.assertEqual(error.exception.code, "local_model_unsupported")
+
     def test_packet_rejects_direct_report_context_without_a_matching_offer_choice(self):
         raw = packet().model_dump(mode="json")
         raw["direct_reports"] = [{"id": "staff-housekeeper", "name": "Mara Housekeeper",

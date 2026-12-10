@@ -1,6 +1,6 @@
 # Stage 7a.2: Local System One provider and hosted fallback Implementation Plan
 
-Status: JIT plan prepared against v2 baseline `3932f8778ddb2090c96100b4fa3fb9a476903163`. This implements accepted [ADR-0026](../../../docs/decisions/0026-local-system-one-with-hosted-jev-fallback.md); it does not claim local/hosted choice equivalence or full-day performance.
+Status: Refreshed against v2 baseline `09baa54864205108fcd7144199e40318a912c995` after merged PR #74 and the Task 0 context-admission spike. This implements accepted [ADR-0026](../../../docs/decisions/0026-local-system-one-with-hosted-jev-fallback.md); it does not claim local/hosted choice equivalence or full-day performance.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` to implement this plan task by task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -8,7 +8,7 @@ Status: JIT plan prepared against v2 baseline `3932f8778ddb2090c96100b4fa3fb9a47
 
 **Architecture:** Keep the existing `DecisionPacket` and engine-owned eligibility contract. Add one typed provider catalog and a local System One adapter, then wrap that adapter with a fallback coordinator that sends the identical frozen packet to hosted Jev only for explicitly fallback-eligible local failures. Persist ordered provider attempts, usage and the winning provider with each decision; preserve provider calls outside transactions and reuse saved answers after restart. Provider selection is fixed on the run, while provider readiness is exposed separately from database/schema health.
 
-**Tech Stack:** Django 6.1, MySQL, Pydantic 2, React, HTTPX 0.29.0 async transport, local Ollama `POST /v1/systemone`, and the existing hosted Jev route. HTTPX is the bounded addition required to cancel in-flight provider requests at the absolute chain deadline.
+**Tech Stack:** Django 6.1, MySQL, Pydantic 2, React, HTTPX 0.29.0 async transport, Hugging Face Tokenizers 0.23.3 using a locally cached pinned tokenizer asset, local Ollama `POST /v1/systemone`, and the existing hosted Jev route. HTTPX enables cancellation at the absolute chain deadline. The tokenizer library is Apache-2.0; the model tokenizer asset is separately licensed under LFM1.0, so download and verify it into local app data instead of redistributing it in the repository.
 
 **Spec:** [Stage 7a.2 roadmap](../../../docs/v2/roadmap.md#current-sequence), [simulation invariants](../../../docs/v2/simulation-invariants.md), [feature map](../../../docs/v2/feature-map.md), [ADR-0026](../../../docs/decisions/0026-local-system-one-with-hosted-jev-fallback.md), [simulation-modeling skill](../../skills/simulation-modeling/SKILL.md), and the current [local schema/run lifecycle](../../runbooks/local-simulation-schema-and-runs.md).
 
@@ -86,11 +86,12 @@ Actual evidence includes attempt count, error code when present, server-reported
 - Consumes: the exact frozen System One request produced by the shared Jev packet builder, the configured d1 model/context, and the pinned supported Ollama server.
 - Produces: either a verified admission contract that reserves output context and proves the exact request is not silently truncated, or a no-go requiring an explicit ADR/roadmap amendment before provider implementation.
 
-- [ ] Reproduce the spike on the pinned supported Ollama version and exact `d1:3b` model; record the actual server version, model digest/identity, loaded context, and request/response usage. The user's installed Ollama 0.32.1 is below the proposed 0.40.21 floor and is not a valid target for this proof.
-- [ ] Inspect the pinned request path from the HTTP handler through d1 prompt preparation and scoring. Establish how prompt tokens are counted, whether overflow is rejected or truncated, and how much output context the System One response consumes. The 1 MiB request-byte cap and `usage.input_tokens` reported after success do not, by themselves, establish these properties.
-- [ ] Exercise exact frozen-packet requests safely below, near, and above the configured input budget. The in-budget request must return the exact offered choice IDs and usage within `configured_context - reserved_output_tokens`; the over-budget request must fail explicitly or be rejected by our verified preflight. Demonstrate that no successful over-budget response was silently truncated by comparing against the pinned model's exact prompt/token accounting.
-- [ ] Make the admission decision reusable and testable: either use a verified exact model tokenizer/prompt accounting path or a documented server guarantee with a version-pinned integration test. Never substitute a byte/character ratio. If neither is available, stop this implementation before enabling local decisions and draft a specific ADR-0026 and roadmap amendment for user review; keep hosted Jev and scripted paths available.
-- [ ] Verify local context refusal routes the byte-identical frozen packet to hosted Jev only when the existing 75,000-byte Jev limit permits it; otherwise the decision remains visibly failed. Do not apply a result from a request that fails the context/output-reserve check.
+- [x] Reproduce the spike on Ollama `0.40.21` and exact `d1:3b` model; record the actual server version, model digest/identity, loaded context, and request/response usage. The user's installed Ollama 0.32.1 is not a valid target for this proof. No later Ollama version is supported by this evidence unless its model digest, template and context behavior are reverified.
+- [x] Inspect the pinned request path from the HTTP handler through d1 prompt preparation and scoring. Establish how prompt tokens are counted, whether overflow is rejected or truncated, and how much output context the System One response consumes. The 1 MiB request-byte cap and `usage.input_tokens` reported after success do not, by themselves, establish these properties.
+- [x] Exercise exact frozen-packet requests safely below, near, and above the configured input budget. The in-budget request must return the exact offered choice IDs and usage within `configured_context - reserved_output_tokens`; the over-budget request must fail explicitly or be rejected by our verified preflight. Demonstrate that no successful over-budget response was silently truncated by comparing against the pinned model's exact prompt/token accounting.
+- [x] Make the admission decision reusable and testable: use the verified exact d1 model tokenizer and prompt accounting path; never substitute a byte/character ratio. The runtime implementation and focused tests are Task 1. The measured policy admits at most `loaded_context_tokens - 1`; the server rejected an input equal to its 16,384-token context. If the pinned tokenizer, model digest, template or serving context differs, local admission must fail closed. Keep hosted Jev and scripted paths available.
+
+**Task 0 ruling:** Move the fallback-routing check to Task 2, where the fallback coordinator exists. Requiring it here would make the pre-implementation gate circular; Task 2 already requires an unchanged packet and Jev byte-guard check. Spike evidence and reproduction scripts are in `Z:\_agent-scratch\survival-simulator\language-summary-spike\systemone-context-admission-report.md`.
 
 **Gate:** Task 1 and the default-provider migration cannot proceed until the verified admission result satisfies ADR-0026. A failed or inconclusive spike is a no-go, not permission to rely on a server error or post-call token count.
 
@@ -98,17 +99,19 @@ Actual evidence includes attempt count, error code when present, server-reported
 
 **Files:**
 - Create: `world/provider_catalog.py`
+- Create: `world/systemone_context.py`
 - Modify: `world/decision.py`
+- Modify: `requirements.txt`
 - Test: `world/test_decision.py`
 
 **Interfaces:**
 - Consumes: `DecisionPacket`, `ChoiceAnswer`, existing `DecisionError`, and an injected asynchronous HTTPX transport.
 - Produces: typed provider codes/catalog, `async SystemOneProvider.choose(packet) -> tuple[ChoiceAnswer, dict]`, and typed local readiness data used by Task 3.
 
-- [ ] Write transport-injected tests for exact System One request shape: `model`, the unchanged packet dump without `options` in `state`, and one named `choice` question whose criteria keys are the exact offered option IDs. Verify request ID and owner data stay scoped to that packet.
-- [ ] Prove the test fails before implementation because `provider_for("system_one")` is rejected. Use `python manage.py test world.test_decision` and retain the failing assertion as evidence during implementation, not as a committed test result.
-- [ ] Add `DecisionProviderCode`, `DecisionProviderDefinition`, `ProviderAttemptOutcome`, `ProviderUsage`, `ProviderWinner`, `ProviderAttempt`, `DecisionProviderEvidence`, and the single `DECISION_PROVIDER_CATALOG` in `world/provider_catalog.py`. Declare codes `scripted`, `system_one`, `jev`, labels, new-run default, fallback metadata, local choice bounds 2 and 26, supported Ollama floor `0.40.21`, per-attempt timeout 10 seconds, local attempts 2, and the verified context/output-reserve policy from Task 0. Use those definitions rather than repeating provider IDs/limits in model/API/frontend configuration.
-- [ ] Factor Jev's existing state/question construction into one helper and make both Jev and System One consume it. Preserve the current rendered state and criteria exactly; the helper's output shape is:
+- [x] Write transport-injected tests for exact System One request shape: `model`, the unchanged packet dump without `options` in `state`, and one named `choice` question whose criteria keys are the exact offered option IDs. Verify request ID and owner data stay scoped to that packet.
+- [x] Prove the test fails before implementation because `provider_for("system_one")` is rejected. Use `python manage.py test world.test_decision` and retain the failing assertion as evidence during implementation, not as a committed test result.
+- [x] Add `DecisionProviderCode`, `DecisionProviderDefinition`, `ProviderAttemptOutcome`, `ProviderUsage`, `ProviderWinner`, `ProviderAttempt`, `DecisionProviderEvidence`, and the single `DECISION_PROVIDER_CATALOG` in `world/provider_catalog.py`. Declare codes `scripted`, `system_one`, `jev`, labels, new-run default, fallback metadata, local choice bounds 2 and 26, the exact verified Ollama version/model digest/template hash, per-attempt timeout 10 seconds, local attempts 2, and the verified context/output-reserve policy from Task 0. Use those definitions rather than repeating provider IDs/limits in model/API/frontend configuration.
+- [x] Factor Jev's existing state/question construction into one helper and make both Jev and System One consume it. Preserve the current rendered state and criteria exactly; the helper's output shape is:
 
 ```python
 {
@@ -124,15 +127,15 @@ Actual evidence includes attempt count, error code when present, server-reported
 }
 ```
 
-- [ ] Add `SystemOneProvider` using the shared injectable HTTPX `AsyncClient` transport and configurable local base URL/model/timeout. Its request must remain cancellable by Task 2's whole-chain deadline. Parse the documented response (`answers[request_id].choice`, probabilities, confidence, `usage.input_tokens`, `usage.output_tokens`) into the existing `ChoiceAnswer` contract.
-- [ ] Validate response shape, returned model, exact request key, selected ID, exact probability keys, finite values in `[0, 1]`, and probability sum within the existing `0.01` tolerance. Reject option counts outside Ollama's documented local `choice` range of 2-26 with a typed `local_choice_limit` failure; do not remove or alter options.
-- [ ] Classify local HTTP transport, unsupported version/model, context refusal, and malformed response as named `DecisionError` cases. Preserve the response error text only after bounding/redacting it; never include credentials.
-- [ ] Run the focused decision tests and verify existing Jev request construction and answer validation remain unchanged.
+- [x] Add `SystemOneProvider` using the shared injectable HTTPX `AsyncClient` transport and configurable local base URL/model/timeout. Verify installed model digest, exact server version, System One template hash, and configured serving context before inference; an already-loaded model is not required because the serving context is verified through `/api/show`. Its request must remain cancellable by Task 2's whole-chain deadline. Parse the documented response (`answers[request_id].choice`, probabilities, confidence, `usage.input_tokens`, `usage.output_tokens`) into the existing `ChoiceAnswer` contract.
+- [x] Validate response shape, returned model, exact request key, selected ID, exact probability keys, finite values in `[0, 1]`, and probability sum within the existing `0.01` tolerance. Reject option counts outside Ollama's documented local `choice` range of 2-26 with a typed `local_choice_limit` failure; do not remove or alter options.
+- [x] Classify local HTTP transport, unsupported version/model, context refusal, and malformed response as named `DecisionError` cases. Error details are reduced to bounded static messages so packet content or credentials are not persisted.
+- [x] Run `.venv/Scripts/python.exe manage.py test world.test_decision` and `manage.py check`; existing Jev packet and answer tests remain green. One real local d1 inference using the current typed packet succeeded with 4,321 app-predicted and Ollama-reported input tokens, zero output tokens, and an offered choice. Raw result remains in external scratch custody.
+- [x] Pin `httpx==0.29.0` and `tokenizers==0.23.3` in `requirements.txt`. Add no tokenizer data to Git; use the verified local cache path and document the one-time download, SHA-256 check, pinned source revision, and LFM1.0 license/attribution in Task 5.
 
 ### Task 2: Bounded hosted fallback and durable provider attempts
 
 **Files:**
-- Modify: `requirements.txt` (pin `httpx==0.29.0`)
 - Modify: `world/decision.py`
 - Modify: `world/services.py`
 - Test: `world/test_decision.py`
@@ -166,7 +169,7 @@ class DecisionProviderEvidence(TypedModel):
 
   Serialize through `DecisionProviderEvidence.model_dump(mode="json")`.
 - [ ] Keep successful answer/evidence persistence atomic and claim-token guarded. Test local success, local failure plus hosted success, both providers failing, crash/retry using an already saved answer, and a stale claim token that cannot overwrite a newer owner.
-- [ ] Add `httpx==0.29.0` to the pinned runtime requirements and use `httpx.AsyncClient` under one `asyncio.timeout()` absolute 110-second deadline across both local attempts, hosted fallback attempts, and retry backoff. Per-operation connect/read timeouts alone are insufficient because a peer can continue sending data and exceed a claim lease. Set the decision claim lease to 180 seconds, leaving 70 seconds beyond the provider-chain deadline for persistence and scheduling; centralize both values and keep the lease projection/tests aligned.
+- [ ] Use `httpx.AsyncClient` under one `asyncio.timeout()` absolute 110-second deadline across both local attempts, hosted fallback attempts, and retry backoff. Per-operation connect/read timeouts alone are insufficient because a peer can continue sending data and exceed a claim lease. Set the decision claim lease to 180 seconds, leaving 70 seconds beyond the provider-chain deadline for persistence and scheduling; centralize both values and keep the lease projection/tests aligned.
 - [ ] Keep `_resolve_one()`'s existing synchronous service boundary by bridging the async provider coordinator with Django's `asgiref.sync.async_to_sync`; the coordinator owns one deadline around all attempts and fallback. Do not implement the deadline as a detached background thread that can continue network calls after the claim is released.
 - [ ] Translate expiry raised by `asyncio.timeout()` into a typed `DecisionError` such as `provider_deadline_exceeded`, carrying the ordered completed attempts and the timed-out attempt outcome. Persist this failed status and provider evidence atomically under the current claim token; do not leave the request `CLAIMED` until its lease expires or discard attempts from providers that already ran.
 - [ ] Prove a slowly-progressing response is cancelled at the absolute deadline, no later retry/fallback begins, no answer is applied, the request becomes visibly `FAILED` with ordered attempt evidence, and a new claim can retry it immediately without waiting for the 180-second lease. Also verify a crashed worker becomes reclaimable after the lease and the old claim token cannot persist a late answer after ownership changes.
@@ -189,7 +192,7 @@ class DecisionProviderEvidence(TypedModel):
 - Consumes: typed provider catalog and readiness probe from Task 1, fallback adapter from Task 2.
 - Produces: `GET /api/decision-providers/`, new-run default `system_one`, and run-specific resolution that does not change provider mid-run.
 
-- [ ] Add bounded readiness probing for Ollama `/api/version`, configured-model availability, and actual loaded context from `/api/ps` when present. Report the observed version, model, context length, and states `ready`, `unsupported_version`, `model_missing`, `unavailable`, or `not_loaded`. Use the tested support floor `0.40.21` conservatively; do not imply that earlier releases work. Readiness must not download/load a model or call `/v1/systemone`.
+- [ ] Add bounded readiness probing for Ollama `/api/version`, configured-model availability, and actual loaded context from `/api/ps` when present. Report the observed version, model, context length, and states `ready`, `unsupported_version`, `model_missing`, `unavailable`, or `not_loaded`. Use only the exact verified `0.40.21` profile; do not imply that another release works until its digest/template/context behavior is calibrated. Readiness must not download/load a model or call `/v1/systemone`.
 - [ ] Return provider codes, labels, default selection, readiness, fallback readiness and concise operator action through `GET /api/decision-providers/`; never return API-key values or an unbounded internal exception. Keep `/api/health/` focused on MySQL and migrations.
 - [ ] Run `python manage.py test world.test_api world.test_services`; the default-provider test must show that an omitted value resolves via System One while tests explicitly requesting scripted remain deterministic.
 - [ ] Change the shared provider catalog and `Run.provider` model choices/default to `system_one`, retaining `scripted` and direct `jev`. Add the migration required for Django model state. Do not change `CONTRACT_VERSION` or bootstrap ruleset identity because the frozen Jev packet and bootstrap are unchanged. The new-run response must persist the chosen provider, and no resolve request may override it.
