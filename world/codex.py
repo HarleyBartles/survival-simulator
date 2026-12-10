@@ -10,7 +10,7 @@ from world.knowledge import KnownEvidence, KnownUnderstanding
 from world.scenario_contract import LIVE_START
 
 
-CONTRACT_VERSION = 11
+CONTRACT_VERSION = 12
 CONTRACT_ID = "hotel-person-decision"
 
 
@@ -36,6 +36,7 @@ class ActivityStatusName(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
     WAITING_RESOURCE = "waiting_resource"
+    WAITING_ACCESS = "waiting_access"
     COMPLETE = "complete"
     INTERRUPTED = "interrupted"
     FAILED = "failed"
@@ -49,6 +50,7 @@ class ActivityKindName(StrEnum):
 
 class ActivityStageName(StrEnum):
     TRAVEL = "travel"
+    ACCESS_CHECK = "access_check"
     SERVICE = "service"
 
 
@@ -112,6 +114,12 @@ class StaffJobName(StrEnum):
 
 class StaffWorkName(StrEnum):
     KITCHEN_PREPARATION = "kitchen_preparation"
+    GUEST_ROOM_CLEANING = "guest_room_cleaning"
+
+
+class StaffWorkTargetScopeName(StrEnum):
+    FIXED_LOCATION = "fixed_location"
+    GUEST_ROOMS = "guest_rooms"
 
 
 class StaffWorkStatusName(StrEnum):
@@ -129,6 +137,43 @@ class StaffWorkActionName(StrEnum):
     RESUME = "resume"
     RELEASE = "release"
     DEFER = "defer"
+
+
+class RoomVisitResponseActionName(StrEnum):
+    ALLOW = "allow"
+    REFUSE = "refuse"
+    IGNORE = "ignore"
+
+
+class RoomVisitAccessActionName(StrEnum):
+    USE_KEY = "use_key"
+    LEAVE = "leave"
+
+
+class RoomVisitStatusName(StrEnum):
+    PENDING = "pending"
+    RESOLVED = "resolved"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
+
+
+class RoomVisitResponseStatusName(StrEnum):
+    PENDING = "pending"
+    ALLOWED = "allowed"
+    REFUSED = "refused"
+    IGNORED = "ignored"
+
+
+class RoomVisitEventName(StrEnum):
+    ARRIVED = "room_visit_arrived"
+    REQUESTED = "room_visit_requested"
+    RESPONSE_RECORDED = "room_visit_response_recorded"
+    DEADLINE_REACHED = "room_visit_deadline_reached"
+    CLEANING_STARTED = "room_cleaning_started"
+    REFUSED = "room_visit_refused"
+    SKIPPED = "room_visit_skipped"
+    KEY_USED = "room_visit_key_used"
+    ACCESS_BLOCKED = "room_visit_access_blocked"
 
 
 class StaffWorkEventName(StrEnum):
@@ -193,13 +238,24 @@ class StaffJobDefinition(TypedModel):
 class StaffWorkDefinition(TypedModel):
     meaning: str
     eligible_jobs: tuple[StaffJobName, ...]
-    location_code: str
+    target_scope: StaffWorkTargetScopeName
+    location_code: str | None = None
     duration_seconds: int = Field(gt=0, strict=True)
     review_interval_seconds: int = Field(gt=0, strict=True)
     first_available_at: int = Field(default=LIVE_START, ge=0, strict=True)
     recurrence_interval_seconds: int = Field(gt=0, strict=True)
     occurrence_count: int = Field(gt=0, strict=True)
     completion_outcome: str
+
+    @model_validator(mode="after")
+    def target_definition_matches_scope(self):
+        if (self.target_scope == StaffWorkTargetScopeName.FIXED_LOCATION
+                and not self.location_code):
+            raise ValueError("fixed-location staff work requires a location code")
+        if (self.target_scope == StaffWorkTargetScopeName.GUEST_ROOMS
+                and self.location_code is not None):
+            raise ValueError("guest-room staff work cannot also declare a fixed location")
+        return self
 
 
 class StaffSupervisor(TypedModel):
@@ -270,6 +326,8 @@ CODEX = {
     "job_code": "The stable identifier for a role in the canonical staff job catalog; its display title and department are derived from that catalog.",
     "department": "The organizational area assigned by the canonical staff job catalog; it does not imply additional authority or room access.",
     "reports_to": "The named direct supervisor this staff member knows; it does not include coworkers or subordinate state.",
+    "room_visit_request": "A time-bounded request for permission to enter this person's own room for a stated purpose; silence is not consent.",
+    "room_visit_response": "This person's private choice to allow, refuse, or ignore a room-entry request; it reveals no other resident's response.",
 }
 
 PRESSURE_DEFINITIONS = {
@@ -363,9 +421,18 @@ STAFF_JOB_DEFINITIONS = {
 STAFF_WORK_DEFINITIONS = {
     StaffWorkName.KITCHEN_PREPARATION: StaffWorkDefinition(
         meaning="Prepare the scheduled kitchen meal as timed staff work.",
-        eligible_jobs=(StaffJobName.COOK,), location_code="kitchen", duration_seconds=1_800,
+        eligible_jobs=(StaffJobName.COOK,), target_scope=StaffWorkTargetScopeName.FIXED_LOCATION,
+        location_code="kitchen", duration_seconds=1_800,
         review_interval_seconds=3_600, recurrence_interval_seconds=86_400, occurrence_count=7,
         completion_outcome="Kitchen preparation work completed; this does not create meal inventory.",
+    ),
+    StaffWorkName.GUEST_ROOM_CLEANING: StaffWorkDefinition(
+        meaning="Clean this guest room.",
+        eligible_jobs=(StaffJobName.HOUSEKEEPER,), target_scope=StaffWorkTargetScopeName.GUEST_ROOMS,
+        duration_seconds=600, review_interval_seconds=86_400,
+        first_available_at=LIVE_START + 15 * 60 * 60,
+        recurrence_interval_seconds=86_400, occurrence_count=1,
+        completion_outcome="Guest room cleaning completed after access was permitted.",
     ),
 }
 INTENTION_DEFINITIONS = {
@@ -497,6 +564,47 @@ class StaffWorkOption(TypedModel):
     estimated_duration_seconds: int = Field(ge=0)
 
 
+class RoomVisitPrompt(TypedModel):
+    request_id: str
+    purpose: StaffWorkName
+    requested_at: int = Field(ge=0)
+    deadline_at: int = Field(gt=0)
+
+    @model_validator(mode="after")
+    def deadline_follows_request(self):
+        if self.deadline_at <= self.requested_at:
+            raise ValueError("room visit response deadline must follow the request")
+        return self
+
+
+class RoomVisitResponseOption(TypedModel):
+    id: str
+    kind: Literal["room_visit_response"]
+    request_id: str
+    action: RoomVisitResponseActionName
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[0] = 0
+
+
+class RoomVisitAccessPrompt(TypedModel):
+    request_id: str
+    task_id: str
+    target_location_id: str
+    deadline_at: int = Field(gt=0)
+    permission_granted: Literal[False] = False
+
+
+class RoomVisitAccessOption(TypedModel):
+    id: str
+    kind: Literal["room_visit_access"]
+    request_id: str
+    action: RoomVisitAccessActionName
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[0] = 0
+
+
 class DecisionPacket(TypedModel):
     request_id: str
     contract_id: str
@@ -513,11 +621,29 @@ class DecisionPacket(TypedModel):
     known_evidence: list[KnownEvidence] = Field(max_length=30)
     known_understanding: list[KnownUnderstanding] = Field(default_factory=list, max_length=30)
     staff_work_definitions: dict[StaffWorkName, StaffWorkDefinition] = Field(default_factory=dict)
-    options: list[DecisionOption | StaffWorkOption] = Field(min_length=1, max_length=255)
+    room_visit_requests: list[RoomVisitPrompt] = Field(default_factory=list, max_length=255)
+    room_visit_access: list[RoomVisitAccessPrompt] = Field(default_factory=list, max_length=255)
+    options: list[DecisionOption | StaffWorkOption | RoomVisitResponseOption | RoomVisitAccessOption] = Field(
+        min_length=1, max_length=255,
+    )
 
     @model_validator(mode="after")
     def intention_activity_pairs_are_supported(self):
+        visit_request_ids = {request.request_id for request in self.room_visit_requests}
+        if len(visit_request_ids) != len(self.room_visit_requests):
+            raise ValueError("room visit prompt identifiers must be unique within one packet")
         for option in self.options:
+            if isinstance(option, RoomVisitAccessOption):
+                access_ids = {request.request_id for request in self.room_visit_access}
+                if (self.person.role != "staff"
+                        or self.person.staff_profile.job_code != StaffJobName.HOUSEKEEPER
+                        or option.request_id not in access_ids):
+                    raise ValueError("room access choices require this housekeeper's timed-out visit")
+                continue
+            if isinstance(option, RoomVisitResponseOption):
+                if self.person.role != "guest" or option.request_id not in visit_request_ids:
+                    raise ValueError("room visit responses require this guest's own pending request")
+                continue
             if isinstance(option, StaffWorkOption):
                 definition = self.staff_work_definitions.get(option.task_code)
                 if definition is None:

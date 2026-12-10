@@ -8,7 +8,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from pydantic import ValidationError
 
-from world.codex import ChoiceAnswer, DecisionPacket, StaffWorkOption
+from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, RoomVisitAccessOption,
+                         RoomVisitResponseOption, StaffWorkOption)
 
 
 ROUTES = {
@@ -52,18 +53,23 @@ class ScriptedProvider:
         pressure_values = packet.person.needs
         pressure_order = sorted(pressure_values.items(), key=lambda item: (-item[1], item[0]))
         rank = {name: index for index, (name, _) in enumerate(pressure_order)}
-        activity_options = [option for option in packet.options if not isinstance(option, StaffWorkOption)]
-        options = activity_options or packet.options
-        selected = max(
-            options,
-            key=lambda item: (
-                (pressure_values.get(packet.intention_definitions[item.intention_code].pressure.value, 0)
-                 if not isinstance(item, StaffWorkOption) else 0),
-                (-rank.get(packet.intention_definitions[item.intention_code].pressure.value, 100)
-                 if not isinstance(item, StaffWorkOption) else -101),
+        activity_options = [option for option in packet.options if isinstance(option, DecisionOption)]
+        if activity_options:
+            selected = max(
+                activity_options,
+                key=lambda item: (
+                    pressure_values.get(packet.intention_definitions[item.intention_code].pressure.value, 0),
+                    -rank.get(packet.intention_definitions[item.intention_code].pressure.value, 100),
+                    item.id,
+                ),
+            )
+        else:
+            selected = min(packet.options, key=lambda item: (
+                0 if isinstance(item, StaffWorkOption) else
+                0 if isinstance(item, RoomVisitResponseOption) and item.action.value == "allow" else
+                0 if isinstance(item, RoomVisitAccessOption) and item.action.value == "leave" else 1,
                 item.id,
-            ),
-        )
+            ))
         evidence = {"provider": self.name, "model": "stable-pressure-policy", "attempts": 0,
                     "selected_option": selected.id}
         return ChoiceAnswer(request_id=packet.request_id, option_id=selected.id,
@@ -96,6 +102,15 @@ class JevProvider:
                                f"Task action: {option.action.value}",
                                f"Eligible because: {option.reason}",
                                f"Estimated duration: {option.estimated_duration_seconds} simulated seconds"]
+            elif isinstance(option, RoomVisitResponseOption):
+                description = ["A housekeeping request is waiting at this guest's room.",
+                               option.label, f"Eligible because: {option.reason}",
+                               "This response applies only to the person who received the request."]
+            elif isinstance(option, RoomVisitAccessOption):
+                description = ["A housekeeping access request reached its deadline without permission to enter.",
+                               option.label, f"Eligible because: {option.reason}",
+                               "This does not say whether any individual occupant responded.",
+                               "Actual room occupancy remains unknown until the work key is used."]
             else:
                 setting = packet.setting_definitions.get(option.setting)
                 intention = packet.intention_definitions[option.intention_code]
@@ -112,7 +127,7 @@ class JevProvider:
             "state": packet.model_dump(mode="json", exclude={"options"}),
             "questions": {packet.request_id: {
                 "type": "choice",
-                "instructions": "Given this person's profile, needs, knowledge, situation and current options, choose the one feasible activity or staff-work action they take now. Choose only an offered option ID. The engine has checked its eligibility and mechanics.",
+                "instructions": "Given this person's profile, needs, knowledge, situation and current options, choose the one feasible activity, work action or room-visit response they take now. Choose only an offered option ID. The engine has checked its eligibility and mechanics.",
                 "criteria": criteria,
             }},
         }

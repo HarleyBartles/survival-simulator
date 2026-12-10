@@ -26,6 +26,8 @@ This is an unauthenticated local development application. Keep both web services
    .\.venv\Scripts\python.exe manage.py migrate
    ```
 
+   Confirm `http://127.0.0.1:8011/api/health/` reports `schema: current`. The API refuses requests while migrations are pending. For disposable run cleanup after an incompatible v2 schema or ruleset change, see the [local simulation operations runbook](.agents/runbooks/local-simulation-schema-and-runs.md).
+
 4. Start Django in one terminal:
 
    ```powershell

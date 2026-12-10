@@ -1,7 +1,8 @@
 from django.db import models
-from django.db.models import Q
+from django.db.models import F, Q
 
 from world.codex import (ActivityKindName, ActivityStageName, ActivityStatusName, SettingName,
+                         RoomVisitResponseStatusName, RoomVisitStatusName,
                          StaffJobName, StaffWorkName, StaffWorkStatusName,
                          STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS)
 from world.knowledge import EVIDENCE_KIND_CHOICES, EVIDENCE_SUBJECT_KIND_CHOICES
@@ -123,6 +124,7 @@ class Activity(models.Model):
         QUEUED = ActivityStatusName.QUEUED.value, "Queued"
         RUNNING = ActivityStatusName.RUNNING.value, "Running"
         WAITING_RESOURCE = ActivityStatusName.WAITING_RESOURCE.value, "Waiting for resource"
+        WAITING_ACCESS = ActivityStatusName.WAITING_ACCESS.value, "Waiting for room access"
         COMPLETE = ActivityStatusName.COMPLETE.value, "Complete"
         INTERRUPTED = ActivityStatusName.INTERRUPTED.value, "Interrupted"
         FAILED = ActivityStatusName.FAILED.value, "Failed"
@@ -218,6 +220,73 @@ class StaffTaskResponse(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=["task", "person"], name="one_staff_task_response")]
         indexes = [models.Index(fields=["person", "deferred_until"])]
+
+
+class RoomVisitRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = RoomVisitStatusName.PENDING.value, "Pending"
+        RESOLVED = RoomVisitStatusName.RESOLVED.value, "Resolved"
+        EXPIRED = RoomVisitStatusName.EXPIRED.value, "Expired"
+        CANCELLED = RoomVisitStatusName.CANCELLED.value, "Cancelled"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="room_visit_requests")
+    code = models.CharField(max_length=140)
+    task = models.ForeignKey(StaffTask, on_delete=models.PROTECT, related_name="room_visit_requests")
+    active_task = models.OneToOneField(StaffTask, on_delete=models.PROTECT, null=True, blank=True,
+                                       related_name="+")
+    activity = models.OneToOneField(Activity, on_delete=models.PROTECT, related_name="room_visit_request")
+    requester = models.ForeignKey(Person, on_delete=models.PROTECT, related_name="sent_room_visit_requests")
+    target = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="room_visit_requests")
+    purpose = models.CharField(max_length=40, choices=[(item.value, item.value) for item in StaffWorkName])
+    requested_at = models.PositiveBigIntegerField()
+    deadline_at = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    causal_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT, related_name="room_visit_requests")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_room_visit_code"),
+            models.CheckConstraint(
+                condition=(Q(status=RoomVisitStatusName.PENDING.value, active_task=F("task"))
+                           | Q(status__in=[RoomVisitStatusName.RESOLVED.value,
+                                          RoomVisitStatusName.EXPIRED.value,
+                                          RoomVisitStatusName.CANCELLED.value],
+                               active_task__isnull=True)),
+                name="room_visit_active_task_matches_status",
+            ),
+            models.CheckConstraint(condition=Q(deadline_at__gt=F("requested_at")),
+                                   name="room_visit_deadline_after_request"),
+        ]
+        indexes = [models.Index(fields=["run", "status", "deadline_at"])]
+
+
+class RoomVisitResponse(models.Model):
+    class Status(models.TextChoices):
+        PENDING = RoomVisitResponseStatusName.PENDING.value, "Pending"
+        ALLOWED = RoomVisitResponseStatusName.ALLOWED.value, "Allowed"
+        REFUSED = RoomVisitResponseStatusName.REFUSED.value, "Refused"
+        IGNORED = RoomVisitResponseStatusName.IGNORED.value, "Ignored"
+
+    request = models.ForeignKey(RoomVisitRequest, on_delete=models.CASCADE, related_name="responses")
+    person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name="room_visit_responses")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    responded_at = models.PositiveBigIntegerField(null=True, blank=True)
+    causal_decision = models.ForeignKey("DecisionRequest", on_delete=models.SET_NULL, null=True, blank=True,
+                                        related_name="room_visit_responses")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["request", "person"], name="one_room_visit_response_per_person"),
+            models.CheckConstraint(
+                condition=(Q(status=RoomVisitResponseStatusName.PENDING.value, responded_at__isnull=True)
+                           | Q(status__in=[RoomVisitResponseStatusName.ALLOWED.value,
+                                           RoomVisitResponseStatusName.REFUSED.value,
+                                           RoomVisitResponseStatusName.IGNORED.value],
+                               responded_at__isnull=False)),
+                name="room_visit_response_time_matches_status",
+            ),
+        ]
+        indexes = [models.Index(fields=["person", "status"])]
 
 
 class Boundary(models.Model):

@@ -6,8 +6,10 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          CONTRACT_VERSION, INTENTION_DEFINITIONS, INTENTION_FOR_PRESSURE,
                          PRESSURE_DEFINITIONS, SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS,
                          TRAIT_DEFINITIONS, ActivityName, DecisionOption, SettingName,
-                         DecisionPacket, PersonState, StaffWorkActionName,
-                         StaffWorkName, StaffWorkOption, StaffWorkStatusName)
+                         DecisionPacket, PersonState, RoomVisitAccessActionName,
+                         RoomVisitAccessOption, StaffJobName, StaffWorkActionName,
+                          RoomVisitResponseActionName, RoomVisitResponseOption, StaffWorkName,
+                          StaffWorkOption, StaffWorkStatusName)
 from world.knowledge import (CLAIM_POLICIES, ClaimPredicate, ClaimResolution,
                              EvidenceCitation, EvidenceRecord,
                              KnownEvidence, KnownUnderstanding, UnderstandingStatus)
@@ -93,7 +95,8 @@ def _value(item, key):
 
 
 def build_options(person: PersonState, locations: list[dict], *, reachable_location_codes,
-                  staff_tasks=None) -> list[DecisionOption | StaffWorkOption]:
+                  staff_tasks=None, room_visit_requests=None, room_visit_access=None
+                  ) -> list[DecisionOption | StaffWorkOption | RoomVisitResponseOption | RoomVisitAccessOption]:
     """Match pressures to catalogued activities in accessible, reachable spaces."""
     options = []
     for location in sorted(locations, key=lambda item: item["id"]):
@@ -199,13 +202,46 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                     estimated_duration_seconds=definition.duration_seconds,
                 ))
     options.extend(task_options)
+    if person.role == "guest":
+        for visit in sorted(room_visit_requests or [], key=lambda item: item["request_id"]):
+            purpose = StaffWorkName(visit["purpose"])
+            purpose_text = STAFF_WORK_DEFINITIONS[purpose].meaning
+            reason = ("Hotel housekeeping requests permission to enter this room. "
+                      f"Stated purpose: {purpose_text}")
+            for action, label in (
+                (RoomVisitResponseActionName.ALLOW, "Allow the housekeeping visit"),
+                (RoomVisitResponseActionName.REFUSE, "Refuse the housekeeping visit"),
+                (RoomVisitResponseActionName.IGNORE, "Ignore the knock"),
+            ):
+                options.append(RoomVisitResponseOption(
+                    id=f"room-visit:{visit['request_id']}:{action.value}",
+                    kind="room_visit_response", request_id=visit["request_id"], action=action,
+                    reason=reason, label=label, estimated_duration_seconds=0,
+                ))
+    if (person.role == "staff" and person.staff_profile
+            and person.staff_profile.job_code == StaffJobName.HOUSEKEEPER):
+        for visit in sorted(room_visit_access or [], key=lambda item: item["request_id"]):
+            reason = ("The response window ended without permission to enter. "
+                      "This does not say whether an occupant responded. "
+                      "Room occupancy is still unknown until the housekeeper uses the work key.")
+            for action, label in (
+                (RoomVisitAccessActionName.USE_KEY, "Use the work key"),
+                (RoomVisitAccessActionName.LEAVE, "Leave this room for now"),
+            ):
+                options.append(RoomVisitAccessOption(
+                    id=f"room-visit:{visit['request_id']}:{action.value}",
+                    kind="room_visit_access", request_id=visit["request_id"], action=action,
+                    reason=reason, label=label, estimated_duration_seconds=0,
+                ))
     return options
 
 
 def build_packet(request_id, simulation_time, person, locations, evidence, *,
-                 reachable_location_codes, current_evidence=None, staff_tasks=None):
+                 reachable_location_codes, current_evidence=None, staff_tasks=None,
+                 room_visit_requests=None, room_visit_access=None):
     options = build_options(person, locations, reachable_location_codes=reachable_location_codes,
-                            staff_tasks=staff_tasks)
+                            staff_tasks=staff_tasks, room_visit_requests=room_visit_requests,
+                            room_visit_access=room_visit_access)
     if not options:
         raise ValueError("a person without an eligible opportunity has no decision packet")
     return DecisionPacket(
@@ -226,6 +262,8 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                              for option in options if isinstance(option, DecisionOption)},
         staff_work_definitions={option.task_code: STAFF_WORK_DEFINITIONS[option.task_code]
                                 for option in options if isinstance(option, StaffWorkOption)},
+        room_visit_requests=room_visit_requests or [],
+        room_visit_access=room_visit_access or [],
         known_evidence=project_knowledge(person.id, evidence, as_of=simulation_time),
         known_understanding=project_understanding(
             person.id, evidence if current_evidence is None else current_evidence, as_of=simulation_time),

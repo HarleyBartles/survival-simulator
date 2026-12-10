@@ -1,7 +1,9 @@
 from django.test import SimpleTestCase
 from pydantic import ValidationError
 
-from world.codex import DecisionOption, PersonState, StaffWorkName, StaffWorkOption
+from world.codex import (DecisionOption, PersonState, RoomVisitAccessActionName,
+                         RoomVisitAccessOption, RoomVisitResponseActionName,
+                         RoomVisitResponseOption, StaffJobName, StaffWorkName, StaffWorkOption)
 from world.knowledge import EvidenceRecord
 from world.rules import (build_options as evaluate_options, build_packet as freeze_packet,
                          project_knowledge, project_understanding)
@@ -19,6 +21,16 @@ def build_packet(request_id, simulation_time, person, locations, evidence, curre
         request_id, simulation_time, person, locations, evidence,
         reachable_location_codes={location["id"] for location in locations},
         current_evidence=current_evidence,
+    )
+
+
+def work_packet(request_id, simulation_time, person, locations, staff_tasks,
+                reachable_location_codes=None):
+    reachable = ({location["id"] for location in locations}
+                 if reachable_location_codes is None else reachable_location_codes)
+    return freeze_packet(
+        request_id, simulation_time, person, locations, [],
+        reachable_location_codes=reachable, staff_tasks=staff_tasks,
     )
 
 
@@ -196,6 +208,123 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         )
 
         self.assertEqual(options, [])
+
+    def test_guest_room_cleaning_competes_with_needs_only_for_housekeeper_and_stays_bounded(self):
+        locations = [
+            {"id": "corridor", "name": "Corridor", "activities": [],
+             "access_roles": ["guest", "staff"], "setting": "quiet_public"},
+            {"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
+             "access_roles": ["guest", "staff"], "setting": "dining"},
+            {"id": "room-001", "name": "Room 1", "activities": ["rest"],
+             "access_roles": ["guest", "staff"], "party_code": "party-001", "setting": "private"},
+        ]
+        housekeeper = PersonState(
+            id="housekeeper-1", name="Casey", role="staff", age=30, gender="female",
+            location_id="corridor", known_location_codes=["corridor", "restaurant", "room-001"],
+            needs={"hunger": 0.9, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0},
+            traits={"composure": 0.5, "risk_tolerance": 0.5, "patience": 0.5,
+                    "social_preference": 0.5},
+            staff_profile={"job_code": "housekeeper", "title": "Housekeeper",
+                           "department": "housekeeping",
+                           "reports_to": {"id": "manager", "name": "Manager",
+                                           "job_code": "hotel_manager"}},
+        )
+        cook = PersonState.model_validate({
+            **housekeeper.model_dump(mode="python"),
+            "id": "cook-1",
+            "staff_profile": {"job_code": "cook", "title": "Cook", "department": "kitchen",
+                              "reports_to": {"id": "head-chef", "name": "Chef",
+                                              "job_code": "head_chef"}},
+        })
+        tasks = [{"code": f"guest_room_cleaning:room-{index:03}:001",
+                  "template_code": StaffWorkName.GUEST_ROOM_CLEANING.value,
+                  "status": "available", "target_location_id": "room-001",
+                  "owner_person_id": None} for index in range(1, 90)]
+
+        packet = work_packet("housekeeper-request", 64_800, housekeeper, locations, tasks)
+        cook_packet = work_packet("cook-request", 64_800, cook, locations, tasks)
+
+        self.assertTrue(any(isinstance(option, DecisionOption) and option.activity_code == "eat"
+                            for option in packet.options))
+        self.assertEqual(sum(isinstance(option, StaffWorkOption) for option in packet.options), 89)
+        self.assertLessEqual(len(packet.options), 255)
+        self.assertFalse(any(isinstance(option, StaffWorkOption) for option in cook_packet.options))
+
+    def test_guest_room_cleaning_is_suppressed_when_the_room_is_unknown_or_unreachable(self):
+        housekeeper = PersonState(
+            id="housekeeper-1", name="Casey", role="staff", age=30, gender="female",
+            location_id="corridor", known_location_codes=["corridor"],
+            needs={"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0},
+            traits={"composure": 0.5, "risk_tolerance": 0.5, "patience": 0.5,
+                    "social_preference": 0.5},
+            staff_profile={"job_code": "housekeeper", "title": "Housekeeper",
+                           "department": "housekeeping",
+                           "reports_to": {"id": "manager", "name": "Manager",
+                                           "job_code": "hotel_manager"}},
+        )
+        locations = [{"id": "room-001", "name": "Room 1", "activities": [],
+                      "access_roles": ["guest", "staff"], "party_code": "party-001",
+                      "setting": "private"}]
+        task = {"code": "guest_room_cleaning:room-001:001",
+                "template_code": StaffWorkName.GUEST_ROOM_CLEANING.value,
+                "status": "available", "target_location_id": "room-001", "owner_person_id": None}
+
+        unknown = evaluate_options(housekeeper, locations, reachable_location_codes={"room-001"},
+                                   staff_tasks=[task])
+        unreachable = evaluate_options(housekeeper, locations, reachable_location_codes=set(),
+                                       staff_tasks=[task])
+
+        self.assertFalse(any(isinstance(option, StaffWorkOption) for option in unknown))
+        self.assertFalse(any(isinstance(option, StaffWorkOption) for option in unreachable))
+
+    def test_room_visit_response_options_require_the_persons_own_prompt(self):
+        packet = freeze_packet(
+            "request-1", 64_800, guest(), hotel_locations(), [],
+            reachable_location_codes={"room-a", "lounge"},
+            room_visit_requests=[{
+                "request_id": "room-visit:cleaning-1:001",
+                "purpose": StaffWorkName.GUEST_ROOM_CLEANING.value,
+                "requested_at": 64_800, "deadline_at": 65_100,
+            }],
+        )
+        response_options = [option for option in packet.options
+                            if isinstance(option, RoomVisitResponseOption)]
+        self.assertEqual({option.action for option in response_options},
+                         set(RoomVisitResponseActionName))
+        self.assertEqual(packet.room_visit_requests[0].request_id,
+                         "room-visit:cleaning-1:001")
+
+        invalid_packet = packet.model_dump(mode="json")
+        invalid_packet["room_visit_requests"] = []
+        with self.assertRaisesRegex(ValidationError, "own pending request"):
+            type(packet).model_validate(invalid_packet)
+
+    def test_work_key_choices_require_this_housekeepers_timed_out_request(self):
+        person = PersonState(
+            id="staff-housekeeper", name="Morgan Housekeeper", role="staff", age=35, gender="female",
+            conditions={}, location_id="room-a", known_location_codes=["room-a"],
+            staff_profile={"job_code": "housekeeper", "title": "Housekeeper",
+                           "department": "housekeeping",
+                           "reports_to": {"id": "staff-manager", "name": "Manager",
+                                           "job_code": "hotel_manager"}},
+            needs={"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0}, traits={},
+        )
+        access_prompt = {"request_id": "room-visit:cleaning:001", "task_id": "cleaning:001",
+                         "target_location_id": "room-a", "deadline_at": 65_000,
+                         "permission_granted": False}
+        packet = freeze_packet(
+            "request-1", 65_000, person, hotel_locations(), [],
+            reachable_location_codes={"room-a"}, room_visit_access=[access_prompt],
+        )
+        access_options = [option for option in packet.options if isinstance(option, RoomVisitAccessOption)]
+
+        self.assertEqual({option.action for option in access_options}, set(RoomVisitAccessActionName))
+        self.assertEqual(packet.room_visit_access[0].request_id, access_prompt["request_id"])
+
+        invalid_packet = packet.model_dump(mode="json")
+        invalid_packet["room_visit_access"][0]["occupant_ids"] = ["guest-1"]
+        with self.assertRaisesRegex(ValidationError, "Extra inputs are not permitted"):
+            type(packet).model_validate(invalid_packet)
 
     def test_recreation_activity_has_a_distinct_broad_intention(self):
         options = build_options(guest(), hotel_locations())

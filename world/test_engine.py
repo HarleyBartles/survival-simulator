@@ -5,7 +5,7 @@ from unittest.mock import patch
 import simpy
 from django.test import SimpleTestCase
 
-from world.codex import ActivityFailureReason, StaffWorkEventName
+from world.codex import ActivityFailureReason, RoomVisitEventName, StaffWorkEventName
 from world.engine import advance_to_next_boundary
 
 
@@ -32,6 +32,121 @@ def shared_resource_snapshot():
 
 
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_room_visit_arrival_keeps_other_same_time_completion_and_task_events(self):
+        state = {
+            "simulation_time": 100,
+            "people": [
+                {"id": "housekeeper", "role": "staff", "job_code": "housekeeper",
+                 "location_id": "corridor", "needs": {
+                     "hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0}},
+                {"id": "guest", "role": "guest", "location_id": "restaurant",
+                 "intention": "obtain_food", "needs": {
+                     "hunger": 0.5, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0}},
+                {"id": "cook", "role": "staff", "job_code": "cook", "location_id": "kitchen",
+                 "needs": {"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0}},
+            ],
+            "locations": [
+                {"id": "corridor", "activities": [], "capacities": {}},
+                {"id": "room-1", "activities": [], "capacities": {}, "party_code": "party-1"},
+                {"id": "restaurant", "activities": ["eat"], "capacities": {"eat": 1}},
+                {"id": "kitchen", "activities": [], "capacities": {}},
+            ],
+            "connections": [],
+            "staff_tasks": [
+                {"id": "clean-room-1", "template_code": "guest_room_cleaning", "status": "claimed",
+                 "target_location_id": "room-1", "available_at": 100, "expires_at": 1000,
+                 "owner_person_id": "housekeeper", "responses": []},
+                {"id": "kitchen-preparation:002", "template_code": "kitchen_preparation",
+                 "status": "scheduled", "target_location_id": "kitchen", "available_at": 110,
+                 "expires_at": 200, "owner_person_id": None, "review_at": None, "responses": []},
+            ],
+            "activities": [
+                {"id": 1, "person_id": "housekeeper", "activity_code": "guest_room_cleaning",
+                 "staff_task_id": "clean-room-1", "target_location_id": "room-1",
+                 "route": [{"to": "room-1", "seconds": 10}], "route_index": 0,
+                 "stage": "travel", "status": "running", "remaining_seconds": 10,
+                 "duration_seconds": 600, "created_sequence": 1},
+                {"id": 2, "person_id": "guest", "activity_code": "eat",
+                 "target_location_id": "restaurant", "route": [], "route_index": 0,
+                 "stage": "service", "status": "running", "remaining_seconds": 10,
+                 "duration_seconds": 10, "created_sequence": 2},
+            ],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 110)
+        self.assertEqual(result["activities"][0]["status"], "waiting_access")
+        self.assertEqual(result["activities"][1]["status"], "complete")
+        self.assertGreater(result["people"][1]["needs"]["hunger"], 0.25)
+        self.assertLess(result["people"][1]["needs"]["hunger"], 0.3)
+        self.assertIsNone(result["people"][1]["intention"])
+        self.assertEqual(result["staff_tasks"][1]["status"], "available")
+        self.assertEqual({event["kind"] for event in result["events"]}, {
+            "person_arrived", RoomVisitEventName.ARRIVED.value, "activity_completed",
+            "intention_completed", StaffWorkEventName.AVAILABLE.value,
+        })
+
+    def test_pending_room_visit_deadline_is_a_simulation_boundary(self):
+        state = {
+            "simulation_time": 100,
+            "people": [{"id": "housekeeper", "role": "staff", "job_code": "housekeeper",
+                        "location_id": "room-1", "needs": {"hunger": 0, "thirst": 0, "fatigue": 0,
+                                                                 "recreation": 0, "danger": 0}}],
+            "locations": [{"id": "room-1", "activities": [], "capacities": {}, "party_code": "party-1"}],
+            "connections": [], "activities": [], "staff_tasks": [],
+            "room_visit_requests": [{"id": "visit-1", "status": "pending", "deadline_at": 125,
+                                      "requester_id": "housekeeper", "activity_id": 1,
+                                      "task_id": "clean-1", "target_location_id": "room-1",
+                                      "causal_event_sequence": 9}],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 125)
+        self.assertEqual(result["events"], [{
+            "kind": RoomVisitEventName.DEADLINE_REACHED.value, "time": 125,
+            "person_id": "housekeeper", "activity_id": 1, "task_id": "clean-1",
+            "request_id": "visit-1", "location_id": "room-1", "causal_event_sequence": 9,
+        }])
+
+    def test_housekeeper_stops_at_occupied_room_door_before_cleaning(self):
+        state = {
+            "simulation_time": 100,
+            "people": [
+                {"id": "housekeeper", "role": "staff", "job_code": "housekeeper",
+                 "location_id": "corridor", "needs": {"hunger": 0, "thirst": 0, "fatigue": 0,
+                                                           "recreation": 0, "danger": 0}},
+                {"id": "guest", "role": "guest", "location_id": "room-1",
+                 "needs": {"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0,
+                           "danger": 0}},
+            ],
+            "locations": [
+                {"id": "corridor", "activities": [], "capacities": {}, "party_code": None},
+                {"id": "room-1", "activities": [], "capacities": {}, "party_code": "party-1"},
+            ],
+            "connections": [],
+            "activities": [{"id": 1, "person_id": "housekeeper",
+                            "activity_code": "guest_room_cleaning", "target_location_id": "room-1",
+                            "staff_task_id": "clean-room-1", "route": [{"to": "room-1", "seconds": 10}],
+                            "route_index": 0, "stage": "travel", "status": "running",
+                            "remaining_seconds": 10, "duration_seconds": 600, "created_sequence": 1}],
+            "staff_tasks": [{"id": "clean-room-1", "template_code": "guest_room_cleaning",
+                             "status": "claimed", "target_location_id": "room-1", "available_at": 0,
+                             "expires_at": 1000, "owner_person_id": "housekeeper", "review_at": None,
+                             "responses": []}],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 110)
+        self.assertEqual(result["people"][0]["location_id"], "room-1")
+        self.assertEqual(result["activities"][0]["status"], "waiting_access")
+        self.assertEqual(result["staff_tasks"][0]["status"], "claimed")
+        self.assertEqual([event["kind"] for event in result["events"]], [
+            "person_arrived", RoomVisitEventName.ARRIVED.value,
+        ])
+
     def test_deferred_work_reopens_only_its_person_at_the_declared_review_time(self):
         state = {
             "simulation_time": 0,

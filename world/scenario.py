@@ -9,7 +9,8 @@ from faker import Faker
 
 from world.bootstrap import EVENT as BOOTSTRAP_EVENT, simulate_bootstrap_day
 from world.codex import (StaffJobName, StaffWorkEventName, StaffWorkName,
-                         STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS, StaffWorkStatusName)
+                         STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS, StaffWorkStatusName,
+                         StaffWorkTargetScopeName)
 from world.models import Connection, Evidence, Location, Person, Run, StaffTask, WorldEvent
 from world.map_layout import doorway_between, grid_capacity
 from world.knowledge import EvidenceKind
@@ -116,15 +117,15 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
 
     location_specs = [
         ("lobby", "Lobby", 0, 800, 400, 300, 200, 100, ["read"], {}, ["guest", "staff"], "", "quiet_public"),
-        ("reception", "Reception", 0, 800, 250, 200, 150, 20, [], {}, ["guest", "staff"], "", "quiet_public"),
-        ("manager-office", "Manager's office", 0, 1000, 250, 220, 150, 8, [], {}, ["staff"], "", "staff_only"),
-        ("staff-room", "Staff room", 0, 1220, 250, 200, 150, 12, ["read", "watch_tv", "rest"],
+        ("reception", "Reception", 0, 850, 250, 200, 150, 20, [], {}, ["guest", "staff"], "", "quiet_public"),
+        ("manager-office", "Manager's office", 0, 1050, 250, 220, 150, 8, [], {}, ["staff"], "", "staff_only"),
+        ("staff-room", "Staff room", 0, 600, 250, 250, 150, 12, ["read", "watch_tv", "rest"],
          {"read": 4, "watch_tv": 4, "rest": 4}, ["staff"], "", "staff_only"),
-        ("kitchen", "Kitchen", 0, 1420, 250, 270, 200, 24, [], {}, ["staff"], "", "staff_only"),
+        ("kitchen", "Kitchen", 0, 600, 0, 250, 250, 24, [], {}, ["staff"], "", "staff_only"),
         ("security-post", "Security post", 0, 500, 540, 300, 150, 12, [], {}, ["staff"], "", "staff_only"),
         ("corridor-f0", "Ground floor corridor", 0, 220, 400, 580, 140, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
-        ("restaurant", "Restaurant", 0, 100, 0, 250, 400, 100, ["eat"], {"eat": 4}, ["guest", "staff"], "", "dining"),
-        ("lounge", "Lounge", 0, 350, 0, 250, 400, 100, ["drink", "watch_tv", "play_games", "read"],
+        ("restaurant", "Restaurant", 0, 350, 0, 250, 400, 100, ["eat"], {"eat": 4}, ["guest", "staff"], "", "dining"),
+        ("lounge", "Lounge", 0, 100, 0, 250, 400, 100, ["drink", "watch_tv", "play_games", "read"],
          {"drink": 2, "watch_tv": 4, "play_games": 4, "read": 4}, ["guest", "staff"], "", "communal"),
         ("stairs-f0", "Ground floor stairs", 0, 0, 400, 220, 244, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
     ]
@@ -147,8 +148,8 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
     }
     edges = [
         ("lobby", "corridor-f0", 45), ("reception", "lobby", 30),
-        ("manager-office", "reception", 30), ("manager-office", "staff-room", 30),
-        ("staff-room", "kitchen", 30),
+        ("manager-office", "reception", 30), ("staff-room", "reception", 30),
+        ("staff-room", "kitchen", 30), ("restaurant", "kitchen", 30),
         ("security-post", "corridor-f0", 35),
         ("corridor-f0", "restaurant", 50), ("corridor-f0", "lounge", 55),
         ("corridor-f0", "stairs-f0", 35),
@@ -316,24 +317,35 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
         eligible_people.sort(key=lambda person: person.code)
         if not eligible_people:
             raise ValueError(f"Staff work {template_code.value!r} has no eligible staff in this scenario")
-        for occurrence in range(definition.occurrence_count):
-            task_code = f"{template_code.value}:{occurrence + 1:03}"
-            available_at = definition.first_available_at + occurrence * definition.recurrence_interval_seconds
-            expires_at = available_at + definition.recurrence_interval_seconds
-            event_key = f"task-available:{task_code}" if available_at == START_TIME else None
-            status = (StaffWorkStatusName.AVAILABLE.value if available_at <= START_TIME
-                      else StaffWorkStatusName.SCHEDULED.value)
-            task_specs.append({"code": task_code, "template_code": template_code.value,
-                               "status": status, "target": definition.location_code,
-                               "available_at": available_at, "expires_at": expires_at,
-                               "event_key": event_key})
-            if event_key:
-                event_specs.append({"key": event_key, "time": available_at, "priority": 8,
-                                    "kind": StaffWorkEventName.AVAILABLE.value,
-                                    "actors": [person.code for person in eligible_people],
-                                    "location": definition.location_code,
-                                    "payload": {"task_id": task_code, "task_code": template_code.value,
-                                                "available_at": available_at}})
+        if definition.target_scope == StaffWorkTargetScopeName.FIXED_LOCATION:
+            target_codes = [definition.location_code]
+        elif definition.target_scope == StaffWorkTargetScopeName.GUEST_ROOMS:
+            target_codes = sorted(location.code for location in locations.values() if location.party_code)
+        else:
+            raise ValueError(f"Unsupported staff work target scope {definition.target_scope!r}")
+        if not target_codes:
+            raise ValueError(f"Staff work {template_code.value!r} resolved no target locations")
+        for target_code in target_codes:
+            for occurrence in range(definition.occurrence_count):
+                task_code = (f"{template_code.value}:{occurrence + 1:03}"
+                             if definition.target_scope == StaffWorkTargetScopeName.FIXED_LOCATION else
+                             f"{template_code.value}:{target_code}:{occurrence + 1:03}")
+                available_at = definition.first_available_at + occurrence * definition.recurrence_interval_seconds
+                expires_at = available_at + definition.recurrence_interval_seconds
+                event_key = f"task-available:{task_code}" if available_at == START_TIME else None
+                status = (StaffWorkStatusName.AVAILABLE.value if available_at <= START_TIME
+                          else StaffWorkStatusName.SCHEDULED.value)
+                task_specs.append({"code": task_code, "template_code": template_code.value,
+                                   "status": status, "target": target_code,
+                                   "available_at": available_at, "expires_at": expires_at,
+                                   "event_key": event_key})
+                if event_key:
+                    event_specs.append({"key": event_key, "time": available_at, "priority": 8,
+                                        "kind": StaffWorkEventName.AVAILABLE.value,
+                                        "actors": [person.code for person in eligible_people],
+                                        "location": target_code,
+                                        "payload": {"task_id": task_code, "task_code": template_code.value,
+                                                    "available_at": available_at}})
     road_report_key = "road-closure-report"
     event_specs.append({"key": road_report_key, "time": STORM_TIME, "priority": 1,
                         "kind": "road_closure_report_received", "actors": [manager.code],

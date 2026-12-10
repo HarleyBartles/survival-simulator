@@ -4,7 +4,8 @@ from pydantic import ValidationError
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          CONTRACT_VERSION, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS, TRAIT_DEFINITIONS, DecisionOption,
-                         DecisionPacket, IntentionName, PersonState, StaffWorkName)
+                         DecisionPacket, IntentionName, PersonState, RoomVisitAccessActionName,
+                         StaffWorkName)
 from world.decision import DecisionError, JevProvider, ScriptedProvider
 
 
@@ -75,6 +76,46 @@ def task_packet(*, action="accept", status="available", owner=None):
 
 
 class DecisionProviderTests(SimpleTestCase):
+    def test_room_access_choices_are_explained_to_both_decision_providers(self):
+        raw = packet().model_dump(mode="json")
+        raw["person"]["role"] = "staff"
+        raw["person"]["staff_profile"] = {
+            "job_code": "housekeeper", "title": "Housekeeper", "department": "housekeeping",
+            "reports_to": {"id": "manager", "name": "Manager", "job_code": "hotel_manager"},
+        }
+        raw["room_visit_access"] = [{
+            "request_id": "room-visit:clean-room-1:001", "task_id": "clean-room-1",
+            "target_location_id": "room-1", "deadline_at": 65_100,
+            "permission_granted": False,
+        }]
+        raw["options"] = [{
+            "id": f"room-visit:room-visit:clean-room-1:001:{action.value}",
+            "kind": "room_visit_access", "request_id": "room-visit:clean-room-1:001",
+            "action": action.value, "reason": "No permission was granted; occupancy remains unknown.",
+            "label": label, "estimated_duration_seconds": 0,
+        } for action, label in ((RoomVisitAccessActionName.USE_KEY, "Use the work key"),
+                                (RoomVisitAccessActionName.LEAVE, "Leave this room for now"))]
+        typed = DecisionPacket.model_validate(raw)
+        calls = []
+
+        def transport(endpoint, body, headers, timeout):
+            calls.append(body)
+            return 200, {"model": "jev-prototype", "usage": {}, "answers": {
+                "request-1": {"type": "choice", "choice": typed.options[0].id,
+                              "probabilities": {option.id: 0.5 for option in typed.options}}
+            }}
+
+        scripted_answer, _ = ScriptedProvider().choose(typed)
+        jev_answer, _ = JevProvider(route="typesafe", api_key="test-key", transport=transport).choose(typed)
+
+        self.assertIn(scripted_answer.option_id, {option.id for option in typed.options})
+        self.assertEqual(jev_answer.option_id, typed.options[0].id)
+        criteria = calls[0]["questions"]["request-1"]["criteria"]
+        self.assertIn("Use the work key", criteria[typed.options[0].id])
+        self.assertIn("without permission to enter", criteria[typed.options[0].id])
+        self.assertIn("does not say whether any individual occupant responded", criteria[typed.options[0].id])
+        self.assertNotIn("occupants", str(calls[0]["state"]))
+
     def test_frozen_packet_rejects_an_intention_not_supported_by_activity_pressure(self):
         raw = packet().model_dump(mode="json")
         raw["options"][0]["intention_code"] = "obtain_drink"
@@ -151,7 +192,7 @@ class DecisionProviderTests(SimpleTestCase):
 
     def test_packet_rejects_the_previous_contract_revision(self):
         raw = packet().model_dump(mode="json")
-        raw["contract_version"] = 5
+        raw["contract_version"] = CONTRACT_VERSION - 1
 
         with self.assertRaises(ValidationError):
             DecisionPacket.model_validate(raw)

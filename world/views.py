@@ -1,6 +1,7 @@
 import json
 
 from django.db import DatabaseError
+from django.db.migrations.exceptions import InconsistentMigrationHistory
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
@@ -11,6 +12,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          TRAIT_DEFINITIONS, serialize_catalog)
 from world.decision import DecisionError
 from world.models import Run
+from world.middleware import pending_migrations
 from world.services import (advance_run, clock_label, create_run, resolve_decisions,
                             serialize_person, serialize_run)
 from world.scenario import MAX_PERSON_COUNT, MINIMUM_PERSON_COUNT
@@ -35,7 +37,15 @@ def _error(error):
 
 @require_http_methods(["GET"])
 def health(request):
-    return JsonResponse({"status": "ok", "database": "mysql", "engine": "simpy"})
+    try:
+        pending = pending_migrations()
+    except (DatabaseError, InconsistentMigrationHistory):
+        return JsonResponse({"status": "unavailable", "database": "mysql", "engine": "simpy",
+                             "schema": "unknown"}, status=503)
+    if pending:
+        return JsonResponse({"status": "unavailable", "database": "mysql", "engine": "simpy",
+                             "schema": "migrations_pending", "pending_migrations": pending}, status=503)
+    return JsonResponse({"status": "ok", "database": "mysql", "engine": "simpy", "schema": "current"})
 
 
 @require_http_methods(["GET"])
