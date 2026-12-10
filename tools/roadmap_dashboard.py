@@ -89,15 +89,17 @@ def roadmap_records(markdown, plans):
         )
         child_stages = [f"{stage_id}.{suffix}".replace(".", "")
                         for suffix in dict.fromkeys(child_suffixes)]
-        child_plans = [plan for child_stage in child_stages
-                       for plan in plans_by_stage.get(child_stage, [])]
+        child_plan_groups = [plans_by_stage.get(child_stage, [])
+                             for child_stage in child_stages]
+        child_plans = [plan for group in child_plan_groups for plan in group]
 
         if exact_plans:
             status = aggregate_status(exact_plans)
             active_plan = next((plan for plan in exact_plans
                                 if plan["status"] == "in progress"), None)
         elif child_stages:
-            status = aggregate_status(child_plans) if len(child_plans) == len(child_stages) else "pending"
+            every_child_has_a_plan = all(child_plan_groups)
+            status = aggregate_status(child_plans) if every_child_has_a_plan else "pending"
             active_plan = next((plan for plan in child_plans
                                 if plan["status"] == "in progress"), None)
             if active_plan:
