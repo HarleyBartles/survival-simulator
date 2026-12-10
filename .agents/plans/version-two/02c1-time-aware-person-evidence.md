@@ -79,4 +79,4 @@ Django 6.1 supports filtering supported window expressions, and its built-in MyS
 - [x] Update the feature map from implementation, noting that stored/frozen evidence is time-aware while derived current understanding is still future work.
 - [x] Run focused knowledge, provider packet and person API tests, then backend `manage.py test world --keepdb`, frontend lint and production build.
 - [x] Run `git diff --check`; confirm no generated DB, output, cache or environment files are staged.
-- [ ] Commit the implementation/docs, publish a PR into `codex/version-2-simpy`, obtain a fresh independent Luna review of the exact final head, and merge only when review and configured checks are green. Fast-forward v2 after merge.
+- [x] Commit the implementation/docs, publish PR #47 into `codex/version-2-simpy`, obtain a fresh independent Luna review of the exact final head, merge with no configured checks after its review was green, and fast-forward v2 to `89b6b1f`.
