@@ -859,7 +859,25 @@ def _apply_boundary(boundary_id):
                                         task=task, person=participant,
                                         defaults={"deferred_until": review_at, "causal_decision": request},
                                     )
-                            retry_person_codes.update(_eligible_staff_codes(run, definition))
+                            deferred_codes = set(task.responses.filter(
+                                deferred_until__gt=run.simulation_time,
+                            ).values_list("person__code", flat=True))
+                            eligible_codes = [code for code in _eligible_staff_codes(run, definition)
+                                              if code not in deferred_codes]
+                            retry_person_codes.update(eligible_codes)
+                            reopened_event = WorldEvent.objects.create(
+                                run=run, sequence=next_event_sequence,
+                                simulation_time=run.simulation_time,
+                                kind=StaffWorkEventName.AVAILABLE.value,
+                                actors=eligible_codes, location=task.target,
+                                causal_event_sequence=declined_event.sequence,
+                                causal_decision=request,
+                                payload={"task_id": task.code, "task_code": task.template_code,
+                                         "released_after_offer_decline": True},
+                            )
+                            task.causal_event = reopened_event
+                            task.save(update_fields=["causal_event"])
+                            next_event_sequence += 1
             elif isinstance(selected, RoomVisitAccessOption):
                 occupancy_observed = False
                 visit = RoomVisitRequest.objects.select_for_update().select_related(
@@ -1295,7 +1313,8 @@ def advance_run(run):
                         StaffTaskResponse.objects.update_or_create(
                             task=task, person=participant,
                             defaults={"deferred_until": review_at,
-                                      "causal_decision_id": item.get("causal_decision_id")},
+                                      "causal_decision_id": (item.get("causal_decision_id")
+                                                             or item.get("offer_decision_id"))},
                         )
                 affected.update(_eligible_staff_codes(current_run, definition))
             activity = activities.get(item.get("activity_id"))
@@ -1315,6 +1334,26 @@ def advance_run(run):
                 available_event_sequences[item["task_id"]] = next_event_sequence
             elif item["kind"] == StaffWorkEventName.OFFER_EXPIRED.value:
                 task_causal_event_sequences[item["task_id"]] = next_event_sequence
+                if (item.get("outcome") == StaffTaskOfferExpiryOutcomeName.RETURNED_TO_AVAILABLE.value
+                        and task is not None):
+                    deferred_codes = set(task.responses.filter(
+                        deferred_until__gt=current_run.simulation_time,
+                    ).values_list("person__code", flat=True))
+                    eligible_codes = [code for code in _eligible_staff_codes(current_run, definition)
+                                      if code not in deferred_codes]
+                    reopened_sequence = next_event_sequence + 1
+                    event_rows.append(WorldEvent(
+                        run=current_run, sequence=reopened_sequence,
+                        simulation_time=item["time"], kind=StaffWorkEventName.AVAILABLE.value,
+                        actors=eligible_codes, location=location,
+                        causal_event_sequence=next_event_sequence,
+                        causal_decision_id=(item.get("causal_decision_id")
+                                            or item.get("offer_decision_id")),
+                        payload={"task_id": task.code, "task_code": task.template_code,
+                                 "released_after_offer_expiry": True},
+                    ))
+                    task_causal_event_sequences[item["task_id"]] = reopened_sequence
+                    next_event_sequence += 1
             next_event_sequence += 1
         WorldEvent.objects.bulk_create(event_rows)
         arrival_events = {str(event.payload["activity_id"]): event for event in event_rows

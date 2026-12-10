@@ -2,6 +2,7 @@ import json
 
 from django.db import IntegrityError, transaction
 from django.test import TestCase
+from django.urls import reverse
 
 from world.codex import (STAFF_WORK_DEFINITIONS, DecisionPacket, StaffTaskOfferActionName,
                          StaffTaskOfferConflictName,
@@ -327,6 +328,25 @@ class StaffTaskOfferPacketTests(TestCase):
             self.assertEqual(response.causal_decision_id, decision.pk)
         self.assertEqual(decline_event.causal_event_sequence, created_event.sequence)
         self.assertEqual(decline_event.causal_decision_id, decision.pk)
+        reopened_event = self.run.events.get(
+            kind=StaffWorkEventName.AVAILABLE.value,
+            causal_event_sequence=decline_event.sequence,
+        )
+        self.assertEqual(set(reopened_event.actors),
+                         {"staff-cook-2", "staff-cook-3", "staff-cook-4"})
+        next_boundary = self.run.boundaries.order_by("-sequence").first()
+        for code in reopened_event.actors:
+            request = next_boundary.decisions.get(person__code=code)
+            self.assertIn(reopened_event.sequence, request.causal_event_sequences)
+            self.assertNotIn(decline_event.sequence, request.causal_event_sequences)
+        worker_detail = self.client.get(reverse(
+            "person-detail", args=[self.run.pk, "staff-cook-2"],
+        )).json()
+        worker_events = worker_detail["events"]
+        self.assertTrue(any(item["sequence"] == reopened_event.sequence for item in worker_events))
+        self.assertFalse(any(item["kind"] in {
+            StaffWorkEventName.OFFER_CREATED.value, StaffWorkEventName.OFFER_DECLINED.value,
+        } for item in worker_events))
 
     def test_same_boundary_claim_and_offer_cannot_both_take_one_task(self):
         chef = self.run.people.get(code="staff-head-chef")
@@ -388,6 +408,10 @@ class StaffTaskOfferPacketTests(TestCase):
     def test_expiry_commits_task_release_event_cooldown_and_new_worker_choices_atomically(self):
         chef = self.run.people.get(code="staff-head-chef")
         cook = self.run.people.get(code="staff-cook-1")
+        offer_boundary = freeze_decisions(self.run, person_codes=[chef.code])
+        offer_decision = offer_boundary.decisions.get(person=chef)
+        offer_boundary.status = Boundary.Status.APPLIED
+        offer_boundary.save(update_fields=["status"])
         task = self.run.staff_tasks.get(code="kitchen_preparation:001")
         task.expires_at = self.run.simulation_time + 3_600
         task.status = StaffTask.Status.OFFERED
@@ -398,6 +422,7 @@ class StaffTaskOfferPacketTests(TestCase):
             run=self.run, sequence=self.run.events.order_by("-sequence").first().sequence + 1,
             simulation_time=self.run.simulation_time, kind=StaffWorkEventName.OFFER_CREATED.value,
             actors=sorted([chef.code, cook.code]), location=task.target,
+            causal_decision=offer_decision,
             payload={"task_id": task.code, "target_person_id": cook.code},
         )
         task.causal_event = created_event
@@ -413,13 +438,26 @@ class StaffTaskOfferPacketTests(TestCase):
         self.assertIsNone(task.offered_by_id)
         self.assertIsNone(task.offered_to_id)
         self.assertIsNone(task.offer_expires_at)
-        self.assertEqual(task.causal_event_id, expiry_event.pk)
         self.assertEqual(expiry_event.causal_event_sequence, created_event.sequence)
         self.assertEqual(expiry_event.payload["outcome"],
                          StaffTaskOfferExpiryOutcomeName.RETURNED_TO_AVAILABLE.value)
+        self.assertEqual(expiry_event.causal_decision_id, offer_decision.pk)
         self.assertEqual({person.code for person in (chef, cook)
                           if task.responses.filter(person=person).exists()}, {chef.code, cook.code})
+        self.assertTrue(all(response.causal_decision_id == offer_decision.pk
+                            for response in task.responses.filter(person__in=(chef, cook))))
+        reopened_event = self.run.events.get(
+            kind=StaffWorkEventName.AVAILABLE.value,
+            causal_event_sequence=expiry_event.sequence,
+        )
+        self.assertEqual(set(reopened_event.actors),
+                         {"staff-cook-2", "staff-cook-3", "staff-cook-4"})
+        self.assertEqual(reopened_event.causal_decision_id, offer_decision.pk)
+        self.assertEqual(task.causal_event_id, reopened_event.pk)
         next_boundary = self.run.boundaries.order_by("-sequence").first()
         decision_people = set(next_boundary.decisions.values_list("person__code", flat=True))
         self.assertTrue({"staff-cook-2", "staff-cook-3", "staff-cook-4"}.issubset(decision_people))
         self.assertTrue({chef.code, cook.code}.isdisjoint(decision_people))
+        for code in reopened_event.actors:
+            request = next_boundary.decisions.get(person__code=code)
+            self.assertIn(reopened_event.sequence, request.causal_event_sequences)

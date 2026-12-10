@@ -102,12 +102,14 @@
 - Offer creation records the supervisor decision and causal offer event, reserves the task, and queues the target for a decision when they are idle.
 - Acceptance validates the frozen task/offer revision, target, direct supervisor, role, task scope, owner limit and reachability before one transaction records acceptance, claims the task and starts the existing timed work activity.
 - Decline and expiry clear the reservation and restore `AVAILABLE` (or `EXPIRED` when the task's own deadline has passed). Use the existing typed review interval bounded by `task.expires_at`; no arbitrary wall-clock timeout.
+- When a decline or expiry returns a task to the pool, emit a scoped availability event for only the eligible workers who are not in cooldown. Link it to the decline/expiry outcome and preserve the original offer decision on expiry-created cooldown rows.
 
 - [x] Implement offer, accept, decline and expiry transitions under the existing run/task row locks. Record each result with its decision and causal offer event; make retries idempotent.
 - [x] Add offer-expiry time to the deterministic due-work schedule. At equal times, expire before exposing ordinary claim options; the old target cannot accept after expiry.
 - [x] Prove a supervisor cannot offer another supervisor's task, an ineligible job cannot accept, and two same-boundary claimant/offer decisions cannot both obtain one task. A losing frozen choice records a causal conflict and does not roll back the winning outcome or fail the boundary; stale/duplicate responses leave one valid outcome.
 - [x] Prove an offer received during an activity neither interrupts that activity nor forces a decision; the offer is presented at the next activity completion boundary if it has not expired.
 - [x] Prove scheduled housekeeping availability wakes only the eligible worker and direct supervisor together, while unrelated supervisors and busy people are not added to the decision boundary.
+- [x] Prove workers awakened after decline or expiry receive a causal link to a scoped task-availability event, while the private offer remains limited to its participants.
 
 ### Task 5: Make offers visible in run inspection
 
