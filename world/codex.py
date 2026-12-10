@@ -7,8 +7,8 @@ from enum import StrEnum
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
 
-CONTRACT_VERSION = 2
-CONTRACT_ID = "hotel-person-decision-v2"
+CONTRACT_VERSION = 3
+CONTRACT_ID = "hotel-person-decision"
 
 
 class PressureName(StrEnum):
@@ -42,7 +42,8 @@ class ConditionName(StrEnum):
 
 CODEX = {
     "need": "A changing condition that can create pressure for an action.",
-    "pressure": "A normalized scalar from 0 (satisfied or absent) to 1 (highest defined urgency).",
+    "pressure": "A normalized urgency scalar from 0 (no current pressure) to 1 (highest defined urgency); intermediate values are model intensity, not probability.",
+    "simulation_time": "Integer simulated seconds since Day 1 00:00, never wall time; 64,800 seconds is Day 1 18:00.",
     "evidence": "A sourced fact known by one person, learned at one time, about an effective time.",
     "intention": "A person's current chosen goal. It does not grant hidden knowledge or make an action feasible.",
     "opportunity": "An engine-verified action that can address a current pressure or duty.",
@@ -190,8 +191,8 @@ class DecisionPacket(TypedModel):
     contract_id: str
     contract_version: StrictInt
     simulation_time: int = Field(ge=0)
+    terms: dict[str, str]
     person: PersonState
-    pressures: dict[str, NormalizedScalar]
     pressure_definitions: dict[str, dict]
     trait_definitions: dict[str, dict] = Field(default_factory=dict)
     condition_definitions: dict[str, dict] = Field(default_factory=dict)

@@ -4,7 +4,7 @@
 
 **Goal:** Make Jev receive a structured person-centred state and a concise description of why each engine-eligible option fits the current situation.
 
-**Architecture:** Keep simulation eligibility and execution in the engine. Send Pydantic's JSON-mode packet state as an object and map each stable option ID to its label, existing eligibility reason, setting and estimated simulated duration. Remove the duplicate top-level pressure values so the person's need scalars have one packet source. Keep provider network calls and answer validation unchanged.
+**Architecture:** Keep simulation eligibility and execution in the engine. Send Pydantic's JSON-mode packet state as an object, including canonical codex meanings for normalized pressure and simulation time, and map each stable option ID to its label, existing eligibility reason, setting and estimated simulated duration. Remove duplicate top-level pressure values so the person's need scalars have one packet source. Keep provider network calls and answer validation unchanged.
 
 **Tech Stack:** Python 3.12, Django 6.1, Pydantic 2.14, TypeSafe System One API, OpenRouter Decisions API, MySQL.
 
@@ -46,21 +46,21 @@
 - Keep `CONTRACT_ID` stable and unversioned; set the sole numeric `CONTRACT_VERSION` to 3.
 - Keep `DecisionPacket` option IDs and `ChoiceAnswer` shape unchanged.
 
-- [ ] **Step 1: Add a behavioral test for a valid packet with one pressure source**
+- [x] **Step 1: Add a behavioral test for a valid packet with one pressure source**
 
 Create a packet with hunger `0.7` and an eat option, without a top-level `pressures` argument. Assert the packet accepts it and scripted selection chooses the eat option from `person.needs`. Add a second offered option and packet where recreation is greatest and assert the recreation option is selected. Add a negative test that an otherwise valid packet at contract revision 2 is rejected.
 
-- [ ] **Step 2: Run the focused tests and confirm the old contract rejects the new packet**
+- [x] **Step 2: Run the focused tests and confirm the old contract rejects the new packet**
 
 Run: `& 'Z:\_agent-scratch\survival-simulator\v2-validation-venv\Scripts\python.exe' manage.py test world.test_rules world.test_decision --keepdb`
 
 Expected before implementation: the new packet fails because the old `DecisionPacket` requires duplicate top-level pressure values; the stale-revision negative assertion also fails because revision 2 is still accepted.
 
-- [ ] **Step 3: Remove duplicate field, version the contract once, and update scripted decision logic**
+- [x] **Step 3: Remove duplicate field, version the contract once, and update scripted decision logic**
 
 Delete the `pressures` field from `DecisionPacket`, remove its construction in `build_packet`, and change `ScriptedProvider` to rank `packet.person.needs`. In `world/codex.py`, remove the embedded `-v2` suffix from `CONTRACT_ID` and increment `CONTRACT_VERSION` from 2 to 3. Keep the stable contract identity and changing numeric revision separate. Do not alter option ordering or mechanics.
 
-- [ ] **Step 4: Run focused tests**
+- [x] **Step 4: Run focused tests**
 
 Run: `& 'Z:\_agent-scratch\survival-simulator\v2-validation-venv\Scripts\python.exe' manage.py test world.test_rules world.test_decision --keepdb`
 
@@ -77,21 +77,21 @@ Expected: all focused tests pass.
 - Each `criteria[option.id]` remains a string and contains the option label, `reason`, setting meaning when present, and estimated duration in simulated seconds.
 - The option ID remains the opaque answer key; do not add internal target IDs to criterion prose.
 
-- [ ] **Step 1: Strengthen provider-wire tests**
+- [x] **Step 1: Strengthen provider-wire tests**
 
-For both `typesafe` and `openrouter`, capture the request body and assert `state` is an object containing the packet contract, person, pressure definitions and packet's owner-scoped `known_facts`. Assert `state` has no `options` or duplicate `pressures` member. Assert each criterion explains its label, eligibility reason, setting and simulated duration. Existing `world.test_rules` coverage proves another person's evidence is excluded before packet construction.
+For both `typesafe` and `openrouter`, capture the request body and assert `state` is an object containing the packet contract, canonical `terms`, person, pressure definitions and packet's owner-scoped `known_facts`. Assert the pressure term explains the normalized 0-to-1 scale and the simulation-time term defines seconds from Day 1 midnight (including that 64,800 seconds means 18:00). Assert `state` has no `options` or duplicate `pressures` member. Assert each criterion explains its label, eligibility reason, setting and simulated duration. Existing `world.test_rules` coverage proves another person's evidence is excluded before packet construction.
 
-- [ ] **Step 2: Run the focused provider tests and confirm the current wire shape fails**
+- [x] **Step 2: Run the focused provider tests and confirm the current wire shape fails**
 
 Run: `& 'Z:\_agent-scratch\survival-simulator\v2-validation-venv\Scripts\python.exe' manage.py test world.test_decision --keepdb`
 
 Expected before implementation: `state` is a string, and criteria contain only labels.
 
-- [ ] **Step 3: Encode the typed state object and criterion description**
+- [x] **Step 3: Encode the typed state object and criterion description**
 
-Serialize the frozen packet with Pydantic JSON mode into `state`. Build each criterion from the frozen option label and reason, add setting meaning from the packet's setting definitions when available, and include the estimated simulated duration. Keep stable IDs, answer validation, probability validation, retry handling, context-size guard and recorded provider evidence.
+Serialize the frozen packet with Pydantic JSON mode into `state`. Add the canonical `CODEX` dictionary to the packet once, with explicit normalized pressure endpoints and simulation-time units. Build each criterion from the frozen option label and reason, add setting meaning from the packet's setting definitions when available, and include the estimated simulated duration. Keep stable IDs, answer validation, probability validation, retry handling, context-size guard and recorded provider evidence.
 
-- [ ] **Step 4: Run focused provider tests**
+- [x] **Step 4: Run focused provider tests**
 
 Run: `& 'Z:\_agent-scratch\survival-simulator\v2-validation-venv\Scripts\python.exe' manage.py test world.test_decision --keepdb`
 
@@ -110,15 +110,15 @@ Expected: both routes pass the captured-wire assertions and invalid option answe
 - Modify: `docs/decisions/README.md`
 - Modify: this plan
 
-- [ ] **Step 1: Record the accepted provider contract decision**
+- [x] **Step 1: Record the accepted provider contract decision**
 
 Add ADR-0017 amending ADR-0002. Record the alternatives of JSON-as-text versus structured state, and labels-only versus grounded criteria. Choose structured object state and concise option descriptions while keeping hard feasibility and execution rules in code.
 
-- [ ] **Step 2: Close merged Stage 0 and Stage 1 records**
+- [x] **Step 2: Close merged Stage 0 and Stage 1 records**
 
 Mark Plans 00 and 01 complete on v2 commit `d5f2aef`, PR #44. Update the audit and feature map to distinguish proven same-time scheduling, atomic freeze rollback and terminal status from unproven process-kill/replay and broader no-unnecessary-wakeup behavior.
 
-- [ ] **Step 3: Set the next roadmap status**
+- [x] **Step 3: Set the next roadmap status**
 
 Mark Stage 0 and the bounded Stage 1 complete. Split the next work into packet-context fidelity (this plan), codex/activity eligibility semantics, and personal-knowledge lifecycle; keep bootstrap and later hotel work after these foundations. Link the plan and ADR from the design and roadmap.
 
@@ -127,13 +127,13 @@ Mark Stage 0 and the bounded Stage 1 complete. Split the next work into packet-c
 **Files:**
 - Verify: changed Python source, tests, docs and ADR index.
 
-- [ ] **Step 1: Run backend and frontend validation**
+- [x] **Step 1: Run backend and frontend validation**
 
 Run backend: `& 'Z:\_agent-scratch\survival-simulator\v2-validation-venv\Scripts\python.exe' manage.py test world --keepdb`.
 
 Run frontend: `npm run lint` and `npm run build` from `frontend` because the codex endpoint is consumed by the React viewer. Record only actual existing warnings, not output receipts.
 
-- [ ] **Step 2: Check repository hygiene**
+- [x] **Step 2: Check repository hygiene**
 
 Run `git diff --check`; confirm no local `.env`, database, generated output or unrelated formatter changes are included.
 

@@ -23,11 +23,11 @@ Send the frozen packet as a JSON object in `state`, excluding `options`. Send ea
 
 The engine remains responsible for option eligibility, physical feasibility, access, timing and outcomes. Jev chooses among the offered options from the person's supplied profile, pressure values, known facts and current situation. Criterion descriptions explain the candidates; they do not replace engine rules or grant hidden knowledge.
 
-Keep one authoritative normalized pressure mapping on `PersonState`; do not duplicate it as a top-level `DecisionPacket.pressures` field. Keep the contract identity stable and store its changing numeric version only in the centralized `CONTRACT_VERSION` constant. Old packet compatibility is not required; disposable local runs may be cleared when changing the contract.
+Keep one authoritative normalized pressure mapping on `PersonState`; do not duplicate it as a top-level `DecisionPacket.pressures` field. Include the canonical codex terms in the packet so Jev receives the meaning and endpoints of each supplied scale and the unit and epoch of logical time. A normalized urgency scalar ranges from 0 (no current pressure) to 1 (highest defined urgency), with intermediate values representing model intensity, not probability. Simulation time is integer seconds from Day 1 00:00 and never wall time. Keep the contract identity stable and store its changing numeric version only in the centralized `CONTRACT_VERSION` constant. Old packet compatibility is not required; disposable local runs may be cleared when changing the contract.
 
 ## Consequences
 
-Provider requests now preserve structured fields and explain the candidates, improving interpretability and keeping the provider input aligned with the saved packet. The added descriptions increase input size modestly, so the existing request-size guard and usage evidence remain important. Engine eligibility remains testable without a paid provider call. This decision does not settle the full codex schema, person-specific belief resolution, knowledge staleness, or future activity offering model.
+Provider requests now preserve structured fields and explain the candidates, improving interpretability and keeping the provider input aligned with the saved packet. The codex terms travel with the packet so values such as pressure scalars and simulation time have explicit meaning at the decision boundary. The added descriptions increase input size modestly, so the existing request-size guard and usage evidence remain important. Engine eligibility remains testable without a paid provider call. This decision does not settle the full codex schema, person-specific belief resolution, knowledge staleness, or future activity offering model.
 
 ## References
 

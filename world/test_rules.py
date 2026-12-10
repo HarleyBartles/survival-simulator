@@ -1,8 +1,8 @@
 from django.test import SimpleTestCase
 from pydantic import ValidationError
 
-from world.codex import EvidenceRecord, PersonState
-from world.rules import build_options, project_knowledge
+from world.codex import CODEX, EvidenceRecord, PersonState
+from world.rules import build_options, build_packet, project_knowledge
 
 
 def guest(needs=None):
@@ -29,6 +29,13 @@ def hotel_locations():
 
 
 class DriveDrivenOptionsTests(SimpleTestCase):
+    def test_built_packet_carries_the_canonical_codex_terms(self):
+        packet = build_packet("request-1", 64_800, guest(), hotel_locations(), [])
+
+        self.assertEqual(packet.terms, CODEX)
+        self.assertIn("not probability", packet.terms["pressure"])
+        self.assertIn("64,800 seconds is Day 1 18:00", packet.terms["simulation_time"])
+
     def test_high_recreation_pressure_has_private_and_communal_activity_choices(self):
         options = build_options(guest(), hotel_locations())
 
