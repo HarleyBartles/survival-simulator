@@ -48,24 +48,24 @@
 
 **Files:** `world/test_bootstrap.py`.
 
-- [ ] Add a minimal profile-set fixture for `simulate_bootstrap_day` with reachable hotel locations, one guest party and staff post.
-- [ ] Run the same seed twice with only one person's display name changed. Compare all non-name final states and every generated event field; prove no person's decisions or history changed.
-- [ ] Deliberately make the test fail by changing bootstrap RNG derivation to a shared stream or consuming an extra draw before a person's choice; restore the behavior and verify the test passes.
+- [x] Add a minimal profile-set fixture for `simulate_bootstrap_day` with reachable hotel locations, one guest party and staff post.
+- [x] Run the same seed twice with only one person's display name changed. Compare all non-name final states and every generated event field; prove no person's decisions or history changed.
+- [x] Deliberately make the test fail by including the display name in bootstrap RNG derivation; restore the behavior and verify the test passes.
 
 ## Task 2: Close the cause and handoff checks
 
 **Files:** `world/test_bootstrap.py`, only touch `world/bootstrap.py` if evidence requires it.
 
-- [ ] Assert both directions of the storm-condition relationship: exposed actors are wet and every wet person has an exposure event.
-- [ ] Confirm the existing fixed-time, manager-first knowledge, all-inside handoff, seeded replay, and causal-order tests still exercise the persisted scenario output.
-- [ ] Keep the test workload bounded; do not add a multi-thousand-run statistical suite to the normal full test path.
+- [x] Assert both directions of the storm-condition relationship: exposed actors are wet and every wet person has an exposure event.
+- [x] Confirm the existing fixed-time, manager-first knowledge, all-inside handoff, seeded replay, and causal-order tests still exercise the persisted scenario output.
+- [x] Keep the test workload bounded; do not add a multi-thousand-run statistical suite to the normal full test path.
 
 ## Task 3: Update the roadmap, review and merge
 
 **Files:** this plan, `docs/v2/feature-map.md`, `docs/v2/roadmap.md`, optionally the bootstrap design notes if semantics change.
 
-- [ ] Update the feature map from source and test evidence, state that stage 2c.2 is complete in PR #49, and keep 2c.3 explicitly blocked on encounter evidence.
-- [ ] Run the acceptance validation and inspect the final diff.
+- [x] Update the feature map from source and test evidence, state that stage 2c.2 is complete in PR #49, and keep 2c.3 explicitly pending encounter evidence.
+- [x] Run the acceptance validation and inspect the final diff.
 - [ ] Commit and push, create a PR into `codex/version-2-simpy`, request a fresh independent review of its exact head, merge only after green review and available checks, then fast-forward the v2 checkout.
 - [ ] Refresh stage 4 against the merged topology and bootstrap code before writing its implementation plan.
 
