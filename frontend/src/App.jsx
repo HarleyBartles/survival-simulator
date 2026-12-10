@@ -520,7 +520,7 @@ export default function App() {
               : 'Each packet contains only that person’s profile, current pressures, own evidence and eligible options.'}</small></div>
         <details className="decision-status-details">
           <summary>Decision status details</summary>
-          <div className="decision-status-list">
+          <div className="decision-status-list" role="region" aria-label="Decision statuses and retry attempts" tabIndex={0}>
             {decisions.filter((item) => item.status !== 'applied').map((item) => {
               const statusLabel = item.status === 'claimed'
                 ? item.claim_is_stale ? 'Stale claim · retry ready'
