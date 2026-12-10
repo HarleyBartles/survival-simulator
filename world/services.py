@@ -453,6 +453,7 @@ def _apply_boundary(boundary_id):
             option_payload = {"option_id": selected.id, "label": selected.label,
                               "prior_intention": previous_intention, "reason": selected.reason}
             event_kind = DecisionEventName.APPLIED.value
+            event_actors = [person.code]
             if isinstance(selected, StaffWorkOption):
                 task = StaffTask.objects.select_for_update().select_related("target", "owner").get(
                     run=run, code=selected.task_id)
@@ -522,7 +523,9 @@ def _apply_boundary(boundary_id):
                         task=task, person=person,
                         defaults={"deferred_until": review_at, "causal_decision": request},
                     )
-                    retry_person_codes.update(_eligible_staff_codes(run, definition))
+                    eligible_staff = _eligible_staff_codes(run, definition)
+                    retry_person_codes.update(eligible_staff)
+                    event_actors = sorted(set(eligible_staff) | {person.code})
                     event_kind = StaffWorkEventName.RELEASED.value
                 elif selected.action == StaffWorkActionName.DEFER:
                     if task.status != StaffTask.Status.PAUSED or task.owner_id != person.pk:
@@ -534,11 +537,15 @@ def _apply_boundary(boundary_id):
                 option_payload.update({"task_id": task.code, "task_code": task.template_code,
                                        "task_action": selected.action.value,
                                        "task_status": task.status})
-                WorldEvent.objects.create(
+                task_event = WorldEvent.objects.create(
                     run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                    kind=event_kind, actors=[person.code], location=task.target,
+                    kind=event_kind, actors=event_actors, location=task.target,
+                    causal_event_sequence=(task.causal_event.sequence if task.causal_event_id else None),
                     causal_decision=request, payload=option_payload.copy(),
                 )
+                if selected.action == StaffWorkActionName.RELEASE:
+                    task.causal_event = task_event
+                    task.save(update_fields=["causal_event"])
                 next_event_sequence += 1
             else:
                 person.intention = selected.intention_code.value

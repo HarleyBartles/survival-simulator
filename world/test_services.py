@@ -181,6 +181,7 @@ class StaffWorkOpportunityTests(TestCase):
         release = next(option for option in packet.options
                        if isinstance(option, StaffWorkOption)
                        and option.action == StaffWorkActionName.RELEASE)
+        prior_availability_sequence = task.causal_event.sequence
         request.answer = {"option_id": release.id}
         request.status = DecisionRequest.Status.ANSWERED
         request.save(update_fields=["answer", "status"])
@@ -190,6 +191,10 @@ class StaffWorkOpportunityTests(TestCase):
         task.refresh_from_db()
         self.assertEqual(task.status, StaffTask.Status.AVAILABLE)
         self.assertIsNone(task.owner_id)
+        release_event = run.events.get(kind=StaffWorkEventName.RELEASED.value)
+        self.assertEqual(task.causal_event_id, release_event.pk)
+        self.assertEqual(release_event.causal_event_sequence, prior_availability_sequence)
+        self.assertTrue(set(person.code for person in other_cooks).issubset(release_event.actors))
         self.assertEqual(task.responses.get(person=owner).deferred_until,
                          run.simulation_time + 3_600)
         reoffer = run.boundaries.order_by("-sequence").first()
@@ -200,6 +205,8 @@ class StaffWorkOpportunityTests(TestCase):
                                  and option.action == StaffWorkActionName.ACCEPT
                                  for option in cook_packets[owner.code].options))
         for cook in other_cooks:
+            decision = reoffer.decisions.get(person=cook)
+            self.assertIn(release_event.sequence, decision.causal_event_sequences)
             self.assertTrue(any(isinstance(option, StaffWorkOption)
                                 and option.action == StaffWorkActionName.ACCEPT
                                 for option in cook_packets[cook.code].options))
