@@ -84,7 +84,7 @@ The engine remains responsible for deterministic time, resource ownership and ac
 - [x] Update the feature map with exact tested queue and recovery guarantees and remaining limits.
 - [x] Update the roadmap with the passing queue and restart acceptance evidence, keep 6d.4 next, and leave the review/merge gate explicit.
 - [x] Run focused engine/service/API checks, migration check and frontend lint/build. Preserve the repo's distinction between unit/service tests and the manual MySQL process-restart acceptance.
-- [ ] Obtain a fresh exact-head independent review, resolve findings, merge the PR into `codex/version-2-simpy` only on green review, and fast-forward the v2 checkout.
+- [x] Obtain a fresh exact-head independent review, resolve findings, merge PR #68 into `codex/version-2-simpy` at `389dfe98c9c978bfcd4839fa68367a97bfd7d563`, and fast-forward the v2 checkout.
 
 ## Exit conditions
 
