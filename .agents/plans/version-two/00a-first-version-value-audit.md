@@ -32,8 +32,16 @@
 - [x] Check all referenced file paths against the pinned v1/v2 refs, ADR IDs, PR numbers and current v2 branch.
 - [x] Ensure documentation states what the v1 evidence does not establish and that the map informs future JIT plans rather than authorizing all future work.
 - [x] Run `git diff --check` and review the resulting audit, map and roadmap changes for internal contradictions.
-- [ ] Commit the audit artifacts, open a PR into `codex/version-2-simpy`, obtain a fresh independent review of its exact final head, merge when green, and fast-forward the integration checkout.
+- [x] Commit and merge the audit artifacts through PR #48 into `codex/version-2-simpy`; the separate review and merge gate was completed before this audit refinement.
 
 ## Research and change boundaries
 
 No new software package or architecture decision is required for a source audit. Use external research later when a concrete v2 implementation choice needs it. Any actual v2 architectural choice belongs in an ADR in the PR that introduces it. Do not add a development receipt or test result file.
+
+## Post-merge source corrections
+
+- [x] Recheck choice packet claims against the active v1 services and correct the distinction between structured/versioned dictionaries and schema-typed options.
+- [x] Recheck ADR-0004 against the active v18 worker and relationship module; record the bounded Noul-gated Score update as implemented while retaining the future method/timing comparison.
+- [x] Reconcile accepted observer/attention semantics with event-specific implementation, including the co-location shortcut for turning.
+- [x] Preserve the event attention, travel playback, continuous-need, bootstrap and staff-privacy acceptance constraints in the v2 invariants, feature map and value-ordered roadmap.
+- [x] Refresh current v2 evidence through PR #50 without changing the pinned v1 source baseline or claiming broader acceptance than observed.
