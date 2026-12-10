@@ -74,7 +74,7 @@ The notes below describe the prototype source now imported by the v2 baseline PR
 ## Planning and ADR audit
 
 - The v1 plans and `.agents/plans/people-routines-history/roadmap.md` are historical. Their completed status describes v1 work only; their tick, snapshot and scheduler prescriptions do not bind the SimPy design.
-- `docs/decisions/README.md` indexes ADR-0001 through ADR-0016. ADR-0015 and role/duty behavior are now part of the merged v1 baseline; older drafts claiming PR #43 is open are stale.
+- `docs/decisions/README.md` indexes ADR-0001 through ADR-0017. ADR-0015 and role/duty behavior are part of the merged v1 baseline; ADR-0017 records the v2 Jev packet boundary. Older drafts claiming PR #43 is open are stale.
 - ADR-0001 (Django/React/MySQL) remains compatible with v2. SimPy is a candidate backbone in the scratch prototype, not yet a settled replacement decision. ADR-0002 (engine rules / Jev choices), ADR-0003 (record/replay), owner-scoped knowledge, data-driven offerings, work and seeded lead-up remain useful contracts to revisit during v2 planning.
 - ADR-0004's relationship update direction and ADR-0013's exclusively-owned v1 state model are implementation-specific or exploratory for v2. Do not assume they settle v2 architecture. If v2 makes a different durable choice, create a successor ADR and update the index rather than rewriting historical rationale.
 - ADRs 0005-0007 (family/children), communications, room service, queues, social coordination and story discovery remain future requirements or proposals. They should inform data boundaries without expanding the first core slice.
