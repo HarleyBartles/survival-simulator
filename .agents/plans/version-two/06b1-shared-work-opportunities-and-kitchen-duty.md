@@ -2,9 +2,11 @@
 
 Status: JIT plan for `codex/v2-shared-staff-duties`, based on v2 merge `04e24c98ff0d8bf52ea52937536114b66bc4dae9` (PR #58).
 
-Roadmap: [Version-two roadmap](../../../docs/v2/roadmap.md), Stage 6b.1  
-Feature map: [V2 simulation feature map](../../../docs/v2/feature-map.md), staff duties and work lifecycle  
-Governing constraints: [V2 simulation invariants](../../../docs/v2/simulation-invariants.md), especially 1-3, 6-10 and 13-16  
+Roadmap: [Version-two roadmap](../../../docs/v2/roadmap.md), Stage 6b.1
+
+Feature map: [V2 simulation feature map](../../../docs/v2/feature-map.md), staff duties and work lifecycle
+
+Governing constraints: [V2 simulation invariants](../../../docs/v2/simulation-invariants.md), especially 1-3, 6-10 and 13-16
 Accepted decisions: [ADR-0010](../../../docs/decisions/0010-shared-staff-tasks-and-housekeeping-entry.md) and [ADR-0015](../../../docs/decisions/0015-explicit-staff-reporting-and-role-work.md)
 
 ## Goal
