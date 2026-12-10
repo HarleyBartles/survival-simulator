@@ -28,6 +28,7 @@
 - Packet and person-detail data use `known_evidence`, not `known_facts`, and the React detail view labels the data as evidence. Historical decision packets remain frozen as stored.
 - The codex names evidence kind, learned time, effective time and source attribution in plain terms.
 - The database query retains the 30-item bound and stable order and uses an index suitable for `(run, owner, learned_at, id)` filtering/ordering.
+- A multi-person decision packet retrieves evidence for all candidate owners in one database query; a test query-count assertion rejects the prior per-person lookup pattern.
 - Pydantic and Django persistence use the same canonical evidence-kind and subject-kind identifiers. Unknown values fail clearly.
 - `CONTRACT_VERSION` advances once to 5. No compatibility path for packet version 4 is added; disposable local runs may be cleared.
 - No choice, movement, activity duration/effect, bootstrap distribution or SimPy event ordering changes.
@@ -35,6 +36,8 @@
 ## Research
 
 W3C PROV-O's entity/activity/agent and derivation concepts fit the existing Evidence/WorldEvent/Person links without requiring RDF. Temporal modeling distinguishes when a claim applies from when it is learned; in this simulation both are logical time, and `learned_at` is not database transaction time. Keep the model deliberately short of full bitemporality. References: [W3C PROV-O](https://www.w3.org/TR/prov-o/), [PROV Primer](https://www.w3.org/TR/prov-primer/), and [Martin Fowler, Bitemporal History](https://martinfowler.com/articles/bitemporal-history.html).
+
+Django 6.1 supports filtering supported window expressions, and its built-in MySQL backend supports them; MySQL 8.4 documents `ROW_NUMBER()` and composite-index left-prefix lookup. Use a bounded per-owner row number in one query for a decision batch, and a simple indexed `LIMIT 30` query for one-person detail. This avoids an N+1 evidence lookup without loading unbounded histories. References: [Django 6.1 window expressions](https://docs.djangoproject.com/en/6.1/ref/models/expressions/#window-functions), [MySQL 8.4 ROW_NUMBER](https://dev.mysql.com/doc/refman/8.4/en/window-function-descriptions.html), [MySQL multiple-column indexes](https://dev.mysql.com/doc/refman/8.4/en/multiple-column-indexes.html).
 
 ## Task 1: Project evidence as of a simulation boundary
 
@@ -59,20 +62,21 @@ W3C PROV-O's entity/activity/agent and derivation concepts fit the existing Evid
 
 **Files:** Modify `world/rules.py`, `world/services.py`, `world/codex.py`, `world/views.py`, `world/test_rules.py`, `world/test_decision.py`, `world/test_api.py`, `frontend/src/App.jsx`.
 
-- [ ] Require `as_of` in `project_knowledge`; validate evidence records, enforce owner isolation and `learned_at <= as_of`, then sort stably and retain the 30-row limit.
-- [ ] Query by run and owner, filter `learned_at__lte=as_of`, retrieve at most 30 rows, and select the source event for its stable sequence. Preserve effective time independently.
-- [ ] Add a person-detail API case with a future-learned row and a boundary-time row; assert the future row is absent.
-- [ ] Add the composite evidence index `(run, owner, learned_at, id)` through a Django migration and inspect `sqlmigrate` output. Do not add indexes for unproven future predicates.
-- [ ] Rename `DecisionPacket.known_facts` to typed `known_evidence`, serialize it as JSON in the frozen request, and use the same projection in person detail.
-- [ ] Update the person panel wording/rendering so it calls these sourced records evidence and shows both learned and effective times clearly.
-- [ ] Bump packet contract version from 4 to 5 in the one source constant; reject version 4. Do not add data compatibility or rewrite historical frozen requests.
+- [x] Require `as_of` in `project_knowledge`; validate evidence records, enforce owner isolation and `learned_at <= as_of`, then sort stably and retain the 30-row limit.
+- [x] Query by run and owner, filter `learned_at__lte=as_of`, retrieve at most 30 rows, and select the source event for its stable sequence. Preserve effective time independently.
+- [x] For a decision batch, retrieve each candidate owner's latest 30 rows in one query using `ROW_NUMBER()` partitioned by owner; keep person detail on the indexed single-owner query. Verify owner partitions and assert the multi-person read uses one query. A deliberate per-person lookup mutation failed the query-count assertion (2 queries observed for 2 people), then the batch implementation was restored.
+- [x] Add a person-detail API case with a future-learned row and a boundary-time row; assert the future row is absent.
+- [x] Add the composite evidence index `(run, owner, learned_at, id)` through a Django migration and inspect `sqlmigrate` output. Do not add indexes for unproven future predicates.
+- [x] Rename `DecisionPacket.known_facts` to typed `known_evidence`, serialize it as JSON in the frozen request, and use the same projection in person detail.
+- [x] Update the person panel wording/rendering so it calls these sourced records evidence and shows both learned and effective times clearly.
+- [x] Bump packet contract version from 4 to 5 in the one source constant; reject version 4. Do not add data compatibility or rewrite historical frozen requests.
 
 ## Task 4: Close documentation and verify
 
 **Files:** Update the ADR index if needed, this plan, `docs/v2/codex-and-personal-knowledge-design.md`, `docs/v2/feature-map.md`, and `docs/v2/roadmap.md`.
 
-- [ ] Mark stage 2c.1 complete only on observed behavior; keep correction, stale/conflict projection and identity beliefs in their later roadmap slices.
-- [ ] Update the feature map from implementation, noting that stored/frozen evidence is time-aware while derived current understanding is still future work.
-- [ ] Run focused knowledge, provider packet and person API tests, then backend `manage.py test world --keepdb`, frontend lint and production build; record only observed warnings.
-- [ ] Run `git diff --check`; confirm no generated DB, output, cache or environment files are staged.
+- [x] Mark stage 2c.1 complete in this PR after its tests pass; keep correction, stale/conflict projection and identity beliefs in their later roadmap slices.
+- [x] Update the feature map from implementation, noting that stored/frozen evidence is time-aware while derived current understanding is still future work.
+- [x] Run focused knowledge, provider packet and person API tests, then backend `manage.py test world --keepdb`, frontend lint and production build.
+- [x] Run `git diff --check`; confirm no generated DB, output, cache or environment files are staged.
 - [ ] Commit the implementation/docs, publish a PR into `codex/version-2-simpy`, obtain a fresh independent Luna review of the exact final head, and merge only when review and configured checks are green. Fast-forward v2 after merge.

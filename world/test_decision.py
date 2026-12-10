@@ -58,7 +58,7 @@ class DecisionProviderTests(SimpleTestCase):
 
     def test_packet_rejects_the_previous_contract_revision(self):
         raw = packet().model_dump(mode="json")
-        raw["contract_version"] = 3
+        raw["contract_version"] = 4
 
         with self.assertRaises(ValidationError):
             DecisionPacket.model_validate(raw)

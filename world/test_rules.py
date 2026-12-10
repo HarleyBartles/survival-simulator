@@ -167,3 +167,16 @@ class DriveDrivenOptionsTests(SimpleTestCase):
              "subject_kind": "world", "source": "manager", "learned_at": 100,
              "effective_at": 100, "source_event_sequence": 17},
         ])
+
+    def test_knowledge_projection_keeps_the_most_recent_thirty_evidence_rows(self):
+        evidence = [EvidenceRecord(
+            owner_id="guest-1", subject_kind="event", subject_id=f"event-{time}",
+            predicate="occurred", value={"time": time}, kind="experienced", source="memory",
+            learned_at=time, effective_at=time,
+        ) for time in range(31)]
+
+        view = project_knowledge("guest-1", evidence, as_of=30)
+
+        self.assertEqual(len(view), 30)
+        self.assertEqual(view[0].learned_at, 1)
+        self.assertEqual(view[-1].learned_at, 30)

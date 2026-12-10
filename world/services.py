@@ -6,13 +6,15 @@ from datetime import timedelta
 from decimal import Decimal
 
 from django.db import transaction
-from django.db.models import Max, Prefetch
+from django.db.models import F, Max, Prefetch, Window
+from django.db.models.functions import RowNumber
 from django.utils import timezone
 from pydantic import ValidationError
 
 from world.codex import DecisionPacket, NEED_MODEL_FIELDS, PersonState
 from world.decision import DecisionError, provider_for
 from world.engine import advance_to_next_boundary
+from world.knowledge import EvidenceRecord
 from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence,
                           Location, Person, Run, WorldEvent)
 from world.rules import build_options, build_packet
@@ -43,13 +45,38 @@ def _person_state(person, activity=None):
     )
 
 
-def _knowledge(person):
-    records = Evidence.objects.filter(owner=person).order_by("-learned_at", "-id")[:30]
-    return [{"owner_id": person.code, "subject_id": item.subject_code,
-             "subject_kind": item.subject_kind, "predicate": item.predicate, "value": item.value,
-             "kind": item.kind, "source": item.source, "learned_at": item.learned_at,
-             "effective_at": item.effective_at}
-            for item in reversed(list(records))]
+def _knowledge(person, as_of):
+    records = (Evidence.objects.filter(run_id=person.run_id, owner=person, learned_at__lte=as_of)
+               .select_related("event").order_by("-learned_at", "-id")[:30])
+    return [_evidence_record(person.code, item) for item in reversed(list(records))]
+
+
+def _knowledge_for_people(run, people, as_of):
+    """Read each decision owner's latest evidence in one bounded window query."""
+    person_codes = {person.pk: person.code for person in people}
+    known = {code: [] for code in person_codes.values()}
+    if not person_codes:
+        return known
+    records = (Evidence.objects.filter(run=run, owner_id__in=person_codes, learned_at__lte=as_of)
+               .annotate(owner_rank=Window(
+                   expression=RowNumber(), partition_by=[F("owner_id")],
+                   order_by=[F("learned_at").desc(), F("id").desc()],
+               ))
+               .filter(owner_rank__lte=30)
+               .select_related("event")
+               .order_by("owner_id", "learned_at", "id"))
+    for item in records:
+        known[person_codes[item.owner_id]].append(_evidence_record(person_codes[item.owner_id], item))
+    return known
+
+
+def _evidence_record(owner_code, item):
+    return EvidenceRecord(
+        owner_id=owner_code, subject_id=item.subject_code, subject_kind=item.subject_kind,
+        predicate=item.predicate, value=item.value, kind=item.kind, source=item.source,
+        learned_at=item.learned_at, effective_at=item.effective_at,
+        source_event_sequence=item.event.sequence if item.event_id else None,
+    )
 
 
 def _adjacency(run):
@@ -124,18 +151,24 @@ def freeze_decisions(run, person_codes=None):
     people_query = run.people.exclude(pk__in=open_people).select_related("location").order_by("id")
     if person_codes is not None:
         people_query = people_query.filter(code__in=person_codes)
-    candidates = []
+    candidate_contexts = []
     for person in people_query:
         state = _person_state(person)
         visible_locations = _reachable_locations(person, locations, graph)
         if not build_options(state, [_location_state(location) for location in visible_locations]):
             continue
         request_id = str(uuid.uuid4())
-        packet = build_packet(request_id, run.simulation_time, state,
-                              [_location_state(location) for location in visible_locations], _knowledge(person))
-        candidates.append((person, packet))
-    if not candidates:
+        candidate_contexts.append((person, state, visible_locations, request_id))
+    if not candidate_contexts:
         return None
+
+    knowledge_by_person = _knowledge_for_people(
+        run, [person for person, _, _, _ in candidate_contexts], run.simulation_time,
+    )
+    candidates = [(person, build_packet(
+        request_id, run.simulation_time, state,
+        [_location_state(location) for location in visible_locations], knowledge_by_person[person.code],
+    )) for person, state, visible_locations, request_id in candidate_contexts]
 
     sequence = (current.sequence + 1) if current else 1
     boundary = Boundary.objects.create(run=run, sequence=sequence,
@@ -454,7 +487,8 @@ def serialize_person(run, code):
             "conditions": person.conditions, "location": person.location.name,
             "needs": {pressure: float(getattr(person, field))
                       for field, pressure in NEED_MODEL_FIELDS.items()}, "traits": person.traits,
-            "known_facts": _knowledge(person),
+            "known_evidence": [item.model_dump(mode="json")
+                               for item in _knowledge(person, run.simulation_time)],
             "decision_history": [{"time": item.boundary.simulation_time, "status": item.status,
                                   "reasons": item.reasons, "answer": item.answer,
                                   "provider_evidence": item.provider_evidence}

@@ -187,7 +187,10 @@ class Evidence(models.Model):
     event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT, null=True, blank=True)
 
     class Meta:
-        indexes = [models.Index(fields=["run", "owner", "subject_kind", "subject_code", "predicate"])]
+        indexes = [
+            models.Index(fields=["run", "owner", "subject_kind", "subject_code", "predicate"]),
+            models.Index(fields=["run", "owner", "learned_at", "id"], name="evidence_asof_idx"),
+        ]
 
 
 class WorldEvent(models.Model):

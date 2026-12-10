@@ -14,6 +14,15 @@ function displayPressure(value) {
   return `${Math.round(value * 100)}%`
 }
 
+function formatSimulationTime(value) {
+  const day = Math.floor(value / 86400) + 1
+  const secondsIntoDay = ((value % 86400) + 86400) % 86400
+  const hour = Math.floor(secondsIntoDay / 3600)
+  const minute = Math.floor((secondsIntoDay % 3600) / 60)
+  const second = secondsIntoDay % 60
+  return `Day ${day} ${[hour, minute, second].map((part) => String(part).padStart(2, '0')).join(':')}`
+}
+
 function floorWithMostPeople(run) {
   const counts = new Map()
   for (const person of run.people) counts.set(person.floor, (counts.get(person.floor) || 0) + 1)
@@ -183,14 +192,14 @@ function PersonPanel({ person, detail, onClose }) {
       </div>}
     </div>
     <div className="detail-scroll">
-      <h3>What this person knows</h3>
+      <h3>Evidence available to this person</h3>
       {!detail ? <p className="muted">Loading personal evidence…</p>
-        : detail.known_facts.length === 0 ? <p className="muted">No recorded facts yet.</p>
-          : <div className="fact-list">{detail.known_facts.slice(-12).reverse().map((fact, index) =>
+        : detail.known_evidence.length === 0 ? <p className="muted">No evidence recorded yet.</p>
+          : <div className="fact-list">{detail.known_evidence.slice(-12).reverse().map((fact, index) =>
             <article className="fact-card" key={`${fact.predicate}-${index}`}>
               <div className="fact-main"><strong>{fact.predicate.replaceAll('_', ' ')}</strong>
                 <span>{typeof fact.value === 'string' ? fact.value : JSON.stringify(fact.value)}</span></div>
-              <div className="fact-source">{fact.kind} · {fact.source} · learned {fact.learned_at}s</div>
+              <div className="fact-source">{fact.kind} · {fact.source} · learned {formatSimulationTime(fact.learned_at)} · refers to {formatSimulationTime(fact.effective_at)}{fact.source_event_sequence ? ` · event ${fact.source_event_sequence}` : ''}</div>
             </article>)}</div>}
       <h3>Decision and activity trail</h3>
       {!detail ? null : <div className="fact-list">

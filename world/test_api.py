@@ -5,9 +5,69 @@ from django.urls import reverse
 
 from world.codex import CONTRACT_ID, CONTRACT_VERSION
 from world.map_layout import GRID_MARGIN, GRID_PITCH, grid_capacity
+from world.models import Evidence, Run
+from world.knowledge import EvidenceKind
+from world.services import _knowledge_for_people
 
 
 class HotelRunApiTests(TestCase):
+    def test_person_detail_excludes_evidence_learned_after_simulation_time(self):
+        created = self.client.post(reverse("run-list"),
+                                   data=json.dumps({"provider": "scripted", "person_count": 6, "seed": 23}),
+                                   content_type="application/json")
+        self.assertEqual(created.status_code, 201)
+        run = Run.objects.get(pk=created.json()["id"])
+        person = run.people.order_by("id").first()
+        Evidence.objects.create(run=run, owner=person, subject_kind="world", subject_code="road",
+                                predicate="status", value="closed", kind=EvidenceKind.REPORTED.value,
+                                source="boundary_report", learned_at=run.simulation_time,
+                                effective_at=run.simulation_time)
+        Evidence.objects.create(run=run, owner=person, subject_kind="world", subject_code="road",
+                                predicate="status", value="open", kind=EvidenceKind.REPORTED.value,
+                                source="future_report", learned_at=run.simulation_time + 1,
+                                effective_at=run.simulation_time)
+
+        detail = self.client.get(reverse("person-detail", args=[run.pk, person.code])).json()
+        evidence = [item for item in detail.get("known_evidence", [])
+                    if item["source"] in {"boundary_report", "future_report"}]
+
+        self.assertEqual([item["source"] for item in evidence], ["boundary_report"])
+        self.assertEqual(evidence[0]["learned_at"], run.simulation_time)
+        self.assertEqual(evidence[0]["effective_at"], run.simulation_time)
+
+    def test_candidate_evidence_batch_is_owner_scoped_time_bounded_and_capped(self):
+        created = self.client.post(reverse("run-list"),
+                                   data=json.dumps({"provider": "scripted", "person_count": 6, "seed": 24}),
+                                   content_type="application/json")
+        self.assertEqual(created.status_code, 201)
+        run = Run.objects.get(pk=created.json()["id"])
+        people = list(run.people.order_by("id")[:2])
+        for person in people:
+            for ordinal in range(31):
+                Evidence.objects.create(
+                    run=run, owner=person, subject_kind="event", subject_code=f"event-{ordinal}",
+                    predicate="occurred", value={"ordinal": ordinal}, kind=EvidenceKind.EXPERIENCED.value,
+                    source=f"source-{person.code}-{ordinal:02}",
+                    learned_at=run.simulation_time - 30 + ordinal, effective_at=run.simulation_time - 30 + ordinal,
+                )
+            Evidence.objects.create(
+                run=run, owner=person, subject_kind="world", subject_code="road", predicate="status",
+                value="open", kind=EvidenceKind.REPORTED.value, source=f"future-{person.code}",
+                learned_at=run.simulation_time + 1, effective_at=run.simulation_time,
+            )
+
+        with self.assertNumQueries(1):
+            evidence_by_person = _knowledge_for_people(run, people, run.simulation_time)
+
+        self.assertEqual(set(evidence_by_person), {person.code for person in people})
+        for person in people:
+            with self.subTest(person=person.code):
+                records = evidence_by_person[person.code]
+                self.assertEqual(len(records), 30)
+                self.assertTrue(all(item.owner_id == person.code for item in records))
+                self.assertEqual(records[0].source, f"source-{person.code}-01")
+                self.assertEqual(records[-1].source, f"source-{person.code}-30")
+
     def test_codex_endpoint_explains_profile_scales_and_activity_effects(self):
         response = self.client.get(reverse("codex"))
 

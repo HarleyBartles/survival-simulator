@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_
 from world.knowledge import KnownEvidence
 
 
-CONTRACT_VERSION = 4
+CONTRACT_VERSION = 5
 CONTRACT_ID = "hotel-person-decision"
 
 
