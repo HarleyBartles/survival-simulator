@@ -13,6 +13,9 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
 from world.decision import DecisionError
 from world.models import Run
 from world.middleware import pending_migrations
+from world.provider_catalog import (DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER,
+                                    DecisionProviderCode)
+from world.provider_readiness import decision_provider_readiness
 from world.services import (advance_run, clock_label, create_run, resolve_decisions,
                             serialize_person, serialize_run)
 from world.scenario import MAX_PERSON_COUNT, MINIMUM_PERSON_COUNT
@@ -31,7 +34,8 @@ def _body(request):
 def _error(error):
     code = getattr(error, "code", "invalid_request")
     status = 502 if code in ("provider_unavailable", "authentication") else (
-        400 if code in ("invalid_request", "invalid_provider", "invalid_configuration") else 409)
+        400 if code in ("invalid_request", "invalid_provider", "invalid_configuration",
+                        "provider_fixed_to_run") else 409)
     return JsonResponse({"error": code, "message": str(error)}, status=status)
 
 
@@ -59,6 +63,26 @@ def codex(request):
                          "settings": serialize_catalog(SETTING_DEFINITIONS)})
 
 
+@require_http_methods(["GET"])
+def decision_providers(request):
+    readiness = decision_provider_readiness()
+    fallback_ready = readiness["fallback_ready"]
+    providers = []
+    for code, definition in DECISION_PROVIDER_CATALOG.items():
+        item = {"code": code.value, "label": definition.label,
+                "default": definition.default_for_new_runs}
+        if code == DecisionProviderCode.SYSTEM_ONE:
+            item.update(readiness)
+        elif code == DecisionProviderCode.JEV:
+            item.update({"status": "ready" if fallback_ready else "unavailable",
+                         "action": "Hosted fallback credentials are configured." if fallback_ready
+                         else "Configure the Jev provider credential to enable hosted decisions."})
+        else:
+            item.update({"status": "ready", "action": "Deterministic local decisions are available."})
+        providers.append(item)
+    return JsonResponse({"default_provider": DEFAULT_DECISION_PROVIDER.value, "providers": providers})
+
+
 @csrf_exempt
 @require_http_methods(["GET", "POST"])
 def run_list(request):
@@ -70,11 +94,11 @@ def run_list(request):
                               for item in Run.objects.order_by("-id")[:50]]})
     try:
         body = _body(request)
-        provider = body.get("provider", "scripted")
+        provider = body.get("provider", DEFAULT_DECISION_PROVIDER.value)
         person_count = body.get("person_count", 12)
         seed = body.get("seed")
-        if provider not in ("scripted", "jev"):
-            raise ValueError("provider must be scripted or jev")
+        if not isinstance(provider, str) or provider not in {code.value for code in DECISION_PROVIDER_CATALOG}:
+            raise DecisionError("invalid_provider", "Provider must be selected from the decision provider catalog")
         if type(person_count) is not int or (seed is not None and type(seed) is not int):
             raise ValueError("person_count must be an integer and a supplied seed must be an integer")
         if not MINIMUM_PERSON_COUNT <= person_count <= MAX_PERSON_COUNT:
@@ -83,7 +107,7 @@ def run_list(request):
             raise ValueError("seed must be an integer from 0 through 2147483647")
         run = create_run(person_count=person_count, seed=seed, provider=provider)
         return JsonResponse(serialize_run(run), status=201)
-    except (ValueError, DatabaseError) as error:
+    except (DecisionError, ValueError, DatabaseError) as error:
         return _error(error)
 
 
@@ -114,7 +138,9 @@ def run_resolve(request, run_id):
         return JsonResponse({"error": "not_found"}, status=404)
     try:
         body = _body(request)
-        result = resolve_decisions(run, body.get("provider"))
+        if "provider" in body:
+            raise DecisionError("provider_fixed_to_run", "Decision provider is fixed when a run is created")
+        result = resolve_decisions(run)
         return JsonResponse(result, status=202 if result["waiting_for_provider"] else 200)
     except (DecisionError, ValueError, ValidationError) as error:
         return _error(error)

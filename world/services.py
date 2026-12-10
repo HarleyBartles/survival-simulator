@@ -287,7 +287,7 @@ def _reachable_locations(person, locations, graph):
 
 
 @transaction.atomic
-def create_run(*, person_count=12, seed=None, provider="scripted"):
+def create_run(*, person_count=12, seed=None, provider=None):
     run = create_storm_hotel_run(person_count=person_count, seed=seed, provider=provider)
     freeze_decisions(run)
     return run
@@ -1449,11 +1449,11 @@ def _apply_boundary(boundary_id):
         return created
 
 
-def resolve_decisions(run, provider_name=None):
+def resolve_decisions(run):
     boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
     if boundary is None or boundary.status == Boundary.Status.APPLIED:
         raise DecisionError("no_pending_boundary", "There is no unapplied decision boundary")
-    provider = provider_for(provider_name or run.provider)
+    provider = provider_for(run.provider)
     for decision in boundary.decisions.order_by("id"):
         if decision.status not in (DecisionRequest.Status.ANSWERED, DecisionRequest.Status.APPLIED):
             _resolve_one(decision.id, provider)

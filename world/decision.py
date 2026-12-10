@@ -208,10 +208,10 @@ class SystemOneProvider:
     name = DecisionProviderCode.SYSTEM_ONE.value
 
     def __init__(self, base_url=None, model=None, timeout=None, transport=None, tokenizer_path=None):
-        from world.systemone_context import PINNED_MODEL
+        from django.conf import settings
 
-        self.base_url = (base_url or os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")).rstrip("/")
-        self.model = model or os.environ.get("SYSTEM_ONE_MODEL", PINNED_MODEL)
+        self.base_url = (base_url or settings.OLLAMA_BASE_URL).rstrip("/")
+        self.model = model or settings.SYSTEM_ONE_MODEL
         definition = DECISION_PROVIDER_CATALOG[DecisionProviderCode.SYSTEM_ONE]
         self.timeout = float(timeout if timeout is not None else definition.per_attempt_timeout_seconds)
         self.transport = transport
@@ -275,9 +275,13 @@ class SystemOneProvider:
 
         from world.systemone_context import (OUTPUT_RESERVE_TOKENS, VERIFIED_CONTEXT_TOKENS,
                                              count_prompt_tokens)
+        from django.conf import settings
 
         packet = DecisionPacket.model_validate(packet)
         definition = DECISION_PROVIDER_CATALOG[DecisionProviderCode.SYSTEM_ONE]
+        if (settings.SYSTEM_ONE_EXPECTED_CONTEXT_TOKENS != VERIFIED_CONTEXT_TOKENS
+                or settings.SYSTEM_ONE_OUTPUT_RESERVE_TOKENS != OUTPUT_RESERVE_TOKENS):
+            raise DecisionError("local_context_unverified", "Configured local context policy is outside the verified profile")
         if not definition.minimum_choices <= len(packet.options) <= definition.maximum_choices:
             raise DecisionError("local_choice_limit", "Local System One supports 2 to 26 choices")
         if self.model != definition.model:

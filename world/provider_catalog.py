@@ -26,6 +26,14 @@ class ProviderAttemptOutcome(StrEnum):
     DEADLINE_EXCEEDED = "deadline_exceeded"
 
 
+class ProviderReadinessStatus(StrEnum):
+    READY = "ready"
+    UNSUPPORTED_VERSION = "unsupported_version"
+    MODEL_MISSING = "model_missing"
+    UNAVAILABLE = "unavailable"
+    NOT_LOADED = "not_loaded"
+
+
 class SystemOneVerificationProfile(TypedModel):
     model: str
     model_digest: str
@@ -110,6 +118,10 @@ DECISION_PROVIDER_CATALOG = {
         DecisionProviderDefinition(code=DecisionProviderCode.JEV, label="Hosted Jev"),
     )
 }
+
+DEFAULT_DECISION_PROVIDER = next(
+    item.code for item in DECISION_PROVIDER_CATALOG.values() if item.default_for_new_runs
+)
 
 DECISION_PROVIDER_CHAIN_DEADLINE_SECONDS = 110
 DECISION_CLAIM_LEASE_SECONDS = 180

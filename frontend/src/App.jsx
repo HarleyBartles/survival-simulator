@@ -307,6 +307,16 @@ function PersonPanel({ person, detail, onClose }) {
           <div className="fact-main"><strong>{item.answer?.option_id || 'Choice pending'}</strong>
             <span>{item.status} · {item.time}s</span></div>
           <div className="fact-source">{item.reasons.join(' · ')}</div>
+          {item.provider_evidence && <div className="provider-attempt-list">
+            <strong>{item.provider_evidence.winner
+              ? `Selected by ${item.provider_evidence.winner.provider}${item.provider_evidence.winner.model ? ` · ${item.provider_evidence.winner.model}` : ''}`
+              : 'Provider attempts'}</strong>
+            {item.provider_evidence.attempts.map((attempt, attemptIndex) => <span key={`${attempt.provider}-${attemptIndex}`}>
+              {attempt.provider}{attempt.model ? ` · ${attempt.model}` : ''} · {attempt.outcome}
+              {Number.isFinite(attempt.elapsed_ms) ? ` · ${attempt.elapsed_ms}ms` : ''}
+              {attempt.usage ? ` · ${attempt.usage.input_tokens} in / ${attempt.usage.output_tokens} out` : ''}
+            </span>)}
+          </div>}
         </article>)}
         {detail.activities.slice(-6).reverse().map((item, index) => <article className="fact-card" key={`a-${index}`}>
           <div className="fact-main"><strong>{item.activity_code || item.kind}</strong><span>{item.status}</span></div>
@@ -342,7 +352,8 @@ export default function App() {
   const [personDetail, setPersonDetail] = useState(null)
   const [selectedId, setSelectedId] = useState(null)
   const [floor, setFloor] = useState(0)
-  const [provider, setProvider] = useState('scripted')
+  const [providerCatalog, setProviderCatalog] = useState(null)
+  const [providerOverride, setProviderOverride] = useState(null)
   const [personCount, setPersonCount] = useState(12)
   const [seed, setSeed] = useState('')
   const [busy, setBusy] = useState(false)
@@ -357,6 +368,11 @@ export default function App() {
   const refreshRuns = useCallback(async () => {
     const value = await api('/api/runs/')
     setRuns(value.runs)
+  }, [])
+
+  const refreshProviderCatalog = useCallback(async () => {
+    const value = await api('/api/decision-providers/')
+    setProviderCatalog(value)
   }, [])
 
   const loadRun = useCallback(async (id) => {
@@ -374,7 +390,24 @@ export default function App() {
     catch (reason) { setError(reason.message) }
   }
 
-  useEffect(() => { refreshRuns().catch((reason) => setError(reason.message)) }, [refreshRuns])
+  useEffect(() => {
+    let active = true
+    const load = async () => {
+      try { await refreshRuns() }
+      catch (reason) { if (active) setError(reason.message) }
+    }
+    void load()
+    return () => { active = false }
+  }, [refreshRuns])
+  useEffect(() => {
+    let active = true
+    const load = async () => {
+      try { await refreshProviderCatalog() }
+      catch (reason) { if (active) setError(reason.message) }
+    }
+    void load()
+    return () => { active = false }
+  }, [refreshProviderCatalog])
   useEffect(() => {
     if (!selectedId || !runId) return undefined
     let active = true
@@ -400,8 +433,9 @@ export default function App() {
     if (!run) return
     setBusy(true); setError('')
     try {
-      await api(`/api/runs/${run.id}/resolve/`, { method: 'POST', body: JSON.stringify({ provider }) })
+      await api(`/api/runs/${run.id}/resolve/`, { method: 'POST', body: '{}' })
       await loadRun(run.id)
+      if (run.provider === 'system_one') await refreshProviderCatalog().catch(() => {})
     } catch (reason) { setError(reason.message) }
     finally { setBusy(false) }
   }
@@ -420,13 +454,15 @@ export default function App() {
     if (!run || playLock.current) return
     playLock.current = true
     try {
+      let resolvedWave = false
       const decisions = run.pending_decisions
       const outstanding = decisions.some((decision) => ['pending', 'failed'].includes(decision.status) ||
         (decision.status === 'claimed' && decision.claim_is_stale))
       const allAnswered = decisions.length > 0 && decisions.every((decision) => decision.status === 'answered')
       const freshClaimed = decisions.some((decision) => decision.status === 'claimed' && !decision.claim_is_stale)
       if (outstanding || allAnswered) {
-        await api(`/api/runs/${run.id}/resolve/`, { method: 'POST', body: JSON.stringify({ provider }) })
+        await api(`/api/runs/${run.id}/resolve/`, { method: 'POST', body: '{}' })
+        resolvedWave = true
       } else if (freshClaimed) {
         // A live provider call owns this boundary. Refresh its state without advancing simulation time.
       } else {
@@ -436,15 +472,16 @@ export default function App() {
       const value = await api(`/api/runs/${run.id}/`)
       setRun(value)
       await refreshRuns()
+      if (resolvedWave && run.provider === 'system_one') await refreshProviderCatalog().catch(() => {})
     } catch (reason) { setError(reason.message); setPlaying(false) }
     finally { playLock.current = false }
-  }, [run, provider, refreshRuns])
+  }, [run, refreshRuns, refreshProviderCatalog])
 
   useEffect(() => {
     if (!playing) return undefined
-    const timer = window.setInterval(() => { if (!busy) pulse() }, provider === 'jev' ? 650 : 450)
+    const timer = window.setInterval(() => { if (!busy) pulse() }, run?.provider === 'jev' ? 650 : 450)
     return () => window.clearInterval(timer)
-  }, [playing, busy, pulse, provider])
+  }, [playing, busy, pulse, run?.provider])
 
   const togglePause = async () => {
     if (!run) return
@@ -462,6 +499,13 @@ export default function App() {
   const answeredDecisionCount = decisions.filter((item) => item.status === 'answered').length
   const canApplySavedAnswers = decisions.length > 0 && answeredDecisionCount === decisions.length
   const activities = run?.people.filter((person) => person.activity).length || 0
+  const provider = providerOverride || providerCatalog?.default_provider || ''
+  const providerDefinitions = providerCatalog?.providers || []
+  const selectedProviderDefinition = providerDefinitions.find((item) => item.code === provider)
+  const runProviderDefinition = providerDefinitions.find((item) => item.code === run?.provider)
+  const providerBlocked = selectedProviderDefinition
+    && !['ready', 'not_loaded'].includes(selectedProviderDefinition.status)
+    && !selectedProviderDefinition.fallback_ready
 
   return <main className="app-shell">
     <header className="topbar">
@@ -476,10 +520,20 @@ export default function App() {
         </select>
       </div>
       <div className="top-actions">
-        <label className="select-wrap"><span>DECISION MODE</span>
-          <select value={provider} onChange={(event) => setProvider(event.target.value)}>
-            <option value="scripted">Scripted · free</option><option value="jev">Jev · live calls</option>
+        <label className="select-wrap"><span>PROVIDER FOR NEW RUNS</span>
+          <select value={provider} onChange={(event) => setProviderOverride(event.target.value)} disabled={!providerCatalog}>
+            {providerDefinitions.map((item) => <option value={item.code} key={item.code}
+              disabled={!['ready', 'not_loaded'].includes(item.status) && !item.fallback_ready}>
+              {item.label}{item.default ? ' · default' : ''}{item.status !== 'ready' ? ` · ${item.status.replaceAll('_', ' ')}` : ''}
+            </option>)}
           </select>
+          {selectedProviderDefinition?.code === 'system_one' && <small className={`provider-readiness ${selectedProviderDefinition.status}`}>
+            {selectedProviderDefinition.status === 'ready'
+              ? `Local model ready · ${selectedProviderDefinition.model} · ${selectedProviderDefinition.loaded_context_tokens} tokens`
+              : selectedProviderDefinition.status === 'not_loaded'
+                ? `Local model will load on first decision · hosted fallback ${selectedProviderDefinition.fallback_ready ? 'ready' : 'unavailable'}`
+                : `${selectedProviderDefinition.action} · hosted fallback ${selectedProviderDefinition.fallback_ready ? 'ready' : 'unavailable'}`}
+          </small>}
         </label>
         <label className="count-wrap"><span>PEOPLE</span>
           <select value={personCount} onChange={(event) => setPersonCount(Number(event.target.value))}>
@@ -490,7 +544,7 @@ export default function App() {
           <input inputMode="numeric" type="number" min="0" max="2147483647" value={seed}
             onChange={(event) => setSeed(event.target.value)} placeholder="Random" />
         </label>
-        <button className="primary-button" onClick={createRun} disabled={busy}>New simulation <span>＋</span></button>
+        <button className="primary-button" onClick={createRun} disabled={busy || !provider || providerBlocked}>New simulation <span>＋</span></button>
       </div>
     </header>
 
@@ -498,11 +552,11 @@ export default function App() {
       <div className="eyebrow">DISCRETE EVENT HOTEL MODEL</div>
       <h1>A small world,<br />under pressure.</h1>
       <p>Build a procedurally generated hotel, seed the start-of-evening history, and inspect what each person knows and chooses.</p>
-      <button className="primary-button" onClick={createRun} disabled={busy}>Create a 12-person run <span>→</span></button>
-      <div className="welcome-notes"><span>SIMPY EVENT LOOP</span><span>DJANGO + MYSQL STATE</span><span>JEV DECISIONS OPTIONAL</span></div>
+      <button className="primary-button" onClick={createRun} disabled={busy || !provider || providerBlocked}>Create a 12-person run <span>→</span></button>
+      <div className="welcome-notes"><span>SIMPY EVENT LOOP</span><span>DJANGO + MYSQL STATE</span><span>LOCAL SYSTEM ONE · HOSTED JEV FALLBACK</span></div>
     </section> : <>
       <section className="run-strip">
-        <div className="run-title"><div className="eyebrow">{run.scenario.replaceAll('_', ' ').toUpperCase()} · RUN {run.id} · SEED {run.seed} · {run.bootstrap_ruleset}</div>
+        <div className="run-title"><div className="eyebrow">{run.scenario.replaceAll('_', ' ').toUpperCase()} · RUN {run.id} · SEED {run.seed} · {run.bootstrap_ruleset} · {runProviderDefinition?.label || run.provider}</div>
           <h1>Storm shelter</h1></div>
         <div className="time-readout"><span>SIMULATION CLOCK</span><strong>{run.clock}</strong><small>DAY {run.day} · {run.simulation_time.toLocaleString()}s elapsed</small></div>
         <div className="run-status"><i className={`status-light ${run.status}`} />{run.status}</div>
@@ -547,7 +601,7 @@ export default function App() {
           </div>
         </details>
         <button onClick={resolve} disabled={busy || (retryableDecisionCount === 0 && !canApplySavedAnswers)}>
-          {busy ? 'Working…' : retryableDecisionCount ? `Ask ${provider === 'jev' ? 'Jev' : 'scripted policy'}`
+          {busy ? 'Working…' : retryableDecisionCount ? `Ask ${runProviderDefinition?.label || run?.provider}`
             : canApplySavedAnswers ? 'Apply saved answers' : 'Decision response in progress'}
         </button>
       </section>}

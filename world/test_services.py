@@ -133,7 +133,7 @@ class BoundaryRecoveryTests(TestCase):
         self.assertIsNone(decision.answer)
 
     def test_failed_local_and_hosted_attempts_are_persisted_under_the_claim(self):
-        run = create_run(person_count=12, seed=20261299, provider="scripted")
+        run = create_run(person_count=12, seed=20261299, provider="system_one")
 
         class LocalProvider:
             name = "system_one"
@@ -156,7 +156,7 @@ class BoundaryRecoveryTests(TestCase):
 
         with patch("world.services.provider_for", return_value=provider):
             with self.assertRaises(DecisionError):
-                resolve_decisions(run, provider_name="system_one")
+                resolve_decisions(run)
 
         failed = boundary.decisions.get(status=DecisionRequest.Status.FAILED)
         self.assertEqual(failed.error_code, "provider_unavailable")
@@ -334,7 +334,7 @@ class BoundaryRecoveryTests(TestCase):
 
     def test_resource_holder_and_queue_order_survive_database_snapshot_and_boundary_commit(self):
         run = create_run(person_count=20, seed=20261230, provider="scripted")
-        resolve_decisions(run, provider_name="scripted")
+        resolve_decisions(run)
         run.refresh_from_db()
         Activity.objects.filter(run=run).update(status=Activity.Status.CANCELLED, open_token=None)
         location = run.locations.get(code="restaurant")
@@ -426,7 +426,7 @@ class BoundaryRecoveryTests(TestCase):
 
         provider = CountingProvider()
         with patch("world.services.provider_for", return_value=provider):
-            result = resolve_decisions(run, provider_name="scripted")
+            result = resolve_decisions(run)
 
         saved.refresh_from_db()
         stale.refresh_from_db()
@@ -466,7 +466,7 @@ class BoundaryRecoveryTests(TestCase):
 
         provider = CountingProvider()
         with patch("world.services.provider_for", return_value=provider):
-            result = resolve_decisions(run, provider_name="scripted")
+            result = resolve_decisions(run)
 
         claimed.refresh_from_db()
         self.assertTrue(result["waiting_for_provider"])
@@ -476,7 +476,7 @@ class BoundaryRecoveryTests(TestCase):
 
     def test_interrupted_activity_is_persisted_and_reopens_only_its_owner_for_choice(self):
         run = create_run(person_count=12, seed=20261214, provider="scripted")
-        resolve_decisions(run, provider_name="scripted")
+        resolve_decisions(run)
         run.refresh_from_db()
         snapshot = _snapshot(run)
         activity_state = snapshot["activities"][0]
@@ -1419,7 +1419,7 @@ class StaffWorkOpportunityTests(TestCase):
 
     def test_failed_activity_is_persisted_and_reopens_only_its_owner_for_choice(self):
         run = create_run(person_count=12, seed=20261213, provider="scripted")
-        resolve_decisions(run, provider_name="scripted")
+        resolve_decisions(run)
         person = run.people.get(code="guest-001")
         Activity.objects.filter(run=run).update(status=Activity.Status.CANCELLED, open_token=None)
         Person.objects.filter(run=run).exclude(pk=person.pk).update(
@@ -1498,7 +1498,7 @@ class StaffWorkOpportunityTests(TestCase):
         person.recreation = 0.55
         person.save(update_fields=["location", "hunger", "thirst", "fatigue", "recreation"])
         freeze_decisions(run, person_codes=[person.code])
-        resolve_decisions(run, provider_name="scripted")
+        resolve_decisions(run)
         person.location = room
         person.recreation = 0.55
         person.intention = "recreation"
@@ -1549,7 +1549,7 @@ class StaffWorkOpportunityTests(TestCase):
 
     def test_boundary_persists_the_selected_intention_code_from_engine_state(self):
         run = create_run(person_count=12, seed=20261210, provider="scripted")
-        resolve_decisions(run, provider_name="scripted")
+        resolve_decisions(run)
         person = run.people.order_by("id").first()
         person.intention = "recreation"
         person.save(update_fields=["intention"])
@@ -1571,7 +1571,7 @@ class StaffWorkOpportunityTests(TestCase):
 
     def test_run_is_marked_complete_when_no_future_work_remains(self):
         run = create_run(person_count=12, seed=20261209, provider="scripted")
-        resolve_decisions(run, provider_name="scripted")
+        resolve_decisions(run)
 
         with patch("world.services.advance_to_next_boundary", return_value={"no_future_work": True}):
             result = advance_run(run)
@@ -1582,7 +1582,7 @@ class StaffWorkOpportunityTests(TestCase):
 
     def test_same_time_pressure_events_freeze_one_decision_per_eligible_person(self):
         run = create_run(person_count=12, seed=20261209, provider="scripted")
-        resolve_decisions(run, provider_name="scripted")
+        resolve_decisions(run)
         due_people = list(Person.objects.filter(run=run, role=Person.Role.GUEST).order_by("id")[:2])
         due_codes = [person.code for person in due_people]
 
@@ -1614,7 +1614,7 @@ class StaffWorkOpportunityTests(TestCase):
 
     def test_state_and_events_roll_back_when_decision_freezing_fails(self):
         run = create_run(person_count=12, seed=20261209, provider="scripted")
-        resolve_decisions(run, provider_name="scripted")
+        resolve_decisions(run)
         run.refresh_from_db()
         before = {
             "simulation_time": run.simulation_time,

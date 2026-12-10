@@ -14,6 +14,26 @@ Use this runbook whenever starting the local v2 app after pulling code, changing
 
 4. Start or refresh the React dev server, then verify run listing and run detail through the UI. Django derives schema readiness from the migration graph and refuses application routes with HTTP 503 plus pending migration names if the schema is behind. `/api/health/` remains available to explain readiness; do not work around the guard or introduce a second handwritten schema-version constant.
 
+## Local System One provider setup
+
+The default provider for new runs is local d1 System One, with hosted Jev fallback. Provider readiness is reported separately at `GET /api/decision-providers/`; `/api/health/` reports only database and migration readiness. A provider can report `not_loaded` before the first decision and still be usable. The first inference loads the model; readiness does not download or load it.
+
+The local adapter is deliberately pinned to the tested profile: Ollama `0.40.21`, model `d1:3b` with the catalogued digest and System One template, and a 16,384-token server context. The default tokenizer file path is `%LOCALAPPDATA%\survival-simulator\systemone\d1-tokenizer.json`; it is not stored in Git because the tokenizer asset has its own LFM1.0 license. Install the exact file from the pinned Hugging Face revision and verify its digest:
+
+```powershell
+$tokenizerDirectory = Join-Path $env:LOCALAPPDATA 'survival-simulator\systemone'
+New-Item -ItemType Directory -Force -Path $tokenizerDirectory | Out-Null
+$tokenizerPath = Join-Path $tokenizerDirectory 'd1-tokenizer.json'
+Invoke-WebRequest 'https://huggingface.co/LiquidAI/d1-3B/resolve/da1fe36a861f24690f27f622dca1d8688503d113/tokenizer.json' -OutFile $tokenizerPath
+$expectedTokenizerSha256 = '8096ecb9f54599d756c8de728a598a340bc1e43c0deb77ddd62456c38349fcee'
+$actualTokenizerSha256 = (Get-FileHash -Algorithm SHA256 $tokenizerPath).Hash.ToLowerInvariant()
+if ($actualTokenizerSha256 -ne $expectedTokenizerSha256) { throw "Pinned tokenizer digest mismatch: $actualTokenizerSha256" }
+```
+
+If the digest differs, do not run local inference. Install the exact supported Ollama version and pull `d1:3b`, then let the provider readiness probe confirm its model digest and template match the code's verified profile. Set the Ollama server's `OLLAMA_CONTEXT_LENGTH=16384` before starting it. In the application environment, configure `OLLAMA_BASE_URL` for the tested loopback endpoint, `SYSTEM_ONE_MODEL=d1:3b`, `SYSTEM_ONE_EXPECTED_CONTEXT_TOKENS=16384` and `SYSTEM_ONE_OUTPUT_RESERVE_TOKENS=1`. The optional `SYSTEM_ONE_TOKENIZER_PATH` override is read from the process environment; normally leave it unset to use the LocalAppData default. Provider readiness confirms the supported version/model/context profile and whether hosted Jev fallback is configured. Do not expose provider credentials or non-loopback endpoints in the UI.
+
+If Ollama settings change, restart the Ollama process and Django, then query `/api/decision-providers/` before creating a run. Use the UI's readiness detail to distinguish unsupported version, missing model, unavailable service and model not yet loaded. Keep provider choice fixed on each run; changing the selector affects new runs only. Local calls and Jev fallback use the same frozen decision packet, and each person's ordered attempts and usage are visible in that person's inspection panel.
+
 The local Django development server auto-reloads when Python source changes. Do not edit live application code while a user is actively advancing a run unless the interruption is coordinated: an in-flight UI request can fail with a Vite proxy 502 while Django restarts, even though the saved boundary remains intact. Finish or pause interactive run inspection first, or use an isolated server and database.
 
 ## After an incompatible ruleset or schema change
