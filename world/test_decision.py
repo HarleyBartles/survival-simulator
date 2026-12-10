@@ -1,3 +1,4 @@
+import asyncio
 import json
 from unittest.mock import AsyncMock, patch
 
@@ -9,10 +10,11 @@ from asgiref.sync import async_to_sync
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          CONTRACT_VERSION, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS, TRAIT_DEFINITIONS, DecisionOption,
-                         DecisionPacket, IntentionName, PersonState, RoomVisitAccessActionName,
+                         ChoiceAnswer, DecisionPacket, IntentionName, PersonState, RoomVisitAccessActionName,
                          StaffWorkName)
 from world.decision import (DecisionError, JevProvider, ScriptedProvider, SystemOneProvider,
-                            build_decision_body, provider_for)
+                            SystemOneWithJevFallback, build_decision_body, provider_for)
+from world.provider_catalog import DecisionProviderCode, ProviderAttemptOutcome
 from world.systemone_context import verify_context_profile
 
 
@@ -80,6 +82,14 @@ def task_packet(*, action="accept", status="available", owner=None):
         "estimated_duration_seconds": 1800,
     }]
     return DecisionPacket.model_validate(raw)
+
+
+def httpx_transport(handler):
+    def send(request):
+        status, payload = handler(str(request.url), json.loads(request.content), request.headers, 30)
+        return httpx.Response(status, json=payload) if payload is not None else httpx.Response(status)
+
+    return httpx.MockTransport(send)
 
 
 class DecisionProviderTests(SimpleTestCase):
@@ -205,6 +215,234 @@ class DecisionProviderTests(SimpleTestCase):
 
         self.assertEqual(error.exception.code, "local_model_unsupported")
 
+    def test_system_one_falls_back_to_jev_with_the_same_frozen_packet(self):
+        typed = packet()
+        calls = []
+
+        class LocalProvider:
+            name = "system_one"
+
+            async def choose(self, received):
+                calls.append(("local", json.dumps(received.model_dump(mode="json"), separators=(",", ":")),
+                              [item.id for item in received.options]))
+                raise DecisionError("local_context_limit", "Request is too large for the verified local context")
+
+        class HostedProvider:
+            name = "jev"
+
+            async def choose(self, received):
+                calls.append(("hosted", json.dumps(received.model_dump(mode="json"), separators=(",", ":")),
+                              [item.id for item in received.options]))
+                answer = ChoiceAnswer(request_id=received.request_id, option_id=received.options[0].id,
+                                      provider="jev", model="jev-test")
+                return answer, {"usage": {"input_tokens": 20, "output_tokens": 0}}
+
+        with patch("world.decision.SystemOneProvider", return_value=LocalProvider()), \
+                patch("world.decision.JevProvider", return_value=HostedProvider()):
+            provider = provider_for(DecisionProviderCode.SYSTEM_ONE)
+            try:
+                answer, evidence = async_to_sync(provider.choose)(typed)
+            except DecisionError:
+                answer, evidence = None, None
+
+        self.assertIsNotNone(answer, "system_one must route a context failure to hosted Jev")
+        self.assertEqual(answer.provider, "jev")
+        self.assertEqual([call[0] for call in calls], ["local", "hosted"])
+        self.assertEqual(calls[0][1:], calls[1][1:])
+        self.assertEqual(evidence["requested_provider"], "system_one")
+        self.assertEqual([item["provider"] for item in evidence["attempts"]], ["system_one", "jev"])
+        self.assertEqual(evidence["attempts"][0]["outcome"], ProviderAttemptOutcome.CONTEXT_LIMIT.value)
+        self.assertEqual(evidence["winner"]["provider"], DecisionProviderCode.JEV.value)
+
+    def test_transient_local_unavailability_retries_once_then_uses_jev(self):
+        typed = packet()
+        local_calls = []
+        hosted_calls = []
+
+        class LocalProvider:
+            name = "system_one"
+            model = "d1:3b"
+
+            async def choose(self, _packet):
+                local_calls.append(True)
+                raise DecisionError("local_unavailable", "Local endpoint unavailable", retryable=True)
+
+        class HostedProvider:
+            name = "jev"
+            model = "jev-test"
+
+            async def choose(self, received):
+                hosted_calls.append(received.request_id)
+                return (ChoiceAnswer(request_id=received.request_id, option_id=received.options[0].id,
+                                     provider=self.name, model=self.model), {})
+
+        provider = SystemOneWithJevFallback(
+            local_provider=LocalProvider(), hosted_provider=HostedProvider(), deadline_seconds=2,
+        )
+        answer, evidence = async_to_sync(provider.choose)(typed)
+
+        self.assertEqual(answer.provider, "jev")
+        self.assertEqual(local_calls, [True, True])
+        self.assertEqual(hosted_calls, [typed.request_id])
+        self.assertEqual([item["outcome"] for item in evidence["attempts"]], [
+            ProviderAttemptOutcome.UNAVAILABLE.value,
+            ProviderAttemptOutcome.UNAVAILABLE.value,
+            ProviderAttemptOutcome.ANSWERED.value,
+        ])
+
+    def test_local_choice_limit_uses_jev_without_removing_the_offered_option(self):
+        typed = packet()
+        typed = typed.model_copy(update={"options": [typed.options[0]]})
+
+        class HostedProvider:
+            name = "jev"
+
+            async def choose(self, received):
+                return (ChoiceAnswer(request_id=received.request_id, option_id=received.options[0].id,
+                                     provider=self.name, model="jev-test"), {})
+
+        provider = SystemOneWithJevFallback(
+            local_provider=SystemOneProvider(transport=httpx.MockTransport(lambda _request: httpx.Response(500))),
+            hosted_provider=HostedProvider(), deadline_seconds=2,
+        )
+        answer, evidence = async_to_sync(provider.choose)(typed)
+
+        self.assertEqual(answer.option_id, typed.options[0].id)
+        self.assertEqual([item["provider"] for item in evidence["attempts"]], ["system_one", "jev"])
+        self.assertEqual(evidence["attempts"][0]["outcome"], ProviderAttemptOutcome.CHOICE_LIMIT.value)
+
+    def test_system_one_retries_one_invalid_answer_before_falling_back(self):
+        typed = packet()
+        local_calls = []
+        hosted_calls = []
+
+        class LocalProvider:
+            name = "system_one"
+            model = "d1:3b"
+
+            async def choose(self, received):
+                local_calls.append(received.request_id)
+                if len(local_calls) == 1:
+                    raise DecisionError("invalid_answer", "Malformed local choice")
+                return (ChoiceAnswer(request_id=received.request_id, option_id=received.options[1].id,
+                                     provider="system_one", model=self.model), {})
+
+        class HostedProvider:
+            name = "jev"
+
+            async def choose(self, received):
+                hosted_calls.append(received.request_id)
+                raise AssertionError("hosted fallback should not run after local retry succeeds")
+
+        provider = SystemOneWithJevFallback(
+            local_provider=LocalProvider(), hosted_provider=HostedProvider(), deadline_seconds=2,
+        )
+        answer, evidence = async_to_sync(provider.choose)(typed)
+
+        self.assertEqual(answer.option_id, typed.options[1].id)
+        self.assertEqual(local_calls, [typed.request_id, typed.request_id])
+        self.assertEqual(hosted_calls, [])
+        self.assertEqual([item["outcome"] for item in evidence["attempts"]],
+                         [ProviderAttemptOutcome.INVALID_ANSWER.value, ProviderAttemptOutcome.ANSWERED.value])
+
+    def test_direct_jev_and_scripted_modes_do_not_select_local_fallback(self):
+        with patch("world.decision.SystemOneProvider") as local_factory, \
+                patch("world.decision.JevProvider", return_value=object()) as jev_factory:
+            scripted = provider_for(DecisionProviderCode.SCRIPTED)
+            hosted = provider_for(DecisionProviderCode.JEV)
+
+        self.assertIsInstance(scripted, ScriptedProvider)
+        self.assertIs(hosted, jev_factory.return_value)
+        local_factory.assert_not_called()
+
+    def test_provider_chain_deadline_cancels_local_request_and_skips_jev(self):
+        cancelled = []
+        hosted_factory_calls = []
+
+        class SlowLocalProvider:
+            name = "system_one"
+            model = "d1:3b"
+
+            async def choose(self, _packet):
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.append(True)
+
+        provider = SystemOneWithJevFallback(
+            local_provider=SlowLocalProvider(),
+            hosted_factory=lambda: hosted_factory_calls.append(True),
+            deadline_seconds=0.02,
+        )
+        with self.assertRaises(DecisionError) as error:
+            async_to_sync(provider.choose)(packet())
+
+        self.assertEqual(error.exception.code, "provider_deadline_exceeded")
+        self.assertTrue(cancelled)
+        self.assertEqual(hosted_factory_calls, [])
+        self.assertEqual(error.exception.provider_evidence["attempts"][0]["outcome"],
+                         ProviderAttemptOutcome.DEADLINE_EXCEEDED.value)
+
+    def test_provider_chain_deadline_cancels_a_slow_jev_fallback(self):
+        hosted_cancelled = []
+
+        class LocalContextFailure:
+            name = "system_one"
+
+            async def choose(self, _packet):
+                raise DecisionError("local_context_limit", "Outside local context")
+
+        class SlowHostedProvider:
+            name = "jev"
+            model = "jev-test"
+
+            async def choose(self, _packet):
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    hosted_cancelled.append(True)
+
+        provider = SystemOneWithJevFallback(
+            local_provider=LocalContextFailure(), hosted_provider=SlowHostedProvider(), deadline_seconds=0.02,
+        )
+        with self.assertRaises(DecisionError) as error:
+            async_to_sync(provider.choose)(packet())
+
+        self.assertEqual(error.exception.code, "provider_deadline_exceeded")
+        self.assertTrue(hosted_cancelled)
+        self.assertEqual([item["provider"] for item in error.exception.provider_evidence["attempts"]],
+                         ["system_one", "jev"])
+        self.assertEqual(error.exception.provider_evidence["attempts"][-1]["outcome"],
+                         ProviderAttemptOutcome.DEADLINE_EXCEEDED.value)
+
+    def test_jev_guard_blocks_oversized_fallback_without_sending_the_packet(self):
+        original = packet()
+        oversized = original.model_copy(update={
+            "person": original.person.model_copy(update={"name": "X" * 80_000}),
+        })
+        hosted_requests = []
+
+        class LocalContextFailure:
+            name = "system_one"
+            model = "d1:3b"
+
+            async def choose(self, _packet):
+                raise DecisionError("local_context_limit", "Outside local context")
+
+        hosted = JevProvider(route="typesafe", api_key="test-key", transport=httpx.MockTransport(
+            lambda request: hosted_requests.append(request) or httpx.Response(500),
+        ))
+        provider = SystemOneWithJevFallback(local_provider=LocalContextFailure(), hosted_provider=hosted)
+
+        with self.assertRaises(DecisionError) as error:
+            async_to_sync(provider.choose)(oversized)
+
+        self.assertEqual(error.exception.code, "context_limit")
+        self.assertEqual(hosted_requests, [])
+        self.assertEqual([item["provider"] for item in error.exception.provider_evidence["attempts"]],
+                         ["system_one", "jev"])
+        self.assertNotIn("X" * 100, str(error.exception.provider_evidence))
+
     def test_packet_rejects_direct_report_context_without_a_matching_offer_choice(self):
         raw = packet().model_dump(mode="json")
         raw["direct_reports"] = [{"id": "staff-housekeeper", "name": "Mara Housekeeper",
@@ -292,7 +530,9 @@ class DecisionProviderTests(SimpleTestCase):
                                   "probabilities": {option.id: 0.5 for option in typed.options}}
             }}
 
-        answer, _ = JevProvider(route="typesafe", api_key="test-key", transport=transport).choose(typed)
+        answer, _ = async_to_sync(JevProvider(
+            route="typesafe", api_key="test-key", transport=httpx_transport(transport),
+        ).choose)(typed)
 
         self.assertEqual(answer.option_id, typed.options[0].id)
         criterion = calls[0]["questions"][typed.request_id]["criteria"][typed.options[0].id]
@@ -328,7 +568,9 @@ class DecisionProviderTests(SimpleTestCase):
                                   "probabilities": {option_id: 1.0}}
             }}
 
-        JevProvider(route="typesafe", api_key="test-key", transport=transport).choose(typed)
+        async_to_sync(JevProvider(
+            route="typesafe", api_key="test-key", transport=httpx_transport(transport),
+        ).choose)(typed)
 
         criterion = calls[0]["questions"][typed.request_id]["criteria"][typed.options[0].id]
         self.assertIn("Kitchen", criterion)
@@ -427,7 +669,9 @@ class DecisionProviderTests(SimpleTestCase):
             }}
 
         scripted_answer, _ = ScriptedProvider().choose(typed)
-        jev_answer, _ = JevProvider(route="typesafe", api_key="test-key", transport=transport).choose(typed)
+        jev_answer, _ = async_to_sync(JevProvider(
+            route="typesafe", api_key="test-key", transport=httpx_transport(transport),
+        ).choose)(typed)
 
         self.assertIn(scripted_answer.option_id, {option.id for option in typed.options})
         self.assertEqual(jev_answer.option_id, typed.options[0].id)
@@ -471,7 +715,9 @@ class DecisionProviderTests(SimpleTestCase):
                               "probabilities": {"task:kitchen-prep:day-1": 1.0}}
             }}
 
-        answer, _ = JevProvider(route="typesafe", api_key="test-key", transport=transport).choose(task_packet())
+        answer, _ = async_to_sync(JevProvider(
+            route="typesafe", api_key="test-key", transport=httpx_transport(transport),
+        ).choose)(task_packet())
 
         self.assertEqual(answer.option_id, "task:kitchen-prep:day-1")
         criterion = calls[0]["questions"]["request-1"]["criteria"]["task:kitchen-prep:day-1"]
@@ -567,7 +813,9 @@ class DecisionProviderTests(SimpleTestCase):
                                       "probabilities": {"eat": 0.1, "drink_water": 0.9}}
                     }}
 
-                answer, evidence = JevProvider(route=route, api_key="test-key", transport=transport).choose(packet())
+                answer, evidence = async_to_sync(JevProvider(
+                    route=route, api_key="test-key", transport=httpx_transport(transport),
+                ).choose)(packet())
 
                 self.assertEqual(answer.option_id, "drink_water")
                 self.assertEqual(calls[0][0], endpoint)
@@ -616,8 +864,29 @@ class DecisionProviderTests(SimpleTestCase):
                               "probabilities": {"eat": 0.5, "drink_water": 0.5}}
             }}
 
-        provider = JevProvider(route="typesafe", api_key="test-key", transport=transport)
+        provider = JevProvider(route="typesafe", api_key="test-key", transport=httpx_transport(transport))
         with self.assertRaises(DecisionError) as error:
-            provider.choose(packet())
+            async_to_sync(provider.choose)(packet())
 
         self.assertEqual(error.exception.code, "invalid_answer")
+
+    def test_jev_http_retry_ceiling_remains_three_requests(self):
+        calls = []
+        typed = packet()
+
+        def transport(_endpoint, _body, _headers, _timeout):
+            calls.append(True)
+            if len(calls) < 3:
+                return 503, None
+            return 200, {"model": "jev-prototype", "usage": {"input_tokens": 12}, "answers": {
+                typed.request_id: {"type": "choice", "choice": typed.options[0].id,
+                                  "probabilities": {option.id: 0.5 for option in typed.options}}
+            }}
+
+        answer, evidence = async_to_sync(JevProvider(
+            route="typesafe", api_key="test-key", transport=httpx_transport(transport),
+        ).choose)(typed)
+
+        self.assertEqual(answer.option_id, typed.options[0].id)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(evidence["attempts"], 3)

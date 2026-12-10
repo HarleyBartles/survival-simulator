@@ -1,17 +1,20 @@
 """Typed local and Jev choice providers for frozen decision packets."""
 
+import asyncio
 import json
 import math
 import os
 import time
-from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from pydantic import ValidationError
 
 from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, RoomVisitAccessOption,
                          RoomVisitResponseOption, StaffTaskOfferOption, StaffWorkOption)
-from world.provider_catalog import DecisionProviderCode, DECISION_PROVIDER_CATALOG
+from world.provider_catalog import (DECISION_PROVIDER_CATALOG,
+                                    DECISION_PROVIDER_CHAIN_DEADLINE_SECONDS,
+                                    DecisionProviderCode, DecisionProviderEvidence,
+                                    ProviderAttempt, ProviderAttemptOutcome,
+                                    ProviderUsage, ProviderWinner)
 
 
 ROUTES = {
@@ -27,29 +30,11 @@ DECISION_INSTRUCTIONS = (
 
 
 class DecisionError(Exception):
-    def __init__(self, code, message, *, retryable=False):
+    def __init__(self, code, message, *, retryable=False, provider_evidence=None):
         super().__init__(message)
         self.code = code
         self.retryable = retryable
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-def _http_post(endpoint, body, headers, timeout):
-    request = Request(endpoint, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-                      headers=headers, method="POST")
-    try:
-        with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
-            return response.status, json.loads(response.read().decode("utf-8"))
-    except HTTPError as error:
-        return error.code, None
-    except (URLError, TimeoutError, OSError) as error:
-        raise DecisionError("provider_unavailable", "Jev transport failed", retryable=True) from error
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise DecisionError("invalid_answer", "Jev returned unreadable JSON") from error
+        self.provider_evidence = provider_evidence
 
 
 def build_decision_body(packet, model):
@@ -144,7 +129,7 @@ class ScriptedProvider:
 class JevProvider:
     name = "jev"
 
-    def __init__(self, route=None, model=None, api_key=None, timeout=30, transport=_http_post):
+    def __init__(self, route=None, model=None, api_key=None, timeout=30, transport=None):
         self.route = route or os.environ.get("JEV_ROUTE", "openrouter")
         if self.route not in ROUTES:
             raise DecisionError("invalid_configuration", "JEV_ROUTE must select typesafe or openrouter")
@@ -157,7 +142,9 @@ class JevProvider:
         if not self.api_key:
             raise DecisionError("authentication", f"{env_key} or JEV_API_KEY is not configured")
 
-    def choose(self, packet: DecisionPacket) -> tuple[ChoiceAnswer, dict]:
+    async def choose(self, packet: DecisionPacket) -> tuple[ChoiceAnswer, dict]:
+        import httpx
+
         packet = DecisionPacket.model_validate(packet)
         body, criteria = build_decision_body(packet, self.model)
         encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -166,23 +153,29 @@ class JevProvider:
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         attempts = 0
         payload = None
-        for attempts in range(1, 4):
-            try:
-                status, payload = self.transport(self.endpoint, body, headers, self.timeout)
-            except DecisionError as error:
-                if error.retryable and attempts < 3:
-                    time.sleep(0.05 * 2 ** (attempts - 1))
+        async with httpx.AsyncClient(transport=self.transport, follow_redirects=False) as client:
+            for attempts in range(1, 4):
+                try:
+                    response = await client.post(self.endpoint, json=body, headers=headers, timeout=self.timeout)
+                except (httpx.TimeoutException, httpx.NetworkError, httpx.RequestError) as error:
+                    if attempts < 3:
+                        await asyncio.sleep(0.05 * 2 ** (attempts - 1))
+                        continue
+                    raise DecisionError("provider_unavailable", "Jev transport failed", retryable=True) from error
+                if response.status_code == 200:
+                    try:
+                        payload = response.json()
+                    except (ValueError, json.JSONDecodeError) as error:
+                        raise DecisionError("invalid_answer", "Jev returned unreadable JSON") from error
+                    break
+                if response.status_code in (429, 500, 502, 503, 504, 524, 529) and attempts < 3:
+                    await asyncio.sleep(0.05 * 2 ** (attempts - 1))
                     continue
-                raise
-            if status == 200:
-                break
-            if status in (429, 500, 502, 503, 504, 524, 529) and attempts < 3:
-                time.sleep(0.05 * 2 ** (attempts - 1))
-                continue
-            if status in (401, 403):
-                raise DecisionError("authentication", f"Jev authentication failed (HTTP {status})")
-            raise DecisionError("provider_unavailable", f"Jev request failed (HTTP {status})",
-                                retryable=status in (429, 500, 502, 503, 504, 524, 529))
+                if response.status_code in (401, 403):
+                    raise DecisionError("authentication", f"Jev authentication failed (HTTP {response.status_code})")
+                retryable = response.status_code in (429, 500, 502, 503, 504, 524, 529)
+                raise DecisionError("provider_unavailable", f"Jev request failed (HTTP {response.status_code})",
+                                    retryable=retryable)
         if payload is None:
             raise DecisionError("provider_unavailable", "Jev returned no response")
         try:
@@ -335,11 +328,173 @@ class SystemOneProvider:
         return typed, evidence
 
 
+def _usage_for_answer(answer):
+    usage = answer.usage if isinstance(answer.usage, dict) else {}
+    input_tokens = usage.get("input_tokens")
+    output_tokens = usage.get("output_tokens", 0)
+    if (not isinstance(input_tokens, int) or isinstance(input_tokens, bool) or input_tokens < 0
+            or not isinstance(output_tokens, int) or isinstance(output_tokens, bool) or output_tokens < 0):
+        return None
+    return ProviderUsage(input_tokens=input_tokens, output_tokens=output_tokens)
+
+
+def _attempt_outcome_for_error(error_code):
+    if error_code in {"local_context_limit", "context_limit"}:
+        return ProviderAttemptOutcome.CONTEXT_LIMIT
+    if error_code in {"local_context_unverified"}:
+        return ProviderAttemptOutcome.CONTEXT_UNVERIFIED
+    if error_code in {"local_model_missing"}:
+        return ProviderAttemptOutcome.MODEL_MISSING
+    if error_code in {"local_version_unsupported"}:
+        return ProviderAttemptOutcome.UNSUPPORTED_VERSION
+    if error_code in {"local_model_unsupported", "local_template_unsupported"}:
+        return ProviderAttemptOutcome.UNSUPPORTED_PROFILE
+    if error_code in {"local_choice_limit"}:
+        return ProviderAttemptOutcome.CHOICE_LIMIT
+    if error_code in {"invalid_answer", "local_invalid_response"}:
+        return ProviderAttemptOutcome.INVALID_ANSWER
+    if error_code == "provider_deadline_exceeded":
+        return ProviderAttemptOutcome.DEADLINE_EXCEEDED
+    return ProviderAttemptOutcome.UNAVAILABLE
+
+
+class SystemOneWithJevFallback:
+    """Run local d1 first, then hosted Jev on the same frozen packet within one deadline."""
+
+    name = DecisionProviderCode.SYSTEM_ONE.value
+
+    def __init__(self, local_provider=None, hosted_provider=None, hosted_factory=None, deadline_seconds=None):
+        definition = DECISION_PROVIDER_CATALOG[DecisionProviderCode.SYSTEM_ONE]
+        self.local_provider = local_provider or SystemOneProvider()
+        self.hosted_provider = hosted_provider
+        self.hosted_factory = hosted_factory or JevProvider
+        self.deadline_seconds = (deadline_seconds if deadline_seconds is not None
+                                 else DECISION_PROVIDER_CHAIN_DEADLINE_SECONDS)
+        self.local_attempt_limit = definition.maximum_attempts
+
+    def _failure(self, error, attempts):
+        evidence = DecisionProviderEvidence(
+            requested_provider=DecisionProviderCode.SYSTEM_ONE,
+            attempts=attempts,
+            winner=None,
+        ).model_dump(mode="json")
+        return DecisionError(error.code, str(error), retryable=error.retryable,
+                             provider_evidence=evidence)
+
+    def _record_failure(self, attempts, provider, started, error):
+        usage = None
+        attempts.append(ProviderAttempt(
+            provider=provider,
+            model=getattr(self.local_provider if provider == DecisionProviderCode.SYSTEM_ONE
+                          else self.hosted_provider, "model", None),
+            outcome=_attempt_outcome_for_error(error.code),
+            elapsed_ms=max(0, int((time.perf_counter() - started) * 1_000)),
+            error_code=error.code,
+            usage=usage,
+        ))
+
+    def _record_success(self, attempts, provider, answer, started):
+        usage = _usage_for_answer(answer)
+        attempt = ProviderAttempt(
+            provider=provider,
+            model=answer.model,
+            outcome=ProviderAttemptOutcome.ANSWERED,
+            elapsed_ms=max(0, int((time.perf_counter() - started) * 1_000)),
+            usage=usage,
+            probabilities=answer.probabilities,
+        )
+        attempts.append(attempt)
+        return usage
+
+    async def choose(self, packet: DecisionPacket) -> tuple[ChoiceAnswer, dict]:
+        packet = DecisionPacket.model_validate(packet)
+        attempts = []
+        active_provider = None
+        active_started = None
+        active_model = None
+        last_error = None
+        try:
+            async with asyncio.timeout(self.deadline_seconds):
+                for attempt_number in range(1, self.local_attempt_limit + 1):
+                    active_provider = DecisionProviderCode.SYSTEM_ONE
+                    active_started = time.perf_counter()
+                    active_model = getattr(self.local_provider, "model", None)
+                    try:
+                        answer, _ = await self.local_provider.choose(packet)
+                    except DecisionError as error:
+                        last_error = error
+                        self._record_failure(attempts, DecisionProviderCode.SYSTEM_ONE,
+                                             active_started, error)
+                        active_started = None
+                        if attempt_number < self.local_attempt_limit and (
+                                error.retryable or error.code in {"invalid_answer", "local_invalid_response"}):
+                            continue
+                        break
+                    else:
+                        usage = self._record_success(attempts, DecisionProviderCode.SYSTEM_ONE,
+                                                     answer, active_started)
+                        winner = ProviderWinner(provider=DecisionProviderCode.SYSTEM_ONE,
+                                                model=answer.model, usage=usage,
+                                                probabilities=answer.probabilities)
+                        evidence = DecisionProviderEvidence(
+                            requested_provider=DecisionProviderCode.SYSTEM_ONE,
+                            attempts=attempts, winner=winner,
+                        )
+                        return answer, evidence.model_dump(mode="json")
+
+                try:
+                    hosted_provider = self.hosted_provider or self.hosted_factory()
+                    self.hosted_provider = hosted_provider
+                except DecisionError as error:
+                    self._record_failure(attempts, DecisionProviderCode.JEV, time.perf_counter(), error)
+                    raise self._failure(error, attempts) from error
+
+                active_provider = DecisionProviderCode.JEV
+                active_started = time.perf_counter()
+                active_model = getattr(hosted_provider, "model", None)
+                try:
+                    answer, _ = await hosted_provider.choose(packet)
+                except DecisionError as error:
+                    last_error = error
+                    self._record_failure(attempts, DecisionProviderCode.JEV, active_started, error)
+                    active_started = None
+                    raise self._failure(error, attempts) from error
+                usage = self._record_success(attempts, DecisionProviderCode.JEV, answer, active_started)
+                winner = ProviderWinner(provider=DecisionProviderCode.JEV,
+                                        model=answer.model, usage=usage,
+                                        probabilities=answer.probabilities)
+                evidence = DecisionProviderEvidence(
+                    requested_provider=DecisionProviderCode.SYSTEM_ONE,
+                    attempts=attempts, winner=winner,
+                )
+                return answer, evidence.model_dump(mode="json")
+        except TimeoutError as error:
+            if active_started is not None and active_provider is not None:
+                attempts.append(ProviderAttempt(
+                    provider=active_provider,
+                    model=active_model,
+                    outcome=ProviderAttemptOutcome.DEADLINE_EXCEEDED,
+                    elapsed_ms=max(0, int((time.perf_counter() - active_started) * 1_000)),
+                    error_code="provider_deadline_exceeded",
+                ))
+            deadline_error = DecisionError(
+                "provider_deadline_exceeded", "The local and hosted provider chain exceeded its deadline",
+            )
+            raise self._failure(deadline_error, attempts) from error
+        if last_error is not None:
+            raise self._failure(last_error, attempts)
+        raise DecisionError("provider_unavailable", "No decision provider completed the request",
+                            provider_evidence=DecisionProviderEvidence(
+                                requested_provider=DecisionProviderCode.SYSTEM_ONE,
+                                attempts=attempts, winner=None,
+                            ).model_dump(mode="json"))
+
+
 def provider_for(name):
     if name == DecisionProviderCode.SCRIPTED:
         return ScriptedProvider()
     if name == DecisionProviderCode.SYSTEM_ONE:
-        return SystemOneProvider()
+        return SystemOneWithJevFallback(local_provider=SystemOneProvider())
     if name == DecisionProviderCode.JEV:
         return JevProvider()
     raise DecisionError("invalid_provider", "Provider must be selected from the decision provider catalog")

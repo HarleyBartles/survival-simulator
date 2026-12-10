@@ -145,12 +145,12 @@ Actual evidence includes attempt count, error code when present, server-reported
 - Consumes: the provider catalog and `SystemOneProvider` from Task 1, existing `JevProvider`, persisted frozen request, claim-token transaction boundary, and `DECISION_CLAIM_LEASE`.
 - Produces: `async SystemOneWithJevFallback.choose(packet)` and complete provider attempt evidence on both success and failure.
 
-- [ ] Add deterministic fake-transport tests that local unavailability, a context refusal, an invalid typed output after at most one retry, and an unsupported local option count lead to Jev fallback only for `system_one` mode. Prove `jev` direct and `scripted` modes never enter local fallback.
-- [ ] Convert the existing Jev HTTP call to the same injected asynchronous HTTPX transport so both local and hosted attempts can be cancelled by the single provider-chain deadline. Preserve its current request/validation contract and retry ceiling.
-- [ ] Run `python manage.py test world.test_decision world.test_services`; expected initial failures must identify the missing fallback routing/evidence rather than a malformed fixture.
-- [ ] Assert local and fallback receive the same request ID and byte-for-byte equivalent serialized frozen packet and option IDs; assert the fallback path checks the existing Jev 75,000-byte guard before calling Jev.
-- [ ] Add a negative test where the frozen request exceeds the Jev guard: local rejection is recorded, hosted transport is not called, the request remains failed and recoverable, and no packet field was removed.
-- [ ] Use the typed `DecisionProviderEvidence` contract from Task 1 with ordered provider code, model, outcome, elapsed milliseconds, error code and server-reported usage; store winning probabilities in the attempt, and the winning provider/model in `winner`. Include evidence on terminal `DecisionError` so `_resolve_one()` persists it with the failed status under the claim token. The persisted evidence shape is:
+- [x] Add deterministic fake-transport tests that local unavailability, a context refusal, an invalid typed output after at most one retry, and an unsupported local option count lead to Jev fallback only for `system_one` mode. Prove `jev` direct and `scripted` modes never enter local fallback.
+- [x] Convert the existing Jev HTTP call to the same injected asynchronous HTTPX transport so both local and hosted attempts can be cancelled by the single provider-chain deadline. Preserve its current request/validation contract and retry ceiling.
+- [x] Run focused decision and service tests; initial fallback test failed with the expected assertion that System One context refusal was not routed to Jev.
+- [x] Assert local and fallback receive the same request ID and byte-for-byte equivalent serialized frozen packet and option IDs; assert the fallback path checks the existing Jev 75,000-byte guard before calling Jev.
+- [x] Add a negative test where the frozen request exceeds the Jev guard: local rejection is recorded, hosted transport is not called, no packet field is removed, and the typed failure evidence remains inspectable and retryable by the existing failed-request path.
+- [x] Use the typed `DecisionProviderEvidence` contract from Task 1 with ordered provider code, model, outcome, elapsed milliseconds, error code and server-reported usage; store winning probabilities in the attempt, and the winning provider/model in `winner`. Include evidence on terminal `DecisionError` so `_resolve_one()` persists it with the failed status under the claim token. The persisted evidence shape is:
 
 ```python
 class ProviderAttempt(TypedModel):
@@ -160,6 +160,7 @@ class ProviderAttempt(TypedModel):
     elapsed_ms: int
     error_code: str | None = None
     usage: ProviderUsage | None = None
+    probabilities: dict[str, float]
 
 class DecisionProviderEvidence(TypedModel):
     requested_provider: DecisionProviderCode
@@ -168,12 +169,12 @@ class DecisionProviderEvidence(TypedModel):
 ```
 
   Serialize through `DecisionProviderEvidence.model_dump(mode="json")`.
-- [ ] Keep successful answer/evidence persistence atomic and claim-token guarded. Test local success, local failure plus hosted success, both providers failing, crash/retry using an already saved answer, and a stale claim token that cannot overwrite a newer owner.
-- [ ] Use `httpx.AsyncClient` under one `asyncio.timeout()` absolute 110-second deadline across both local attempts, hosted fallback attempts, and retry backoff. Per-operation connect/read timeouts alone are insufficient because a peer can continue sending data and exceed a claim lease. Set the decision claim lease to 180 seconds, leaving 70 seconds beyond the provider-chain deadline for persistence and scheduling; centralize both values and keep the lease projection/tests aligned.
-- [ ] Keep `_resolve_one()`'s existing synchronous service boundary by bridging the async provider coordinator with Django's `asgiref.sync.async_to_sync`; the coordinator owns one deadline around all attempts and fallback. Do not implement the deadline as a detached background thread that can continue network calls after the claim is released.
-- [ ] Translate expiry raised by `asyncio.timeout()` into a typed `DecisionError` such as `provider_deadline_exceeded`, carrying the ordered completed attempts and the timed-out attempt outcome. Persist this failed status and provider evidence atomically under the current claim token; do not leave the request `CLAIMED` until its lease expires or discard attempts from providers that already ran.
-- [ ] Prove a slowly-progressing response is cancelled at the absolute deadline, no later retry/fallback begins, no answer is applied, the request becomes visibly `FAILED` with ordered attempt evidence, and a new claim can retry it immediately without waiting for the 180-second lease. Also verify a crashed worker becomes reclaimable after the lease and the old claim token cannot persist a late answer after ownership changes.
-- [ ] Run focused decision/service tests. Keep real provider calls out of the regular test path.
+- [x] Keep successful answer/evidence persistence atomic and claim-token guarded. Test local success, local failure plus hosted success, both providers failing, crash/retry using an already saved answer, and a stale claim token that cannot overwrite a newer owner.
+- [x] Use `httpx.AsyncClient` under one `asyncio.timeout()` absolute 110-second deadline across both local attempts, hosted fallback attempts, and retry backoff. Per-operation connect/read timeouts alone are insufficient because a peer can continue sending data and exceed a claim lease. Set the decision claim lease to 180 seconds, leaving 70 seconds beyond the provider-chain deadline for persistence and scheduling; centralize both values and keep the lease projection/tests aligned.
+- [x] Keep `_resolve_one()`'s existing synchronous service boundary by bridging the async provider coordinator with Django's `asgiref.sync.async_to_sync`; the coordinator owns one deadline around all attempts and fallback. Do not implement the deadline as a detached background thread that can continue network calls after the claim is released.
+- [x] Translate expiry raised by `asyncio.timeout()` into a typed `DecisionError` such as `provider_deadline_exceeded`, carrying the ordered completed attempts and the timed-out attempt outcome. Persist this failed status and provider evidence atomically under the current claim token; do not leave the request `CLAIMED` until its lease expires or discard attempts from providers that already ran.
+- [x] Prove slow local and hosted responses are cancelled at the absolute deadline, no later retry/fallback begins, no answer is applied, the request becomes visibly `FAILED` with ordered attempt evidence, and a new claim can retry it immediately without waiting for the 180-second lease. Also verify a crashed worker becomes reclaimable after the lease and the old claim token cannot persist a late answer after ownership changes.
+- [x] Run `.venv/Scripts/python.exe manage.py test world.test_decision world.test_services world.test_staff_offers`; keep live provider calls out of the regular test path.
 
 ### Task 3: Provider readiness API and System One run default
 

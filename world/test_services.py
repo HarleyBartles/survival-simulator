@@ -1,3 +1,4 @@
+import asyncio
 from datetime import timedelta
 from unittest.mock import Mock, patch
 
@@ -12,21 +13,161 @@ from world.codex import (ActivityFailureReason, ActivityKindName, ActivityStageN
                          StaffWorkActionName, StaffWorkName, StaffTaskOfferConflictName,
                          StaffScheduleEventName, StaffWorkEventName, StaffWorkOption,
                          STAFF_WORK_DEFINITIONS)
-from world.decision import DecisionError
+from world.decision import DecisionError, ScriptedProvider, SystemOneWithJevFallback
 from world.engine import advance_to_next_boundary
 from world.knowledge import EvidenceKind
 from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence, Location, Person,
                           RoomVisitRequest, RoomVisitResponse, StaffTask, StaffTaskResponse, WorldEvent)
+from world.provider_catalog import ProviderAttemptOutcome
 from world.services import (_apply_boundary, _snapshot, advance_run, create_run,
                              create_room_visit_request, freeze_decisions, resolve_decisions,
                              DECISION_CLAIM_LEASE,
                              route_between, serialize_person, _adjacency,
-                             _validate_staff_task_scope)
+                             _resolve_one, _validate_staff_task_scope)
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import LIVE_START, ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY
 
 
 class BoundaryRecoveryTests(TestCase):
+    def test_local_fallback_answer_and_provider_attempts_persist_together(self):
+        run = create_run(person_count=12, seed=20261296, provider="scripted")
+        decision = run.boundaries.get(status=Boundary.Status.FROZEN).decisions.order_by("id").first()
+
+        class LocalProvider:
+            name = "system_one"
+            model = "d1:3b"
+
+            async def choose(self, _packet):
+                raise DecisionError("local_context_limit", "Outside local context")
+
+        class HostedProvider:
+            name = "jev"
+            model = "jev-test"
+
+            async def choose(self, packet):
+                return (ChoiceAnswer(request_id=packet.request_id, option_id=packet.options[0].id,
+                                     provider=self.name, model=self.model,
+                                     probabilities={item.id: float(item.id == packet.options[0].id)
+                                                    for item in packet.options}), {})
+
+        provider = SystemOneWithJevFallback(
+            local_provider=LocalProvider(), hosted_provider=HostedProvider(), deadline_seconds=1,
+        )
+
+        _resolve_one(decision.id, provider)
+
+        decision.refresh_from_db()
+        self.assertEqual(decision.status, DecisionRequest.Status.ANSWERED)
+        self.assertEqual(decision.answer["provider"], "jev")
+        self.assertEqual(decision.provider_evidence["requested_provider"], "system_one")
+        self.assertEqual([item["provider"] for item in decision.provider_evidence["attempts"]],
+                         ["system_one", "jev"])
+        self.assertEqual(decision.provider_evidence["winner"]["provider"], "jev")
+        self.assertEqual(decision.provider_evidence["attempts"][-1]["probabilities"],
+                         decision.answer["probabilities"])
+
+    def test_deadline_failure_is_persisted_and_reclaimable_before_the_lease(self):
+        run = create_run(person_count=12, seed=20261298, provider="scripted")
+        decision = run.boundaries.get(status=Boundary.Status.FROZEN).decisions.order_by("id").first()
+        cancelled = []
+
+        class SlowLocalProvider:
+            name = "system_one"
+            model = "d1:3b"
+
+            async def choose(self, _packet):
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.append(True)
+
+        def never_hosted():
+            raise AssertionError("deadline expiry must not start hosted Jev")
+
+        provider = SystemOneWithJevFallback(
+            local_provider=SlowLocalProvider(), hosted_factory=never_hosted, deadline_seconds=0.02,
+        )
+        with self.assertRaises(DecisionError) as error:
+            _resolve_one(decision.id, provider)
+
+        decision.refresh_from_db()
+        failed_token = decision.claim_token
+        self.assertTrue(cancelled)
+        self.assertEqual(decision.status, DecisionRequest.Status.FAILED)
+        self.assertEqual(decision.error_code, "provider_deadline_exceeded")
+        self.assertEqual(decision.provider_evidence["attempts"][0]["outcome"],
+                         ProviderAttemptOutcome.DEADLINE_EXCEEDED.value)
+        self.assertEqual(error.exception.provider_evidence, decision.provider_evidence)
+
+        _resolve_one(decision.id, ScriptedProvider())
+
+        decision.refresh_from_db()
+        self.assertEqual(decision.status, DecisionRequest.Status.ANSWERED)
+        self.assertNotEqual(decision.claim_token, failed_token)
+        self.assertEqual(decision.attempt_count, 2)
+
+    def test_late_provider_answer_cannot_overwrite_a_new_claim_owner(self):
+        run = create_run(person_count=12, seed=20261297, provider="scripted")
+        decision = run.boundaries.get(status=Boundary.Status.FROZEN).decisions.order_by("id").first()
+        new_owner_token = "new-owner-token"
+
+        class ProviderThatLosesItsClaim:
+            name = "scripted"
+
+            def choose(self, packet):
+                DecisionRequest.objects.filter(pk=decision.id).update(
+                    status=DecisionRequest.Status.CLAIMED,
+                    claim_token=new_owner_token,
+                    claimed_at=timezone.now(),
+                )
+                return (ChoiceAnswer(request_id=packet.request_id, option_id=packet.options[0].id,
+                                     provider=self.name, model="late"), {})
+
+        with self.assertRaises(DecisionError) as error:
+            _resolve_one(decision.id, ProviderThatLosesItsClaim())
+
+        decision.refresh_from_db()
+        self.assertEqual(error.exception.code, "stale_claim")
+        self.assertEqual(decision.claim_token, new_owner_token)
+        self.assertEqual(decision.status, DecisionRequest.Status.CLAIMED)
+        self.assertIsNone(decision.answer)
+
+    def test_failed_local_and_hosted_attempts_are_persisted_under_the_claim(self):
+        run = create_run(person_count=12, seed=20261299, provider="scripted")
+
+        class LocalProvider:
+            name = "system_one"
+            model = "d1:3b"
+
+            async def choose(self, _packet):
+                raise DecisionError("local_context_limit", "Outside local context")
+
+        class HostedProvider:
+            name = "jev"
+            model = "jev-test"
+
+            async def choose(self, _packet):
+                raise DecisionError("provider_unavailable", "Hosted provider unavailable", retryable=True)
+
+        provider = SystemOneWithJevFallback(
+            local_provider=LocalProvider(), hosted_provider=HostedProvider(), deadline_seconds=1,
+        )
+        boundary = run.boundaries.get(status=Boundary.Status.FROZEN)
+
+        with patch("world.services.provider_for", return_value=provider):
+            with self.assertRaises(DecisionError):
+                resolve_decisions(run, provider_name="system_one")
+
+        failed = boundary.decisions.get(status=DecisionRequest.Status.FAILED)
+        self.assertEqual(failed.error_code, "provider_unavailable")
+        self.assertTrue(failed.claim_token)
+        self.assertEqual(failed.provider_evidence["requested_provider"], "system_one")
+        self.assertEqual([item["provider"] for item in failed.provider_evidence["attempts"]],
+                         ["system_one", "jev"])
+        self.assertEqual([item["outcome"] for item in failed.provider_evidence["attempts"]], [
+            ProviderAttemptOutcome.CONTEXT_LIMIT.value, ProviderAttemptOutcome.UNAVAILABLE.value,
+        ])
+
     def test_snapshot_carries_each_persisted_staff_schedule_into_the_simpy_working_state(self):
         run = create_storm_hotel_run(person_count=12, seed=20261270, provider="scripted")
 

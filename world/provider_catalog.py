@@ -18,6 +18,7 @@ class ProviderAttemptOutcome(StrEnum):
     UNAVAILABLE = "unavailable"
     UNSUPPORTED_VERSION = "unsupported_version"
     MODEL_MISSING = "model_missing"
+    UNSUPPORTED_PROFILE = "unsupported_profile"
     CONTEXT_LIMIT = "context_limit"
     CONTEXT_UNVERIFIED = "context_unverified"
     CHOICE_LIMIT = "choice_limit"
@@ -81,6 +82,7 @@ class ProviderAttempt(TypedModel):
     elapsed_ms: StrictInt = Field(ge=0)
     error_code: str | None = None
     usage: ProviderUsage | None = None
+    probabilities: dict[str, float] = Field(default_factory=dict)
 
 
 class DecisionProviderEvidence(TypedModel):
@@ -108,3 +110,6 @@ DECISION_PROVIDER_CATALOG = {
         DecisionProviderDefinition(code=DecisionProviderCode.JEV, label="Hosted Jev"),
     )
 }
+
+DECISION_PROVIDER_CHAIN_DEADLINE_SECONDS = 110
+DECISION_CLAIM_LEASE_SECONDS = 180
