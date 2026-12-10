@@ -76,6 +76,88 @@ def task_packet(*, action="accept", status="available", owner=None):
 
 
 class DecisionProviderTests(SimpleTestCase):
+    def test_supervisor_can_send_a_typed_task_offer_to_an_eligible_direct_report(self):
+        raw = packet().model_dump(mode="json")
+        raw["person"]["role"] = "staff"
+        raw["person"]["staff_profile"] = {
+            "job_code": "head_chef", "title": "Head Chef", "department": "kitchen",
+            "reports_to": {"id": "staff-manager", "name": "Manager", "job_code": "hotel_manager"},
+        }
+        raw["direct_reports"] = [{"id": "staff-cook-1", "name": "Morgan Cook", "job_code": "cook"}]
+        raw["staff_work_definitions"] = {
+            StaffWorkName.KITCHEN_PREPARATION.value:
+                STAFF_WORK_DEFINITIONS[StaffWorkName.KITCHEN_PREPARATION].model_dump(mode="json")
+        }
+        raw["options"] = [{
+            "id": "offer:kitchen-prep:day-1:staff-cook-1",
+            "kind": "staff_task_offer",
+            "action": "offer",
+            "task_id": "kitchen-preparation:day-1",
+            "task_code": "kitchen_preparation",
+            "task_status": "available",
+            "owner_person_id": None,
+            "target_person_id": "staff-cook-1",
+            "reason": "This available kitchen task is eligible for a direct-report cook.",
+            "label": "Offer kitchen preparation to Morgan Cook",
+            "estimated_duration_seconds": 1800,
+        }]
+
+        try:
+            typed = DecisionPacket.model_validate(raw)
+        except ValidationError as error:
+            self.fail(f"A valid direct-report task offer was rejected: {error}")
+
+        self.assertEqual(typed.options[0].kind, "staff_task_offer")
+        self.assertEqual(typed.options[0].target_person_id, "staff-cook-1")
+
+    def test_supervisor_task_offer_requires_an_eligible_listed_direct_report(self):
+        raw = packet().model_dump(mode="json")
+        raw["person"]["role"] = "staff"
+        raw["person"]["staff_profile"] = {
+            "job_code": "head_chef", "title": "Head Chef", "department": "kitchen",
+            "reports_to": {"id": "staff-manager", "name": "Manager", "job_code": "hotel_manager"},
+        }
+        raw["direct_reports"] = [{"id": "staff-cook-1", "name": "Morgan Cook", "job_code": "cook"}]
+        raw["staff_work_definitions"] = {
+            StaffWorkName.KITCHEN_PREPARATION.value:
+                STAFF_WORK_DEFINITIONS[StaffWorkName.KITCHEN_PREPARATION].model_dump(mode="json")
+        }
+        raw["options"] = [{
+            "id": "offer:kitchen-prep:day-1:staff-reception",
+            "kind": "staff_task_offer",
+            "action": "offer",
+            "task_id": "kitchen-preparation:day-1",
+            "task_code": "kitchen_preparation",
+            "task_status": "available",
+            "owner_person_id": None,
+            "target_person_id": "staff-reception",
+            "reason": "The task is not eligible for the named recipient.",
+            "label": "Offer kitchen preparation to reception",
+            "estimated_duration_seconds": 1800,
+        }]
+
+        with self.assertRaisesRegex(ValidationError, "eligible direct report"):
+            DecisionPacket.model_validate(raw)
+
+    def test_offer_response_is_only_valid_for_the_packet_person(self):
+        raw = task_packet().model_dump(mode="json")
+        raw["options"] = [{
+            "id": "offer:kitchen-prep:day-1:staff-cook-2",
+            "kind": "staff_task_offer",
+            "action": "accept",
+            "task_id": "kitchen-prep:day-1",
+            "task_code": "kitchen_preparation",
+            "task_status": "offered",
+            "owner_person_id": None,
+            "target_person_id": "staff-cook-2",
+            "reason": "This offer is addressed to another cook.",
+            "label": "Accept kitchen preparation",
+            "estimated_duration_seconds": 1800,
+        }]
+
+        with self.assertRaisesRegex(ValidationError, "this person's pending offer"):
+            DecisionPacket.model_validate(raw)
+
     def test_frozen_catalog_explains_local_water_semantics(self):
         raw = packet().model_dump(mode="json")
 

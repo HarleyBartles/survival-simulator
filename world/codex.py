@@ -10,7 +10,7 @@ from world.knowledge import KnownEvidence, KnownUnderstanding
 from world.scenario_contract import LIVE_START
 
 
-CONTRACT_VERSION = 14
+CONTRACT_VERSION = 15
 CONTRACT_ID = "hotel-person-decision"
 
 
@@ -125,6 +125,7 @@ class StaffWorkTargetScopeName(StrEnum):
 class StaffWorkStatusName(StrEnum):
     SCHEDULED = "scheduled"
     AVAILABLE = "available"
+    OFFERED = "offered"
     CLAIMED = "claimed"
     PAUSED = "paused"
     COMPLETE = "complete"
@@ -137,6 +138,12 @@ class StaffWorkActionName(StrEnum):
     RESUME = "resume"
     RELEASE = "release"
     DEFER = "defer"
+
+
+class StaffTaskOfferActionName(StrEnum):
+    OFFER = "offer"
+    ACCEPT = "accept"
+    DECLINE = "decline"
 
 
 class RoomVisitResponseActionName(StrEnum):
@@ -188,6 +195,10 @@ class StaffWorkEventName(StrEnum):
     CLAIM_CONFLICT = "staff_task_claim_conflict"
     REVIEW_DUE = "staff_task_review_due"
     EXPIRED = "staff_task_expired"
+    OFFER_CREATED = "staff_task_offer_created"
+    OFFER_ACCEPTED = "staff_task_offer_accepted"
+    OFFER_DECLINED = "staff_task_offer_declined"
+    OFFER_EXPIRED = "staff_task_offer_expired"
 
 
 class TypedModel(BaseModel):
@@ -271,6 +282,12 @@ class StaffSupervisor(TypedModel):
     job_code: StaffJobName
 
 
+class StaffDirectReportContext(TypedModel):
+    id: str
+    name: str
+    job_code: StaffJobName
+
+
 class StaffProfile(TypedModel):
     job_code: StaffJobName
     title: str
@@ -324,7 +341,10 @@ CODEX = {
     "staff_work_definition": "A typed recurring work pattern describing eligible jobs, location, timing, duration, review interval, and completion meaning.",
     "staff_task": "One scheduled occurrence of staff work with current availability, optional single owner, status, expiry, and causal source.",
     "staff_task_action": "Accept claims an available task; resume restarts its paused activity; release clears its owner; defer retains ownership until a declared review time.",
-    "staff_task_status": "Scheduled, available, claimed, paused, complete, failed, or expired; claimed and paused tasks have exactly one owner.",
+    "staff_task_status": "Scheduled, available, offered, claimed, paused, complete, failed, or expired; claimed and paused tasks have exactly one owner; offered tasks have one recipient and no owner.",
+    "staff_task_offer": "A time-bounded supervisor offer for an existing due task; it reserves the task but does not transfer ownership until the recipient accepts.",
+    "staff_task_offer_action": "Offer reserves due eligible work for one direct report; accept claims it; decline releases the reservation without claiming it.",
+    "direct_report": "A direct report's stable identity and catalogued job eligibility; it includes no live location, activity, needs, health, or private knowledge.",
     "facility": "A place feature that makes one or more typed activities possible.",
     "setting": "A codex-defined description of privacy and social opportunity at a location.",
     "outcome": "The recorded result of resolving an activity or event.",
@@ -616,6 +636,20 @@ class StaffWorkOption(TypedModel):
     estimated_duration_seconds: int = Field(ge=0)
 
 
+class StaffTaskOfferOption(TypedModel):
+    id: str
+    kind: Literal["staff_task_offer"]
+    action: StaffTaskOfferActionName
+    task_id: str
+    task_code: StaffWorkName
+    task_status: StaffWorkStatusName
+    owner_person_id: str | None = None
+    target_person_id: str
+    reason: str
+    label: str
+    estimated_duration_seconds: int = Field(ge=0)
+
+
 class RoomVisitPrompt(TypedModel):
     request_id: str
     purpose: StaffWorkName
@@ -664,6 +698,7 @@ class DecisionPacket(TypedModel):
     simulation_time: int = Field(ge=0)
     terms: dict[str, str]
     person: PersonState
+    direct_reports: list[StaffDirectReportContext] = Field(default_factory=list, max_length=20)
     pressure_definitions: dict[PressureName, PressureDefinition]
     trait_definitions: dict[TraitName, TraitDefinition] = Field(default_factory=dict)
     condition_definitions: dict[ConditionName, ConditionDefinition] = Field(default_factory=dict)
@@ -675,7 +710,8 @@ class DecisionPacket(TypedModel):
     staff_work_definitions: dict[StaffWorkName, StaffWorkDefinition] = Field(default_factory=dict)
     room_visit_requests: list[RoomVisitPrompt] = Field(default_factory=list, max_length=255)
     room_visit_access: list[RoomVisitAccessPrompt] = Field(default_factory=list, max_length=255)
-    options: list[DecisionOption | StaffWorkOption | RoomVisitResponseOption | RoomVisitAccessOption] = Field(
+    options: list[DecisionOption | StaffWorkOption | StaffTaskOfferOption |
+                  RoomVisitResponseOption | RoomVisitAccessOption] = Field(
         min_length=1, max_length=255,
     )
 
@@ -712,6 +748,30 @@ class DecisionPacket(TypedModel):
                         raise ValueError("paused work actions are only valid for the owning person")
                 else:
                     raise ValueError("unsupported staff work action")
+                continue
+            if isinstance(option, StaffTaskOfferOption):
+                definition = self.staff_work_definitions.get(option.task_code)
+                if definition is None:
+                    raise ValueError(f"Task offer {option.id!r} has no declared work definition")
+                if self.person.role != "staff" or self.person.staff_profile is None:
+                    raise ValueError("task offers require a staff decision owner")
+                if option.action == StaffTaskOfferActionName.OFFER:
+                    direct_report = next((item for item in self.direct_reports
+                                          if item.id == option.target_person_id), None)
+                    if (option.task_status != StaffWorkStatusName.AVAILABLE
+                            or option.owner_person_id is not None or direct_report is None
+                            or direct_report.job_code not in definition.eligible_jobs
+                            or direct_report.id == self.person.id):
+                        raise ValueError("offers require unowned available work and an eligible direct report")
+                elif option.action in (StaffTaskOfferActionName.ACCEPT,
+                                       StaffTaskOfferActionName.DECLINE):
+                    if (option.task_status != StaffWorkStatusName.OFFERED
+                            or option.owner_person_id is not None
+                            or option.target_person_id != self.person.id
+                            or self.person.staff_profile.job_code not in definition.eligible_jobs):
+                        raise ValueError("offer responses are only valid for this person's pending offer")
+                else:
+                    raise ValueError("unsupported task offer action")
                 continue
             intention = self.intention_definitions.get(option.intention_code)
             if intention is None:
