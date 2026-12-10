@@ -1,6 +1,6 @@
 # Stage 6a: Typed staff identity and reporting
 
-Status: implementation in progress on `codex/v2-staff-identity-reporting`, planned against v2 merge `de7b566` (PR #57).
+Status: complete, merged in PR #58 at `04e24c98ff0d8bf52ea52937536114b66bc4dae9`.
 
 Roadmap: [Version-two roadmap](../../../docs/v2/roadmap.md), Stage 6a  
 Feature map: [V2 simulation feature map](../../../docs/v2/feature-map.md), staff roles and reporting  
@@ -81,4 +81,4 @@ The accepted ADR already establishes explicit job/department/supervisor data, se
 - [x] Demonstrate the new negative behavior test fails before the fix, restore the fix, then run focused tests, migration checks, Django checks, the backend suite and frontend lint/build.
 - [x] Review exact diffs for duplicate title/department sources, extra job-specific decisions, packet privacy leaks and incorrect minimum-size errors.
 - [x] Update feature-map and roadmap claims from the implementation and observed checks.
-- [ ] Obtain fresh independent exact-head review, resolve findings, verify required checks, merge to v2 and fast-forward this checkout.
+- [x] Obtain fresh independent exact-head review, resolve findings, verify required checks, merge to v2 and fast-forward this checkout.
