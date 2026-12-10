@@ -6,10 +6,11 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          DecisionPacket, PersonState)
 
 
-def project_knowledge(owner_id, evidence):
-    """Return only the evidence owned by this person, in a stable order."""
+def project_knowledge(owner_id, evidence, as_of):
+    """Return this person's evidence available by a simulation-time boundary."""
     rows = [item.model_dump() if hasattr(item, "model_dump") else dict(item)
-            for item in evidence if _value(item, "owner_id") == owner_id]
+            for item in evidence if _value(item, "owner_id") == owner_id
+            and _value(item, "learned_at") <= as_of]
     rows.sort(key=lambda row: (row["learned_at"], row["source"], row["subject_id"], row["predicate"]))
     return [{key: value for key, value in row.items() if key != "owner_id"} for row in rows]
 
@@ -93,6 +94,6 @@ def build_packet(request_id, simulation_time, person, locations, evidence):
                               for option in options},
         setting_definitions={SettingName(option.setting): SETTING_DEFINITIONS[SettingName(option.setting)]
                              for option in options},
-        known_facts=project_knowledge(person.id, evidence),
+        known_facts=project_knowledge(person.id, evidence, as_of=simulation_time),
         options=options,
     )

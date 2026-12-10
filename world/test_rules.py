@@ -129,16 +129,23 @@ class DriveDrivenOptionsTests(SimpleTestCase):
 
         self.assertEqual(evidence.value, {"state": "closed"})
 
-    def test_option_projected_to_person_uses_only_that_persons_evidence(self):
+    def test_knowledge_projection_excludes_future_evidence_and_preserves_time(self):
         evidence = [
-            EvidenceRecord(owner_id="guest-1", subject_id="sam", predicate="role_belief", value="bartender",
-                           kind="experienced", source="served_by_sam", learned_at=20, effective_at=20),
-            EvidenceRecord(owner_id="guest-2", subject_id="sam", predicate="role_belief", value="security",
-                           kind="reported", source="rumour_8", learned_at=21, effective_at=21),
+            EvidenceRecord(owner_id="guest-1", subject_id="road", predicate="status", value="closed",
+                           kind="reported", source="manager", learned_at=-600, effective_at=-1200),
+            EvidenceRecord(owner_id="guest-2", subject_id="road", predicate="status", value="open",
+                           kind="reported", source="rumour_8", learned_at=101, effective_at=100),
+            EvidenceRecord(owner_id="guest-1", subject_id="road", predicate="status", value="closed",
+                           kind="reported", source="manager", learned_at=100, effective_at=100),
+            EvidenceRecord(owner_id="guest-1", subject_id="road", predicate="status", value="open",
+                           kind="reported", source="later_report", learned_at=101, effective_at=100),
         ]
 
-        view = project_knowledge("guest-1", evidence)
+        view = build_packet("request-1", 100, guest(), hotel_locations(), evidence).known_facts
 
-        self.assertEqual(view, [{"subject_id": "sam", "predicate": "role_belief", "value": "bartender",
-                                 "kind": "experienced", "source": "served_by_sam", "learned_at": 20,
-                                 "effective_at": 20}])
+        self.assertEqual(view, [
+            {"subject_id": "road", "predicate": "status", "value": "closed", "kind": "reported",
+             "source": "manager", "learned_at": -600, "effective_at": -1200},
+            {"subject_id": "road", "predicate": "status", "value": "closed", "kind": "reported",
+             "source": "manager", "learned_at": 100, "effective_at": 100},
+        ])
