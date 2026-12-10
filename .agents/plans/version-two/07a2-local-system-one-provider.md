@@ -8,7 +8,7 @@ Status: JIT plan prepared against v2 baseline `3932f8778ddb2090c96100b4fa3fb9a47
 
 **Architecture:** Keep the existing `DecisionPacket` and engine-owned eligibility contract. Add one typed provider catalog and a local System One adapter, then wrap that adapter with a fallback coordinator that sends the identical frozen packet to hosted Jev only for explicitly fallback-eligible local failures. Persist ordered provider attempts, usage and the winning provider with each decision; preserve provider calls outside transactions and reuse saved answers after restart. Provider selection is fixed on the run, while provider readiness is exposed separately from database/schema health.
 
-**Tech Stack:** Django 6.1, MySQL, Pydantic 2, React, Python standard-library HTTP transport, local Ollama `POST /v1/systemone`, and the existing hosted Jev route. No new runtime package is planned.
+**Tech Stack:** Django 6.1, MySQL, Pydantic 2, React, HTTPX 0.29.0 async transport, local Ollama `POST /v1/systemone`, and the existing hosted Jev route. HTTPX is the bounded addition required to cancel in-flight provider requests at the absolute chain deadline.
 
 **Spec:** [Stage 7a.2 roadmap](../../../docs/v2/roadmap.md#current-sequence), [simulation invariants](../../../docs/v2/simulation-invariants.md), [feature map](../../../docs/v2/feature-map.md), [ADR-0026](../../../docs/decisions/0026-local-system-one-with-hosted-jev-fallback.md), [simulation-modeling skill](../../skills/simulation-modeling/SKILL.md), and the current [local schema/run lifecycle](../../runbooks/local-simulation-schema-and-runs.md).
 
@@ -132,6 +132,7 @@ Actual evidence includes attempt count, error code when present, server-reported
 ### Task 2: Bounded hosted fallback and durable provider attempts
 
 **Files:**
+- Modify: `requirements.txt` (pin `httpx==0.29.0`)
 - Modify: `world/decision.py`
 - Modify: `world/services.py`
 - Test: `world/test_decision.py`
@@ -164,7 +165,7 @@ class DecisionProviderEvidence(TypedModel):
 
   Serialize through `DecisionProviderEvidence.model_dump(mode="json")`.
 - [ ] Keep successful answer/evidence persistence atomic and claim-token guarded. Test local success, local failure plus hosted success, both providers failing, crash/retry using an already saved answer, and a stale claim token that cannot overwrite a newer owner.
-- [ ] Use an asynchronous cancellable HTTP transport (add and pin HTTPX if absent) with one absolute 110-second deadline across both local attempts, hosted fallback attempts, and retry backoff. Per-operation connect/read timeouts alone are insufficient because a peer can continue sending data and exceed a claim lease. Set the decision claim lease to 180 seconds, leaving 70 seconds beyond the provider-chain deadline for persistence and scheduling; centralize both values and keep the lease projection/tests aligned.
+- [ ] Add `httpx==0.29.0` to the pinned runtime requirements and use `httpx.AsyncClient` under one `asyncio.timeout()` absolute 110-second deadline across both local attempts, hosted fallback attempts, and retry backoff. Per-operation connect/read timeouts alone are insufficient because a peer can continue sending data and exceed a claim lease. Set the decision claim lease to 180 seconds, leaving 70 seconds beyond the provider-chain deadline for persistence and scheduling; centralize both values and keep the lease projection/tests aligned.
 - [ ] Keep `_resolve_one()`'s existing synchronous service boundary by bridging the async provider coordinator with Django's `asgiref.sync.async_to_sync`; the coordinator owns one deadline around all attempts and fallback. Do not implement the deadline as a detached background thread that can continue network calls after the claim is released.
 - [ ] Prove a slowly-progressing response is cancelled at the absolute deadline, no later retry/fallback begins, the request cannot be reclaimed while its call is still active, and a crashed worker becomes reclaimable after the 180-second lease. Verify the old claim token cannot persist a late answer after ownership changes.
 - [ ] Run focused decision/service tests. Keep real provider calls out of the regular test path.
