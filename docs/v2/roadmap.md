@@ -1,10 +1,10 @@
 # Version-two roadmap
 
-Status: active v2 sequence, refreshed 10 December 2026. The merged baseline through PR #60 establishes the imported application, structured Jev boundary, initial typed codex, seeded lead-up, hotel topology, pressure progression, grounded intentions, reusable activity outcomes, typed staff identity/reporting and the first shared work lifecycle. This roadmap is not blanket approval to execute every later stage; create and refresh an implementation plan against current code before each slice.
+Status: active v2 sequence, refreshed 10 December 2026. The merged baseline through PR #63 establishes the imported application, structured Jev boundary, typed codex, seeded lead-up, hotel topology, pressure progression, grounded intentions, reusable activity outcomes, typed staff identity/reporting, shared staff work and persisted housekeeping visits. This roadmap is not blanket approval to execute every later stage; create and refresh an implementation plan against current code before each slice.
 
 Live progress dashboard: run [`tools/roadmap_dashboard.py`](../../tools/roadmap_dashboard.py) with `--serve`; it rescans plan checkboxes and this roadmap for every page request.
 
-V1 baseline: `main@33e223691841d72af9505b4cb6a6f27ec11f533d`. V2 integration target: `codex/version-2-simpy`, current merged baseline `591af46` (PR #61; documentation closeout after code merge PR #60). See the [audit](first-version-audit.md), [feature map](feature-map.md) and [simulation invariants](simulation-invariants.md).
+V1 baseline: `main@33e223691841d72af9505b4cb6a6f27ec11f533d`. V2 integration target: `codex/version-2-simpy`, current merged baseline `d15f90a` (PR #63). See the [audit](first-version-audit.md), [feature map](feature-map.md) and [simulation invariants](simulation-invariants.md).
 
 ## Baseline audit
 

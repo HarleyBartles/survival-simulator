@@ -2,7 +2,7 @@
 
 This map carries valuable behavior and questions from v1 into the replacement application. It separates what v1 did from what was only decided or proposed, and records what v2 has actually built so far.
 
-Audit baselines: v1 `main@33e223691841d72af9505b4cb6a6f27ec11f533d`; v2 code baseline `codex/version-2-simpy@d15f90a` after PR #63. This map has not yet closed the 6c behavior checkpoint. See the [full audit](first-version-audit.md), [roadmap](roadmap.md), [simulation invariants](simulation-invariants.md) and [codex/personal-knowledge design](codex-and-personal-knowledge-design.md).
+Audit baselines: v1 `main@33e223691841d72af9505b4cb6a6f27ec11f533d`; v2 code baseline `codex/version-2-simpy@d15f90a` after PR #63. Stage 6c is closed as a bounded diagnostic in PR #64; the 100-person real-Jev packet limit remains an explicit 6d.1 prerequisite. See the [full audit](first-version-audit.md), [roadmap](roadmap.md), [simulation invariants](simulation-invariants.md) and [codex/personal-knowledge design](codex-and-personal-knowledge-design.md).
 
 ## Evidence and disposition terms
 
