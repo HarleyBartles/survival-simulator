@@ -8,4 +8,4 @@ LUNCH_WINDOW = (12 * 60 * 60, 14 * 60 * 60)
 MEAL_WINDOWS = (("breakfast", BREAKFAST_WINDOW), ("lunch", LUNCH_WINDOW))
 STAFF_SHIFT_ARRIVAL_WINDOW = (9 * 60 * 60, 15 * 60 * 60 + 30 * 60)
 ROOM_VISIT_RESPONSE_WINDOW_SECONDS = 60
-BOOTSTRAP_RULESET_ID = "storm-hotel-bootstrap-v6"
+BOOTSTRAP_RULESET_ID = "storm-hotel-bootstrap-v7"

@@ -5,7 +5,7 @@ from copy import deepcopy
 from django.test import TestCase
 from django.urls import reverse
 
-from world.bootstrap import (BootstrapOpportunityName, _pre_shift_meal_schedule,
+from world.bootstrap import (EVENT, BootstrapOpportunityName, _pre_shift_meal_schedule,
                              simulate_bootstrap_day)
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityName, IntentionName, PressureName)
@@ -139,6 +139,57 @@ class HotelBootstrapKnowledgeTests(TestCase):
                            and event["location"] == "security-post"
                            and event["time"] < STORM_START]
         self.assertTrue(shift_hydration, "staff at their post should hydrate when thirst reaches its threshold")
+
+    def test_staff_commute_to_hotel_before_pre_shift_meal(self):
+        profiles, locations, connections = bootstrap_fixture()
+        result = simulate_bootstrap_day(profiles, locations, connections, seed=713)
+        staff_code = "staff-1"
+        person_events = [event for event in result["events"] if staff_code in event["actors"]]
+        commute_kind = EVENT.get("STAFF_COMMUTE_STARTED")
+        arrival_kind = EVENT.get("STAFF_HOTEL_ARRIVAL")
+        commute = next((event for event in person_events if event["kind"] == commute_kind), None)
+        arrival = next((event for event in person_events if event["kind"] == arrival_kind), None)
+        self.assertIsNotNone(commute, "bootstrap records staff travel from offsite to the hotel")
+        self.assertIsNotNone(arrival, "bootstrap records staff arrival at the hotel")
+        if commute is None or arrival is None:
+            return
+        meal = next((event for event in person_events
+                     if event["kind"] == EVENT["ACTIVITY_STARTED"]
+                     and event["payload"].get("activity_code") == ActivityName.EAT.value), None)
+        shift = next((event for event in person_events if event["kind"] == EVENT["STAFF_ARRIVED"]), None)
+        wake = next(event for event in person_events if event["kind"] == EVENT["WOKE"])
+        meal_choice = next((event for event in person_events
+                            if event["kind"] == EVENT["CHOICE"]
+                            and event["payload"].get("selected") == BootstrapOpportunityName.PRE_SHIFT_MEAL.value),
+                           None)
+        self.assertIsNotNone(meal, "staff have a recorded pre-shift meal")
+        self.assertIsNotNone(shift, "staff arrive at the assigned work post")
+        self.assertIsNotNone(meal_choice, "the meal has a recorded seeded choice")
+        if meal is None or shift is None or meal_choice is None:
+            return
+        hotel_movements = [event for event in person_events
+                           if event["kind"] == EVENT["MOVED"]
+                           and arrival["time"] <= event["time"] <= meal["time"]]
+
+        self.assertTrue(hotel_movements, "staff physically move from the lobby toward the staff room")
+        self.assertLessEqual(commute["time"], arrival["time"])
+        self.assertLessEqual(arrival["time"], hotel_movements[0]["time"])
+        self.assertLessEqual(hotel_movements[-1]["time"], meal["time"])
+        self.assertLess(meal["time"], shift["time"])
+        self.assertEqual(arrival["location"], "lobby")
+        self.assertEqual(hotel_movements[0]["payload"]["from"], "lobby")
+        self.assertEqual(hotel_movements[-1]["payload"]["to"], "staff-room")
+        self.assertEqual(meal["location"], "staff-room")
+        self.assertGreater(commute["payload"]["travel_seconds"], 0)
+        self.assertEqual(arrival["time"] - commute["time"], commute["payload"]["travel_seconds"])
+        self.assertEqual(commute["causal_key"], wake["key"])
+        self.assertEqual(arrival["causal_key"], commute["key"])
+        self.assertEqual(meal_choice["causal_key"], arrival["key"])
+        in_hotel_travel = sum(event["payload"]["travel_seconds"] for event in hotel_movements)
+        self.assertGreater(in_hotel_travel, 0)
+        self.assertGreaterEqual(meal["time"], arrival["time"] + in_hotel_travel)
+        self.assertLessEqual(meal["time"] + ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds,
+                             shift["time"])
 
     def test_staff_shift_edge_moves_only_when_meal_needs_the_time(self):
         duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds

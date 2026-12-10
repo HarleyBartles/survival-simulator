@@ -44,6 +44,8 @@ EVENT = {
     "CHECKIN_SCHEDULED": "guest_checkin_scheduled",
     "HOTEL_ARRIVAL": "guest_arrived_at_hotel",
     "CHECKIN_COMPLETED": "guest_checkin_completed",
+    "STAFF_COMMUTE_STARTED": "staff_commute_started",
+    "STAFF_HOTEL_ARRIVAL": "staff_arrived_at_hotel",
     "WEATHER_EXPOSURE": "person_exposed_to_storm_rain",
     "STAFF_ARRIVED": "staff_arrived_for_shift",
     "WOKE": "person_woke_for_day",
@@ -97,18 +99,20 @@ def _route(graph, origin, destination):
     return list(reversed(result))
 
 
-def _pre_shift_meal_schedule(rng, wake_at, requested_arrival, post_travel_seconds):
+def _pre_shift_meal_schedule(rng, wake_at, requested_arrival, post_travel_seconds,
+                             hotel_arrival_at=None):
     """Fit one seeded staff meal into the latest feasible window before shift."""
     duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds
     latest_shift_arrival = STAFF_SHIFT_ARRIVAL_WINDOW[1]
+    earliest_meal_at = wake_at if hotel_arrival_at is None else max(wake_at, hotel_arrival_at)
     for meal_window, (window_start, window_end) in reversed(MEAL_WINDOWS):
-        earliest = max(window_start, wake_at)
+        earliest = max(window_start, earliest_meal_at)
         latest = min(window_end - duration,
                      requested_arrival - post_travel_seconds - duration)
         if earliest <= latest:
             return meal_window, rng.randint(earliest, latest), requested_arrival
     for meal_window, (window_start, window_end) in reversed(MEAL_WINDOWS):
-        earliest = max(window_start, wake_at)
+        earliest = max(window_start, earliest_meal_at)
         latest = window_end - duration
         if (earliest <= latest
                 and earliest + duration + post_travel_seconds <= latest_shift_arrival):
@@ -767,19 +771,38 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
         _, wake_key = yield from sleep_until_waking(profile)
         arrival = rng.randint(*STAFF_SHIFT_ARRIVAL_WINDOW)
         meal_location = "staff-room"
+        hotel_entry_route = _route(graph, "lobby", meal_location)
+        if hotel_entry_route is None:
+            raise RuntimeError(f"lobby cannot reach staff meal location for {code}")
+        hotel_entry_seconds = sum(segment["seconds"] for segment in hotel_entry_route)
+        commute_seconds = rng.randint(15 * 60, 60 * 60)
+        hotel_arrival_at = env.now + commute_seconds + hotel_entry_seconds
         post_route = _route(graph, meal_location, profile["post_code"])
         if post_route is None:
             raise RuntimeError(f"staff meal location cannot reach post for {code}")
         post_travel_seconds = sum(segment["seconds"] for segment in post_route)
         meal_window, meal_at, arrival = _pre_shift_meal_schedule(
-            rng, env.now, arrival, post_travel_seconds)
+            rng, env.now, arrival, post_travel_seconds, hotel_arrival_at=hotel_arrival_at)
         meal_duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds
+
+        commute_key = emit(
+            env.now, EVENT["STAFF_COMMUTE_STARTED"], [code], None, causal_key=wake_key,
+            payload={"from": OUTSIDE, "to": "lobby", "travel_seconds": commute_seconds,
+                     "planned_hotel_arrival": int(env.now + commute_seconds)})
+        yield env.timeout(commute_seconds)
+        accrue(code, env.now)
+        profile["location_code"] = "lobby"
+        hotel_arrival_key = emit(
+            env.now, EVENT["STAFF_HOTEL_ARRIVAL"], [code], "lobby", causal_key=commute_key,
+            payload={"from": OUTSIDE, "to": "lobby", "travel_seconds": commute_seconds})
+        moved = yield from move_to(profile, meal_location, hotel_arrival_key)
+        if not moved:
+            raise RuntimeError(f"staff meal location is unreachable for {code}")
         if env.now < meal_at:
             yield env.timeout(meal_at - env.now)
             accrue(code, env.now)
-        profile["location_code"] = meal_location
         meal_choice_key = emit(
-            env.now, EVENT["CHOICE"], [code], meal_location, causal_key=wake_key,
+            env.now, EVENT["CHOICE"], [code], meal_location, causal_key=hotel_arrival_key,
             payload={"offered": [{"id": BootstrapOpportunityName.PRE_SHIFT_MEAL.value,
                                    "weight": 1.0}],
                      "eligible_pairs": [{"id": BootstrapOpportunityName.PRE_SHIFT_MEAL.value,
