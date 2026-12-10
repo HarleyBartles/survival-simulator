@@ -1,6 +1,6 @@
 # Stage 6d.4: Early longitudinal performance baseline
 
-Status: JIT plan refreshed against `codex/version-2-simpy@389dfe9`, after PR #68. Execute this as a bounded diagnostic, not an architecture migration. Stage 6d.3 is complete in PR #68; its exact acceptance and review evidence are recorded in the roadmap. The goal here is to locate the measured critical path and establish comparable baselines before meal and reception services add queue pressure.
+Status: Implementation and bounded measurements complete on `b4c10d3e6865def6e9acd4213abb0d05dc93c0d2`, based on `codex/version-2-simpy@389dfe9` after PR #68. This is a diagnostic, not an architecture migration. Exact-head reviews and merge are the remaining closeout gates.
 
 ## Outcome
 
@@ -52,29 +52,40 @@ Record each successful decision outcome once by stable decision ID, even if the 
 
 ## Task 2: Measure the bounded scripted baseline
 
-- [ ] Run three comparable 100-person scripted seeds through the 60-minute window, capped at 30 minutes wall time per seed. Use fixed explicit seeds and identical ruleset/settings; record generated run IDs and exact code commit in scratch metadata.
-- [ ] Extend one of the same scripted seeds through later hours and overnight where practical, capped at 90 minutes total wall time for that run, with a clean between-boundary stop. If the cap prevents overnight, record the attained logical time and leave overnight explicitly unproven.
-- [ ] Report wall seconds per simulated minute and per boundary by logical-time window; boundary gap distribution, zero/one-second share and decisions per boundary; event/decision reasons, option counts, engine/API/SQL time, query counts, memory metric, cumulative rows and JSON payload bytes.
-- [ ] Inspect the slowest boundaries and representative guest/staff paths, including their actual activity, intention, pressures, decision reasons, options, choice and outcome. Distinguish expected service/task bursts from repeated unchanged decisions or failures.
-- [ ] Identify the measured critical path per window. Do not infer memory, serialization, query or scheduler cost from total wall time without the corresponding timing evidence.
+- [x] Run three comparable 100-person scripted seeds through the 60-minute window, capped at 30 minutes wall time per seed. Use fixed explicit seeds and identical ruleset/settings; record generated run IDs and exact code commit in scratch metadata. Runs 160-162, seeds 61501-61503, exact head `b4c10d3`, each reached 19:00 with full window coverage.
+- [x] Extend one of the same scripted seeds through later hours and overnight where practical, capped at 90 minutes total wall time for that run, with a clean between-boundary stop. Run 163, seed 61501, reached 08:00 the next morning (14 simulated hours) in 26m24s, well within the 90-minute cap.
+- [x] Report wall seconds per simulated minute and per boundary by logical-time window; boundary gap distribution, zero/one-second share and decisions per boundary; event/decision reasons, option counts, engine/API/SQL time, query counts, memory metric, cumulative rows and JSON payload bytes.
+- [x] Inspect the slowest boundaries and representative guest/staff paths, including their actual activity, intention, pressures, decision reasons, options, choice and outcome. The slowest advance request was 0.924s at elapsed sim 06:53:45, including 0.187s SQL and 0.012s engine. At 18:10:27 the request was 0.390s (0.072s SQL, 0.0066s engine), and the reproduced 12-second stall did not recur. Across the 14-hour scripted record, 1,198 distinct outcomes for 100 people had 1-12 eligible options (mean 3.37); guest and staff choices included eating, drinking water, recreation and rest. These are ScriptedProvider paths, not calibrated human behavior.
+- [x] Identify the measured critical path per window. Do not infer memory, serialization, query or scheduler cost from total wall time without the corresponding timing evidence.
 
 ## Task 3: Measure a separate bounded real-Jev sample
 
-- [ ] Confirm a usable Jev route and credentials are configured without printing or persisting secrets. If unavailable or provider failure prevents the cap, report that blocker accurately and do not substitute scripted measurements as real-provider evidence.
-- [ ] Run a separate 12-person real-Jev scenario with a 15 simulated-minute cap, a 60-choice-request cap and a 15-minute wall-time cap. Keep it operationally separate from the scripted 100-person comparison and clear it when complete.
-- [ ] Record total request latency, transport-attempt count, retry/failure category and available token usage; separate provider wait from engine and database work. Exclude packet bodies, credentials and sensitive response content from output.
-- [ ] State that this smaller run characterizes provider behavior only; do not treat it as a throughput comparison with scripted 100-person runs.
+- [x] Confirm a usable Jev route and credentials are configured without printing or persisting secrets. If unavailable or provider failure prevents the cap, report that blocker accurately and do not substitute scripted measurements as real-provider evidence.
+- [x] Run a separate 12-person real-Jev scenario with a 15 simulated-minute cap, a 60-choice-request cap and a 15-minute wall-time cap. Keep it operationally separate from the scripted 100-person comparison and clear it when complete. Run 159 reached 18:15 in 15.3 wall seconds with 24 choices applied, 24 unique decision IDs and 24 provider attempts; no cap overrun or provider error.
+- [x] Record total request latency, transport-attempt count, retry/failure category and available token usage; separate provider wait from engine and database work. Exclude packet bodies, credentials and sensitive response content from output. The real-Jev run's attempt latency median was 0.346s, p95 0.428s, maximum 0.797s; each of 24 choices used one attempt, with no provider errors and 8.86s aggregate provider wait. Returned usage summed to 200,687 input and 3,454 output tokens, with provider-reported cost 0.00843. Route/model and usage are recorded in scratch summary only; no packet content or credentials were saved.
+- [x] State that this smaller run characterizes provider behavior only; do not treat it as a throughput comparison with scripted 100-person runs.
 
 ## Task 4: Interpret, update roadmap and close finitely
 
-- [ ] Summarize supported findings, unresolved limits and the precise point(s) where costs grow; compare successive windows and seeds rather than selecting only the fastest run.
-- [ ] Set practical speed and storage targets only where measurements support stable targets. If baseline variance is too high, specify the bounded follow-up needed instead of inventing a pass threshold.
-- [ ] Classify each finding as “blocks this stage,” “blocks cutover,” or “after cutover.” Bring forward only a concrete measured blocker; do not fold generic optimization or new infrastructure into 6d.4.
-- [ ] Update `docs/v2/roadmap.md` with Stage 6d.3 PR #68 merged evidence, link this JIT plan, record 6d.4 evidence and limits, and keep 7a next unless a justified blocker changes the sequence.
-- [ ] Update the performance row in `docs/v2/feature-map.md` with the actual baseline, its scope and limitations, and links to the roadmap/JIT plan.
-- [ ] Clear only the profiler-created disposable runs through `clear_simulation_runs` if needed and only when no unrelated user runs exist; never run blanket cleanup without checking current run inventory. Verify health/schema and leave no profiler run presented as a production run.
-- [ ] Run focused profiler checks, Django/migration checks as relevant, and frontend checks only if UI changed. Keep manual long-running or live-provider profiling outside the regular test path.
+- [x] Summarize supported findings, unresolved limits and the precise point(s) where costs grow; compare successive windows and seeds rather than selecting only the fastest run.
+- [x] Set practical speed and storage targets only where measurements support stable targets. If baseline variance is too high, specify the bounded follow-up needed instead of inventing a pass threshold. These data establish a comparison baseline, not a pass threshold.
+- [x] Classify each finding as “blocks this stage,” “blocks cutover,” or “after cutover.” Bring forward only a concrete measured blocker; do not fold generic optimization or new infrastructure into 6d.4.
+- [x] Update `docs/v2/roadmap.md` with Stage 6d.3 PR #68 merged evidence, link this JIT plan, record 6d.4 evidence and limits, and keep 7a next unless a justified blocker changes the sequence.
+- [x] Update the performance row in `docs/v2/feature-map.md` with the actual baseline, its scope and limitations, and links to the roadmap/JIT plan.
+- [x] Clear only the profiler-created disposable runs through `clear_simulation_runs` if needed and only when no unrelated user runs exist; never run blanket cleanup without checking current run inventory. Verify health/schema and leave no profiler run presented as a production run.
+- [x] Run focused profiler checks, Django/migration checks as relevant, and frontend checks only if UI changed. Keep manual long-running or live-provider profiling outside the regular test path. The exact-head profiler was exercised with bounded short and long runs; `manage.py check`, `makemigrations --check --dry-run`, health/schema and empty-run inventory all pass. No UI changed.
 - [ ] Obtain fresh exact-head independent code and plan reviews. Resolve findings, merge only after green review and required checks, and fast-forward the v2 checkout.
+
+## Measured findings (exact head `b4c10d3`)
+
+- Three 100-person scripted seeds reached exactly 19:00. Harness elapsed time ranged 208-244s per simulated hour. In 00:00-00:15, rates were 4.29-5.09 harness seconds per simulated minute; in 00:15-00:30, 2.15-2.67; and in 00:30-01:00, 3.65-4.40. The early recreation/need wave and later event/decision activity vary by seed; these measurements do not show monotonic slowdown within the first hour.
+- The extended seed reached next-day 08:00 (14h simulated) in 1,584s wall time with 3,717 advance requests. Later windows ranged from 0.99 to 2.75 harness seconds per simulated minute. The profile records 1,198 distinct decision outcomes across those windows; this is separate from the advance-boundary count.
+- The 14-hour profile recorded 1-12 eligible options per decision (mean 3.37) and a range of chosen activity/location combinations across guests and staff. Scripted choices are useful for checking eligibility and engine paths, not for calibrating population behavior or Jev quality.
+- At 18:10:27, the advance request took 0.390s (0.072s SQL, 0.0066s SimPy engine). The slowest advance took 0.924s (0.187s SQL, 0.0117s engine). No recurrence of the previously reported ~12s 18:10:30 stall was observed. This single run cannot prove that every cold-I/O or lock-related stall is fixed.
+- Over 14h, run-scoped serialized JSON field payloads grew from 5.55 MB / 7,788 rows at 15 simulated minutes to 37.83 MB / 16,905 rows at 14h. `DecisionRequest` JSON grew from 2.89 MB to 34.36 MB and dominated the measured JSON-field total. Process working set grew from 126.6 MB to 215.2 MB. These are row/serialized-field and process working-set measurements, not MySQL on-disk size or a measurement of full-world snapshots.
+- The Django test-client harness issued 4,574 run-detail GETs during the 14h run. Their cumulative response bodies were 1.04 GB, with 0.064s mean and 0.116s p95 endpoint time; run detail repeatedly includes the latest 150 event payloads. Advance calls totaled 1,179.6s across 3,717 requests (0.447s p95); their SQL time totaled 210.9s. This is a measurable read-amplification lead for Stage 8a, not browser/TCP performance and not proof that this alone caused any slowdown.
+- Run 159 used real Jev for 12 people over exactly 15 simulated minutes. It applied 24 decisions with one attempt each, no errors and no overrun. The sample characterizes provider latency only and is too small for throughput or behavioral claims.
+- Finding disposition: **blocks this stage**: none after the bounded report and instrumentation. **Blocks cutover**: none demonstrated by this early baseline; the full-day multi-seed gate and repeat measurements remain Stage 8b. **After cutover / later evidence**: bounded/lazy event playback reads belong in Stage 8a; compare history/checkpoint strategies in 8c after 8b; repeat baseline after meal and reception services in 7c. No architecture or speed target is selected here.
 
 ## Exit conditions
 
