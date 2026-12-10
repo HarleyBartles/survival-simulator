@@ -1,5 +1,7 @@
 # Hotel topology, movement and inspection Implementation Plan
 
+Status: complete, merged in PR #52 at `3726d0b` after fresh independent review.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `subagent-driven-development` or `executing-plans` to implement this plan task by task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make the v2 hotel topology physically legible at its declared occupancy and let an operator inspect where a travelling person is going without presenting planned movement as completed movement.
@@ -14,7 +16,7 @@
 
 ## Current base and code evidence
 
-- **Current base:** `codex/version-2-simpy@705fd5ddd715ec703038ff17cf07978db8393a58` (PR #51 merged). Refresh if the target advances before execution.
+- **Implementation base:** `codex/version-2-simpy@705fd5ddd715ec703038ff17cf07978db8393a58` (PR #51 merged).
 - `world/map_layout.py` uses a 12-unit pitch and 8-unit margin for capacity. `frontend/src/App.jsx` places people on an 11-unit pitch with ring radii 8 and 10. The declared capacity therefore does not prove that visible person markers fit without overlap.
 - `world/scenario.py` creates dimensioned, shared-wall locations and aligned stairs, but the ground floor has no kitchen. Its room layout is rectangular and the existing door helper rejects edges whose spaces do not share a wall or aligned stair footprint.
 - `world/models.py::Activity` already stores `origin`, `target`, `route`, `route_index`, `stage`, `started_at`, `due_at`, and `remaining_seconds`. `world/services.py::serialize_run` omits most route data from the person projection. The React map shows the current room and activity target name in the selected-person panel, but not the target identifier or route.

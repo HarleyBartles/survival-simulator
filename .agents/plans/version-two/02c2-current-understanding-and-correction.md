@@ -4,7 +4,9 @@
 
 **Goal:** Derive a bounded person-specific view from that person's time-eligible evidence. Preserve competing accounts and make explicit corrections traceable without rewriting evidence or frozen decisions.
 
-**Current base:** `codex/version-2-simpy@633aeaa` (PR #48 merged). Implementation is on `codex/v2-current-understanding`; this plan is being closed after validation and fresh review.
+**Status:** Complete, merged in PR #49 at `45cfe45` after fresh review.
+
+**Implementation base:** `codex/version-2-simpy@633aeaa` (PR #48 merged). Implementation was completed on `codex/v2-current-understanding`.
 
 **Spec:** [Codex and personal knowledge design](../../docs/v2/codex-and-personal-knowledge-design.md), [simulation invariants](../../docs/v2/simulation-invariants.md), [feature map](../../docs/v2/feature-map.md), and roadmap stage 2c.2.
 
@@ -90,5 +92,5 @@ W3C PROV's entity/activity/agent and derivation vocabulary supports linking a de
 - [x] Add ADR-0020, amending ADR-0019, for explicit source-linked correction and current understanding projection semantics; document the first declared policy, correction/conflict semantics, no-expiry ruling for road status, and future identity staleness in stage 2c.3.
 - [x] Update feature-map evidence to show what 2c.2 implements and what identity beliefs/staleness remain.
 - [x] Run the backend, frontend, migration and diff validations in Acceptance and inspect migration SQL and final diff.
-- [ ] Commit, push a PR into `codex/version-2-simpy`, obtain fresh independent review of its exact final head, merge only with green review/check gates, then fast-forward the v2 checkout.
-- [ ] Refresh and execute stage 2c.3 only after this PR is merged and the person-encounter evidence source is real.
+- [x] Commit and publish PR #49 into `codex/version-2-simpy`, obtain fresh independent review of its exact final head, merge after green review/check gates, then fast-forward the v2 checkout to `45cfe45`.
+- [x] Keep stage 2c.3 pending until a real person-encounter evidence source exists; the current roadmap carries that dependency.
