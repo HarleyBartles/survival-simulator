@@ -49,6 +49,7 @@
 - Derive 18:00 pressure using the existing `integrate_pressure` and canonical hunger/thirst rates from each person's latest relevant event. Ordinary water consumed with a recorded meal is a distinct hydration fact; it must not turn lounge alcohol into water. Never assign a shared starting pressure or tune toward a target percentage.
 - Replace the thirst-driven lounge `drink` with typed `drink_water` / `quench_thirst`. Declare it local-only in the activity definition and offer it at every hotel interior location, including guest rooms, corridors, staff posts and stair landings, to express the current fixed premise that hotel water is on and plentiful. Set activity capacity at least to the location's occupancy capacity. Use a 60-second activity with a -0.3 thirst effect. Keep lounge social alcohol absent from thirst options; its future recreation/social semantics are Stage 7a JIT work.
 - During the no-Jev bootstrap, guests and staff may take a short local water activity when their own thirst crosses its ordinary threshold and a source is present. It does not move them or cancel their current location; it does not create food, a meal break or a duty outcome.
+- A completed `eat` activity reduces hunger by `0.75` on the normalized scale. A full meal must move even a person at the hunger cap below the `0.30` food-offer threshold so the same meal need does not immediately re-trigger; subsequent pressure rises through the shared hunger rate. This is a meal-completion effect, not an extra ongoing rate.
 - Increment the Jev contract and bootstrap ruleset at their single canonical declarations because packet meaning/activity identity and bootstrap generation behavior change. No compatibility path or database migration is needed for old runs; clear them before live verification.
 
 ## Implementation tasks
@@ -95,9 +96,16 @@
 
 **Files:** `world/test_bootstrap.py` for bounded deterministic contract tests; evidence only in the PR description, not a committed test-result file.
 
-- [ ] Run 20 deterministic, direct-bootstrap 100-person populations using consecutive documented seeds, without Jev. Report per-seed staff/guest hunger and thirst means, threshold counts, caps, meal-window counts/omissions, arrivals/outings/wetness and clock/handoff correctness. Treat population statistics as diagnostics; do not tune code to one selected percentile.
-- [ ] Compare an intentional negative fixture with day-one meals removed; it should reproduce rising hunger from the prior-day meal, proving the test/evaluation can expose the old mismatch.
-- [ ] Verify same seed reproduces the persisted state/history and another seed varies choices/times without changing fixed storm at 16:00 or live start at 18:00.
+- [x] Run 20 deterministic, direct-bootstrap 100-person populations using consecutive documented seeds, without Jev. Report staff/guest hunger and thirst mean/threshold/cap ranges, meal-window counts, arrivals/outings/wetness and clock/handoff correctness. Treat population statistics as diagnostics; do not tune code to one selected percentile.
+- [x] Compare an intentional negative fixture with day-one meals removed; it reproduces higher handoff hunger from the prior-day meal. The meal-effect contract test failed when the prior `-0.25` completion effect was restored: at maximum hunger it left `0.75`, still above the `0.30` food threshold. With the selected `-0.75` effect, one full meal takes maximum hunger to `0.25` before ordinary subsequent accrual.
+- [x] Verify the same seed reproduces persisted people and all 4,726 ordered event rows exactly, another seed changes the persisted state/history, and storm 16:00/live start 18:00 stay fixed.
+
+**Task 4 outcome (seeds 61308-61327, 100 people each, scripted provider, no Jev):**
+
+- Each seed had 89 guests and 11 staff. With the typed `eat` effect set to `-0.75`, guest mean hunger ranged 0.40-0.44; 51-58 guests per seed remained at/above the 0.30 offer threshold and 0-5 were capped. Guest mean thirst ranged 0.35-0.50, with 35-54 at/above threshold and 13-29 capped. Staff mean hunger ranged 0.51-0.55, with all 11 above threshold and none capped; staff mean thirst ranged 0.18-0.27, with 1-6 above threshold and none capped.
+- Guests eating at the hotel averaged 54.9 breakfast participants (46-63) and 38.0 lunch participants (34-42); all 11 staff had a pre-shift meal in each seed. Offsite meals varied from 24-40 people; 0-2 impossible window completions were skipped. Same-day arrivals ranged 18-34, day outings 3-12 and wet people at handoff 6-14. Hotel meals fit their declared windows and fixed storm/handoff times were correct in 20/20 seeds.
+- Paired evaluation using the same 20 seeds with the previous `-0.25` meal effect produced guest mean hunger 0.809, all 89 guests above threshold and an average 22.15 guests capped; staff mean hunger was 0.995. The change reduces the artificial handoff hunger wave. It does not solve staff meal breaks or establish calibrated need distributions; all 11 staff still cross the ordinary hunger offer threshold before the 18:00 handoff, a concrete issue to inspect in the live checkpoint and carry to Stage 7a if on-duty choices leave coverage.
+- These are deterministic no-Jev bootstrap diagnostics measured in rolled-back database transactions, not live-run behavior or population calibration. The two sweeps each took about 32 seconds, including database create/read work.
 
 ### Task 5: Run the bounded live checkpoint and inspect the UI
 

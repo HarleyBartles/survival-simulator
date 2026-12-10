@@ -67,7 +67,7 @@ class ReconstructedSimPyTests(SimpleTestCase):
                      "hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0}},
                 {"id": "guest", "role": "guest", "location_id": "restaurant",
                  "intention": "obtain_food", "needs": {
-                     "hunger": 0.5, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0}},
+                     "hunger": 0.95, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0}},
                 {"id": "cook", "role": "staff", "job_code": "cook", "location_id": "kitchen",
                  "needs": {"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0}},
             ],
@@ -104,8 +104,8 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertEqual(result["simulation_time"], 110)
         self.assertEqual(result["activities"][0]["status"], "waiting_access")
         self.assertEqual(result["activities"][1]["status"], "complete")
-        self.assertGreater(result["people"][1]["needs"]["hunger"], 0.25)
-        self.assertLess(result["people"][1]["needs"]["hunger"], 0.3)
+        self.assertGreater(result["people"][1]["needs"]["hunger"], 0.2)
+        self.assertLess(result["people"][1]["needs"]["hunger"], 0.21)
         self.assertIsNone(result["people"][1]["intention"])
         self.assertEqual(result["staff_tasks"][1]["status"], "available")
         self.assertEqual({event["kind"] for event in result["events"]}, {

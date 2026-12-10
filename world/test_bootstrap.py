@@ -8,9 +8,9 @@ from django.urls import reverse
 from world.bootstrap import (BootstrapOpportunityName, _pre_shift_meal_schedule,
                              simulate_bootstrap_day)
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
-                         ActivityName, IntentionName)
+                         ActivityName, IntentionName, PressureName)
 from world.scenario import create_storm_hotel_run
-from world.scenario_contract import (BOOTSTRAP_RULESET_ID, BREAKFAST_WINDOW, LIVE_START,
+from world.scenario_contract import (BOOTSTRAP_RULESET_ID, BOOTSTRAP_START, BREAKFAST_WINDOW, LIVE_START,
                                      LUNCH_WINDOW, STAFF_SHIFT_ARRIVAL_WINDOW, STORM_START)
 from world.pressures import integrate_pressure
 
@@ -165,8 +165,13 @@ class HotelBootstrapKnowledgeTests(TestCase):
         profiles, locations, connections = bootstrap_fixture()
         result = simulate_bootstrap_day(profiles, locations, connections, seed=713)
 
-        for activity_code, need_name, effect in (("eat", "hunger", -0.25),
-                                                  ("drink_water", "thirst", -0.3)):
+        activity_effects = {
+            ActivityName.EAT.value: ("hunger", ACTIVITY_DEFINITIONS[ActivityName.EAT].effect[
+                PressureName.HUNGER]),
+            ActivityName.DRINK_WATER.value: ("thirst", ACTIVITY_DEFINITIONS[ActivityName.DRINK_WATER].effect[
+                PressureName.THIRST]),
+        }
+        for activity_code, (need_name, effect) in activity_effects.items():
             events_by_person = {}
             for event in result["events"]:
                 if (event["kind"] == "bootstrap_activity_completed"
@@ -188,6 +193,51 @@ class HotelBootstrapKnowledgeTests(TestCase):
                     if growth_per_hour:
                         expected = integrate_pressure(expected, growth_per_hour, LIVE_START - event["time"])
                     self.assertAlmostEqual(final_value, expected, places=9)
+
+    def test_full_hunger_drops_below_decision_threshold_after_one_meal(self):
+        definition = ACTIVITY_DEFINITIONS[ActivityName.EAT]
+        threshold = PRESSURE_DEFINITIONS[PressureName.HUNGER].offers_at
+
+        hunger_after_meal = 1.0 + definition.effect[PressureName.HUNGER]
+
+        self.assertLess(hunger_after_meal, threshold)
+
+    def test_removing_day_one_meals_reproduces_higher_handoff_hunger(self):
+        profiles, locations, connections = bootstrap_fixture()
+        result = simulate_bootstrap_day(profiles, locations, connections, seed=713)
+
+        profile_by_code = {profile["code"]: profile for profile in profiles}
+        day_one_meal_people = {
+            event["actors"][0]
+            for event in result["events"]
+            if event["kind"] == "bootstrap_activity_completed"
+            and event["payload"].get("activity_code") == ActivityName.EAT.value
+            and "needs_before" in event["payload"]
+            and event["payload"].get("meal_window")
+            and profile_by_code[event["actors"][0]]["role"] == "guest"
+        }
+        self.assertTrue(day_one_meal_people)
+        person_id = min(day_one_meal_people)
+        prior_meal = max(
+            (event for event in result["events"]
+             if event["actors"] == [person_id]
+             and event["payload"].get("source") == "compressed_seeded_daily_routine"
+             and event["payload"].get("activity") == "meal"),
+            key=lambda event: event["time"],
+        )
+        initial_hunger = integrate_pressure(
+            0,
+            PRESSURE_DEFINITIONS[PressureName.HUNGER].growth_per_hour,
+            BOOTSTRAP_START - prior_meal["time"],
+        )
+        no_day_one_meals = integrate_pressure(
+            initial_hunger,
+            PRESSURE_DEFINITIONS[PressureName.HUNGER].growth_per_hour,
+            LIVE_START - BOOTSTRAP_START,
+        )
+        handoff_hunger = result["people"][person_id]["needs"]["hunger"]
+
+        self.assertGreater(no_day_one_meals, handoff_hunger)
 
     def test_meal_history_replays_and_varies_by_seed(self):
         profiles, locations, connections = bootstrap_fixture()

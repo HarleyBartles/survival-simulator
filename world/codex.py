@@ -354,7 +354,7 @@ PRESSURE_DEFINITIONS = {
 
 ACTIVITY_DEFINITIONS = {
     ActivityName.EAT: ActivityDefinition(pressure=PressureName.HUNGER, duration_seconds=600,
-                                         effect={PressureName.HUNGER: -0.25}, verb="Eat",
+                                         effect={PressureName.HUNGER: -0.75}, verb="Eat",
                                          local_label="Eat here", remote_label="Eat at {location}"),
     ActivityName.DRINK_WATER: ActivityDefinition(pressure=PressureName.THIRST, duration_seconds=60,
                                                  effect={PressureName.THIRST: -0.3}, local_only=True,
