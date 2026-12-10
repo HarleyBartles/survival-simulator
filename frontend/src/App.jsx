@@ -35,8 +35,8 @@ function HotelMap({ run, floor, onSelectPerson, selectedId }) {
   const [zoom, setZoom] = useState(null)
   const locations = useMemo(() => new Map(run.locations.map((item) => [item.id, item])), [run.locations])
   const visibleLocations = run.locations.filter((item) => item.floor === floor)
-  const mapReady = visibleLocations.every(({ map_geometry: box }) => box &&
-    ['x', 'y', 'width', 'height'].every((key) => Number.isFinite(box[key])))
+  const mapReady = visibleLocations.every(({ map_geometry: box, marker_grid: grid }) => box && grid &&
+    Array.isArray(grid.slots) && ['x', 'y', 'width', 'height'].every((key) => Number.isFinite(box[key])))
   const membersByLocation = useMemo(() => {
     const groups = new Map()
     for (const person of run.people) {
@@ -69,6 +69,26 @@ function HotelMap({ run, floor, onSelectPerson, selectedId }) {
   const viewHeight = maxY - minY + padding * 2
   const fitScale = Math.min(1, containerWidth / viewWidth)
   const scale = zoom ?? fitScale
+  const selectedPerson = run.people.find((person) => person.id === selectedId)
+  const routeSegments = []
+  const stairTransitions = []
+  const selectedActivity = selectedPerson?.activity
+  if (selectedActivity?.stage === 'travel' && Array.isArray(selectedActivity.route)) {
+    let fromId = selectedPerson.location_id
+    selectedActivity.route.slice(selectedActivity.route_index).forEach((segment, index) => {
+      const from = locations.get(fromId)
+      const to = locations.get(segment.to)
+      if (!from || !to) return
+      if (from.floor === floor && to.floor === floor) {
+        const connection = run.connections.find((edge) => edge.origin === fromId && edge.destination === to.id)
+        if (connection) routeSegments.push({ from, to, door: connection.door, current: index === 0 })
+      } else if (from.floor !== to.floor) {
+        if (from.floor === floor) stairTransitions.push({ location: from, label: `↑ Floor ${to.floor}` })
+        if (to.floor === floor) stairTransitions.push({ location: to, label: `↓ from Floor ${from.floor}` })
+      }
+      fromId = segment.to
+    })
+  }
   const visibleEdges = run.connections.filter((edge) => {
     const from = locations.get(edge.origin)
     const to = locations.get(edge.destination)
@@ -97,11 +117,7 @@ function HotelMap({ run, floor, onSelectPerson, selectedId }) {
         {visibleLocations.map((location) => {
           const box = location.map_geometry
           const occupants = membersByLocation.get(location.id) || []
-          const columns = Math.max(1, Math.ceil(Math.sqrt(occupants.length)))
-          const rows = Math.ceil(occupants.length / columns)
-          const pitch = 11
-          const firstX = box.x + box.width / 2 - ((columns - 1) * pitch) / 2
-          const firstY = box.y + box.height / 2 - ((rows - 1) * pitch) / 2 + 12
+          const grid = location.marker_grid
           return <g key={location.id}>
             <rect x={box.x} y={box.y} width={box.width} height={box.height}
               className={`space-footprint ${(location.activities || []).length ? 'service-space' : ''} ${location.id.includes('corridor') ? 'corridor-space' : ''}`} />
@@ -112,21 +128,10 @@ function HotelMap({ run, floor, onSelectPerson, selectedId }) {
               className={`occupancy-label ${occupants.length > location.occupant_capacity ? 'over-capacity' : ''}`}>
               {occupants.length}/{location.occupant_capacity}
             </text>
+            {grid.overflow_count > 0 && <text x={box.x + box.width - 12} y={box.y + 32} textAnchor="end"
+              className="occupancy-label over-capacity">{grid.overflow_count} markers exceed footprint</text>}
             {(location.activities || []).length > 0 && <text x={box.x + 12} y={box.y + box.height - 12}
               className="activity-label">{location.activities.join(' · ')}</text>}
-            {occupants.map((person, index) => {
-              const cx = firstX + (index % columns) * pitch
-              const cy = firstY + Math.floor(index / columns) * pitch
-              return <g key={person.id} className="person-marker" role="button" tabIndex="0"
-                aria-label={`${person.name}, ${person.role}, ${person.activity?.stage || person.intention || 'available'}`}
-                onClick={() => onSelectPerson(person.id)}
-                onKeyDown={(event) => event.key === 'Enter' && onSelectPerson(person.id)}>
-                <title>{person.name} · {person.role === 'staff' ? person.job_title : 'Guest'} · {person.intention || 'No current intention'}</title>
-                <circle cx={cx} cy={cy} r={selectedId === person.id ? 10 : 8}
-                  className={`marker-ring ${person.role} ${person.activity?.stage === 'travel' ? 'moving' : person.activity ? 'working' : 'idle'}`} />
-                <circle cx={cx} cy={cy} r="5.5" className={`marker-core ${person.role}`} />
-              </g>
-            })}
           </g>
         })}
         {visibleEdges.map((edge) => {
@@ -143,6 +148,36 @@ function HotelMap({ run, floor, onSelectPerson, selectedId }) {
               x2={door.x + (door.axis === 'vertical' ? inwardX * 18 : 0)}
               y2={door.y + (door.axis === 'horizontal' ? inwardY * 18 : 0)} className="door-leaf" />
           </g>
+        })}
+        {routeSegments.map(({ from, to, door, current }, index) => {
+          const fromGeometry = from.map_geometry
+          const toGeometry = to.map_geometry
+          return <path key={`planned-route-${index}`}
+            d={`M ${fromGeometry.x + fromGeometry.width / 2} ${fromGeometry.y + fromGeometry.height / 2} L ${door.x} ${door.y} L ${toGeometry.x + toGeometry.width / 2} ${toGeometry.y + toGeometry.height / 2}`}
+            className={`planned-route${current ? ' current-leg' : ''}`} />
+        })}
+        {stairTransitions.map(({ location, label }, index) => {
+          const box = location.map_geometry
+          return <text key={`planned-stair-${index}`} x={box.x + box.width / 2}
+            y={box.y + box.height + 16} textAnchor="middle" className="planned-stair-label">{label}</text>
+        })}
+        {visibleLocations.map((location) => {
+          const grid = location.marker_grid
+          const occupants = membersByLocation.get(location.id) || []
+          return occupants.slice(0, grid.display_count).map((person, index) => {
+            const { x: cx, y: cy } = grid.slots[index]
+            return <g key={person.id} className="person-marker" role="button" tabIndex="0"
+              aria-label={`${person.name}, ${person.role}, ${person.activity?.stage || person.intention || 'available'}`}
+              onClick={() => onSelectPerson(person.id)}
+              onKeyDown={(event) => event.key === 'Enter' && onSelectPerson(person.id)}>
+              <title>{person.name} · {person.role === 'staff' ? person.job_title : 'Guest'} · At {person.location_name}
+                {person.activity?.stage === 'travel' ? ` · Going to ${person.activity.target}` : ''}
+                {person.intention ? ` · ${person.intention}` : ' · No current intention'}</title>
+              <circle cx={cx} cy={cy} r={selectedId === person.id ? grid.selected_marker_radius : grid.marker_radius}
+                className={`marker-ring ${person.role} ${person.activity?.stage === 'travel' ? 'moving' : person.activity ? 'working' : 'idle'}`} />
+              <circle cx={cx} cy={cy} r={grid.marker_radius * 0.6875} className={`marker-core ${person.role}`} />
+            </g>
+          })
         })}
         <text x={minX} y={minY - 16} className="floor-caption">FLOOR {floor} · DIMENSIONED SPACE · DOORS SHOWN AT WALL OPENINGS</text>
       </svg>
@@ -188,7 +223,8 @@ function PersonPanel({ person, detail, onClose }) {
       <strong>{person.intention || 'None'}</strong>
       {activity && <div className="activity-line">
         <span className={`activity-state ${activity.stage}`}>{activity.stage === 'travel' ? 'Moving' : activity.status}</span>
-        <span>{activity.target}</span><span>{activity.remaining_seconds}s left in this step</span>
+        <span>{activity.stage === 'travel' ? `At ${person.location_name} · planned for ${activity.target}` : activity.target}</span>
+        <span>{activity.remaining_seconds}s left in this step</span>
       </div>}
     </div>
     <div className="detail-scroll">
@@ -419,8 +455,8 @@ export default function App() {
               <span><i className="legend-ring working" />Working</span><span><i className="legend-ring danger" />Danger</span>
             </div>
             <HotelMap run={run} floor={floor} onSelectPerson={selectPerson} selectedId={selectedId} />
-            <div className="map-caption"><span>Room and corridor occupancy updates at each event boundary.</span>
-              <span>Dots: role · Rings: current activity</span></div>
+            <div className="map-caption"><span>Dots: current recorded location · Dashed path: selected person's planned route</span>
+              <span>Rings: current activity</span></div>
           </div>
 
           <div className="lower-grid">

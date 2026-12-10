@@ -47,22 +47,23 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
     fake.seed_instance(seed)
 
     location_specs = [
-        ("lobby", "Lobby", 0, 800, 400, 300, 140, 100, ["read"], {}, ["guest", "staff"], "", "quiet_public"),
+        ("lobby", "Lobby", 0, 800, 400, 300, 200, 100, ["read"], {}, ["guest", "staff"], "", "quiet_public"),
         ("reception", "Reception", 0, 800, 250, 200, 150, 20, [], {}, ["guest", "staff"], "", "quiet_public"),
         ("manager-office", "Manager's office", 0, 1000, 250, 220, 150, 8, [], {}, ["staff"], "", "staff_only"),
         ("staff-room", "Staff room", 0, 1220, 250, 200, 150, 12, ["read", "watch_tv", "rest"],
          {"read": 4, "watch_tv": 4, "rest": 4}, ["staff"], "", "staff_only"),
+        ("kitchen", "Kitchen", 0, 1420, 250, 270, 200, 24, [], {}, ["staff"], "", "staff_only"),
         ("security-post", "Security post", 0, 500, 540, 300, 150, 12, [], {}, ["staff"], "", "staff_only"),
-        ("corridor-f0", "Ground floor corridor", 0, 100, 400, 700, 140, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
+        ("corridor-f0", "Ground floor corridor", 0, 220, 400, 580, 140, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
         ("restaurant", "Restaurant", 0, 100, 0, 250, 400, 100, ["eat"], {"eat": 4}, ["guest", "staff"], "", "dining"),
         ("lounge", "Lounge", 0, 350, 0, 250, 400, 100, ["drink", "watch_tv", "play_games", "read"],
          {"drink": 2, "watch_tv": 4, "play_games": 4, "read": 4}, ["guest", "staff"], "", "communal"),
-        ("stairs-f0", "Ground floor stairs", 0, 0, 390, 100, 160, 80, [], {}, ["guest", "staff"], "", "quiet_public"),
+        ("stairs-f0", "Ground floor stairs", 0, 0, 400, 220, 244, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
     ]
     for floor in range(1, FLOOR_COUNT):
         location_specs.extend([
-            (f"stairs-f{floor}", f"Floor {floor} stairs", floor, 0, 390, 100, 160, 80, [], {}, ["guest", "staff"], "", "quiet_public"),
-            (f"corridor-f{floor}", f"Floor {floor} corridor", floor, 100, 400, 100, 140, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
+            (f"stairs-f{floor}", f"Floor {floor} stairs", floor, 0, 400, 220, 244, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
+            (f"corridor-f{floor}", f"Floor {floor} corridor", floor, 220, 400, 100, 140, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
         ])
     locations = {
         code: Location.objects.create(
@@ -76,6 +77,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
     edges = [
         ("lobby", "corridor-f0", 45), ("reception", "lobby", 30),
         ("manager-office", "reception", 30), ("manager-office", "staff-room", 30),
+        ("staff-room", "kitchen", 30),
         ("security-post", "corridor-f0", 35),
         ("corridor-f0", "restaurant", 50), ("corridor-f0", "lounge", 55),
         ("corridor-f0", "stairs-f0", 35),
@@ -100,7 +102,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
         floor_room_index = room_index // 2
         column = floor_room_index // 2
         is_upper = floor_room_index % 2 == 0
-        room_x = 100 + column * 105
+        room_x = 220 + column * 105
         room_y = 245 if is_upper else 540
         room_geometry = {"x": room_x, "y": room_y, "width": 105, "height": 155}
         if size > grid_capacity(room_geometry):

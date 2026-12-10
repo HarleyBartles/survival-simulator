@@ -118,6 +118,9 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .space-footprint.corridor-space { fill: #e9eff0; }
 .door-gap { stroke: #f8faf9; stroke-width: 9; }
 .door-leaf { stroke: #9a724e; stroke-width: 2; }
+.planned-route { fill: none; stroke: #3b92bf; stroke-width: 4; stroke-dasharray: 12 8; opacity: .42; pointer-events: none; }
+.planned-route.current-leg { stroke-width: 6; opacity: .82; }
+.planned-stair-label { fill: #287ba2; font: 600 9px var(--mono); paint-order: stroke; stroke: #f8faf9; stroke-width: 4px; }
 .space-label { text-anchor: start; fill: #435966; font: 600 10px 'DM Sans', sans-serif; }
 .occupancy-label { fill: #809098; font: 8px var(--mono); }
 .occupancy-label.over-capacity { fill: #b33131; font-weight: 700; }

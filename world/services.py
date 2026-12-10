@@ -15,6 +15,7 @@ from world.codex import DecisionPacket, NEED_MODEL_FIELDS, PersonState
 from world.decision import DecisionError, provider_for
 from world.engine import advance_to_next_boundary
 from world.knowledge import ClaimPredicate, EvidenceRecord, EvidenceSubjectKind
+from world.map_layout import marker_grid_for
 from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence,
                           Location, Person, Run, WorldEvent)
 from world.rules import build_options, build_packet, project_understanding
@@ -490,8 +491,13 @@ def advance_run(run):
 
 def serialize_run(run):
     people = list(run.people.select_related("location").prefetch_related(
-        Prefetch("activities", queryset=Activity.objects.filter(status__in=OPEN_ACTIVITY_STATUSES).select_related("target"),
+        Prefetch("activities", queryset=Activity.objects.filter(status__in=OPEN_ACTIVITY_STATUSES).select_related(
+            "origin", "target"),
                  to_attr="open_activities")).order_by("id"))
+    occupants_by_location = {}
+    for person in people:
+        occupants_by_location[person.location.code] = occupants_by_location.get(person.location.code, 0) + 1
+    locations = list(run.locations.order_by("floor", "y", "x"))
     latest_boundary = run.boundaries.order_by("-sequence").first()
     pending = []
     if latest_boundary and latest_boundary.status != Boundary.Status.APPLIED:
@@ -522,13 +528,27 @@ def serialize_run(run):
                                   "activity_code": person.open_activities[0].activity_code,
                                   "status": person.open_activities[0].status,
                                   "stage": person.open_activities[0].stage,
+                                  "origin_id": person.open_activities[0].origin.code,
+                                  "target_id": person.open_activities[0].target.code,
                                   "target": person.open_activities[0].target.name,
+                                  "route": person.open_activities[0].route,
+                                  "route_index": person.open_activities[0].route_index,
+                                  "current_leg": (person.open_activities[0].route[
+                                      person.open_activities[0].route_index]
+                                      if person.open_activities[0].stage == "travel"
+                                      and person.open_activities[0].route_index < len(
+                                          person.open_activities[0].route) else None),
+                                  "started_at": person.open_activities[0].started_at,
+                                  "due_at": person.open_activities[0].due_at,
                                   "remaining_seconds": person.open_activities[0].remaining_seconds}
                                  if person.open_activities else None)} for person in people],
         "locations": [_location_state(location) | {"name": location.name,
                                                      "map_geometry": location.map_geometry,
-                                                     "occupant_capacity": location.occupant_capacity}
-                      for location in run.locations.order_by("floor", "y", "x")],
+                                                     "occupant_capacity": location.occupant_capacity,
+                                                     "marker_grid": marker_grid_for(
+                                                         location.map_geometry,
+                                                         occupants_by_location.get(location.code, 0))}
+                      for location in locations],
         "connections": [{"origin": edge.origin.code, "destination": edge.destination.code,
                          "travel_seconds": edge.travel_seconds, "door": edge.door}
                         for edge in run.connections.select_related("origin", "destination").order_by("id")],
