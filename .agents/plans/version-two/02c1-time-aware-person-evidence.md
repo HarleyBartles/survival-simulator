@@ -48,14 +48,14 @@ W3C PROV-O's entity/activity/agent and derivation concepts fit the existing Evid
 
 **Files:** Add `world/knowledge.py`; modify `world/codex.py`, `world/models.py`, `world/scenario.py`, `world/test_rules.py`.
 
-- [ ] Define canonical `EvidenceKind` and `EvidenceSubjectKind` identifiers plus strict Pydantic models for owner-scoped persisted evidence and owner-filtered packet evidence. Preserve JSON `value` as typed payload data because bootstrap event payloads vary by event.
-- [ ] Generate Django `Evidence.kind` and `subject_kind` choices from the same identifiers; remove duplicated category lists without altering existing persisted identifiers.
-- [ ] Include source event sequence when present; do not leak owner IDs in the person-scoped Jev projection.
-- [ ] Keep simulation times as signed strict integers so seeded prehistory before Day 1 remains representable.
-- [ ] Add canonical packet terms for the evidence envelope and the distinction between when learned and what time the claim describes.
-- [ ] Prove the provider wire state contains `known_evidence` with kind, source and effective time and no misleading `known_facts` alias.
+- [x] Define canonical `EvidenceKind` and `EvidenceSubjectKind` identifiers plus strict Pydantic models for owner-scoped persisted evidence and owner-filtered packet evidence. Preserve JSON `value` as typed payload data because bootstrap event payloads vary by event.
+- [x] Generate Django `Evidence.kind` and `subject_kind` choices from the same identifiers; remove duplicated category lists without altering existing persisted identifiers.
+- [x] Include source event sequence when present; do not leak owner IDs in the person-scoped Jev projection.
+- [x] Keep simulation times as signed strict integers so seeded prehistory before Day 1 remains representable.
+- [x] Add canonical packet terms for the evidence envelope and the distinction between when learned and what time the claim describes.
+- [x] Prove the provider wire state contains `known_evidence` with kind, source and effective time and no misleading `known_facts` alias.
 
-## Task 3: Apply the time boundary in packet, API and UI projections
+## Task 3: Apply the time boundary in database, packet, API and UI projections
 
 **Files:** Modify `world/rules.py`, `world/services.py`, `world/codex.py`, `world/views.py`, `world/test_rules.py`, `world/test_decision.py`, `world/test_api.py`, `frontend/src/App.jsx`.
 
