@@ -2,7 +2,7 @@
 
 Status: active v2 sequence, refreshed 10 December 2026. PR #44 established the imported baseline and closed the bounded same-time/atomic-boundary gate. This roadmap is not blanket approval to execute every later stage; create and refresh an implementation plan against current code before each slice.
 
-V1 baseline: `main@33e223691841d72af9505b4cb6a6f27ec11f533d`. V2 integration target: `codex/version-2-simpy`. The SimPy code and audit framework are being imported on `codex/v2-baseline-import`; completion and behavioral status remain subject to PR review and merge. See the [audit](first-version-audit.md), [feature map](feature-map.md) and [simulation invariants](simulation-invariants.md).
+V1 baseline: `main@33e223691841d72af9505b4cb6a6f27ec11f533d`. V2 integration target: `codex/version-2-simpy`. The SimPy code and audit framework were imported and merged through PR #44; behavior beyond the bounded baseline remains subject to its stage-specific evidence and review. See the [audit](first-version-audit.md), [feature map](feature-map.md) and [simulation invariants](simulation-invariants.md).
 
 ## Current sequence
 
