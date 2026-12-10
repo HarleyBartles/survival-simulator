@@ -1,0 +1,700 @@
+"""Capture bounded, opt-in longitudinal performance evidence for a disposable run."""
+
+import ctypes
+from ctypes import wintypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import statistics
+import subprocess
+import time
+import tracemalloc
+
+from django.apps import apps
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandError
+from django.db import connection
+from django.db.models import F, Sum
+from django.db.models.functions import Cast, Length
+from django.test import Client
+from django.db.models import TextField
+
+from world.decision import DecisionError, JevProvider
+from world.models import Boundary, DecisionRequest, Run, WorldEvent
+
+
+SCRIPTED_WALL_CAP_SECONDS = 5_400
+JEV_WALL_CAP_SECONDS = 900
+JEV_SIMULATION_CAP_SECONDS = 900
+JEV_CHOICE_CAP = 60
+
+
+class QueryRecorder:
+    """Count and time SQL without retaining query text or parameters."""
+
+    def __init__(self):
+        self.count = 0
+        self.reads = 0
+        self.writes = 0
+        self.elapsed_seconds = 0.0
+        self.slowest_queries = []
+
+    def __call__(self, execute, sql, params, many, context):
+        operation = sql.lstrip().split(None, 1)[0].upper() if sql.strip() else "OTHER"
+        started = time.perf_counter()
+        try:
+            return execute(sql, params, many, context)
+        finally:
+            self.count += 1
+            query_duration = time.perf_counter() - started
+            self.elapsed_seconds += query_duration
+            normalized = re.sub(r"'(?:''|[^'])*'", "?", sql)
+            normalized = re.sub(r"\b\d+\b", "?", normalized)
+            normalized = re.sub(r"\s+", " ", normalized).strip().lower()
+            tables = sorted(set(re.findall(
+                r"\b(?:from|join|update|into)\s+[`\"]?([a-z_][a-z0-9_$]*)",
+                sql, flags=re.IGNORECASE,
+            )))
+            self.slowest_queries.append({
+                "operation": operation, "duration_seconds": query_duration,
+                "fingerprint": hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:12],
+                "tables": tables,
+            })
+            self.slowest_queries.sort(key=lambda item: item["duration_seconds"], reverse=True)
+            del self.slowest_queries[5:]
+            if operation in {"INSERT", "UPDATE", "DELETE", "REPLACE"}:
+                self.writes += 1
+            else:
+                self.reads += 1
+
+
+def _memory_reading():
+    if platform.system() == "Windows":
+        class ProcessMemoryCounters(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        counters = ProcessMemoryCounters()
+        counters.cb = ctypes.sizeof(counters)
+        psapi = ctypes.WinDLL("Psapi.dll")
+        kernel32 = ctypes.WinDLL("kernel32.dll")
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        psapi.GetProcessMemoryInfo.argtypes = [
+            wintypes.HANDLE, ctypes.POINTER(ProcessMemoryCounters), wintypes.DWORD,
+        ]
+        psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+        process = kernel32.GetCurrentProcess()
+        result = psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb)
+        if result:
+            return {"metric": "process_working_set_bytes", "value": counters.WorkingSetSize}
+    if not tracemalloc.is_tracing():
+        tracemalloc.start()
+    current, _ = tracemalloc.get_traced_memory()
+    return {"metric": "python_traced_allocations_bytes", "value": current}
+
+
+def _run_lookup_path(model, run_model, visited=None):
+    if model is run_model:
+        return ""
+    visited = set(visited or ())
+    if model in visited:
+        return None
+    visited.add(model)
+    for field in model._meta.concrete_fields:
+        related_model = getattr(field, "related_model", None)
+        if not field.is_relation or related_model is None:
+            continue
+        if related_model is run_model:
+            return field.name
+        nested = _run_lookup_path(related_model, run_model, visited)
+        if nested is not None:
+            return f"{field.name}__{nested}"
+    return None
+
+
+def _history_size(run):
+    """Measure run-owned rows and JSON payload bytes outside timed API requests."""
+    counts = {}
+    payload_bytes = {}
+    run_model = Run
+    for model in apps.get_app_config("world").get_models():
+        path = _run_lookup_path(model, run_model)
+        if path is None:
+            continue
+        filters = {f"{path}__pk" if path else "pk": run.pk}
+        queryset = model.objects.filter(**filters)
+        counts[model._meta.label_lower] = queryset.count()
+        json_fields = [field for field in model._meta.concrete_fields
+                       if field.get_internal_type() == "JSONField"]
+        if json_fields:
+            totals = queryset.aggregate(**{
+                f"field_{index}": Sum(Length(Cast(F(field.name), output_field=TextField())))
+                for index, field in enumerate(json_fields)
+            })
+            payload_bytes[model._meta.label_lower] = sum(value or 0 for value in totals.values())
+    return {"rows_by_model": counts, "json_payload_bytes_by_model": payload_bytes,
+            "total_rows": sum(counts.values()), "total_json_payload_bytes": sum(payload_bytes.values())}
+
+
+def _window_for(elapsed_seconds):
+    windows = ((900, "00:00-00:15"), (1_800, "00:15-00:30"),
+               (3_600, "00:30-01:00"), (7_200, "01:00-02:00"),
+               (14_400, "02:00-04:00"))
+    for end, name in windows:
+        if elapsed_seconds < end:
+            return name
+    hour_start = int(elapsed_seconds // 3_600)
+    return f"{hour_start:02}:00-{hour_start + 1:02}:00"
+
+
+def _decision_observations(run, boundary_sequence):
+    boundary = Boundary.objects.filter(run=run, sequence=boundary_sequence).first()
+    if boundary is None:
+        return []
+    observations = []
+    for decision in boundary.decisions.select_related("person").order_by("id"):
+        packet = decision.packet
+        person = packet.get("person", {})
+        profile = person.get("staff_profile") or {}
+        option_id = (decision.answer or {}).get("option_id")
+        options = packet.get("options", [])
+        selected = next((item for item in options if item.get("id") == option_id), None)
+        observations.append({
+            "person_code": decision.person.code,
+            "role": person.get("role"),
+            "job_code": profile.get("job_code"),
+            "intention": person.get("intention"),
+            "needs": person.get("needs", {}),
+            "reasons": decision.reasons,
+            "eligible_option_count": len(options),
+            "eligible_options": [{"id": item.get("id"), "label": item.get("label"),
+                                  "intention": item.get("intention"),
+                                  "activity": item.get("activity_code") or item.get("activity")}
+                                 for item in options],
+            "decision_status": decision.status,
+            "selected_option_id": option_id,
+            "selected_option_label": selected.get("label") if selected else None,
+            "provider": (decision.provider_evidence or {}).get("provider"),
+            "attempt_count": decision.attempt_count,
+            "provider_usage": (decision.provider_evidence or {}).get("usage"),
+        })
+    return observations
+
+
+def _event_counts(run, after_sequence):
+    kinds = {}
+    latest_sequence = after_sequence
+    for sequence, kind in WorldEvent.objects.filter(
+            run=run, sequence__gt=after_sequence).order_by("sequence").values_list("sequence", "kind"):
+        latest_sequence = max(latest_sequence, sequence)
+        kinds[kind] = kinds.get(kind, 0) + 1
+    return kinds, latest_sequence
+
+
+def _code_revision():
+    try:
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=settings.BASE_DIR,
+                              check=True, capture_output=True, text=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def _worktree_dirty():
+    try:
+        result = subprocess.run(["git", "status", "--porcelain"], cwd=settings.BASE_DIR,
+                                check=True, capture_output=True, text=True)
+        return bool(result.stdout.strip())
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+class Command(BaseCommand):
+    help = "Profile one bounded disposable scripted or Jev simulation run."
+
+    def add_arguments(self, parser):
+        parser.add_argument("--person-count", type=int, required=True)
+        parser.add_argument("--provider", choices=("scripted", "jev"), required=True)
+        parser.add_argument("--seed", type=int, required=True)
+        parser.add_argument("--max-simulation-seconds", type=int, required=True)
+        parser.add_argument("--wall-seconds", type=int, required=True)
+        parser.add_argument("--output-dir", type=Path, required=True)
+        parser.add_argument("--max-choice-requests", type=int, default=JEV_CHOICE_CAP)
+        parser.add_argument("--trace-sql", action="store_true",
+                            help="Count and time SQL per API call; adds wrapper overhead.")
+
+    def handle(self, *args, **options):
+        person_count = options["person_count"]
+        provider = options["provider"]
+        seed = options["seed"]
+        sim_limit = options["max_simulation_seconds"]
+        wall_limit = options["wall_seconds"]
+        choice_limit = options["max_choice_requests"]
+        if not 1 <= person_count <= 100:
+            raise CommandError("person count must be between 1 and 100")
+        if not 0 <= seed < 2**31:
+            raise CommandError("seed must be between 0 and 2147483647")
+        if sim_limit <= 0 or wall_limit <= 0:
+            raise CommandError("simulation and wall-time limits must be positive")
+        if choice_limit <= 0:
+            raise CommandError("choice request limit must be positive")
+        if provider == "jev":
+            if person_count > 12 or sim_limit > JEV_SIMULATION_CAP_SECONDS:
+                raise CommandError("Jev profiling is limited to 12 people and 900 simulated seconds")
+            if wall_limit > JEV_WALL_CAP_SECONDS or choice_limit > JEV_CHOICE_CAP:
+                raise CommandError("Jev profiling is limited to 900 wall seconds and 60 choices")
+            try:
+                configured_provider = JevProvider()
+                provider_timeout_seconds = configured_provider.timeout
+            except DecisionError as error:
+                raise CommandError(f"Jev is not configured: {error.code}") from error
+        elif wall_limit > SCRIPTED_WALL_CAP_SECONDS:
+            raise CommandError("scripted profiling is limited to 5400 wall seconds")
+        else:
+            provider_timeout_seconds = None
+
+        code_revision = _code_revision()
+        worktree_dirty = _worktree_dirty()
+        profiler_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        started = time.monotonic()
+        deadline = started + wall_limit
+
+        output_dir = options["output_dir"].resolve()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        if not output_dir.is_dir():
+            raise CommandError("output-dir must be a directory")
+        if any(output_dir.iterdir()):
+            raise CommandError("output-dir must be empty so existing evidence cannot be overwritten")
+
+        client = Client(HTTP_HOST="127.0.0.1")
+        create, create_metrics = self._request(
+            client, "post", "/api/runs/",
+            data={"provider": provider, "person_count": person_count, "seed": seed},
+            trace_sql=options["trace_sql"],
+        )
+        if create.status_code != 201:
+            raise CommandError(f"run creation failed with HTTP {create.status_code}")
+        run_id = create.json()["id"]
+        run = Run.objects.get(pk=run_id)
+        start_simulation_time = run.simulation_time
+        data_path = output_dir / f"profile-{run_id}.jsonl"
+        summary_path = output_dir / f"summary-{run_id}.json"
+        if data_path.exists() or summary_path.exists():
+            raise CommandError("profile output already exists; choose a new output directory")
+
+        initial_detail, detail_metrics = self._request(
+            client, "get", f"/api/runs/{run_id}/", trace_sql=options["trace_sql"],
+        )
+        if initial_detail.status_code != 200:
+            raise CommandError("created run could not be read through the API")
+        detail = initial_detail.json()
+        previous_time = detail["simulation_time"]
+        previous_boundary = (detail.get("latest_boundary") or {}).get("sequence", 0)
+        last_event_sequence = 0
+        rows = []
+        request_calls = [create_metrics, detail_metrics]
+        choices = 0
+        pulse_number = 0
+        terminal_reason = "limit_reached"
+        window_samples = {}
+        provider_attempts = []
+        last_history_window = None
+        last_history = None
+
+        while time.monotonic() < deadline:
+            pending = detail.get("pending_decisions", [])
+            outstanding = [item for item in pending if item["status"] in ("pending", "failed")
+                           or (item["status"] == "claimed" and item.get("claim_is_stale"))]
+            all_answered = bool(pending) and all(item["status"] == "answered" for item in pending)
+            fresh_claimed = any(item["status"] == "claimed" and not item.get("claim_is_stale")
+                                for item in pending)
+            if fresh_claimed:
+                terminal_reason = "fresh_claim_requires_external_owner"
+                break
+            action = "resolve" if outstanding or all_answered else "advance"
+            if action == "resolve" and provider == "jev":
+                new_choices = len(outstanding)
+                if choices + new_choices > choice_limit:
+                    terminal_reason = "choice_limit"
+                    break
+                choices += new_choices
+            if action == "advance" and detail["simulation_time"] - start_simulation_time >= sim_limit:
+                terminal_reason = "simulation_limit"
+                break
+
+            provider_attempts.clear()
+            before_time = detail["simulation_time"]
+            before_boundary = (detail.get("latest_boundary") or {}).get("sequence", 0)
+            request_started = time.perf_counter()
+            if action == "resolve":
+                response, action_metrics = self._request(
+                    client, "post", f"/api/runs/{run_id}/resolve/",
+                    data={"provider": provider}, trace_sql=options["trace_sql"],
+                    provider_attempts=provider_attempts, provider_deadline=deadline,
+                )
+            else:
+                response, action_metrics = self._request(
+                    client, "post", f"/api/runs/{run_id}/advance/", data={},
+                    trace_sql=options["trace_sql"],
+                )
+            action_metrics["action_wall_seconds"] = time.perf_counter() - request_started
+            request_calls.append(action_metrics)
+            pulse_number += 1
+            if response.status_code not in (200, 202):
+                rows.append({"record_type": "api_error", "action": action,
+                             "status_code": response.status_code})
+                terminal_reason = "api_error"
+                break
+            result = response.json()
+
+            detail_response, detail_metrics = self._request(
+                client, "get", f"/api/runs/{run_id}/", trace_sql=options["trace_sql"],
+            )
+            request_calls.append(detail_metrics)
+            list_response, list_metrics = self._request(
+                client, "get", "/api/runs/", trace_sql=options["trace_sql"],
+            )
+            request_calls.append(list_metrics)
+            if detail_response.status_code != 200 or list_response.status_code != 200:
+                terminal_reason = "refresh_error"
+                break
+            detail = detail_response.json()
+            simulation_time = detail["simulation_time"]
+            boundary = detail.get("latest_boundary") or {}
+            boundary_sequence = boundary.get("sequence", 0)
+            gap = simulation_time - before_time
+            observation_started = time.perf_counter()
+            event_counts, last_event_sequence = _event_counts(run, last_event_sequence)
+            observations = (_decision_observations(run, boundary_sequence)
+                            if action == "resolve" and boundary_sequence else [])
+            decision_counts = {}
+            reason_counts = {}
+            for observation in observations:
+                decision_counts[observation["decision_status"]] = decision_counts.get(
+                    observation["decision_status"], 0) + 1
+                for reason in observation["reasons"]:
+                    key = reason if isinstance(reason, str) else json.dumps(reason, sort_keys=True)
+                    reason_counts[key] = reason_counts.get(key, 0) + 1
+            elapsed_simulation = simulation_time - start_simulation_time
+            current_window = _window_for(elapsed_simulation)
+            memory = _memory_reading()
+            measurement_seconds = 0.0
+            if current_window != last_history_window:
+                measurement_started = time.perf_counter()
+                last_history = _history_size(run)
+                measurement_seconds = time.perf_counter() - measurement_started
+                last_history_window = current_window
+            observation_seconds = time.perf_counter() - observation_started
+            pulse_requests = [action_metrics, detail_metrics, list_metrics]
+            pulse_wall_seconds = sum(item.get("wall_seconds", 0.0) for item in pulse_requests)
+            pulse_sql_seconds = sum(item.get("sql_seconds", 0.0) for item in pulse_requests)
+            pulse_sql_queries = sum(item.get("sql_queries", 0) for item in pulse_requests)
+            pulse_sql_writes = sum(item.get("sql_writes", 0) for item in pulse_requests)
+            record = {
+                "record_type": "pulse", "run_id": run_id, "provider": provider, "seed": seed,
+                "code_revision": code_revision, "worktree_dirty": worktree_dirty,
+                "profiler_sha256": profiler_sha256, "ruleset": detail.get("bootstrap_ruleset"),
+                "pulse": pulse_number, "action": action,
+                "simulation_time_before": before_time, "simulation_time_after": simulation_time,
+                "simulation_time_gap_seconds": gap,
+                "same_time_pulse": gap == 0,
+                "same_time_new_boundary": gap == 0 and boundary_sequence != before_boundary,
+                "boundary_sequence": boundary_sequence, "boundary_status": boundary.get("status"),
+                "event_counts_by_kind": event_counts, "decision_counts_by_status": decision_counts,
+                "decision_reasons": reason_counts, "decision_count": len(observations),
+                "decision_observations": observations,
+                "provider_attempts": list(provider_attempts),
+                "http": pulse_requests,
+                "no_future_work": result.get("no_future_work", False),
+                "memory": memory,
+                "history_checkpoint": last_history if measurement_seconds else None,
+                "history_measurement_seconds": measurement_seconds,
+                "post_request_observation_seconds": observation_seconds,
+            }
+            elapsed_wall = time.monotonic() - started
+            record["elapsed_simulation_seconds"] = elapsed_simulation
+            record["elapsed_wall_seconds"] = elapsed_wall
+            record["window"] = current_window
+            rows.append(record)
+            sample = window_samples.setdefault(record["window"], {
+                "wall_seconds": 0.0, "api_calls": 0, "engine_seconds": 0.0,
+                "sql_seconds": 0.0, "sql_queries": 0, "sql_writes": 0,
+                "simulation_gaps": [], "simulation_seconds_advanced": 0,
+                "boundaries": 0, "same_time_boundaries": 0, "decisions": 0,
+                "provider_attempt_seconds": [], "history": last_history, "memory": memory,
+                "request_metrics": [],
+                "diagnostic_seconds": 0.0,
+            })
+            sample["wall_seconds"] += pulse_wall_seconds
+            sample["api_calls"] += len(pulse_requests)
+            sample["engine_seconds"] += action_metrics.get("engine_seconds", 0.0)
+            sample["sql_seconds"] += pulse_sql_seconds
+            sample["sql_queries"] += pulse_sql_queries
+            sample["sql_writes"] += pulse_sql_writes
+            sample["simulation_gaps"].append(gap)
+            sample["boundaries"] += int(action == "advance" and not result.get("no_future_work"))
+            sample["same_time_boundaries"] += int(
+                action == "advance" and gap == 0 and not result.get("no_future_work")
+            )
+            sample["simulation_seconds_advanced"] += gap
+            sample["decisions"] += len(observations)
+            sample["provider_attempt_seconds"].extend(
+                item["duration_seconds"] for item in provider_attempts
+            )
+            sample["request_metrics"].extend(pulse_requests)
+            sample["diagnostic_seconds"] += observation_seconds + measurement_seconds
+            sample["history"] = last_history
+            sample["memory"] = memory
+            if result.get("no_future_work") or detail["status"] == Run.Status.COMPLETE:
+                terminal_reason = "run_complete"
+                break
+        if terminal_reason == "limit_reached" and time.monotonic() >= deadline:
+            terminal_reason = "wall_limit"
+
+        if detail.get("status") not in (Run.Status.PAUSED, Run.Status.COMPLETE):
+            paused, pause_metrics = self._request(
+                client, "post", f"/api/runs/{run_id}/pause/", data={},
+                trace_sql=options["trace_sql"],
+            )
+            request_calls.append(pause_metrics)
+            if paused.status_code == 200:
+                status_response, status_metrics = self._request(
+                    client, "get", f"/api/runs/{run_id}/", trace_sql=options["trace_sql"],
+                )
+                request_calls.append(status_metrics)
+                if status_response.status_code == 200:
+                    detail = status_response.json()
+
+        metadata = {
+            "run_id": run_id, "provider": provider, "seed": seed,
+            "person_count": person_count, "scenario": run.scenario,
+            "bootstrap_ruleset": run.bootstrap_ruleset, "code_revision": code_revision,
+            "worktree_dirty": worktree_dirty, "profiler_sha256": profiler_sha256,
+            "initial_simulation_time": start_simulation_time,
+            "maximum_simulation_seconds": sim_limit, "maximum_wall_seconds": wall_limit,
+            "maximum_choice_requests": choice_limit if provider == "jev" else None,
+            "choice_requests_issued": choices,
+            "provider_transport_timeout_seconds": provider_timeout_seconds,
+            "terminal_reason": terminal_reason, "elapsed_wall_seconds": time.monotonic() - started,
+            "final_simulation_time": detail.get("simulation_time"),
+            "final_status": detail.get("status"),
+            "trace_sql": options["trace_sql"],
+            "sql_capture_note": "connection.execute_wrapper timing adds observer overhead"
+            if options["trace_sql"] else "SQL statements were not individually timed",
+            "memory_metric": _memory_reading()["metric"],
+            "request_count": len(request_calls),
+            "request_sql_seconds": sum(item.get("sql_seconds", 0.0) for item in request_calls),
+            "request_sql_queries": sum(item.get("sql_queries", 0) for item in request_calls),
+            "request_sql_writes": sum(item.get("sql_writes", 0) for item in request_calls),
+            "request_timing_by_endpoint": self._endpoint_summary(request_calls),
+            "bootstrap_http_wall_seconds": create_metrics["wall_seconds"],
+            "bootstrap_response_bytes": create_metrics["response_bytes"],
+            "windows": self._summaries(window_samples),
+        }
+        self._write_exclusive(data_path, "\n".join(json.dumps(row, sort_keys=True) for row in rows) + "\n")
+        self._write_exclusive(summary_path, json.dumps(metadata, indent=2, sort_keys=True) + "\n")
+        self.stdout.write(self.style.SUCCESS(
+            f"Profile run {run_id}: {terminal_reason}, sim {detail.get('clock')}, "
+            f"{len(rows)} recorded pulses; output {output_dir}"
+        ))
+
+    @staticmethod
+    def _request(client, method, path, *, data=None, trace_sql=False, provider_attempts=None,
+                 provider_deadline=None):
+        recorder = QueryRecorder()
+        engine_timings = []
+        started = time.perf_counter()
+        request_context = connection.execute_wrapper(recorder) if trace_sql else _null_context()
+        with request_context:
+            engine_context = _engine_measurement(engine_timings) if path.endswith("/advance/") \
+                else _null_context()
+            provider_context = (
+                _provider_transport_wrapper(provider_attempts, provider_deadline)
+                if provider_attempts is not None else _null_context()
+            )
+            with engine_context:
+                with provider_context:
+                    if method == "get":
+                        response = client.get(path)
+                    else:
+                        response = client.post(path, data=json.dumps(data or {}),
+                                               content_type="application/json")
+        elapsed = time.perf_counter() - started
+        metrics = {"method": method.upper(), "path": path, "status_code": response.status_code,
+                   "wall_seconds": elapsed, "response_bytes": len(response.content)}
+        if trace_sql:
+            metrics.update({"sql_seconds": recorder.elapsed_seconds,
+                            "sql_queries": recorder.count, "sql_reads": recorder.reads,
+                            "sql_writes": recorder.writes,
+                            "slowest_queries": recorder.slowest_queries})
+        if engine_timings:
+            metrics["engine_seconds"] = sum(engine_timings)
+        return response, metrics
+
+    @staticmethod
+    def _summaries(samples):
+        summaries = {}
+        for name, sample in samples.items():
+            gaps = sample["simulation_gaps"]
+            positive = sum(gap for gap in gaps if gap > 0)
+            summaries[name] = {
+                "wall_seconds_in_window": round(sample["wall_seconds"], 3),
+                "boundaries": sample["boundaries"], "decisions": sample["decisions"],
+                "api_actions": sample["api_calls"], "engine_seconds": round(sample["engine_seconds"], 3),
+                "sql_seconds": round(sample["sql_seconds"], 3),
+                "wall_seconds_per_simulated_minute": round(
+                    sample["wall_seconds"] / (sample["simulation_seconds_advanced"] / 60), 3
+                ) if sample["simulation_seconds_advanced"] else None,
+                "sql_queries": sample["sql_queries"], "sql_writes": sample["sql_writes"],
+                "same_time_pulses": sum(gap == 0 for gap in gaps),
+                "same_time_simulation_boundaries": sample["same_time_boundaries"],
+                "one_second_gaps": sum(gap == 1 for gap in gaps),
+                "minimum_positive_gap_seconds": min((gap for gap in gaps if gap > 0), default=None),
+                "median_positive_gap_seconds": statistics.median(
+                    gap for gap in gaps if gap > 0
+                ) if positive else None,
+                "provider_attempt_seconds": [round(value, 3)
+                                             for value in sample["provider_attempt_seconds"]],
+                "provider_attempt_count": len(sample["provider_attempt_seconds"]),
+                "provider_wait_seconds": round(sum(sample["provider_attempt_seconds"]), 3),
+                "profiler_database_observation_seconds": round(sample["diagnostic_seconds"], 3),
+                "request_non_sql_non_engine_seconds": round(
+                    sample["wall_seconds"] - sample["sql_seconds"] - sample["engine_seconds"], 3
+                ),
+                "request_timing_by_endpoint": Command._endpoint_summary(sample["request_metrics"]),
+                "last_history_measurement": sample["history"],
+                "last_memory_reading": sample["memory"],
+            }
+        return summaries
+
+    @staticmethod
+    def _endpoint_summary(requests):
+        grouped = {}
+        for request in requests:
+            key = f"{request['method']} {request['path']}"
+            grouped.setdefault(key, []).append(request)
+        result = {}
+        for key, calls in grouped.items():
+            durations = sorted(item["wall_seconds"] for item in calls)
+            slowest_queries = sorted(
+                (query for call in calls for query in call.get("slowest_queries", [])),
+                key=lambda item: item["duration_seconds"], reverse=True,
+            )[:5]
+            result[key] = {
+                "calls": len(calls), "wall_seconds_total": round(sum(durations), 3),
+                "wall_seconds_mean": round(statistics.mean(durations), 4),
+                "wall_seconds_p95": round(durations[min(len(durations) - 1,
+                                                        int(0.95 * len(durations)))], 4),
+                "wall_seconds_max": round(durations[-1], 4),
+                "response_bytes_total": sum(item["response_bytes"] for item in calls),
+                "sql_queries": sum(item.get("sql_queries", 0) for item in calls),
+                "sql_seconds": round(sum(item.get("sql_seconds", 0.0) for item in calls), 3),
+                "sql_writes": sum(item.get("sql_writes", 0) for item in calls),
+                "slowest_queries": [{"operation": item["operation"],
+                                     "duration_seconds": round(item["duration_seconds"], 4),
+                                     "fingerprint": item["fingerprint"],
+                                     "tables": item["tables"]}
+                                    for item in slowest_queries],
+            }
+        return result
+
+    @staticmethod
+    def _write_exclusive(path, content):
+        try:
+            with path.open("x", encoding="utf-8", newline="\n") as output:
+                output.write(content)
+        except FileExistsError as error:
+            raise CommandError(f"refusing to overwrite existing output: {path}") from error
+
+
+class _null_context:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+
+class _engine_measurement:
+    def __init__(self, timings):
+        self.timings = timings
+
+    def __enter__(self):
+        from unittest.mock import patch
+        from world import services
+
+        original = services.advance_to_next_boundary
+        timings = self.timings
+
+        def measured(snapshot):
+            started = time.perf_counter()
+            try:
+                return original(snapshot)
+            finally:
+                timings.append(time.perf_counter() - started)
+
+        self.patch = patch("world.services.advance_to_next_boundary", side_effect=measured)
+        self.patch.start()
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.patch.stop()
+        return False
+
+
+class _provider_transport_wrapper:
+    def __init__(self, attempts, deadline):
+        self.attempts = attempts
+        self.deadline = deadline
+        self.original_factory = None
+
+    def __enter__(self):
+        from unittest.mock import patch
+        from world import services
+
+        self.original_factory = services.provider_for
+
+        def factory(name):
+            provider = self.original_factory(name)
+            if isinstance(provider, JevProvider):
+                transport = provider.transport
+
+                def measured(endpoint, body, headers, timeout):
+                    if time.monotonic() >= self.deadline:
+                        raise DecisionError("profile_wall_limit", "Profile wall-time cap reached")
+                    started = time.perf_counter()
+                    entry = {"duration_seconds": 0.0, "status_code": None,
+                             "error_code": None}
+                    try:
+                        status, payload = transport(endpoint, body, headers, timeout)
+                        entry["status_code"] = status
+                        return status, payload
+                    except DecisionError as error:
+                        entry["error_code"] = error.code
+                        raise
+                    finally:
+                        entry["duration_seconds"] = time.perf_counter() - started
+                        self.attempts.append(entry)
+
+                provider.transport = measured
+            return provider
+
+        self.patch = patch("world.services.provider_for", side_effect=factory)
+        self.patch.start()
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.patch.stop()
+        return False
