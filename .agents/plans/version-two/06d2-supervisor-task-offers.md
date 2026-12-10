@@ -61,9 +61,9 @@
 - Add an `OFFERED` task status plus nullable `offered_by`, `offered_to` and `offer_expires_at` fields. Enforce in the database that `OFFERED` tasks have no owner and complete offer fields, and that all non-offered statuses clear those fields. Validate same-run supervisor and target relationships in the application transaction.
 - Add canonical offer-created, accepted, declined and expired event kinds in the codex.
 
-- [ ] Add enum-backed action/status/event values and typed option models; extend `DecisionPacket` validation so malformed offers, self-assignments, invalid jobs and actions for the wrong status are rejected.
-- [ ] Add model fields and constraints, generate a real forward migration, and confirm the migration applies on MySQL. Do not edit migration history or add a hand-written schema version.
-- [ ] Add decision-model tests for option serialization/validation and model/service tests for status/field consistency. Test each invalid transition by asserting its actual rejection.
+- [x] Add enum-backed action/status/event values and typed option models; extend `DecisionPacket` validation so malformed offers, self-assignments, invalid jobs and actions for the wrong status are rejected.
+- [x] Add model fields and constraints, generate a real forward migration, and confirm the migration applies on MySQL. Do not edit migration history or add a hand-written schema version.
+- [x] Add decision-model tests for option serialization/validation and model/service tests for status/field consistency. Test each invalid transition by asserting its actual rejection.
 
 ### Task 3: Generate person-centred supervisor and recipient options
 
