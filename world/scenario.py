@@ -125,8 +125,9 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
         ("security-post", "Security post", 0, 500, 540, 300, 150, 12, [], {}, ["staff"], "", "staff_only"),
         ("corridor-f0", "Ground floor corridor", 0, 220, 400, 580, 140, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
         ("restaurant", "Restaurant", 0, 350, 0, 250, 400, 100, ["eat"], {"eat": 4}, ["guest", "staff"], "", "dining"),
-        ("lounge", "Lounge", 0, 100, 0, 250, 400, 100, ["drink", "watch_tv", "play_games", "read"],
-         {"drink": 2, "watch_tv": 4, "play_games": 4, "read": 4}, ["guest", "staff"], "", "communal"),
+        ("lounge", "Lounge", 0, 100, 0, 250, 400, 100, ["drink_water", "watch_tv", "play_games", "read"],
+         {"drink_water": 100, "watch_tv": 4, "play_games": 4, "read": 4},
+         ["guest", "staff"], "", "communal"),
         ("stairs-f0", "Ground floor stairs", 0, 0, 400, 220, 244, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
     ]
     for floor in range(1, FLOOR_COUNT):
@@ -216,7 +217,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
                                   travel_seconds=duration, door=door)
 
     public_locations = {
-        "food": ["restaurant"], "drink": ["lounge"], "recreation": ["lounge"],
+        "food": ["restaurant"], "water": ["lounge"], "recreation": ["lounge"],
     }
     profiles = []
     guest_number = 1

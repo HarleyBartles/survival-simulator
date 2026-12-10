@@ -24,7 +24,7 @@ def packet():
         trait_definitions=TRAIT_DEFINITIONS,
         condition_definitions=CONDITION_DEFINITIONS,
         intention_definitions={IntentionName.OBTAIN_FOOD: INTENTION_DEFINITIONS[IntentionName.OBTAIN_FOOD],
-                               IntentionName.OBTAIN_DRINK: INTENTION_DEFINITIONS[IntentionName.OBTAIN_DRINK]},
+                               IntentionName.QUENCH_THIRST: INTENTION_DEFINITIONS[IntentionName.QUENCH_THIRST]},
         activity_definitions=ACTIVITY_DEFINITIONS,
         setting_definitions=SETTING_DEFINITIONS,
         known_evidence=[{"subject_kind": "world", "subject_id": "road", "predicate": "status",
@@ -40,9 +40,9 @@ def packet():
             DecisionOption(id="eat", kind="eat", activity_code="eat", intention_code="obtain_food",
                            setting="dining", reason="hungry",
                            label="Eat at the restaurant", estimated_duration_seconds=300),
-            DecisionOption(id="drink", kind="go_to_activity", target_location_id="internal-lounge-code",
-                           activity_code="drink", intention_code="obtain_drink", setting="communal", reason="thirsty",
-                           label="Get a drink at the lounge", estimated_duration_seconds=300),
+            DecisionOption(id="drink_water", kind="drink_water", target_location_id=None,
+                           activity_code="drink_water", intention_code="quench_thirst", setting="private",
+                           reason="thirsty", label="Drink water here", estimated_duration_seconds=60),
         ],
     )
 
@@ -76,6 +76,17 @@ def task_packet(*, action="accept", status="available", owner=None):
 
 
 class DecisionProviderTests(SimpleTestCase):
+    def test_frozen_catalog_explains_local_water_semantics(self):
+        raw = packet().model_dump(mode="json")
+
+        water = raw["activity_definitions"].get("drink_water")
+        self.assertIsNotNone(water)
+        self.assertEqual(water["local_only"], True)
+        self.assertEqual(water["duration_seconds"], 60)
+        self.assertEqual(water["effect"], {"thirst": -0.3})
+        self.assertIn("quench_thirst", raw["intention_definitions"])
+        self.assertNotIn("obtain_drink", raw["intention_definitions"])
+
     def test_room_access_choices_are_explained_to_both_decision_providers(self):
         raw = packet().model_dump(mode="json")
         raw["person"]["role"] = "staff"
@@ -118,7 +129,7 @@ class DecisionProviderTests(SimpleTestCase):
 
     def test_frozen_packet_rejects_an_intention_not_supported_by_activity_pressure(self):
         raw = packet().model_dump(mode="json")
-        raw["options"][0]["intention_code"] = "obtain_drink"
+        raw["options"][1]["intention_code"] = "obtain_food"
 
         with self.assertRaisesRegex(ValidationError, "activity pressure does not support its intention"):
             DecisionPacket.model_validate(raw)
@@ -234,13 +245,13 @@ class DecisionProviderTests(SimpleTestCase):
                 def transport(target, body, headers, timeout):
                     calls.append((target, body, headers, timeout))
                     return 200, {"model": "jev-prototype", "usage": {"input_tokens": 17}, "answers": {
-                        "request-1": {"type": "choice", "choice": "drink",
-                                      "probabilities": {"eat": 0.1, "drink": 0.9}}
+                        "request-1": {"type": "choice", "choice": "drink_water",
+                                      "probabilities": {"eat": 0.1, "drink_water": 0.9}}
                     }}
 
                 answer, evidence = JevProvider(route=route, api_key="test-key", transport=transport).choose(packet())
 
-                self.assertEqual(answer.option_id, "drink")
+                self.assertEqual(answer.option_id, "drink_water")
                 self.assertEqual(calls[0][0], endpoint)
                 body = calls[0][1]
                 state = body["state"]
@@ -273,18 +284,18 @@ class DecisionProviderTests(SimpleTestCase):
                 self.assertIn("hungry", criteria["eat"])
                 self.assertIn("Shared dining space with ordinary interaction possible", criteria["eat"])
                 self.assertIn("300 simulated seconds", criteria["eat"])
-                self.assertIn("Get a drink at the lounge", criteria["drink"])
+                self.assertIn("Drink water here", criteria["drink_water"])
                 self.assertIn("Purpose: Get food", criteria["eat"])
-                self.assertIn("Purpose: Get a drink", criteria["drink"])
-                self.assertIn("thirsty", criteria["drink"])
-                self.assertNotIn("internal-lounge-code", criteria["drink"])
+                self.assertIn("Purpose: Quench thirst", criteria["drink_water"])
+                self.assertIn("thirsty", criteria["drink_water"])
                 self.assertEqual(evidence["usage"]["input_tokens"], 17)
                 self.assertNotIn("test-key", str(evidence))
 
     def test_jev_provider_rejects_a_choice_that_was_not_in_the_frozen_packet(self):
         def transport(endpoint, body, headers, timeout):
             return 200, {"model": "jev-prototype", "usage": {}, "answers": {
-                "request-1": {"type": "choice", "choice": "leave", "probabilities": {"eat": 0.5, "drink": 0.5}}
+                "request-1": {"type": "choice", "choice": "leave",
+                              "probabilities": {"eat": 0.5, "drink_water": 0.5}}
             }}
 
         provider = JevProvider(route="typesafe", api_key="test-key", transport=transport)

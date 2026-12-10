@@ -490,10 +490,10 @@ class ReconstructedSimPyTests(SimpleTestCase):
             "locations": [
                 {"id": "room", "activities": ["rest"], "capacities": {}},
                 {"id": "corridor", "activities": [], "capacities": {}},
-                {"id": "lounge", "activities": ["drink"], "capacities": {"drink": 2}},
+                {"id": "lounge", "activities": ["watch_tv"], "capacities": {"watch_tv": 2}},
             ],
             "connections": [],
-            "activities": [{"id": 1, "person_id": "p1", "activity_code": "drink", "target_location_id": "lounge",
+            "activities": [{"id": 1, "person_id": "p1", "activity_code": "watch_tv", "target_location_id": "lounge",
                 "route": [{"to": "corridor", "seconds": 5}, {"to": "lounge", "seconds": 7}],
                 "route_index": 0, "stage": "travel", "status": "running", "remaining_seconds": 5,
                 "duration_seconds": 600, "created_sequence": 1}],
@@ -521,12 +521,12 @@ class ReconstructedSimPyTests(SimpleTestCase):
             ],
             "locations": [
                 {"id": "room", "activities": [], "capacities": {}},
-                {"id": "lounge", "activities": ["drink"], "capacities": {"drink": 1}},
+                {"id": "lounge", "activities": ["watch_tv"], "capacities": {"watch_tv": 1}},
                 {"id": "restaurant", "activities": ["eat"], "capacities": {"eat": 1}},
             ],
             "connections": [],
             "activities": [
-                {"id": 1, "person_id": "p-arriving", "activity_code": "drink", "target_location_id": "lounge",
+                {"id": 1, "person_id": "p-arriving", "activity_code": "watch_tv", "target_location_id": "lounge",
                  "route": [{"to": "lounge", "seconds": 10}], "route_index": 0, "stage": "travel",
                  "status": "running", "remaining_seconds": 10, "duration_seconds": 15, "created_sequence": 1},
                 {"id": 2, "person_id": "p-finishing", "activity_code": "eat", "target_location_id": "restaurant",

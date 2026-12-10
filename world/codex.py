@@ -10,7 +10,7 @@ from world.knowledge import KnownEvidence, KnownUnderstanding
 from world.scenario_contract import LIVE_START
 
 
-CONTRACT_VERSION = 12
+CONTRACT_VERSION = 13
 CONTRACT_ID = "hotel-person-decision"
 
 
@@ -24,7 +24,7 @@ class PressureName(StrEnum):
 
 class ActivityName(StrEnum):
     EAT = "eat"
-    DRINK = "drink"
+    DRINK_WATER = "drink_water"
     REST = "rest"
     WATCH_TV = "watch_tv"
     READ = "read"
@@ -82,7 +82,7 @@ class ConditionName(StrEnum):
 
 class IntentionName(StrEnum):
     OBTAIN_FOOD = "obtain_food"
-    OBTAIN_DRINK = "obtain_drink"
+    QUENCH_THIRST = "quench_thirst"
     REST = "rest"
     RECREATION = "recreation"
     REDUCE_PERCEIVED_DANGER = "reduce_perceived_danger"
@@ -212,6 +212,7 @@ class ActivityDefinition(TypedModel):
     duration_seconds: int = Field(gt=0, strict=True)
     effect: dict[PressureName, SignedPressureEffect]
     ongoing_effects_per_hour: dict[PressureName, SignedPressureEffect] = Field(default_factory=dict)
+    local_only: StrictBool = False
     verb: str
     local_label: str
     remote_label: str
@@ -355,9 +356,10 @@ ACTIVITY_DEFINITIONS = {
     ActivityName.EAT: ActivityDefinition(pressure=PressureName.HUNGER, duration_seconds=600,
                                          effect={PressureName.HUNGER: -0.25}, verb="Eat",
                                          local_label="Eat here", remote_label="Eat at {location}"),
-    ActivityName.DRINK: ActivityDefinition(pressure=PressureName.THIRST, duration_seconds=300,
-                                           effect={PressureName.THIRST: -0.3}, verb="Get a drink",
-                                           local_label="Get a drink here", remote_label="Get a drink at {location}"),
+    ActivityName.DRINK_WATER: ActivityDefinition(pressure=PressureName.THIRST, duration_seconds=60,
+                                                 effect={PressureName.THIRST: -0.3}, local_only=True,
+                                                 verb="Drink water", local_label="Drink water here",
+                                                 remote_label="Drink water at {location}"),
     ActivityName.REST: ActivityDefinition(pressure=PressureName.FATIGUE, duration_seconds=1_200,
                                           effect={PressureName.FATIGUE: -0.3},
                                           ongoing_effects_per_hour={PressureName.FATIGUE: -0.14}, verb="Rest",
@@ -438,8 +440,9 @@ STAFF_WORK_DEFINITIONS = {
 INTENTION_DEFINITIONS = {
     IntentionName.OBTAIN_FOOD: IntentionDefinition(
         pressure=PressureName.HUNGER, label="Get food", meaning="Reduce the person's hunger by eating."),
-    IntentionName.OBTAIN_DRINK: IntentionDefinition(
-        pressure=PressureName.THIRST, label="Get a drink", meaning="Reduce the person's thirst by drinking."),
+    IntentionName.QUENCH_THIRST: IntentionDefinition(
+        pressure=PressureName.THIRST, label="Quench thirst",
+        meaning="Reduce thirst by drinking plentiful non-alcoholic water."),
     IntentionName.REST: IntentionDefinition(
         pressure=PressureName.FATIGUE, label="Rest", meaning="Reduce fatigue through a feasible rest activity."),
     IntentionName.RECREATION: IntentionDefinition(

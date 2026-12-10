@@ -109,14 +109,14 @@ def _initial_history(profile, rng, stay_days, events):
             continue
         # A compact daily routine records only state-relevant completed activities.
         meal_time = day * DAY_SECONDS + rng.randint(17 * 3_600, 20 * 3_600)
-        drink_time = day * DAY_SECONDS + rng.randint(19 * 3_600, 22 * 3_600)
+        water_time = day * DAY_SECONDS + rng.randint(19 * 3_600, 22 * 3_600)
         wake_time = day * DAY_SECONDS + rng.randint(6 * 3_600, 9 * 3_600)
         leisure_time = day * DAY_SECONDS + rng.randint(18 * 3_600, 22 * 3_600)
         routine_locations = (public_locations if stay_days else
-                             {name: [OUTSIDE] for name in ("food", "drink", "recreation")})
+                             {name: [OUTSIDE] for name in ("food", "water", "recreation")})
         routine = [
             (meal_time, "meal", rng.choice(routine_locations["food"])),
-            (drink_time, "drink", rng.choice(routine_locations["drink"])),
+            (water_time, "water", rng.choice(routine_locations["water"])),
             (wake_time, "wake", room if stay_days else OUTSIDE),
             (leisure_time, "leisure", rng.choice(routine_locations["recreation"])),
         ]
@@ -128,7 +128,7 @@ def _initial_history(profile, rng, stay_days, events):
                            "actors": [code], "location": location,
                            "payload": {"activity": action, "day_offset": day,
                                        "source": "compressed_seeded_daily_routine"}})
-            if action in ("meal", "drink", "wake", "leisure"):
+            if action in ("meal", "water", "wake", "leisure"):
                 last_at[action] = at
     if not last_at:
         raise ValueError("bootstrap must generate at least one prior routine day")
@@ -136,7 +136,7 @@ def _initial_history(profile, rng, stay_days, events):
         "hunger": integrate_pressure(0, _RATES_PER_HOUR["hunger"],
                                       max(0, BOOTSTRAP_START - last_at["meal"])),
         "thirst": integrate_pressure(0, _RATES_PER_HOUR["thirst"],
-                                     max(0, BOOTSTRAP_START - last_at["drink"])),
+                                     max(0, BOOTSTRAP_START - last_at["water"])),
         "fatigue": integrate_pressure(0, _RATES_PER_HOUR["fatigue"],
                                       max(0, BOOTSTRAP_START - last_at["wake"])),
         "recreation": integrate_pressure(0, _RATES_PER_HOUR["recreation"],

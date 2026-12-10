@@ -12,7 +12,7 @@ from world.scenario_contract import BOOTSTRAP_RULESET_ID
 
 
 def bootstrap_fixture():
-    public = {"food": ["restaurant"], "drink": ["lounge"], "recreation": ["lounge"]}
+    public = {"food": ["restaurant"], "water": ["lounge"], "recreation": ["lounge"]}
     traits = {"composure": 0.55, "risk_tolerance": 0.45,
               "patience": 0.6, "social_preference": 0.7}
     profiles = [
@@ -44,8 +44,8 @@ def bootstrap_fixture():
         {"code": "restaurant", "name": "Restaurant", "activities": ["eat"], "capacities": {"eat": 2},
          "access_roles": ["guest", "staff"], "known_to_roles": ["guest", "staff"],
          "party_code": "", "setting": "dining"},
-        {"code": "lounge", "name": "Lounge", "activities": ["drink", "watch_tv", "play_games", "read"],
-         "capacities": {"drink": 2, "watch_tv": 2, "play_games": 2, "read": 2},
+        {"code": "lounge", "name": "Lounge", "activities": ["drink_water", "watch_tv", "play_games", "read"],
+         "capacities": {"drink_water": 2, "watch_tv": 2, "play_games": 2, "read": 2},
          "access_roles": ["guest", "staff"], "known_to_roles": ["guest", "staff"],
          "party_code": "", "setting": "communal"},
         {"code": "security-post", "name": "Security post", "activities": [], "capacities": {},
