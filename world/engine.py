@@ -1,29 +1,29 @@
 """SimPy advancement over JSON-serializable semantic activities."""
 
-import math
 from copy import deepcopy
 
 import simpy
 
-from world.codex import ACTIVITY_DEFINITIONS, ActivityName, PRESSURE_DEFINITIONS, PressureName
+from world.codex import ACTIVITY_DEFINITIONS, PRESSURE_DEFINITIONS, PressureName
+from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 
 
-NEED_RATES_PER_SECOND = {
-    name.value: definition.growth_per_hour / 3_600
+NEED_RATES_PER_HOUR = {
+    name.value: definition.growth_per_hour
     for name, definition in PRESSURE_DEFINITIONS.items() if definition.growth_per_hour > 0
 }
 ACTIVITY_EFFECTS = {
     activity.value: {need.value: amount for need, amount in definition.effect.items()}
     for activity, definition in ACTIVITY_DEFINITIONS.items()
 }
+ACTIVITY_ONGOING_EFFECTS = {
+    activity.value: {need.value: amount for need, amount in definition.ongoing_effects_per_hour.items()}
+    for activity, definition in ACTIVITY_DEFINITIONS.items()
+}
 NEED_THRESHOLDS = {
     name.value: definition.offers_at for name, definition in PRESSURE_DEFINITIONS.items()
     if name != PressureName.DANGER
 }
-
-
-def _clamp(value):
-    return round(max(0.0, min(1.0, value)), 3)
 
 
 def _resource_key(activity):
@@ -51,6 +51,7 @@ def advance_to_next_boundary(snapshot):
     active = [activity for activity in state["activities"]
               if activity["status"] in ("running", "waiting_resource")]
     processes = {}
+    completed_activities = []
 
     def work(activity):
         person = people[activity["person_id"]]
@@ -92,8 +93,7 @@ def advance_to_next_boundary(snapshot):
             activity["remaining_seconds"] = 0
             activity["completed_at"] = env.now
             person["location_id"] = activity["target_location_id"]
-            for need, effect in ACTIVITY_EFFECTS.get(activity["activity_code"], {}).items():
-                person["needs"][need] = _clamp(person["needs"].get(need, 0) + effect)
+            completed_activities.append(activity)
             state["events"].append({"kind": "activity_completed", "time": env.now,
                                     "person_id": person["id"], "activity_id": activity["id"],
                                     "activity_code": activity["activity_code"],
@@ -124,29 +124,33 @@ def advance_to_next_boundary(snapshot):
                 process.interrupt(item["reason"])
         env.process(interrupt_at())
 
+    while env.peek() == now:
+        env.step()
+
+    # Capture rates only after all zero-time starts at this boundary have settled.
+    interval_rates = {}
+    for person in state["people"]:
+        activity = next((item for item in active
+                         if item["person_id"] == person["id"]
+                         and item["status"] == "running" and item["stage"] == "service"), None)
+        ongoing = ACTIVITY_ONGOING_EFFECTS.get(activity["activity_code"], {}) if activity else {}
+        interval_rates[person["id"]] = {
+            name.value: NEED_RATES_PER_HOUR.get(name.value, 0) + ongoing.get(name.value, 0)
+            for name in PRESSURE_DEFINITIONS
+        }
+
+    physical_next_time = env.peek()
     threshold_deadlines = []
     for person in state["people"]:
         for need, threshold in NEED_THRESHOLDS.items():
-            current = person["needs"].get(need, 0)
-            rate = NEED_RATES_PER_SECOND[need]
-            if current < threshold:
-                threshold_deadlines.append((now + max(1, math.ceil((threshold - current) / rate)),
-                                            person["id"], need))
-    if threshold_deadlines:
-        earliest_time = min(item[0] for item in threshold_deadlines)
-        due_thresholds = sorted(item for item in threshold_deadlines if item[0] == earliest_time)
-
-        def need_thresholds():
-            yield env.timeout(earliest_time - now)
-            for _, person_id, pressure in due_thresholds:
-                state["events"].append({"kind": "pressure_threshold_reached", "time": env.now,
-                                        "person_id": person_id, "pressure": pressure})
-
-        env.process(need_thresholds())
-
-    while env.peek() == now:
-        env.step()
-    next_time = env.peek()
+            deadline = seconds_to_threshold(
+                person["needs"].get(need, 0), threshold,
+                interval_rates[person["id"]].get(need, 0),
+            )
+            if deadline is not None:
+                threshold_deadlines.append((now + deadline, person["id"], need))
+    earliest_threshold = min((item[0] for item in threshold_deadlines), default=float("inf"))
+    next_time = min(physical_next_time, earliest_threshold)
     if next_time == float("inf"):
         state["no_future_work"] = True
         return state
@@ -155,13 +159,18 @@ def advance_to_next_boundary(snapshot):
     elapsed = next_time - now
     state["simulation_time"] = next_time
     for person in state["people"]:
-        person_activity = next((activity for activity in active
-                                if activity["person_id"] == person["id"] and activity["status"] == "running"), None)
-        for need, rate in NEED_RATES_PER_SECOND.items():
-            actual_rate = -rate * 3.0 if (person_activity and person_activity["stage"] == "service"
-                                          and person_activity["activity_code"] == ActivityName.REST.value
-                                          and need == PressureName.FATIGUE.value) else rate
-            person["needs"][need] = _clamp(person["needs"].get(need, 0) + actual_rate * elapsed)
+        for need, rate in interval_rates[person["id"]].items():
+            person["needs"][need] = integrate_pressure(person["needs"].get(need, 0), rate, elapsed)
+
+    due_thresholds = sorted(item for item in threshold_deadlines if item[0] == next_time)
+    for _, person_id, pressure in due_thresholds:
+        state["events"].append({"kind": "pressure_threshold_reached", "time": next_time,
+                                "person_id": person_id, "pressure": pressure})
+
+    for activity in completed_activities:
+        person = people[activity["person_id"]]
+        for need, effect in ACTIVITY_EFFECTS.get(activity["activity_code"], {}).items():
+            person["needs"][need] = clamp_pressure(person["needs"].get(need, 0) + effect)
     for activity in active:
         if activity["status"] == "running":
             activity["remaining_seconds"] = max(0, activity.get("_stage_due_at", next_time) - next_time)

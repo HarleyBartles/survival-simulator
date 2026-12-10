@@ -9,13 +9,14 @@ import simpy
 
 from world.codex import (ACTIVITY_DEFINITIONS, PRESSURE_DEFINITIONS, SETTING_DEFINITIONS,
                          PersonState, PressureName, SettingName)
+from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.rules import build_options
 from world.scenario_contract import BOOTSTRAP_START, LIVE_START, STORM_START
 
 
 DAY_SECONDS = 24 * 60 * 60
 OUTSIDE = "offsite"
-SLEEP_RECOVERY_PER_SECOND = 0.00002
+SLEEP_RECOVERY_PER_HOUR = 0.072
 
 EVENT = {
     "STAY_STARTED": "guest_stay_started",
@@ -35,10 +36,14 @@ EVENT = {
     "MOVED": "person_moved_during_bootstrap",
 }
 
-_RATES = {name.value: definition.growth_per_hour / 3_600
+_RATES_PER_HOUR = {name.value: definition.growth_per_hour
           for name, definition in PRESSURE_DEFINITIONS.items()}
 _EFFECTS = {activity.value: {need.value: amount for need, amount in definition.effect.items()}
             for activity, definition in ACTIVITY_DEFINITIONS.items()}
+_ONGOING_EFFECTS_PER_HOUR = {
+    activity.value: {need.value: amount for need, amount in definition.ongoing_effects_per_hour.items()}
+    for activity, definition in ACTIVITY_DEFINITIONS.items()
+}
 _ACTIVITY_PRESSURE = {activity.value: definition.pressure.value
                       for activity, definition in ACTIVITY_DEFINITIONS.items()}
 _THRESHOLDS = {name.value: definition.offers_at for name, definition in PRESSURE_DEFINITIONS.items()
@@ -78,10 +83,6 @@ def _route(graph, origin, destination):
         result.append({"to": current, "seconds": seconds})
         current = parent
     return list(reversed(result))
-
-
-def _clamp(value):
-    return round(max(0.0, min(1.0, value)), 3)
 
 
 def _initial_history(profile, rng, stay_days, events):
@@ -126,17 +127,19 @@ def _initial_history(profile, rng, stay_days, events):
     if not last_at:
         raise ValueError("bootstrap must generate at least one prior routine day")
     needs = {
-        "hunger": max(0, BOOTSTRAP_START - last_at["meal"]) * _RATES["hunger"],
-        "thirst": max(0, BOOTSTRAP_START - last_at["drink"]) * _RATES["thirst"],
-        "fatigue": max(0, BOOTSTRAP_START - last_at["wake"]) * _RATES["fatigue"],
-        "recreation": max(0, BOOTSTRAP_START - last_at["leisure"]) * _RATES["recreation"],
+        "hunger": integrate_pressure(0, _RATES_PER_HOUR["hunger"],
+                                      max(0, BOOTSTRAP_START - last_at["meal"])),
+        "thirst": integrate_pressure(0, _RATES_PER_HOUR["thirst"],
+                                     max(0, BOOTSTRAP_START - last_at["drink"])),
+        "fatigue": integrate_pressure(0, _RATES_PER_HOUR["fatigue"],
+                                      max(0, BOOTSTRAP_START - last_at["wake"])),
+        "recreation": integrate_pressure(0, _RATES_PER_HOUR["recreation"],
+                                         max(0, BOOTSTRAP_START - last_at["leisure"])),
         "danger": 0,
     }
     # The person is asleep from midnight. The first night of sleep is already
     # underway at the bootstrap boundary, so subtract its elapsed recovery.
-    needs["fatigue"] = max(0, needs["fatigue"] - 2 * 3_600 * SLEEP_RECOVERY_PER_SECOND)
-    for name in needs:
-        needs[name] = _clamp(needs[name])
+    needs["fatigue"] = integrate_pressure(needs["fatigue"], -SLEEP_RECOVERY_PER_HOUR, 2 * 3_600)
     return needs
 
 
@@ -191,12 +194,15 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                 BOOTSTRAP_START, EVENT["CHECKIN_SCHEDULED"], [profile["code"]], None,
                 payload={"reason": "booked_to_arrive_on_day_one"})
 
-    def accrue(code, at):
+    def accrue(code, at, ongoing_effects_per_hour=None):
         profile = people[code]
         elapsed = max(0, at - last_updated[code])
-        for need, rate in _RATES.items():
-            if rate:
-                profile["needs"][need] = _clamp(profile["needs"].get(need, 0) + rate * elapsed)
+        ongoing_effects_per_hour = ongoing_effects_per_hour or {}
+        for need, rate in _RATES_PER_HOUR.items():
+            effective_rate = rate + ongoing_effects_per_hour.get(need, 0)
+            if effective_rate:
+                profile["needs"][need] = integrate_pressure(
+                    profile["needs"].get(need, 0), effective_rate, elapsed)
         last_updated[code] = at
 
     def expose_to_rain(code, cause_key):
@@ -299,10 +305,10 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
     def next_need_review(profile):
         waits = []
         for need, threshold in _THRESHOLDS.items():
-            rate = _RATES.get(need, 0)
             value = profile["needs"].get(need, 0)
-            if rate and value < threshold:
-                waits.append(max(1, math.ceil((threshold - value) / rate)))
+            seconds = seconds_to_threshold(value, threshold, _RATES_PER_HOUR.get(need, 0))
+            if seconds is not None:
+                waits.append(seconds)
         return min(waits, default=LIVE_START - env.now)
 
     def sleep_until_waking(profile):
@@ -312,9 +318,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
         sleep_seconds = max(0, wake_at - env.now)
         if sleep_seconds:
             yield env.timeout(sleep_seconds)
-            accrue(code, env.now)
-            profile["needs"]["fatigue"] = _clamp(
-                profile["needs"]["fatigue"] - sleep_seconds * SLEEP_RECOVERY_PER_SECOND)
+            accrue(code, env.now, {"fatigue": -SLEEP_RECOVERY_PER_HOUR})
         wake_key = emit(env.now, EVENT["WOKE"], [code], profile.get("location_code"),
                         payload={"sleep_completed_at": int(env.now)})
         return wake_at, wake_key
@@ -350,10 +354,11 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                 resources[resource_key] = simpy.Resource(env, capacity=capacity)
             with resources[resource_key].request() as request:
                 yield request
+                accrue(code, env.now)
                 yield env.timeout(option.estimated_duration_seconds)
-            accrue(code, env.now)
+            accrue(code, env.now, _ONGOING_EFFECTS_PER_HOUR.get(option.activity_code))
             for need, effect in _EFFECTS.get(option.activity_code, {}).items():
-                profile["needs"][need] = _clamp(profile["needs"].get(need, 0) + effect)
+                profile["needs"][need] = clamp_pressure(profile["needs"].get(need, 0) + effect)
             profile["location_code"] = target
             completion_key = emit(env.now, EVENT["ACTIVITY_COMPLETED"], [code], target,
                                   causal_key=start_key,

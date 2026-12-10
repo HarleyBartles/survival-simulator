@@ -3,6 +3,7 @@ from django.db.models import Q
 
 from world.codex import SettingName
 from world.knowledge import EVIDENCE_KIND_CHOICES, EVIDENCE_SUBJECT_KIND_CHOICES
+from world.pressures import PRESSURE_DECIMAL_PLACES
 from world.scenario_contract import BOOTSTRAP_RULESET_ID
 
 
@@ -70,11 +71,16 @@ class Person(models.Model):
     gender = models.CharField(max_length=16)
     conditions = models.JSONField(default=dict)
     location = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="occupants")
-    hunger = models.DecimalField(max_digits=4, decimal_places=3, default=0)
-    thirst = models.DecimalField(max_digits=4, decimal_places=3, default=0)
-    fatigue = models.DecimalField(max_digits=4, decimal_places=3, default=0)
-    recreation = models.DecimalField(max_digits=4, decimal_places=3, default=0)
-    perceived_danger = models.DecimalField(max_digits=4, decimal_places=3, default=0)
+    hunger = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
+                                 decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
+    thirst = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
+                                 decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
+    fatigue = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
+                                  decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
+    recreation = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
+                                    decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
+    perceived_danger = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
+                                          decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
     traits = models.JSONField(default=dict)
     intention = models.CharField(max_length=120, blank=True)
 

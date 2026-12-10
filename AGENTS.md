@@ -9,3 +9,5 @@ Before changing simulation behavior, option generation, state, time, persistence
 5. Keep causal explanations visible from a person's observed situation and pressures, through eligible options and choice, to mechanical outcome.
 
 The active integration target is `codex/version-2-simpy`. Feature work should use a short-lived branch and a pull request into that branch. Merge only after a fresh, independent review is green and required checks are green; then fast-forward the v2 checkout before the next roadmap slice.
+
+Older files under `.agents/specs/` and `.agents/plans/` are retained v1 design and execution history unless a v2 roadmap row or JIT plan links to them explicitly. They can inform a v2 design, but their snapshot numbers, code paths, completion states and `main` merge instructions do not govern v2. The authoritative v2 sequence is `docs/v2/roadmap.md`, with behavior constraints in `docs/v2/simulation-invariants.md` and current disposition in `docs/v2/feature-map.md`.
