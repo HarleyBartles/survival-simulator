@@ -53,6 +53,18 @@ def plan_records():
 
 def roadmap_records(markdown, plans):
     rows = []
+    plans_by_stage = {}
+    for plan in plans:
+        plans_by_stage.setdefault(plan["stage"], []).append(plan)
+
+    def aggregate_status(matched_plans):
+        states = {plan["status"] for plan in matched_plans}
+        if "in progress" in states:
+            return "active"
+        if states == {"complete"}:
+            return "complete"
+        return "pending"
+
     in_table = False
     for line in markdown.splitlines():
         if line.startswith("## Current sequence"):
@@ -70,23 +82,38 @@ def roadmap_records(markdown, plans):
         stage_id = stage_match.group(1) if stage_match else stage.strip()
         compact_stage_id = stage_id.replace(".", "")
         normalized = evidence.lower()
-        if normalized.startswith("complete"):
-            status = "complete"
-        elif normalized.startswith("future"):
-            status = "future"
-        elif normalized.startswith("pending"):
-            status = "pending"
-        elif any(word in normalized for word in ("in progress", "is next", "next;", "next,")):
-            status = "active"
+        exact_plans = plans_by_stage.get(compact_stage_id, [])
+        child_suffixes = re.findall(
+            rf"(?<![0-9a-z]){re.escape(stage_id)}\.(\d+[a-z]?(?:\.\d+[a-z]?)*)",
+            scope.lower(),
+        )
+        child_stages = [f"{stage_id}.{suffix}".replace(".", "")
+                        for suffix in dict.fromkeys(child_suffixes)]
+        child_plans = [plan for child_stage in child_stages
+                       for plan in plans_by_stage.get(child_stage, [])]
+
+        if exact_plans:
+            status = aggregate_status(exact_plans)
+            active_plan = next((plan for plan in exact_plans
+                                if plan["status"] == "in progress"), None)
+        elif child_stages:
+            status = aggregate_status(child_plans) if len(child_plans) == len(child_stages) else "pending"
+            active_plan = next((plan for plan in child_plans
+                                if plan["status"] == "in progress"), None)
+            if active_plan:
+                status = "active"
         else:
-            status = "pending"
-        active_plan = next((plan for plan in plans
-                            if plan["status"] == "in progress"
-                            and (plan["stage"] == compact_stage_id
-                                 or ("." not in stage_id
-                                     and plan["stage"].startswith(compact_stage_id)))), None)
-        if active_plan:
-            status = "active"
+            if normalized.startswith("complete"):
+                status = "complete"
+            elif normalized.startswith("future"):
+                status = "future"
+            elif normalized.startswith("pending"):
+                status = "pending"
+            elif any(word in normalized for word in ("in progress", "is next", "next;", "next,")):
+                status = "active"
+            else:
+                status = "pending"
+            active_plan = None
         rows.append({
             "stage": stage,
             "stage_id": stage_id,
