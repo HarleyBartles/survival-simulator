@@ -1,6 +1,8 @@
 # Stage 6b.2: Housekeeping visits and room access
 
-Status: JIT plan drafted against `codex/version-2-simpy@591af46`. The recommended defaults at the end are ready for implementation unless the user steers them before execution.
+Status: in progress on `codex/v2-housekeeping-room-visits`.
+
+JIT baseline: `codex/version-2-simpy@ccb34db` (PR #62 merged). The reviewed scope and defaults below were refreshed against that source before implementation.
 
 Roadmap: [Version-two roadmap](../../../docs/v2/roadmap.md), Stage 6b
 
@@ -77,6 +79,37 @@ Prove that the shared staff-work lifecycle can run housekeeping without a separa
 - Test a negative privacy/access assertion by removing its guard and demonstrating the test fails for the intended exposure; restore the guard. Avoid shape-only or change-detector tests.
 - Run focused model, task, interaction, engine, service, migration, API/UI and full backend checks; run frontend lint/build and `git diff --check`. Do not commit test receipts.
 - Refresh this plan's checkboxes and the feature map/roadmap from reviewed evidence; obtain a fresh independent Luna review of the exact PR head and merge into `codex/version-2-simpy` only after a green review and available checks.
+
+## Implementation tasks
+
+### Task 1: Generate typed per-room work
+
+- [ ] Add typed work target scope for a fixed hotel location and the generated set of guest rooms; resolve it in scenario task generation without checking the current staff role in a behavior loop.
+- [ ] Generate one deterministic cleaning occurrence per guest room for the first morning round; keep it distinct from the existing daily kitchen occurrences.
+- [ ] Verify housekeeper-only eligibility, known/reachable/access-allowed target filtering, option-count bounds, mixed need/task choices and same-seed task schedule.
+- [ ] Write tests first and demonstrate a target-scope/privacy negative fails for the intended reason before implementing.
+
+### Task 2: Persist visits and person-specific responses
+
+- [ ] Add a typed durable room-visit request linked to its task/activity, target, request time, deadline, recipients, status and decision cause; add model constraints for same-run and single-active-request invariants where enforceable.
+- [ ] Generate private response choices for each guest physically present when the knock occurs; interrupt ordinary in-room activities so each occupant can answer, refuse or ignore.
+- [ ] Keep guest packets limited to the request message and the owner's own state; keep the housekeeper's packet free of hidden occupancy and other guests' responses.
+- [ ] Add migration, frozen-boundary, privacy, multiple-occupant and interruption tests, including demonstrated red/green behavior.
+
+### Task 3: Resolve access, timeouts and cleaning outcomes
+
+- [ ] Persist the response deadline and reconstruct SimPy timeouts/response conditions from database state; process exact-deadline answer and timeout deterministically.
+- [ ] Allow entry only after all present guests consent or after the housekeeper explicitly chooses the work key following no answer; an observed refusal blocks access.
+- [ ] Resolve physical occupancy only at entry. If work-key entry reveals a silent occupant, record the observation and do not clean without explicit consent.
+- [ ] Run cleaning as timed shared staff work. Record completed, refused, skipped or no-answer outcomes with causal links; defer unchanged visits so they cannot immediately repeat for the same worker.
+- [ ] Test empty, allowed, refused, ignored-empty, ignored-occupied, multi-occupant, restart/reconstruction and same-time boundary cases. Demonstrate a negative access test fails for the intended reason.
+
+### Task 4: Inspect, validate and close
+
+- [ ] Expose the active visit/request and latest typed outcome through person/run API projections and the React inspection surface without leaking other guests' private responses.
+- [ ] Inspect representative small and 100-person runs in the browser when practical; verify dots reflect recorded locations and routes only.
+- [ ] Run focused behavior suites, migration checks, Django checks, the complete backend suite, frontend lint/build and `git diff --check`.
+- [ ] Refresh the feature map, roadmap, ADR if needed, and this plan from evidence; obtain a fresh exact-head independent review and merge only after green review and available checks.
 
 ## Recommended defaults for the first implementation
 
