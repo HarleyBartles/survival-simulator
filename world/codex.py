@@ -434,6 +434,7 @@ CODEX = {
     "evidence": "A source-attributed record available to one person; learned time is distinct from the world time it describes.",
     "evidence_kind": "Observed, reported, experienced, or generated evidence describes how this person acquired the record.",
     "activity_outcome": "A person's own completed, failed, or interrupted timed activity; its value identifies the activity and outcome and includes a target or reason only when the source event establishes it.",
+    "activity_outcome_value": "A JSON object with activity_code, outcome (completed, failed, or interrupted), and target_location_code; reason_code is included only when the source event identifies a reason the owner experienced.",
     "room_visit_request": "A room-entry request personally delivered to its requester or an actual occupant; its value identifies the request and stated purpose, not unobserved room state.",
     "room_visit_response": "This person's recorded allow or refuse choice for a room-entry request; silence and an unanswered timeout are not a response.",
     "room_visit_result": "A refusal, timeout, or all-occupants-allowed outcome explicitly delivered to the housekeeper; it does not identify private individual responses unless the source event does.",

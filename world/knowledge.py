@@ -26,6 +26,12 @@ class EvidencePredicate(StrEnum):
     ROOM_VISIT_RESULT = "room_visit_result"
 
 
+class ActivityExperienceOutcome(StrEnum):
+    COMPLETED = "completed"
+    FAILED = "failed"
+    INTERRUPTED = "interrupted"
+
+
 class ClaimPredicate(StrEnum):
     STATUS = "status"
 

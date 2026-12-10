@@ -33,7 +33,8 @@ from world.provider_catalog import (DECISION_CLAIM_LEASE_SECONDS, DecisionProvid
                                     DecisionProviderEvidence, ProviderAttempt,
                                     ProviderAttemptOutcome, ProviderUsage, ProviderWinner)
 from world.engine import advance_to_next_boundary
-from world.knowledge import ClaimPredicate, EvidenceKind, EvidenceRecord, EvidenceSubjectKind
+from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, EvidenceKind,
+                             EvidencePredicate, EvidenceRecord, EvidenceSubjectKind)
 from world.map_layout import marker_grid_for
 from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence,
                           Location, Person, RoomVisitRequest, RoomVisitResponse,
@@ -212,6 +213,80 @@ def _evidence_record(owner_code, item):
         evidence_id=item.pk, correction_of_id=item.corrects_id,
         corrects_event_sequence=correction_event_sequence,
     )
+
+
+ACTIVITY_EXPERIENCE_OUTCOME_BY_EVENT = {
+    ActivityEventName.COMPLETED.value: ActivityExperienceOutcome.COMPLETED,
+    ActivityEventName.FAILED.value: ActivityExperienceOutcome.FAILED,
+    ActivityEventName.INTERRUPTED.value: ActivityExperienceOutcome.INTERRUPTED,
+    StaffWorkEventName.COMPLETED.value: ActivityExperienceOutcome.COMPLETED,
+}
+
+
+def _record_activity_experiences(*, run, events, activities_by_id, people_by_id):
+    """Append one owner-only, source-linked fact for each terminal activity event."""
+    pending = {}
+    for event in events:
+        outcome = ACTIVITY_EXPERIENCE_OUTCOME_BY_EVENT[event.kind]
+        activity_id = str(event.payload.get("activity_id", ""))
+        activity = activities_by_id.get(activity_id)
+        if activity is None:
+            raise ValueError("A terminal activity event must reference a persisted activity")
+        owner = people_by_id.get(activity.person_id)
+        if owner is None or owner.run_id != run.pk or owner.code not in event.actors:
+            raise ValueError("A terminal activity event must identify its activity owner")
+        activity_code = (event.payload.get("activity_code") or event.payload.get("task_code")
+                         or activity.activity_code
+                         or (activity.staff_task.template_code if activity.staff_task_id else None))
+        if not activity_code:
+            raise ValueError("A terminal activity event must identify the activity its owner experienced")
+        value = {
+            "activity_code": activity_code,
+            "outcome": outcome.value,
+            "target_location_code": activity.target.code,
+        }
+        if event.payload.get("reason_code"):
+            value["reason_code"] = event.payload["reason_code"]
+        identity = (event.pk, owner.pk, EvidenceSubjectKind.EVENT.value,
+                    str(activity.pk), EvidencePredicate.ACTIVITY_OUTCOME.value)
+        expected = {
+            "run": run,
+            "owner": owner,
+            "subject_kind": EvidenceSubjectKind.EVENT.value,
+            "subject_code": str(activity.pk),
+            "predicate": EvidencePredicate.ACTIVITY_OUTCOME.value,
+            "value": value,
+            "kind": EvidenceKind.EXPERIENCED.value,
+            "source": event.kind,
+            "learned_at": event.simulation_time,
+            "effective_at": event.simulation_time,
+            "event": event,
+        }
+        prior = pending.get(identity)
+        if prior is not None:
+            if any(prior[field] != expected[field] for field in
+                   ("value", "kind", "source", "learned_at", "effective_at")):
+                raise ValueError("Conflicting experiences were derived from one source event")
+            continue
+        pending[identity] = expected
+
+    if not pending:
+        return
+    existing_by_identity = {
+        (item.event_id, item.owner_id, item.subject_kind, item.subject_code, item.predicate): item
+        for item in Evidence.objects.filter(event_id__in={key[0] for key in pending})
+    }
+    to_create = []
+    for identity, expected in pending.items():
+        existing = existing_by_identity.get(identity)
+        if existing is None:
+            to_create.append(Evidence(**expected))
+            continue
+        if any(getattr(existing, field) != expected[field] for field in
+               ("value", "kind", "source", "learned_at", "effective_at")):
+            raise ValueError("Conflicting personal experience already exists for its source event")
+    if to_create:
+        Evidence.objects.bulk_create(to_create)
 
 
 @transaction.atomic
@@ -1493,6 +1568,7 @@ def advance_run(run):
         current_run.simulation_time = result["simulation_time"]
         current_run.revision += 1
         people_by_code = {person.code: person for person in current_run.people.select_related("location")}
+        people_by_id = {person.pk: person for person in people_by_code.values()}
         locations_by_code = {location.code: location for location in current_run.locations.all()}
         changed_people = []
         for snapshot_person in result["people"]:
@@ -1506,7 +1582,7 @@ def advance_run(run):
 
         snapshot_activities = {item["id"]: item for item in result["activities"]}
         activities = {item.id: item for item in current_run.activities.filter(pk__in=snapshot_activities)
-                      .select_related("causal_decision")}
+                      .select_related("causal_decision", "target", "staff_task")}
         for activity_id, item in snapshot_activities.items():
             activity = activities[activity_id]
             activity.status = item["status"]
@@ -1544,6 +1620,7 @@ def advance_run(run):
             task.completed_at = item.get("completed_at")
 
         next_event_sequence = (current_run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
+        boundary_first_event_sequence = next_event_sequence
         affected = set()
         break_opened = set()
         independently_affected = set()
@@ -1666,6 +1743,17 @@ def advance_run(run):
                 tasks[visit.task.code].status = StaffTask.Status.PAUSED
                 affected.add(visit.requester.code)
                 independently_affected.add(visit.requester.code)
+        terminal_activity_events = current_run.events.filter(
+            sequence__gte=boundary_first_event_sequence,
+            simulation_time__lte=current_run.simulation_time,
+            kind__in=ACTIVITY_EXPERIENCE_OUTCOME_BY_EVENT,
+        ).order_by("sequence")
+        _record_activity_experiences(
+            run=current_run,
+            events=terminal_activity_events,
+            activities_by_id={str(key): value for key, value in activities.items()},
+            people_by_id=people_by_id,
+        )
         if available_event_sequences or task_causal_event_sequences:
             task_causal_event_sequences.update(available_event_sequences)
             new_events = {event.sequence: event for event in current_run.events.filter(

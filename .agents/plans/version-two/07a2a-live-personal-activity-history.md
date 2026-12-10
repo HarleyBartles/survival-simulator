@@ -75,11 +75,11 @@ Status: JIT plan refreshed against merged v2 commit `00563f4ac00697ffb07c0b53864
 - Consumes: typed terminal activity events and the uniqueness rule from Task 1.
 - Produces: one compact `EXPERIENCED` Evidence row for the activity owner, linked to the actual terminal event and written before decision freezing.
 
-- [ ] Add a focused failing test for owner-only evidence from a completed ordinary activity, with exact `learned_at == effective_at == event.simulation_time`, source event identity and the semantic activity/outcome/known target fields. Confirm it fails before the evidence writer exists, then restore the behavior.
-- [ ] Cover failure and interruption, including staff work completion and interruption during a delivered room-visit sequence. Use the typed reason only when the event already establishes what its owner knew; do not serialize raw hidden engine state or unbounded exception text.
-- [ ] Persist terminal activity evidence in `advance_run`'s revision-checked transaction after source events are persisted and before `freeze_decisions`. Skip travel and arrival events. Do not create evidence from current co-location or from status alone without its matching source event.
-- [ ] Prove a failure during evidence insertion rolls back run time/revision, activity transition, event and Evidence together. Prove retry/replay after a committed boundary leaves one source-linked owner fact.
-- [ ] Verify the owner is already in the relevant decision wake set for these terminal outcomes; adding evidence does not create extra wakeups or decisions.
+- [x] Add a focused failing test for owner-only evidence from a completed ordinary activity, with exact `learned_at == effective_at == event.simulation_time`, source event identity and the semantic activity/outcome/known target fields. Confirm it fails before the evidence writer exists, then restore the behavior.
+- [x] Cover failure and interruption, including staff work completion and interruption during a delivered room-visit sequence. Use the typed reason only when the event already establishes what its owner knew; do not serialize raw hidden engine state or unbounded exception text.
+- [x] Persist terminal activity evidence in `advance_run`'s revision-checked transaction after source events are persisted and before `freeze_decisions`. Skip travel and arrival events. Do not create evidence from current co-location or from status alone without its matching source event.
+- [x] Prove a failure during evidence insertion rolls back run time/revision, activity transition, event and Evidence together. Prove retry/replay after a committed boundary leaves one source-linked owner fact.
+- [x] Verify the owner is already in the relevant decision wake set for these terminal outcomes; adding evidence does not create extra wakeups or decisions.
 
 ### Task 3: Record only delivered room-visit participant experience
 
