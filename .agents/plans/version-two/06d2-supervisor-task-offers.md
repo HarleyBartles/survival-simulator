@@ -30,6 +30,7 @@
 - **Single live offer:** an offered task cannot also be accepted by another eligible worker, and an expired/stale offer cannot be accepted later.
 - **Wakeup without interruption:** a busy recipient is not interrupted; their offer is available at their next genuine decision if it remains valid.
 - **Bounded growth:** manager/head-chef options are measured in the 100-person request sample and remain below the 75 KB Jev guard without arbitrary truncation.
+- **Provider union handling:** each typed option kind has criteria generation for its own fields. Do not assume every option is an activity with a setting or intention.
 
 ---
 
@@ -112,9 +113,9 @@
 - Test: `world/test_api.py`
 - Test: `world/test_staff_offers.py`
 
-- [ ] Include active offer status, giver, recipient, expiry and task in the operator run-detail projection without changing Jev packet privacy.
-- [ ] Show the pending offer in the target person's inspection and the causal create/accept/decline/expiry event sequence. Keep existing map/activity display unchanged.
-- [ ] Verify API projections do not reveal unrelated coworker needs, location, health, activity or private knowledge.
+- [x] Include active offer status, giver, recipient, expiry and task in the operator run-detail projection without changing Jev packet privacy.
+- [x] Show the pending offer in the target person's inspection and the causal create/accept/decline/expiry event sequence. Keep existing map/activity display unchanged.
+- [x] Verify API projections do not reveal unrelated coworker needs, location, health, activity or private knowledge.
 
 ### Task 6: Validate packet scale and live task choice
 
@@ -123,15 +124,15 @@
 - Modify: `docs/v2/feature-map.md`
 - Modify: `docs/v2/roadmap.md`
 
-- [ ] Add falsifiable engine/API coverage for no-task suppression, eligible supervisor offer, wrong-recipient suppression, acceptance, decline, expiration, simultaneous task conflict, idempotency, privacy and non-interruption.
-- [ ] Run focused tests: `python manage.py test world.test_decision world.test_rules world.test_staff_offers world.test_engine world.test_api`.
-- [ ] Inspect `python manage.py showmigrations --plan`, apply `python manage.py migrate`, restart Django, and verify `Invoke-RestMethod http://127.0.0.1:8011/api/health/` reports `schema: current`. If the migration invalidates the disposable local runs, use `python manage.py clear_simulation_runs` (already authorized) and create a fresh run.
-- [ ] Run `npm --prefix frontend run lint`, `npm --prefix frontend run build` and `git diff --check`; do not claim the existing lint warning is new if it remains at its current location.
-- [ ] Run a bounded current-v2 100-person scenario with real Jev from the live 18:00 start through the first due kitchen-preparation offer: the Head Chef is supervisor for four Cook reports and the typed preparation occurrence is due at 18:00. Record task/option counts, maximum exact serialized request bytes, offer response and causal outcome. If the task is not actually available in the run, diagnose the state and use a fresh seed; never fabricate a task to force coverage.
-- [ ] Update this plan, the feature map and roadmap with measured scope/limits, obtain fresh exact-head subagent review, resolve findings, and open/merge the implementation PR into `codex/version-2-simpy` only on a green review. Fast-forward the integration checkout.
+- [x] Add falsifiable engine/API coverage for no-task suppression, eligible supervisor offer, wrong-recipient suppression, acceptance, decline, expiration, simultaneous task conflict, idempotency, privacy and non-interruption. Add provider coverage for task-offer criteria; the live Jev run exposed and fixed an activity-only `setting` assumption for the typed option union.
+- [x] Run focused tests: `.venv/Scripts/python.exe manage.py test world.test_decision world.test_rules world.test_staff_offers world.test_engine world.test_api --keepdb` (117 tests after the provider-parser fix; repeat final verification on the PR head).
+- [x] Inspect `showmigrations --plan`, apply `migrate`, restart Django through development autoreload and verify `/api/health/` reports `schema: current`. Clear the two disposable prior runs using `clear_simulation_runs --yes` under the user's standing authorization and create a fresh run.
+- [x] Run frontend lint/build and `git diff --check`; lint retains the existing `App.jsx:367` effect warning.
+- [x] Run a bounded current-v2 100-person real-Jev scenario from 18:00 through the due kitchen-preparation offer. Run 129, seed 61402, applied 92 choices over two same-time 18:00 boundaries. Jev selected one Head Chef offer to Cook Lawrence Johnson, who accepted; three same-boundary cook claims were recorded as conflicts. Offer-created event #4954 links to task-availability event #4869 and decision 1940; acceptance #4959 links to offer #4954 and decision 1945. The task entered its existing timed activity as claimed work. Reconstructed outbound requests from frozen packets and saved provider questions/criteria using the provider's exact JSON serializer: maximum 43,545 bytes with 7 options across 92 saved Jev requests. The first resolve attempt found the provider-parser bug before transport on the task-offer packet, after 87 answers had been persisted; after the parser fix, retry reused those saved answers and recovered the stale claim after its two-minute lease. This was a same-process retry, not a process-restart test, and it did not exercise the provider-response-before-persist uncertainty. This is one seed, short horizon and one offer, not a population-behavior claim.
+- [ ] Repeat focused tests after final documentation changes, obtain fresh exact-head subagent review, resolve findings, open/merge the implementation PR into `codex/version-2-simpy` only on a green review, then fast-forward the v2 integration checkout.
 
 ## Explicitly deferred
 
 - Creating an ad hoc task without a declared need or causal trigger. Introduce such work with Stage 7 meal/reception demand or a later scenario rule.
-- Handover of a paused, partly completed task. Stage 6d.3 must preserve remaining work and historical activity/person ownership without restarting, rewriting or stealing active work.
+- Handover of a paused, partly completed task. Keep it after cutover unless measured task loss blocks the calm-hotel gate; preserve remaining work and historical activity/person ownership without restarting, rewriting or stealing active work.
 - Radios, phones, unreliable communication, shift rotation, staff meal breaks, service queues, room service, generalized economy, outbreak behavior, and an arbitrary option cap.
