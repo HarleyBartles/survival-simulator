@@ -505,7 +505,7 @@ export default function App() {
             disabled={busy || playing || (pendingCount > 0 && retryableDecisionCount === 0 && !canApplySavedAnswers)}>
             {busy ? 'Working…' : retryableDecisionCount ? `Resolve ${retryableDecisionCount} decisions`
               : canApplySavedAnswers ? 'Apply saved answers' : freshClaimedDecisions.length
-                ? 'Jev response in progress' : 'Next boundary →'}
+                ? 'Decision response in progress' : 'Next boundary →'}
           </button>
         </div>
       </section>
@@ -514,13 +514,31 @@ export default function App() {
       {pendingCount > 0 && <section className="decision-banner">
         <span className="decision-icon">◇</span><div><strong>{pendingCount} frozen person decisions</strong>
           <small>{freshClaimedDecisions.length
-            ? `${freshClaimedDecisions.length} Jev response${freshClaimedDecisions.length === 1 ? '' : 's'} in progress. ` +
+            ? `${freshClaimedDecisions.length} decision response${freshClaimedDecisions.length === 1 ? '' : 's'} in progress. ` +
               `The oldest has been running for ${Math.max(...freshClaimedDecisions.map((item) => item.claim_age_seconds || 0))} seconds.`
             : canApplySavedAnswers ? 'Responses are saved and ready to apply.'
               : 'Each packet contains only that person’s profile, current pressures, own evidence and eligible options.'}</small></div>
+        <details className="decision-status-details">
+          <summary>Decision status details</summary>
+          <div className="decision-status-list">
+            {decisions.filter((item) => item.status !== 'applied').map((item) => {
+              const statusLabel = item.status === 'claimed'
+                ? item.claim_is_stale ? 'Stale claim · retry ready'
+                  : `Response in progress · ${item.claim_age_seconds ?? 0}s`
+                : item.status === 'answered' ? 'Answer saved · ready to apply'
+                  : item.status === 'failed' ? `Failed · ${item.error_code || 'provider error'}`
+                    : item.status === 'pending' ? 'Waiting for a decision'
+                      : item.status.replaceAll('_', ' ')
+              return <div className="decision-status-row" key={item.id}>
+                <strong>{item.person_name}</strong><span>{statusLabel}</span>
+                <small>Attempts: {item.attempt_count}</small>
+              </div>
+            })}
+          </div>
+        </details>
         <button onClick={resolve} disabled={busy || (retryableDecisionCount === 0 && !canApplySavedAnswers)}>
           {busy ? 'Working…' : retryableDecisionCount ? `Ask ${provider === 'jev' ? 'Jev' : 'scripted policy'}`
-            : canApplySavedAnswers ? 'Apply saved answers' : 'Jev response in progress'}
+            : canApplySavedAnswers ? 'Apply saved answers' : 'Decision response in progress'}
         </button>
       </section>}
 

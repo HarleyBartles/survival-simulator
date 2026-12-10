@@ -12,9 +12,9 @@ The engine remains responsible for deterministic time, resource ownership and ac
 
 - `advance_to_next_boundary` rebuilds each `simpy.Resource` and starts all active activity processes in `(created_sequence, id)` order. Activity creation order can differ from arrival/request order when routes take different times.
 - The run snapshot stores current activity stage, status and remaining seconds, but no resource-request ordering fact. A waiting request can therefore be promoted ahead of an existing holder when the environment is reconstructed.
-- A decision answer is saved before boundary application, and `resolve_decisions` skips `ANSWERED` decisions. A `CLAIMED` request can be reclaimed after the current two-minute real-time claim lease, but claim age and stale readiness are not currently explained in the UI. Provider calls are outside transactions.
+- A decision answer is saved before boundary application, and `resolve_decisions` skips `ANSWERED` decisions. A `CLAIMED` request can be reclaimed after the named real-time claim lease; claim age and stale readiness are not yet exposed in the API/UI. Provider calls are outside transactions.
 - If a process dies after Jev returns but before the answer is saved, a retry can make a duplicate external request. Do not claim this interval is eliminated.
-- The run and schema are local prototypes. The nullable resource chronology field does not require old-run compatibility or clearing the database; follow the normal migration/health path.
+- The run and schema are local prototypes. Existing running/waiting resource activities have no persisted request chronology, so migration cannot reconstruct their true order. After applying the migration, clear old disposable runs through `clear_simulation_runs` before advancing them; do not backfill an order guessed from activity creation.
 
 ## Decisions for this slice
 
@@ -64,7 +64,7 @@ The engine remains responsible for deterministic time, resource ownership and ac
 
 - [x] Expose `claimed_at`, claim age and a server-computed stale/retry-ready flag on unresolved decisions; keep provider error and attempt count visible.
 - [x] Explain fresh claims as in progress and stale claims as retryable. A fresh claim must not make playback attempt to advance simulation time; stale claims route through the existing resolve/reclaim path.
-- [x] Verify answered decisions do not count as provider work, and test that the UI state distinguishes pending, fresh-claimed, stale-claimed, failed and answered decisions.
+- [x] Verify answered decisions do not count as provider work, expose pending, fresh-claimed, stale-claimed, failed and answered states in the expandable UI details (including error code and attempt count), and verify API state with focused tests.
 
 ## Task 4: Prove local MySQL and backend restart recovery
 

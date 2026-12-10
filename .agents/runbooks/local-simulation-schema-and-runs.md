@@ -28,6 +28,8 @@ The command prompts before deleting all simulation run state. `--yes` is for an 
 
 Never delete migration files or edit `django_migrations` rows to bypass schema alignment. Make a real forward migration, apply it, restart Django, and confirm `/api/health/` reports `schema: current`.
 
+Some schema changes require clearing stored runs because their missing historical facts cannot be recovered. In particular, migration `0025_activity_resource_requested_at` cannot reconstruct when already-running or waiting activities first requested their shared resource. After applying that migration, clear old disposable runs with `clear_simulation_runs` before advancing them; do not guess their FIFO order from activity creation sequence. Create a fresh run after the backend restart and health check.
+
 ## Recover an interrupted run
 
 The current engine persists timed activity state and frozen decision requests in MySQL. Before restarting Django, allow any request in progress to finish when possible; a provider response that arrived but was not saved may be requested again after recovery. A restart does not advance simulation time.
