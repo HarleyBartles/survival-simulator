@@ -102,8 +102,8 @@ Actual evidence includes attempt count, error code when present, server-reported
 - Test: `world/test_decision.py`
 
 **Interfaces:**
-- Consumes: `DecisionPacket`, `ChoiceAnswer`, existing `DecisionError`, and injected HTTP transport.
-- Produces: typed provider codes/catalog, `SystemOneProvider.choose(packet) -> tuple[ChoiceAnswer, dict]`, and typed local readiness data used by Task 3.
+- Consumes: `DecisionPacket`, `ChoiceAnswer`, existing `DecisionError`, and an injected asynchronous HTTPX transport.
+- Produces: typed provider codes/catalog, `async SystemOneProvider.choose(packet) -> tuple[ChoiceAnswer, dict]`, and typed local readiness data used by Task 3.
 
 - [ ] Write transport-injected tests for exact System One request shape: `model`, the unchanged packet dump without `options` in `state`, and one named `choice` question whose criteria keys are the exact offered option IDs. Verify request ID and owner data stay scoped to that packet.
 - [ ] Prove the test fails before implementation because `provider_for("system_one")` is rejected. Use `python manage.py test world.test_decision` and retain the failing assertion as evidence during implementation, not as a committed test result.
@@ -124,7 +124,7 @@ Actual evidence includes attempt count, error code when present, server-reported
 }
 ```
 
-- [ ] Add `SystemOneProvider` using the existing standard-library transport pattern and configurable local base URL/model/timeout. Parse the documented response (`answers[request_id].choice`, probabilities, confidence, `usage.input_tokens`, `usage.output_tokens`) into the existing `ChoiceAnswer` contract.
+- [ ] Add `SystemOneProvider` using the shared injectable HTTPX `AsyncClient` transport and configurable local base URL/model/timeout. Its request must remain cancellable by Task 2's whole-chain deadline. Parse the documented response (`answers[request_id].choice`, probabilities, confidence, `usage.input_tokens`, `usage.output_tokens`) into the existing `ChoiceAnswer` contract.
 - [ ] Validate response shape, returned model, exact request key, selected ID, exact probability keys, finite values in `[0, 1]`, and probability sum within the existing `0.01` tolerance. Reject option counts outside Ollama's documented local `choice` range of 2-26 with a typed `local_choice_limit` failure; do not remove or alter options.
 - [ ] Classify local HTTP transport, unsupported version/model, context refusal, and malformed response as named `DecisionError` cases. Preserve the response error text only after bounding/redacting it; never include credentials.
 - [ ] Run the focused decision tests and verify existing Jev request construction and answer validation remain unchanged.
@@ -140,9 +140,10 @@ Actual evidence includes attempt count, error code when present, server-reported
 
 **Interfaces:**
 - Consumes: the provider catalog and `SystemOneProvider` from Task 1, existing `JevProvider`, persisted frozen request, claim-token transaction boundary, and `DECISION_CLAIM_LEASE`.
-- Produces: `SystemOneWithJevFallback.choose(packet)` and complete provider attempt evidence on both success and failure.
+- Produces: `async SystemOneWithJevFallback.choose(packet)` and complete provider attempt evidence on both success and failure.
 
 - [ ] Add deterministic fake-transport tests that local unavailability, a context refusal, an invalid typed output after at most one retry, and an unsupported local option count lead to Jev fallback only for `system_one` mode. Prove `jev` direct and `scripted` modes never enter local fallback.
+- [ ] Convert the existing Jev HTTP call to the same injected asynchronous HTTPX transport so both local and hosted attempts can be cancelled by the single provider-chain deadline. Preserve its current request/validation contract and retry ceiling.
 - [ ] Run `python manage.py test world.test_decision world.test_services`; expected initial failures must identify the missing fallback routing/evidence rather than a malformed fixture.
 - [ ] Assert local and fallback receive the same request ID and byte-for-byte equivalent serialized frozen packet and option IDs; assert the fallback path checks the existing Jev 75,000-byte guard before calling Jev.
 - [ ] Add a negative test where the frozen request exceeds the Jev guard: local rejection is recorded, hosted transport is not called, the request remains failed and recoverable, and no packet field was removed.
