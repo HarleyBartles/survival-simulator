@@ -1,6 +1,7 @@
 """Seeded, no-Jev hotel prehistory simulation ending at 18:00 on day one."""
 
 from copy import deepcopy
+from enum import StrEnum
 from hashlib import sha256
 import math
 import random
@@ -16,8 +17,11 @@ from world.scenario_contract import BOOTSTRAP_START, LIVE_START, STORM_START
 
 DAY_SECONDS = 24 * 60 * 60
 OUTSIDE = "offsite"
-DAY_OUTING_OPPORTUNITY = "day_outing"
 SLEEP_RECOVERY_PER_HOUR = 0.072
+
+
+class BootstrapOpportunityName(StrEnum):
+    DAY_OUTING = "day_outing"
 
 EVENT = {
     "STAY_STARTED": "guest_stay_started",
@@ -447,27 +451,31 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             recreation = profile["needs"].get("recreation", 0)
             risk = float(profile["traits"].get("risk_tolerance", 0.5))
             outing_weight = max(0.1, 0.25 + recreation + risk * 0.5)
-            extras.append((DAY_OUTING_OPPORTUNITY, outing_weight, {"kind": "outing"}))
+            extras.append((BootstrapOpportunityName.DAY_OUTING.value, outing_weight, {"kind": "outing"}))
         options = activity_options(profile)
         selected, offered = choose_option(profile, options, extra=extras)
         if selected is not None and isinstance(selected[2], dict) and selected[2].get("kind") == "outing":
             previous_intention = profile.get("intention")
-            profile["intention"] = IntentionName.RECREATION.value
+            recreation_pressure = profile["needs"].get(PressureName.RECREATION.value, 0)
+            recreation_threshold = PRESSURE_DEFINITIONS[PressureName.RECREATION].offers_at
+            profile["intention"] = (IntentionName.RECREATION.value
+                                    if recreation_pressure >= recreation_threshold else None)
             choice_key = emit(env.now, EVENT["CHOICE"], [code], profile["room_code"],
                               causal_key=wake_key,
                               payload={"offered": offered,
-                                       "eligible_pairs": pair_evidence(options) + [{
-                                           "id": DAY_OUTING_OPPORTUNITY,
+                                       "eligible_pairs": pair_evidence(options),
+                                       "selected": BootstrapOpportunityName.DAY_OUTING.value,
+                                       "selected_bootstrap_opportunity": {
+                                           "code": BootstrapOpportunityName.DAY_OUTING.value,
                                            "intention_code": profile["intention"],
-                                           "activity_code": DAY_OUTING_OPPORTUNITY,
-                                           "reason": "A day outing is available under this person's seeded routine and current profile.",
-                                       }],
-                                       "selected": DAY_OUTING_OPPORTUNITY,
+                                           "recreation_pressure": recreation_pressure,
+                                           "recreation_threshold": recreation_threshold,
+                                           "reason": ("A day outing is available under the seeded day routine; "
+                                                      "recreation pressure and risk tolerance shape its weight."),
+                                       },
                                        "prior_intention": previous_intention,
-                                       "intention_code": profile["intention"],
-                                       "activity_code": DAY_OUTING_OPPORTUNITY,
                                        "basis": "seeded_routine_opportunity_and_profile"})
-            profile["intention_cause_key"] = choice_key
+            profile["intention_cause_key"] = choice_key if profile["intention"] else None
             depart_at = max(env.now + 10 * 60, rng.randint(8 * 3_600, 10 * 3_600))
             yield env.timeout(max(0, depart_at - env.now))
             moved = yield from move_to(profile, "lobby", choice_key)

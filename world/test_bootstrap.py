@@ -4,7 +4,7 @@ from copy import deepcopy
 from django.test import TestCase
 from django.urls import reverse
 
-from world.bootstrap import DAY_OUTING_OPPORTUNITY, simulate_bootstrap_day
+from world.bootstrap import BootstrapOpportunityName, simulate_bootstrap_day
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityName, IntentionName)
 from world.scenario import create_storm_hotel_run
@@ -133,15 +133,25 @@ class HotelBootstrapKnowledgeTests(TestCase):
         self.assertTrue(choices)
         for event in choices:
             payload = event.payload
+            if "selected_bootstrap_opportunity" in payload:
+                opportunity = payload["selected_bootstrap_opportunity"]
+                self.assertEqual(payload["selected"], BootstrapOpportunityName.DAY_OUTING.value)
+                self.assertNotIn("activity_code", payload)
+                if opportunity["intention_code"] is not None:
+                    self.assertEqual(opportunity["intention_code"], IntentionName.RECREATION.value)
+                    self.assertGreaterEqual(opportunity["recreation_pressure"],
+                                            opportunity["recreation_threshold"])
+                else:
+                    self.assertLess(opportunity["recreation_pressure"], opportunity["recreation_threshold"])
+                continue
             selected = next(item for item in payload["eligible_pairs"] if item["id"] == payload["selected"])
             self.assertEqual(payload["intention_code"], selected["intention_code"])
             self.assertEqual(payload["activity_code"], selected["activity_code"])
             self.assertTrue(payload["eligible_pairs"])
-            if selected["activity_code"] != DAY_OUTING_OPPORTUNITY:
-                activity = ActivityName(selected["activity_code"])
-                intention = IntentionName(selected["intention_code"])
-                self.assertEqual(INTENTION_DEFINITIONS[intention].pressure,
-                                 ACTIVITY_DEFINITIONS[activity].pressure)
+            activity = ActivityName(selected["activity_code"])
+            intention = IntentionName(selected["intention_code"])
+            self.assertEqual(INTENTION_DEFINITIONS[intention].pressure,
+                             ACTIVITY_DEFINITIONS[activity].pressure)
 
         guests = list(run.people.filter(role="guest").select_related("location"))
         self.assertGreater(len({person.location.code for person in guests}), 3)

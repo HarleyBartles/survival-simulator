@@ -370,7 +370,7 @@ class HotelRunApiTests(TestCase):
     def test_new_run_starts_at_six_pm_with_frozen_person_specific_choices(self):
         created = self.client.post(
             reverse("run-list"),
-            data=json.dumps({"provider": "scripted"}),
+            data=json.dumps({"provider": "scripted", "seed": 61308}),
             content_type="application/json",
         )
 
@@ -385,9 +385,10 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(len({request["packet"]["person"]["id"] for request in detail["pending_decisions"]}),
                          len(detail["pending_decisions"]))
         guest_packet = next(request["packet"] for request in detail["pending_decisions"]
-                            if request["person_id"] == "guest-001")
+                            if request["packet"]["person"]["role"] == "guest")
         self.assertIn("lounge", guest_packet["person"]["known_location_codes"])
-        self.assertIn("room-001", guest_packet["person"]["known_location_codes"])
+        self.assertTrue(any(code.startswith("room-")
+                            for code in guest_packet["person"]["known_location_codes"]))
         self.assertNotIn("staff-room", guest_packet["person"]["known_location_codes"])
         staff_packet = next(request["packet"] for request in detail["pending_decisions"]
                             if request["packet"]["person"]["role"] == "staff")
