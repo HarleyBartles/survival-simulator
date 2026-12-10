@@ -8,5 +8,6 @@ __pycache__/
 node_modules/
 dist/
 .playwright-mcp/
+.playwright-cli/
 *.sqlite3
 *.log

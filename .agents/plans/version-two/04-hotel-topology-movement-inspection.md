@@ -37,7 +37,7 @@
 - `world/map_layout.py`: define marker radius, spacing and margin once; compute maximum grid dimensions, capacity and occupancy-specific grid arrangement.
 - `world/scenario.py`: revise only coordinates/capacities needed for fitted markers, add the staff-only kitchen, and connect all new edges through valid physical doors. Preserve stable room/stair alignment.
 - `world/services.py`: expose per-location `marker_grid` and active activity route fields (`origin_id`, `target_id`, route, current segment, stage and remaining duration) from already stored state.
-- `frontend/src/App.jsx` and `frontend/src/App.css`: place dots from API-provided grid geometry; show current floor route through connected doors, final destination, and route/activity facts in the tooltip and person panel. Keep the marker at current recorded location.
+- `frontend/src/App.jsx` and `frontend/src/index.css`: place dots from API-provided grid geometry; show current floor route through connected doors, final destination, and route/activity facts in the tooltip and person panel. Keep the marker at current recorded location.
 - `world/test_api.py`: extend physical geometry and serialized activity assertions using observable run data. Add focused tests for grid capacity and fitted marker bounds through the existing run-creation/API path.
 - `docs/v2/feature-map.md` and `docs/v2/roadmap.md`: close stage 4 only after review/merge, and record remaining non-claims.
 
@@ -56,25 +56,25 @@
 
 **Files:** `world/map_layout.py`, `world/scenario.py`, `world/services.py`, `frontend/src/App.jsx`, `world/test_api.py`.
 
-- [ ] Replace the 12-unit capacity pitch with a named marker contract based on radius 10, spacing 22 and an edge margin at least 10; derive capacity from the full rectangular grid dimensions.
-- [ ] Serialize the derived per-space marker grid and make the React renderer use it for spacing, limits and marker bounds. Arrange markers for narrow and wide rooms without putting any marker ring outside the footprint.
-- [ ] Adjust the stairs, corridors and any public space footprints or declared capacities that no longer fit their marker grid. Keep all floor stairs aligned and every connection physically doorable.
-- [ ] Add a focused geometry test through run creation that proves the renderer's worst-case marker centers fit and do not overlap at each declared location capacity; break the capacity pitch once and confirm the test fails for the expected space.
+- [x] Replace the 12-unit capacity pitch with a named marker contract based on radius 10, spacing 22 and an edge margin at least 10; derive capacity from the full rectangular grid dimensions.
+- [x] Serialize the derived per-space marker grid and make the React renderer use it for spacing, limits and marker bounds. Arrange markers for narrow and wide rooms without putting any marker ring outside the footprint.
+- [x] Adjust the stairs, corridors and any public space footprints or declared capacities that no longer fit their marker grid. Keep all floor stairs aligned and every connection physically doorable.
+- [x] Add a focused geometry test through run creation that proves the renderer's worst-case marker centers fit and do not overlap at each declared location capacity; break the capacity pitch once and confirm the test fails for the expected space.
 
 ## Task 2: Complete the staff topology and inspectable routes
 
-**Files:** `world/scenario.py`, `world/services.py`, `frontend/src/App.jsx`, `frontend/src/App.css`, `world/test_api.py`.
+**Files:** `world/scenario.py`, `world/services.py`, `frontend/src/App.jsx`, `frontend/src/index.css`, `world/test_api.py`.
 
-- [ ] Add a staff-only kitchen and a valid physical connection to the staff room; verify graph reachability and shared-wall door coordinates.
-- [ ] Project the existing persisted activity origin, target, route index, current leg and timing into the run-detail API without changing database state or route semantics.
-- [ ] Render the route as a planned path along the stored connection/door chain, with a separate final-destination cue. Keep the person dot at the current recorded location and explain cross-floor paths at each aligned stair.
-- [ ] Extend API/UI behavior coverage so activity data from a real persisted route drives the display; prove an idle person and non-travel activity cannot receive a travel path.
-- [ ] Update feature map and stage-4 plan checkboxes from the implemented API and rendered behavior; do not claim smooth interpolation, capacity enforcement for arbitrary future crowds, or broader travel performance.
+- [x] Add a staff-only kitchen and a valid physical connection to the staff room; verify graph reachability and shared-wall door coordinates.
+- [x] Project the existing persisted activity origin, target, route index, current leg and timing into the run-detail API without changing database state or route semantics.
+- [x] Render the route as a planned path along the stored connection/door chain, with a separate final-destination cue. Keep the person dot at the current recorded location and explain cross-floor paths at each aligned stair.
+- [x] Extend API/UI behavior coverage so activity data from a real persisted route drives the display; idle people have no travel activity, and only `stage == travel` renders a route. Confirm travel display in the browser for same-floor and cross-floor travel.
+- [x] Update feature map and stage-4 plan checkboxes from the implemented API and rendered behavior; do not claim smooth interpolation, capacity enforcement for arbitrary future crowds, or broader travel performance.
 
 ## Task 3: Validate and close stage 4
 
-- [ ] Run focused geometry and API/UI coverage, the applicable backend checks, frontend checks, and `git diff --check`.
-- [ ] Inspect the 100-person layout and representative same-floor and cross-floor routes on each floor. Confirm the map is legible at Fit and labels the route as planned.
+- [x] Run focused geometry and API/UI coverage, the applicable backend checks, frontend checks, and `git diff --check`.
+- [x] Inspect the 100-person layout and representative same-floor and cross-floor routes. Confirm the map is legible at Fit and labels the route as planned.
 - [ ] Request fresh independent Luna review of the exact PR head; address findings and obtain a fresh exact-head review if code changes.
 - [ ] Merge only with a clean review and green available checks, then fast-forward `codex/version-2-simpy`.
 

@@ -5,11 +5,14 @@ from django.test import TestCase
 from django.urls import reverse
 
 from world.codex import CONTRACT_ID, CONTRACT_VERSION
-from world.map_layout import GRID_MARGIN, GRID_PITCH, grid_capacity
-from world.models import Evidence, Person, Run, WorldEvent
+from world.map_layout import SELECTED_MARKER_RADIUS, grid_capacity, marker_grid_for
+from world.models import Activity, Evidence, Person, Run, WorldEvent
 from world.knowledge import EvidenceKind
 from world.services import (_current_evidence_for_people, _knowledge_for_people,
-                            create_run, record_corrective_evidence)
+                            create_run, record_corrective_evidence, route_between)
+
+
+MINIMUM_MARKER_CLEARANCE = 2
 
 
 class HotelRunApiTests(TestCase):
@@ -241,14 +244,52 @@ class HotelRunApiTests(TestCase):
         locations = {item["id"]: item for item in run["locations"]}
         for item in locations.values():
             box = item["map_geometry"]
-            fit_columns = (box["width"] - 2 * GRID_MARGIN) // GRID_PITCH + 1
-            fit_rows = (box["height"] - 2 * GRID_MARGIN) // GRID_PITCH + 1
-            self.assertGreaterEqual(fit_columns * fit_rows, item["occupant_capacity"], item["id"])
+            self.assertGreaterEqual(grid_capacity(box), item["occupant_capacity"], item["id"])
         occupancy = {}
         for person in run["people"]:
             occupancy[person["location_id"]] = occupancy.get(person["location_id"], 0) + 1
         self.assertTrue(all(count <= locations[code]["occupant_capacity"]
                             for code, count in occupancy.items()))
+        for location in locations.values():
+            box = location["map_geometry"]
+            grid = location["marker_grid"]
+            self.assertLessEqual(location["occupant_capacity"], grid_capacity(box), location["id"])
+            self.assertEqual(len(grid["slots"]), occupancy.get(location["id"], 0), location["id"])
+            for slot in grid["slots"]:
+                self.assertGreaterEqual(slot["x"] - SELECTED_MARKER_RADIUS, box["x"], location["id"])
+                self.assertLessEqual(slot["x"] + SELECTED_MARKER_RADIUS,
+                                     box["x"] + box["width"], location["id"])
+                self.assertGreaterEqual(slot["y"] - SELECTED_MARKER_RADIUS, box["y"], location["id"])
+                self.assertLessEqual(slot["y"] + SELECTED_MARKER_RADIUS,
+                                     box["y"] + box["height"], location["id"])
+            minimum_spacing_squared = (2 * SELECTED_MARKER_RADIUS + MINIMUM_MARKER_CLEARANCE) ** 2
+            for first_index, first in enumerate(grid["slots"]):
+                for second in grid["slots"][first_index + 1:]:
+                    distance_squared = (first["x"] - second["x"]) ** 2 + (first["y"] - second["y"]) ** 2
+                    self.assertGreaterEqual(distance_squared, minimum_spacing_squared, location["id"])
+            capacity_grid = marker_grid_for(box, location["occupant_capacity"])
+            self.assertEqual(capacity_grid["display_count"], location["occupant_capacity"], location["id"])
+            capacity_slots = capacity_grid["slots"]
+            for slot in capacity_slots:
+                self.assertGreaterEqual(slot["x"] - SELECTED_MARKER_RADIUS, box["x"], location["id"])
+                self.assertLessEqual(slot["x"] + SELECTED_MARKER_RADIUS,
+                                     box["x"] + box["width"], location["id"])
+                self.assertGreaterEqual(slot["y"] - SELECTED_MARKER_RADIUS, box["y"], location["id"])
+                self.assertLessEqual(slot["y"] + SELECTED_MARKER_RADIUS,
+                                     box["y"] + box["height"], location["id"])
+            for first_index, first in enumerate(capacity_slots):
+                for second in capacity_slots[first_index + 1:]:
+                    distance_squared = (first["x"] - second["x"]) ** 2 + (first["y"] - second["y"]) ** 2
+                    self.assertGreaterEqual(distance_squared, minimum_spacing_squared, location["id"])
+        kitchen = locations["kitchen"]
+        self.assertEqual(kitchen["access_roles"], ["staff"])
+        self.assertTrue(any(edge["origin"] == "staff-room" and edge["destination"] == "kitchen"
+                            for edge in run["connections"]))
+        graph = {}
+        for edge in run["connections"]:
+            graph.setdefault(edge["origin"], []).append((edge["destination"], edge["travel_seconds"]))
+        self.assertEqual(route_between(graph, "staff-room", "kitchen"),
+                         [{"to": "kitchen", "seconds": 30}])
         for floor in (1, 2):
             rooms = [item for item in run["locations"]
                      if item["floor"] == floor and item["id"].startswith("room-")]
@@ -297,6 +338,33 @@ class HotelRunApiTests(TestCase):
                 self.assertTrue(edge["destination"].startswith("stairs-f"))
                 self.assertEqual(from_space["map_geometry"], to_space["map_geometry"])
         self.assertGreaterEqual(grid_capacity(locations["corridor-f0"]["map_geometry"]), 100)
+
+    def test_run_detail_exposes_the_saved_travel_route_without_moving_the_person(self):
+        run = create_run(person_count=6, seed=20261209, provider="scripted")
+        person = run.people.order_by("id").first()
+        target = run.locations.get(code="restaurant")
+        graph = {}
+        for origin, destination, seconds in run.connections.values_list(
+                "origin__code", "destination__code", "travel_seconds"):
+            graph.setdefault(origin, []).append((destination, seconds))
+        route = route_between(graph, person.location.code, target.code)
+        self.assertTrue(route)
+        Activity.objects.create(
+            run=run, person=person, kind="pursue_activity", activity_code="eat",
+            status=Activity.Status.RUNNING, origin=person.location, target=target, route=route,
+            route_index=0, stage="travel", created_sequence=1, started_at=run.simulation_time,
+            due_at=run.simulation_time + route[0]["seconds"], duration_seconds=1200,
+            remaining_seconds=route[0]["seconds"], open_token=person.code,
+        )
+
+        detail = self.client.get(reverse("run-detail", args=[run.id])).json()
+        projected = next(item for item in detail["people"] if item["id"] == person.code)
+        self.assertEqual(projected["location_id"], person.location.code)
+        self.assertEqual(projected["activity"]["origin_id"], person.location.code)
+        self.assertEqual(projected["activity"]["target_id"], target.code)
+        self.assertEqual(projected["activity"]["route"], route)
+        self.assertEqual(projected["activity"]["current_leg"], route[0])
+        self.assertIsNone(next(item for item in detail["people"] if item["id"] != person.code)["activity"])
 
     def test_new_run_starts_at_six_pm_with_frozen_person_specific_choices(self):
         created = self.client.post(
