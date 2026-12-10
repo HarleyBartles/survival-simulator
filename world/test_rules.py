@@ -162,6 +162,96 @@ class PersonalUnderstandingTests(SimpleTestCase):
 
 
 class DriveDrivenOptionsTests(SimpleTestCase):
+    def test_supervisor_offer_pairs_available_work_with_an_eligible_direct_report(self):
+        supervisor = PersonState(
+            id="head-chef", name="Taylor Chef", role="staff", age=44, gender="female",
+            location_id="kitchen", known_location_codes=["kitchen"],
+            needs={"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0},
+            traits={"composure": 0.7, "risk_tolerance": 0.4, "social_preference": 0.5},
+            staff_profile={"job_code": "head_chef", "title": "Head Chef", "department": "kitchen",
+                           "reports_to": {"id": "manager", "name": "Manager",
+                                           "job_code": "hotel_manager"}},
+        )
+        kitchen = {"id": "kitchen", "name": "Kitchen", "activities": [],
+                   "access_roles": ["staff"], "setting": "staff_only"}
+        task = {"code": "kitchen-preparation:day-1",
+                "template_code": StaffWorkName.KITCHEN_PREPARATION.value,
+                "status": "available", "target_location_id": "kitchen", "owner_person_id": None}
+
+        options = evaluate_options(
+            supervisor, [kitchen], reachable_location_codes={"kitchen"}, staff_tasks=[task],
+            direct_reports=[{"id": "cook-1", "name": "Morgan Cook", "job_code": "cook"}],
+        )
+
+        offers = [option for option in options if option.kind == "staff_task_offer"]
+        self.assertEqual(len(offers), 1)
+        self.assertEqual(offers[0].task_id, "kitchen-preparation:day-1")
+        self.assertEqual(offers[0].target_person_id, "cook-1")
+        self.assertFalse(any(isinstance(option, StaffWorkOption) for option in options))
+
+    def test_task_offer_is_suppressed_without_available_work_or_an_eligible_direct_report(self):
+        supervisor = PersonState(
+            id="head-chef", name="Taylor Chef", role="staff", age=44, gender="female",
+            location_id="kitchen", known_location_codes=["kitchen"],
+            needs={"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0},
+            traits={"composure": 0.7, "risk_tolerance": 0.4, "social_preference": 0.5},
+            staff_profile={"job_code": "head_chef", "title": "Head Chef", "department": "kitchen",
+                           "reports_to": {"id": "manager", "name": "Manager",
+                                           "job_code": "hotel_manager"}},
+        )
+        kitchen = {"id": "kitchen", "name": "Kitchen", "activities": [],
+                   "access_roles": ["staff"], "setting": "staff_only"}
+        task = {"code": "kitchen-preparation:day-1",
+                "template_code": StaffWorkName.KITCHEN_PREPARATION.value,
+                "status": "available", "target_location_id": "kitchen", "owner_person_id": None}
+        ineligible_report = [{"id": "receptionist", "name": "Alex Reception", "job_code": "receptionist"}]
+
+        without_task = evaluate_options(
+            supervisor, [kitchen], reachable_location_codes={"kitchen"}, direct_reports=ineligible_report,
+        )
+        with_ineligible_report = evaluate_options(
+            supervisor, [kitchen], reachable_location_codes={"kitchen"}, staff_tasks=[task],
+            direct_reports=ineligible_report,
+        )
+
+        self.assertEqual(without_task, [])
+        self.assertFalse(any(option.kind == "staff_task_offer" for option in with_ineligible_report))
+
+    def test_recipient_sees_only_their_own_offer_and_not_an_ordinary_claim(self):
+        cook = PersonState(
+            id="cook-1", name="Morgan Cook", role="staff", age=31, gender="male",
+            location_id="staff-room", known_location_codes=["kitchen", "staff-room"],
+            needs={"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0},
+            traits={"composure": 0.6, "risk_tolerance": 0.5, "social_preference": 0.4},
+            staff_profile={"job_code": "cook", "title": "Cook", "department": "kitchen",
+                           "reports_to": {"id": "head-chef", "name": "Taylor Chef",
+                                           "job_code": "head_chef"}},
+        )
+        locations = [
+            {"id": "staff-room", "name": "Staff room", "activities": [],
+             "access_roles": ["staff"], "setting": "staff_only"},
+            {"id": "kitchen", "name": "Kitchen", "activities": [],
+             "access_roles": ["staff"], "setting": "staff_only"},
+        ]
+        offer = {"code": "kitchen-preparation:day-1",
+                 "template_code": StaffWorkName.KITCHEN_PREPARATION.value,
+                 "status": "offered", "target_location_id": "kitchen", "owner_person_id": None,
+                 "offered_to_person_id": "cook-1", "offered_by_person_id": "head-chef",
+                 "offer_expires_at": 66_000}
+        another_persons_offer = {**offer, "code": "kitchen-preparation:day-2",
+                                 "offered_to_person_id": "cook-2"}
+
+        options = evaluate_options(
+            cook, locations, reachable_location_codes={"kitchen", "staff-room"},
+            staff_tasks=[offer, another_persons_offer],
+        )
+
+        self.assertEqual({option.action.value for option in options if option.kind == "staff_task_offer"},
+                         {"accept", "decline"})
+        self.assertEqual({option.task_id for option in options if option.kind == "staff_task_offer"},
+                         {"kitchen-preparation:day-1"})
+        self.assertFalse(any(isinstance(option, StaffWorkOption) for option in options))
+
     def test_thirsty_person_gets_local_water_option(self):
         person = guest({"hunger": 0.1, "thirst": 0.4, "fatigue": 0.1,
                         "recreation": 0.1, "danger": 0.0})

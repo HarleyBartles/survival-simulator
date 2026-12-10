@@ -359,8 +359,16 @@ def freeze_decisions(run, person_codes=None):
     if person_codes is not None:
         people_query = people_query.filter(code__in=person_codes)
     candidate_contexts = []
-    tasks = list(run.staff_tasks.filter(status__in=(StaffTask.Status.AVAILABLE, StaffTask.Status.PAUSED))
-                 .select_related("target", "owner").order_by("available_at", "code"))
+    tasks = list(run.staff_tasks.filter(status__in=(StaffTask.Status.AVAILABLE, StaffTask.Status.PAUSED,
+                                                    StaffTask.Status.OFFERED))
+                 .select_related("target", "owner", "offered_by", "offered_to")
+                 .order_by("available_at", "code"))
+    reports_by_supervisor = {}
+    for report in run.people.filter(role=Person.Role.STAFF, supervisor__isnull=False).order_by(
+            "supervisor_id", "code").values("supervisor_id", "code", "name", "job_code"):
+        reports_by_supervisor.setdefault(report["supervisor_id"], []).append({
+            "id": report["code"], "name": report["name"], "job_code": report["job_code"],
+        })
     open_responses = set(StaffTaskResponse.objects.filter(
         task__in=[task for task in tasks if task.status == StaffTask.Status.AVAILABLE],
         deferred_until__gt=run.simulation_time,
@@ -398,6 +406,7 @@ def freeze_decisions(run, person_codes=None):
         person_room_access = room_access_by_person.get(person.pk, [])
         access_task_codes = {visit["task_id"] for visit in person_room_access}
         person_tasks = []
+        direct_reports = reports_by_supervisor.get(person.pk, [])
         for task in tasks:
             if task.code in access_task_codes:
                 continue
@@ -405,29 +414,38 @@ def freeze_decisions(run, person_codes=None):
                 if (task.pk, person.pk) in open_responses:
                     continue
                 owner_id = None
-            elif task.owner_id == person.pk:
+            elif task.status == StaffTask.Status.PAUSED and task.owner_id == person.pk:
                 owner_id = person.code
+            elif (task.status == StaffTask.Status.OFFERED and task.offered_to_id == person.pk
+                  and task.offer_expires_at > run.simulation_time):
+                owner_id = None
             else:
                 continue
-            person_tasks.append({"code": task.code, "template_code": task.template_code,
-                                 "status": task.status, "target_location_id": task.target.code,
-                                 "owner_person_id": owner_id})
+            person_tasks.append({
+                "code": task.code, "template_code": task.template_code,
+                "status": task.status, "target_location_id": task.target.code,
+                "owner_person_id": owner_id,
+                "offered_by_person_id": task.offered_by.code if task.offered_by_id else None,
+                "offered_to_person_id": task.offered_to.code if task.offered_to_id else None,
+                "offer_expires_at": task.offer_expires_at,
+            })
         if not build_options(state, [_location_state(location) for location in visible_locations],
                              reachable_location_codes=reachable_codes, staff_tasks=person_tasks,
+                             direct_reports=direct_reports,
                              room_visit_requests=person_room_visits,
                              room_visit_access=person_room_access):
             continue
         request_id = str(uuid.uuid4())
         candidate_contexts.append((person, state, visible_locations, reachable_codes, person_tasks,
-                                   person_room_visits, person_room_access, request_id))
+                                   direct_reports, person_room_visits, person_room_access, request_id))
     if not candidate_contexts:
         return None
 
     knowledge_by_person = _knowledge_for_people(
-        run, [person for person, _, _, _, _, _, _, _ in candidate_contexts], run.simulation_time,
+        run, [person for person, _, _, _, _, _, _, _, _ in candidate_contexts], run.simulation_time,
     )
     understanding_evidence_by_person = _current_evidence_for_people(
-        run, [person for person, _, _, _, _, _, _, _ in candidate_contexts], run.simulation_time,
+        run, [person for person, _, _, _, _, _, _, _, _ in candidate_contexts], run.simulation_time,
     )
     candidates = [(person, build_packet(
         request_id, run.simulation_time, state,
@@ -435,9 +453,10 @@ def freeze_decisions(run, person_codes=None):
         reachable_location_codes=reachable_codes,
         current_evidence=understanding_evidence_by_person[person.code],
         staff_tasks=person_tasks,
+        direct_reports=direct_reports,
         room_visit_requests=person_room_visits,
         room_visit_access=person_room_access,
-    )) for person, state, visible_locations, reachable_codes, person_tasks,
+    )) for person, state, visible_locations, reachable_codes, person_tasks, direct_reports,
            person_room_visits, person_room_access, request_id in candidate_contexts]
 
     sequence = (current.sequence + 1) if current else 1

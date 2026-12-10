@@ -9,7 +9,8 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          DecisionPacket, PersonState, RoomVisitAccessActionName,
                          RoomVisitAccessOption, StaffJobName, StaffWorkActionName,
                           RoomVisitResponseActionName, RoomVisitResponseOption, StaffWorkName,
-                          StaffWorkOption, StaffWorkStatusName)
+                          StaffTaskOfferActionName, StaffTaskOfferOption, StaffWorkOption,
+                          StaffWorkStatusName)
 from world.knowledge import (CLAIM_POLICIES, ClaimPredicate, ClaimResolution,
                              EvidenceCitation, EvidenceRecord,
                              KnownEvidence, KnownUnderstanding, UnderstandingStatus)
@@ -95,8 +96,9 @@ def _value(item, key):
 
 
 def build_options(person: PersonState, locations: list[dict], *, reachable_location_codes,
-                  staff_tasks=None, room_visit_requests=None, room_visit_access=None
-                  ) -> list[DecisionOption | StaffWorkOption | RoomVisitResponseOption | RoomVisitAccessOption]:
+                  staff_tasks=None, direct_reports=None, room_visit_requests=None, room_visit_access=None
+                  ) -> list[DecisionOption | StaffWorkOption | StaffTaskOfferOption |
+                            RoomVisitResponseOption | RoomVisitAccessOption]:
     """Match pressures to catalogued activities in accessible, reachable spaces."""
     options = []
     for location in sorted(locations, key=lambda item: item["id"]):
@@ -193,7 +195,25 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                 actions = [StaffWorkActionName.RESUME, StaffWorkActionName.RELEASE]
                 if not options:
                     actions.append(StaffWorkActionName.DEFER)
+            elif (status == StaffWorkStatusName.OFFERED
+                  and task.get("offered_to_person_id") == person.id
+                  and task.get("offer_expires_at") is not None
+                  and task["offer_expires_at"] > 0):
+                actions = [StaffTaskOfferActionName.ACCEPT, StaffTaskOfferActionName.DECLINE]
             for action in actions:
+                if isinstance(action, StaffTaskOfferActionName):
+                    task_options.append(StaffTaskOfferOption(
+                        id=f"task-offer:{task['code']}:{action.value}", kind="staff_task_offer",
+                        action=action, task_id=task["code"], task_code=task_code,
+                        task_status=status, owner_person_id=None, target_person_id=person.id,
+                        offered_by_person_id=task.get("offered_by_person_id"),
+                        offer_expires_at=task.get("offer_expires_at"),
+                        reason=(f"Your direct supervisor offered this {definition.meaning} task; "
+                                f"the offer expires at simulated second {task['offer_expires_at']}."),
+                        label=(f"{action.value.title()}: {definition.meaning}"),
+                        estimated_duration_seconds=definition.duration_seconds,
+                    ))
+                    continue
                 task_options.append(StaffWorkOption(
                     id=f"task:{task['code']}:{action.value}", kind="task", action=action,
                     task_id=task["code"], task_code=task_code, task_status=status,
@@ -204,6 +224,28 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                            StaffWorkActionName.RESUME: f"Resume: {definition.meaning}",
                            StaffWorkActionName.RELEASE: f"Release: {definition.meaning}",
                            StaffWorkActionName.DEFER: f"Defer: {definition.meaning}"}[action],
+                    estimated_duration_seconds=definition.duration_seconds,
+                ))
+        reports = sorted(direct_reports or [], key=lambda item: _value(item, "id"))
+        for task in sorted(staff_tasks or [], key=lambda item: item["code"]):
+            if (task["status"] != StaffWorkStatusName.AVAILABLE.value
+                    or task.get("owner_person_id") is not None):
+                continue
+            task_code = StaffWorkName(task["template_code"])
+            definition = STAFF_WORK_DEFINITIONS[task_code]
+            for report in reports:
+                report_id = _value(report, "id")
+                report_job = StaffJobName(_value(report, "job_code"))
+                if report_job not in definition.eligible_jobs or report_id == person.id:
+                    continue
+                task_options.append(StaffTaskOfferOption(
+                    id=f"task-offer:{task['code']}:offer:{report_id}", kind="staff_task_offer",
+                    action=StaffTaskOfferActionName.OFFER, task_id=task["code"], task_code=task_code,
+                    task_status=StaffWorkStatusName.AVAILABLE, owner_person_id=None,
+                    target_person_id=report_id,
+                    reason=(f"{definition.meaning} This task is available and {report_id} is a direct report "
+                            "whose job is eligible for this work."),
+                    label=f"Offer {definition.meaning} to {_value(report, 'name')}",
                     estimated_duration_seconds=definition.duration_seconds,
                 ))
     options.extend(task_options)
@@ -243,9 +285,10 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
 
 def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  reachable_location_codes, current_evidence=None, staff_tasks=None,
-                 room_visit_requests=None, room_visit_access=None):
+                 direct_reports=None, room_visit_requests=None, room_visit_access=None):
     options = build_options(person, locations, reachable_location_codes=reachable_location_codes,
-                            staff_tasks=staff_tasks, room_visit_requests=room_visit_requests,
+                            staff_tasks=staff_tasks, direct_reports=direct_reports,
+                            room_visit_requests=room_visit_requests,
                             room_visit_access=room_visit_access)
     if not options:
         raise ValueError("a person without an eligible opportunity has no decision packet")
@@ -266,7 +309,9 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
         setting_definitions={SettingName(option.setting): SETTING_DEFINITIONS[SettingName(option.setting)]
                              for option in options if isinstance(option, DecisionOption)},
         staff_work_definitions={option.task_code: STAFF_WORK_DEFINITIONS[option.task_code]
-                                for option in options if isinstance(option, StaffWorkOption)},
+                                for option in options if isinstance(option, (StaffWorkOption,
+                                                                            StaffTaskOfferOption))},
+        direct_reports=direct_reports or [],
         room_visit_requests=room_visit_requests or [],
         room_visit_access=room_visit_access or [],
         known_evidence=project_knowledge(person.id, evidence, as_of=simulation_time),
