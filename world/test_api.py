@@ -158,7 +158,10 @@ class HotelRunApiTests(TestCase):
 
     def test_current_claim_batch_is_one_owner_scoped_as_of_query(self):
         run = create_run(person_count=12, seed=20, provider="scripted")
-        people = list(run.people.filter(code__in=["staff-manager", "staff-receptionist"]).order_by("id"))
+        expected_people = {"staff-manager", "staff-reception", "staff-reception-2"}
+        people = list(run.people.filter(code__in=expected_people).order_by("id"))
+        self.assertEqual({person.code for person in people}, expected_people)
+        self.assertEqual(len(people), 3)
 
         with self.assertNumQueries(1):
             claims = _current_evidence_for_people(run, people, run.simulation_time)
