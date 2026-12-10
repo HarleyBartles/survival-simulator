@@ -110,6 +110,46 @@ class DecisionProviderTests(SimpleTestCase):
         self.assertEqual(typed.options[0].kind, "staff_task_offer")
         self.assertEqual(typed.options[0].target_person_id, "staff-cook-1")
 
+    def test_jev_describes_task_offer_choices_without_activity_only_fields(self):
+        raw = packet().model_dump(mode="json")
+        raw["person"]["role"] = "staff"
+        raw["person"]["staff_profile"] = {
+            "job_code": "head_chef", "title": "Head Chef", "department": "kitchen",
+            "reports_to": {"id": "staff-manager", "name": "Manager", "job_code": "hotel_manager"},
+        }
+        raw["direct_reports"] = [{"id": "staff-cook-1", "name": "Morgan Cook", "job_code": "cook"}]
+        raw["staff_work_definitions"] = {
+            StaffWorkName.KITCHEN_PREPARATION.value:
+                STAFF_WORK_DEFINITIONS[StaffWorkName.KITCHEN_PREPARATION].model_dump(mode="json")
+        }
+        raw["options"] = [{
+            "id": "offer:kitchen-prep:day-1:staff-cook-1", "kind": "staff_task_offer",
+            "action": "offer", "task_id": "kitchen-prep:day-1",
+            "task_code": "kitchen_preparation", "task_status": "available",
+            "owner_person_id": None, "target_person_id": "staff-cook-1",
+            "reason": "This available kitchen task is eligible for a direct-report cook.",
+            "label": "Offer kitchen preparation to Morgan Cook",
+            "estimated_duration_seconds": 1800,
+        }]
+        typed = DecisionPacket.model_validate(raw)
+        calls = []
+
+        def transport(endpoint, body, headers, timeout):
+            calls.append(body)
+            option_id = typed.options[0].id
+            return 200, {"model": "jev-prototype", "usage": {}, "answers": {
+                typed.request_id: {"type": "choice", "choice": option_id,
+                                  "probabilities": {option_id: 1.0}}
+            }}
+
+        answer, _ = JevProvider(route="typesafe", api_key="test-key", transport=transport).choose(typed)
+
+        self.assertEqual(answer.option_id, typed.options[0].id)
+        criterion = calls[0]["questions"][typed.request_id]["criteria"][typed.options[0].id]
+        self.assertIn("Task action: offer", criterion)
+        self.assertIn("Morgan Cook", criterion)
+        self.assertIn("Eligible because", criterion)
+
     def test_supervisor_task_offer_requires_an_eligible_listed_direct_report(self):
         raw = packet().model_dump(mode="json")
         raw["person"]["role"] = "staff"

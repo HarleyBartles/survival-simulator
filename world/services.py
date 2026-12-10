@@ -38,6 +38,12 @@ OPEN_ACTIVITY_STATUSES = (Activity.Status.QUEUED, Activity.Status.RUNNING, Activ
                           Activity.Status.WAITING_ACCESS)
 OPEN_DECISION_STATUSES = (DecisionRequest.Status.PENDING, DecisionRequest.Status.CLAIMED,
                            DecisionRequest.Status.FAILED)
+STAFF_TASK_OFFER_EVENT_NAMES = frozenset({
+    StaffWorkEventName.OFFER_CREATED.value,
+    StaffWorkEventName.OFFER_ACCEPTED.value,
+    StaffWorkEventName.OFFER_DECLINED.value,
+    StaffWorkEventName.OFFER_EXPIRED.value,
+})
 
 
 def clock_label(simulation_time):
@@ -1410,10 +1416,16 @@ def serialize_run(run):
     locations = list(run.locations.order_by("floor", "y", "x"))
     staff_tasks = list(run.staff_tasks.filter(status__in=(StaffTask.Status.SCHEDULED,
                                                           StaffTask.Status.AVAILABLE,
+                                                          StaffTask.Status.OFFERED,
                                                           StaffTask.Status.CLAIMED,
                                                           StaffTask.Status.PAUSED))
-                       .select_related("target", "owner").order_by("available_at", "code"))
+                       .select_related("target", "owner", "offered_by", "offered_to")
+                       .order_by("available_at", "code"))
     owned_tasks = {task.owner_id: task for task in staff_tasks if task.owner_id}
+    offers_by_recipient = {}
+    for task in staff_tasks:
+        if task.status == StaffTask.Status.OFFERED and task.offered_to_id:
+            offers_by_recipient.setdefault(task.offered_to_id, []).append(_staff_task_payload(task))
     room_visits_by_requester = {}
     for visit in run.room_visit_requests.filter(
             status__in=(RoomVisitRequest.Status.PENDING, RoomVisitRequest.Status.EXPIRED),
@@ -1455,6 +1467,7 @@ def serialize_run(run):
                                         if person.intention else None),
                     "staff_task": (_staff_task_payload(owned_tasks[person.pk])
                                    if person.pk in owned_tasks else None),
+                    "staff_task_offers": offers_by_recipient.get(person.pk, []),
                     "room_visit": (_room_visit_occupant_payload(room_responses_by_occupant[person.pk])
                                    if person.pk in room_responses_by_occupant else
                                    _room_visit_requester_payload(room_visits_by_requester[person.pk])
@@ -1510,6 +1523,10 @@ def serialize_person(run, code):
         owned_task = _staff_task_payload(person.owned_staff_task)
     except StaffTask.DoesNotExist:
         owned_task = None
+    received_offers = [_staff_task_payload(task) for task in run.staff_tasks.filter(
+        status=StaffTask.Status.OFFERED, offered_to=person,
+        offer_expires_at__gt=run.simulation_time,
+    ).select_related("target", "owner", "offered_by", "offered_to").order_by("offer_expires_at", "code")]
     sent_room_visits = list(person.sent_room_visit_requests.select_related(
         "target", "requester", "causal_event",
     ).order_by("-requested_at", "-id")[:8])
@@ -1529,6 +1546,7 @@ def serialize_person(run, code):
             "intention": person.intention or None,
             "intention_label": (INTENTION_DEFINITIONS[person.intention].label if person.intention else None),
             "staff_task": owned_task,
+            "staff_task_offers": received_offers,
             "needs": {pressure: float(getattr(person, field))
                       for field, pressure in NEED_MODEL_FIELDS.items()}, "traits": person.traits,
             "known_evidence": [item.model_dump(mode="json") for item in evidence],
@@ -1544,7 +1562,11 @@ def serialize_person(run, code):
                             "causal_decision_id": item.causal_decision_id}
                            for item in person.activities.select_related("causal_decision").order_by("created_sequence")],
             "events": [{"sequence": event.sequence, "time": event.simulation_time, "kind": event.kind,
-                        "payload": event.payload} for event in run.events.filter(actors__contains=[person.code]).order_by("sequence")]}
+                        "causal_event_sequence": event.causal_event_sequence,
+                        "causal_decision_id": event.causal_decision_id,
+                        "is_staff_task_offer_event": event.kind in STAFF_TASK_OFFER_EVENT_NAMES,
+                        "payload": event.payload}
+                       for event in run.events.filter(actors__contains=[person.code]).order_by("sequence")]}
 
 
 def _staff_task_payload(task):
@@ -1554,4 +1576,9 @@ def _staff_task_payload(task):
             "available_at": task.available_at, "expires_at": task.expires_at,
             "owner_id": task.owner.code if task.owner_id else None,
             "owner_name": task.owner.name if task.owner_id else None,
+            "offered_by_id": task.offered_by.code if task.offered_by_id else None,
+            "offered_by_name": task.offered_by.name if task.offered_by_id else None,
+            "offered_to_id": task.offered_to.code if task.offered_to_id else None,
+            "offered_to_name": task.offered_to.name if task.offered_to_id else None,
+            "offer_expires_at": task.offer_expires_at,
             "review_at": task.review_at, "completed_at": task.completed_at}

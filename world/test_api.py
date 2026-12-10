@@ -6,7 +6,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from world.codex import (ActivityKindName, ActivityStageName, CONTRACT_ID, CONTRACT_VERSION,
-                         RoomVisitEventName, StaffWorkName)
+                         RoomVisitEventName, StaffWorkEventName, StaffWorkName)
 from world.map_layout import SELECTED_MARKER_RADIUS, grid_capacity, marker_grid_for
 from world.models import (Activity, Evidence, Person, RoomVisitRequest, RoomVisitResponse, Run,
                           StaffTask, WorldEvent)
@@ -110,6 +110,75 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(detail["staff_tasks"][0]["owner_id"], cook.code)
         self.assertEqual(people[cook.code]["staff_task"]["id"], task.code)
         self.assertIsNone(people["staff-cook-2"]["staff_task"])
+
+    def test_staff_offer_projection_is_visible_to_operators_and_only_its_recipient(self):
+        run = create_run(person_count=20, seed=20261243, provider="scripted")
+        head_chef = run.people.get(job_code="head_chef")
+        recipient = run.people.filter(job_code="cook", supervisor=head_chef).order_by("code").first()
+        other_cook = run.people.filter(job_code="cook").exclude(pk=recipient.pk).first()
+        task = run.staff_tasks.filter(
+            template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+            status=StaffTask.Status.AVAILABLE,
+        ).first()
+        expiry = run.simulation_time + 600
+        due_event = WorldEvent.objects.create(
+            run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
+            simulation_time=run.simulation_time, kind=StaffWorkEventName.AVAILABLE.value,
+            actors=[recipient.code], location=task.target, payload={"task_id": task.code},
+        )
+        task.causal_event = due_event
+        task.save(update_fields=["causal_event"])
+        offer_decision = run.boundaries.order_by("sequence").first().decisions.get(person=head_chef)
+        event = WorldEvent.objects.create(
+            run=run, sequence=due_event.sequence + 1,
+            simulation_time=run.simulation_time,
+            kind=StaffWorkEventName.OFFER_CREATED.value, actors=[head_chef.code, recipient.code],
+            location=task.target, causal_event_sequence=due_event.sequence,
+            causal_decision=offer_decision,
+            payload={"task_id": task.code, "offered_to": recipient.code},
+        )
+        task.status = StaffTask.Status.OFFERED
+        task.offered_by = head_chef
+        task.offered_to = recipient
+        task.offer_expires_at = expiry
+        task.causal_event = event
+        task.save(update_fields=["status", "offered_by", "offered_to", "offer_expires_at", "causal_event"])
+
+        run_detail = self.client.get(reverse("run-detail", args=[run.pk])).json()
+        projected_people = {person["id"]: person for person in run_detail["people"]}
+        offer = next(item for item in run_detail["staff_tasks"] if item["id"] == task.code)
+
+        self.assertEqual(offer["status"], StaffTask.Status.OFFERED)
+        self.assertEqual(offer["offered_by_id"], head_chef.code)
+        self.assertEqual(offer["offered_by_name"], head_chef.name)
+        self.assertEqual(offer["offered_to_id"], recipient.code)
+        self.assertEqual(offer["offered_to_name"], recipient.name)
+        self.assertEqual(offer["offer_expires_at"], expiry)
+        self.assertEqual(projected_people[recipient.code]["staff_task_offers"][0]["id"], task.code)
+        self.assertEqual(projected_people[other_cook.code]["staff_task_offers"], [])
+
+        recipient_detail = self.client.get(
+            reverse("person-detail", args=[run.pk, recipient.code]),
+        ).json()
+        other_detail = self.client.get(
+            reverse("person-detail", args=[run.pk, other_cook.code]),
+        ).json()
+        self.assertEqual(recipient_detail["staff_task_offers"][0]["id"], task.code)
+        offer_events = [item for item in recipient_detail["events"]
+                        if item["kind"] == StaffWorkEventName.OFFER_CREATED.value]
+        self.assertEqual(len(offer_events), 1)
+        self.assertTrue(offer_events[0]["is_staff_task_offer_event"])
+        self.assertEqual(offer_events[0]["causal_event_sequence"], event.causal_event_sequence)
+        self.assertEqual(event.causal_decision_id, offer_decision.pk)
+        self.assertEqual(offer_events[0]["causal_decision_id"], offer_decision.pk)
+        self.assertFalse(any(item["kind"] in {
+            StaffWorkEventName.OFFER_CREATED.value,
+            StaffWorkEventName.OFFER_ACCEPTED.value,
+            StaffWorkEventName.OFFER_DECLINED.value,
+            StaffWorkEventName.OFFER_EXPIRED.value,
+        } for item in other_detail["events"]))
+        self.assertFalse(any(item["is_staff_task_offer_event"] for item in other_detail["events"]))
+        self.assertEqual(other_detail["staff_task_offers"], [])
 
     def test_create_run_rejects_population_that_cannot_include_one_guest(self):
         response = self.client.post(

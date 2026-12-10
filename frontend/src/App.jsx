@@ -246,6 +246,12 @@ function PersonPanel({ person, detail, onClose }) {
         <span>{person.staff_task.status} · {person.staff_task.target}</span>
         {person.staff_task.review_at && <span>Review at {formatClock(person.staff_task.review_at)}</span>}
       </div>}
+      {person.staff_task_offers?.map((offer) => <div className="work-task-card offered-task-card" key={offer.id}>
+        <div className="eyebrow">Work offered to you</div>
+        <strong>{offer.meaning}</strong>
+        <span>From {offer.offered_by_name} · expires {formatClock(offer.offer_expires_at)}</span>
+        <span>Task at {offer.target}</span>
+      </div>)}
       {activity && <div className="activity-line">
         <span className={`activity-state ${activity.stage}`}>{activity.kind === 'staff_task' ? 'Staff work' : activity.stage === 'travel' ? 'Moving' : activity.status}</span>
         <span>{activity.stage === 'travel' ? `At ${person.location_name} · planned for ${activity.target}` : activity.target}</span>
@@ -296,6 +302,14 @@ function PersonPanel({ person, detail, onClose }) {
           <div className="fact-main"><strong>{item.activity_code || item.kind}</strong><span>{item.status}</span></div>
           <div className="fact-source">Started {item.started_at}s · caused by decision {item.causal_decision_id || '—'}</div>
         </article>)}
+        {detail.events.filter((item) => item.is_staff_task_offer_event).slice(-8).reverse().map((item) =>
+          <article className="fact-card" key={`offer-${item.sequence}`}>
+            <div className="fact-main"><strong>{item.kind.replaceAll('_', ' ')}</strong>
+              <span>{formatSimulationTime(item.time)}</span></div>
+            <div className="fact-source">Task {item.payload.task_id}
+              {item.causal_event_sequence ? ` · follows event ${item.causal_event_sequence}` : ''}
+              {item.causal_decision_id ? ` · decision ${item.causal_decision_id}` : ''}</div>
+          </article>)}
       </div>}
       {detail?.room_visits?.length > 0 && <>
         <h3>Housekeeping visits</h3>
@@ -531,7 +545,9 @@ export default function App() {
                 <div className="task-list">{run.staff_tasks.map((task) => <article className="task-row" key={task.id}>
                   <strong>{task.meaning}</strong>
                   <span>{task.status} · {task.target}</span>
-                  <small>{task.owner_name ? `Owned by ${task.owner_name}` : `Available ${formatClock(task.available_at)}`}</small>
+                  {task.offered_to_id
+                    ? <small>Offered by {task.offered_by_name} to {task.offered_to_name} · expires {formatClock(task.offer_expires_at)}</small>
+                    : <small>{task.owner_name ? `Owned by ${task.owner_name}` : `Available ${formatClock(task.available_at)}`}</small>}
                 </article>)}</div>}
             </section>
             <section className="panel timeline-panel">
