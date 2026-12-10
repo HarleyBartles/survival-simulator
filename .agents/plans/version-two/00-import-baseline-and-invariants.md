@@ -1,6 +1,6 @@
 # Plan 00: Import v2 baseline and establish invariants
 
-Status: executing on `codex/v2-baseline-import`, proposed PR base `codex/version-2-simpy`. Refresh against current source before merge.
+Status: executing on `codex/v2-baseline-import`, PR #44 base `codex/version-2-simpy`. This PR also includes the pull-forward boundary correctness work in [Plan 01](01-boundary-completeness-and-decision-recovery.md), required by the fresh review of the imported baseline.
 
 ## Objective
 

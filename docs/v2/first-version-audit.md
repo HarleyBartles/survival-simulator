@@ -1,6 +1,6 @@
 # First-version audit for the v2 transition
 
-Audit date: 9 December 2026\
+Audit started: 9 December 2026; refreshed 10 December 2026\
 V1 source baseline: `main` at `33e223691841d72af9505b4cb6a6f27ec11f533d` (PR #43 merged)\
 V2 working branch: `codex/version-2-simpy` at `adf2665d3fdbd2ac4e0962d9b080c3b9d7e4c776`\
 V2 prototype reviewed: `Z:/_agent-scratch/survival-simulator/simpy-prototype`, imported on `codex/v2-baseline-import` for review
@@ -63,7 +63,7 @@ The notes below describe the prototype source now imported by the v2 baseline PR
 
 ### Important unknowns and defects to resolve early
 
-1. **Same-time boundary completeness.** The engine computes per-person need deadlines but `advance_to_next_boundary` selects the earliest threshold globally. The service appears to freeze only people affected under selected event kinds. Establish whether all due work and all affected people at that timestamp are applied exactly once, in a stable order, before expanding the activity catalog.
+1. **Same-time boundary completeness.** The imported baseline emitted only one minimum need threshold and committed state/events before freezing the resulting choices. PR #44 now emits every threshold tied at the earliest time and places state, events, resulting frozen choices and terminal status in one transaction. Focused behavioral tests cover simultaneous actors and rollback on freeze failure. Process-kill recovery and longer-run replay remain unproven.
 2. **SimPy reconstruction and restart.** The engine is rebuilt from database semantics per operation because generator processes are not serializable. This is an intentional candidate design, but restart between frozen request, provider answer and application has not been demonstrated end-to-end.
 3. **Snapshot and throughput cost.** `_snapshot` and boundary advancement deep-copy world state; the persistence model writes state snapshots. No sustained 100-person run establishes its performance or storage behavior.
 4. **Behavioral coverage.** Audit did not run tests or a real Jev scenario. No proof is claimed for real-provider recovery, deterministic replay, sustained throughput, all interruption paths, role duties, resource conflicts or outbreak behavior.

@@ -372,9 +372,10 @@ def advance_run(run):
             next_event_sequence += 1
         WorldEvent.objects.bulk_create(event_rows)
         current_run.save(update_fields=["simulation_time", "revision"])
-    new_boundary = freeze_decisions(current_run, person_codes=affected)
-    if not result["events"] and not new_boundary:
-        Run.objects.filter(pk=current_run.pk).update(status=Run.Status.COMPLETE)
+        new_boundary = freeze_decisions(current_run, person_codes=affected)
+        if not result["events"] and not new_boundary:
+            current_run.status = Run.Status.COMPLETE
+            current_run.save(update_fields=["status"])
     return {"simulation_time": result["simulation_time"], "event_count": len(result["events"]),
             "new_decisions": new_boundary.decisions.count() if new_boundary else 0,
             "no_future_work": False}

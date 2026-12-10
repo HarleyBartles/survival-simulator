@@ -1,9 +1,9 @@
 """SimPy advancement over JSON-serializable semantic activities."""
 
+import math
 from copy import deepcopy
 
 import simpy
-import math
 
 from world.codex import ACTIVITY_DEFINITIONS, ActivityName, PRESSURE_DEFINITIONS, PressureName
 
@@ -133,12 +133,16 @@ def advance_to_next_boundary(snapshot):
                 threshold_deadlines.append((now + max(1, math.ceil((threshold - current) / rate)),
                                             person["id"], need))
     if threshold_deadlines:
-        time_at, person_id, need = min(threshold_deadlines)
-        def need_threshold(deadline=time_at, subject=person_id, pressure=need):
-            yield env.timeout(deadline - now)
-            state["events"].append({"kind": "pressure_threshold_reached", "time": env.now,
-                                    "person_id": subject, "pressure": pressure})
-        env.process(need_threshold())
+        earliest_time = min(item[0] for item in threshold_deadlines)
+        due_thresholds = sorted(item for item in threshold_deadlines if item[0] == earliest_time)
+
+        def need_thresholds():
+            yield env.timeout(earliest_time - now)
+            for _, person_id, pressure in due_thresholds:
+                state["events"].append({"kind": "pressure_threshold_reached", "time": env.now,
+                                        "person_id": person_id, "pressure": pressure})
+
+        env.process(need_thresholds())
 
     while env.peek() == now:
         env.step()

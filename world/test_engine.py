@@ -99,3 +99,24 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertEqual(result["simulation_time"], 10)
         self.assertEqual([event["kind"] for event in result["events"]],
                          ["person_arrived", "activity_completed"])
+
+    def test_all_people_reaching_the_same_pressure_threshold_are_recorded(self):
+        state = {
+            "simulation_time": 0,
+            "people": [
+                {"id": person_id, "location_id": "lobby", "needs": {
+                    "hunger": 0.299, "thirst": 0.8, "fatigue": 0.8, "recreation": 0.8}}
+                for person_id in ("p1", "p2")
+            ],
+            "locations": [{"id": "lobby", "activities": [], "capacities": {}}],
+            "connections": [],
+            "activities": [],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        thresholds = [event for event in result["events"]
+                      if event["kind"] == "pressure_threshold_reached"]
+        self.assertEqual(result["simulation_time"], 66)
+        self.assertEqual([(event["person_id"], event["pressure"]) for event in thresholds],
+                         [("p1", "hunger"), ("p2", "hunger")])
