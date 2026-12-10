@@ -45,7 +45,7 @@
 
 - [x] Record the green exact-head review and PR #65 merge commit in the completed 6d.1 plan and roadmap.
 - [x] Clarify the narrow, task-specific direct-report packet exception consistently in the invariant and simulation-modeling skill. Keep all live coworker-state exclusions.
-- [x] Split paused-task handover to Stage 6d.3. Defer new ad hoc task creation until a typed operational trigger exists, such as future meal demand; 6d.2 operates only on tasks already produced by typed work rules.
+- [x] Keep paused-task handover deferred until after cutover unless measured task loss blocks the calm-hotel gate. Defer new ad hoc task creation until a typed operational trigger exists, such as future meal demand; 6d.2 operates only on tasks already produced by typed work rules.
 
 ### Task 2: Add typed offers and durable offer state
 
