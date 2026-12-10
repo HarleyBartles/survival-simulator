@@ -1,10 +1,14 @@
-"""Deterministic eligibility rules for person-specific opportunities."""
+"""Deterministic eligibility and person-understanding projections."""
+
+import json
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          CONTRACT_VERSION, PRESSURE_DEFINITIONS, SETTING_DEFINITIONS,
                          TRAIT_DEFINITIONS, ActivityName, DecisionOption, SettingName,
                          DecisionPacket, PersonState)
-from world.knowledge import EvidenceRecord, KnownEvidence
+from world.knowledge import (CLAIM_POLICIES, ClaimPredicate, ClaimResolution,
+                             EvidenceCitation, EvidenceRecord,
+                             KnownEvidence, KnownUnderstanding, UnderstandingStatus)
 
 
 def project_knowledge(owner_id, evidence, as_of):
@@ -13,8 +17,73 @@ def project_knowledge(owner_id, evidence, as_of):
                for item in evidence]
     records = [item for item in records if item.owner_id == owner_id and item.learned_at <= as_of]
     records.sort(key=lambda item: (item.learned_at, item.source, item.subject_id, item.predicate))
-    return [KnownEvidence.model_validate(item.model_dump(exclude={"owner_id"}))
+    return [KnownEvidence.model_validate(item.model_dump(exclude={
+        "owner_id", "evidence_id", "correction_of_id"
+    }))
             for item in records[-30:]]
+
+
+def project_understanding(owner_id, evidence, as_of):
+    """Summarize declared current claims without hiding conflicting sources."""
+    records = [EvidenceRecord.model_validate(item.model_dump() if hasattr(item, "model_dump") else item)
+               for item in evidence]
+    records = [item for item in records if item.owner_id == owner_id and item.learned_at <= as_of]
+    records.sort(key=lambda item: (item.learned_at, item.source, item.subject_id,
+                                   item.predicate, item.evidence_id or 0))
+    superseded = {item.correction_of_id for item in records
+                  if item.correction_of_id is not None}
+    active = [item for item in records if item.evidence_id not in superseded]
+
+    latest_effective = {}
+    for item in active:
+        try:
+            predicate = ClaimPredicate(item.predicate)
+        except ValueError:
+            continue
+        policy = CLAIM_POLICIES.get((item.subject_kind, predicate))
+        if policy is None or policy.resolution != ClaimResolution.LATEST_EFFECTIVE_TIME:
+            continue
+        key = (item.subject_kind, item.subject_id, predicate)
+        latest_effective[key] = max(latest_effective.get(key, item.effective_at), item.effective_at)
+
+    groups = {}
+    for item in active:
+        try:
+            predicate = ClaimPredicate(item.predicate)
+        except ValueError:
+            continue
+        policy = CLAIM_POLICIES.get((item.subject_kind, predicate))
+        if policy is None or policy.resolution != ClaimResolution.LATEST_EFFECTIVE_TIME:
+            continue
+        fact_key = (item.subject_kind, item.subject_id, predicate)
+        if item.effective_at == latest_effective.get(fact_key):
+            key = (*fact_key, item.effective_at)
+            groups.setdefault(key, []).append(item)
+
+    claims = []
+    for (subject_kind, subject_id, predicate, effective_at), sources in sorted(
+            groups.items(), key=lambda group: (group[0][3], group[0][0].value,
+                                                group[0][1], group[0][2].value)):
+        distinct_values = {json_value(item.value) for item in sources}
+        status = (UnderstandingStatus.DISPUTED if len(distinct_values) > 1 else
+                  UnderstandingStatus.CORRECTED if any(item.correction_of_id for item in sources) else
+                  UnderstandingStatus.CONSISTENT)
+        value = sources[0].value if len(distinct_values) == 1 else None
+        claims.append(KnownUnderstanding(
+            subject_kind=subject_kind, subject_id=subject_id, predicate=predicate,
+            effective_at=effective_at, status=status, value=value,
+            evidence=[EvidenceCitation(
+                value=item.value, kind=item.kind, source=item.source, learned_at=item.learned_at,
+                effective_at=item.effective_at, source_event_sequence=item.source_event_sequence,
+                corrects_event_sequence=item.corrects_event_sequence,
+            ) for item in sources],
+        ))
+    return claims
+
+
+def json_value(value):
+    """Return a stable representation for JSON scalar or structured claim values."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 def _value(item, key):
@@ -78,7 +147,7 @@ def build_options(person: PersonState, locations: list[dict]) -> list[DecisionOp
     return options
 
 
-def build_packet(request_id, simulation_time, person, locations, evidence):
+def build_packet(request_id, simulation_time, person, locations, evidence, current_evidence=None):
     options = build_options(person, locations)
     if not options:
         raise ValueError("a person without an eligible opportunity has no decision packet")
@@ -97,5 +166,7 @@ def build_packet(request_id, simulation_time, person, locations, evidence):
         setting_definitions={SettingName(option.setting): SETTING_DEFINITIONS[SettingName(option.setting)]
                              for option in options},
         known_evidence=project_knowledge(person.id, evidence, as_of=simulation_time),
+        known_understanding=project_understanding(
+            person.id, evidence if current_evidence is None else current_evidence, as_of=simulation_time),
         options=options,
     )

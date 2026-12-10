@@ -185,6 +185,8 @@ class Evidence(models.Model):
     learned_at = models.BigIntegerField()
     effective_at = models.BigIntegerField()
     event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT, null=True, blank=True)
+    corrects = models.ForeignKey("self", on_delete=models.PROTECT, null=True, blank=True,
+                                 related_name="corrections")
 
     class Meta:
         indexes = [

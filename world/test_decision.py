@@ -26,6 +26,12 @@ def packet():
         known_evidence=[{"subject_kind": "world", "subject_id": "road", "predicate": "status",
                          "value": "closed", "kind": "reported", "source": "reception",
                          "learned_at": 10, "effective_at": 10, "source_event_sequence": 1}],
+        known_understanding=[{"subject_kind": "world", "subject_id": "road", "predicate": "status",
+                              "effective_at": 10, "status": "consistent", "value": "closed",
+                              "evidence": [{"value": "closed", "kind": "reported", "source": "reception",
+                                            "learned_at": 10, "effective_at": 10,
+                                            "source_event_sequence": 1,
+                                            "corrects_event_sequence": None}]}],
         options=[
             DecisionOption(id="eat", kind="eat", activity_code="eat", setting="dining", reason="hungry",
                            label="Eat at the restaurant", estimated_duration_seconds=300),
@@ -58,7 +64,7 @@ class DecisionProviderTests(SimpleTestCase):
 
     def test_packet_rejects_the_previous_contract_revision(self):
         raw = packet().model_dump(mode="json")
-        raw["contract_version"] = 4
+        raw["contract_version"] = 5
 
         with self.assertRaises(ValidationError):
             DecisionPacket.model_validate(raw)
@@ -122,6 +128,14 @@ class DecisionProviderTests(SimpleTestCase):
                     "subject_kind": "world", "subject_id": "road", "predicate": "status",
                     "value": "closed", "kind": "reported", "source": "reception",
                     "learned_at": 10, "effective_at": 10, "source_event_sequence": 1,
+                    "corrects_event_sequence": None,
+                }])
+                self.assertEqual(state.get("known_understanding"), [{
+                    "subject_kind": "world", "subject_id": "road", "predicate": "status",
+                    "effective_at": 10, "status": "consistent", "value": "closed",
+                    "evidence": [{"value": "closed", "kind": "reported", "source": "reception",
+                                  "learned_at": 10, "effective_at": 10, "source_event_sequence": 1,
+                                  "corrects_event_sequence": None}],
                 }])
                 self.assertNotIn("known_facts", state)
                 self.assertNotIn("owner_id", state["known_evidence"][0])

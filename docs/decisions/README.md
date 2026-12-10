@@ -26,7 +26,8 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0016](0016-rules-driven-hotel-lead-up.md) | Generate a rules-driven hotel lead-up | Accepted |
 | [0017](0017-structured-jev-state-and-grounded-option-criteria.md) | Send structured state and grounded option criteria to Jev | Accepted |
 | [0018](0018-typed-codex-catalog.md) | Validate shared simulation vocabulary with Pydantic catalog models | Accepted |
-| [0019](0019-time-bounded-person-evidence.md) | Bound person-specific evidence by simulation knowledge time | Accepted |
+| [0019](0019-time-bounded-person-evidence.md) | Bound person-specific evidence by simulation knowledge time | Accepted, amended by 0020 |
+| [0020](0020-person-specific-current-understanding.md) | Derive person-specific current understanding from explicit evidence | Accepted |
 
 ## Writing and changing decisions
 

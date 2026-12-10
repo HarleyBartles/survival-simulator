@@ -5,10 +5,10 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
-from world.knowledge import KnownEvidence
+from world.knowledge import KnownEvidence, KnownUnderstanding
 
 
-CONTRACT_VERSION = 5
+CONTRACT_VERSION = 6
 CONTRACT_ID = "hotel-person-decision"
 
 
@@ -105,6 +105,9 @@ CODEX = {
     "simulation_time": "Integer simulated seconds since Day 1 00:00, never wall time; 64,800 seconds is Day 1 18:00.",
     "evidence": "A source-attributed record available to one person; learned time is distinct from the world time it describes.",
     "evidence_kind": "Observed, reported, experienced, or generated evidence describes how this person acquired the record.",
+    "understanding": "A person-specific projection of time-scoped claims from their own evidence; it preserves support, disagreement, and explicit correction without asserting world truth.",
+    "claim_status": "Consistent means all eligible sources for this time-scoped claim agree; disputed means they conflict; corrected means an explicit source-linked correction changed this person's view. None of these statuses asserts world truth.",
+    "evidence_correction": "A new evidence record explicitly supersedes one earlier evidence record for the same subject and predicate; the original record remains available.",
     "intention": "A person's current chosen goal. It does not grant hidden knowledge or make an action feasible.",
     "opportunity": "An engine-verified action that can address a current pressure or duty.",
     "option": "A specific opportunity eligible for this person now and offered to Jev.",
@@ -277,6 +280,7 @@ class DecisionPacket(TypedModel):
     activity_definitions: dict[ActivityName, ActivityDefinition] = Field(default_factory=dict)
     setting_definitions: dict[SettingName, SettingDefinition] = Field(default_factory=dict)
     known_evidence: list[KnownEvidence] = Field(max_length=30)
+    known_understanding: list[KnownUnderstanding] = Field(default_factory=list, max_length=30)
     options: list[DecisionOption] = Field(min_length=1, max_length=255)
 
     @field_validator("contract_id")
