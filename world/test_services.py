@@ -1,19 +1,24 @@
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.db.models import Max
 from django.test import TestCase
+from django.utils import timezone
 
-from world.codex import (ActivityFailureReason, ActivityKindName, ActivityStageName, DecisionPacket,
+from world.codex import (ActivityFailureReason, ActivityKindName, ActivityStageName, ChoiceAnswer,
+                         DecisionPacket,
                          RoomVisitAccessActionName, RoomVisitAccessOption, RoomVisitEventName,
                          RoomVisitResponseActionName, RoomVisitResponseOption,
                          StaffWorkActionName, StaffWorkName,
                          StaffWorkEventName, StaffWorkOption, STAFF_WORK_DEFINITIONS)
 from world.decision import DecisionError
+from world.engine import advance_to_next_boundary
 from world.knowledge import EvidenceKind
 from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence, Location, Person,
                           RoomVisitRequest, RoomVisitResponse, StaffTask, StaffTaskResponse, WorldEvent)
 from world.services import (_apply_boundary, _snapshot, advance_run, create_run,
                              create_room_visit_request, freeze_decisions, resolve_decisions,
+                             DECISION_CLAIM_LEASE,
                              route_between, serialize_person, _adjacency,
                              _validate_staff_task_scope)
 from world.scenario import create_storm_hotel_run
@@ -21,6 +26,148 @@ from world.scenario_contract import LIVE_START, ROOM_VISIT_RESPONSE_WINDOW_SECON
 
 
 class BoundaryRecoveryTests(TestCase):
+    def test_resource_holder_and_queue_order_survive_database_snapshot_and_boundary_commit(self):
+        run = create_run(person_count=20, seed=20261230, provider="scripted")
+        resolve_decisions(run, provider_name="scripted")
+        run.refresh_from_db()
+        Activity.objects.filter(run=run).update(status=Activity.Status.CANCELLED, open_token=None)
+        location = run.locations.get(code="restaurant")
+        location.capacities = {**location.capacities, "eat": 1}
+        location.save(update_fields=["capacities"])
+        waiter_person = run.people.get(code="guest-001")
+        holder_person = run.people.get(code="guest-002")
+        Person.objects.filter(pk__in=[waiter_person.pk, holder_person.pk]).update(location=location)
+        waiter_requested_at = run.simulation_time - 10
+        holder_requested_at = run.simulation_time - 20
+        waiter = Activity.objects.create(
+            run=run, person=waiter_person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code="eat", status=Activity.Status.WAITING_RESOURCE, origin=location,
+            target=location, route=[], route_index=0, stage=ActivityStageName.SERVICE.value,
+            created_sequence=900, resource_requested_at=waiter_requested_at,
+            started_at=run.simulation_time - 30, due_at=run.simulation_time + 10,
+            duration_seconds=10, remaining_seconds=10, open_token=waiter_person.code,
+        )
+        holder = Activity.objects.create(
+            run=run, person=holder_person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code="eat", status=Activity.Status.RUNNING, origin=location,
+            target=location, route=[], route_index=0, stage=ActivityStageName.SERVICE.value,
+            created_sequence=901, resource_requested_at=holder_requested_at,
+            started_at=run.simulation_time - 24, due_at=run.simulation_time + 4,
+            duration_seconds=10, remaining_seconds=4, open_token=holder_person.code,
+        )
+
+        snapshot = _snapshot(run)
+        snapshot_activities = {item["id"]: item for item in snapshot["activities"]}
+        self.assertEqual(snapshot_activities[waiter.pk]["resource_requested_at"], waiter_requested_at)
+        self.assertEqual(snapshot_activities[holder.pk]["resource_requested_at"], holder_requested_at)
+
+        engine_results = []
+
+        def capture_boundary(snapshot):
+            result = advance_to_next_boundary(snapshot)
+            engine_results.append(result)
+            return result
+
+        with patch("world.services.advance_to_next_boundary", side_effect=capture_boundary):
+            advance_run(run)
+
+        run.refresh_from_db()
+        waiter.refresh_from_db()
+        holder.refresh_from_db()
+        self.assertEqual(run.simulation_time, snapshot["simulation_time"] + 4)
+        self.assertEqual(holder.status, Activity.Status.COMPLETE)
+        self.assertIsNone(holder.resource_requested_at)
+        self.assertEqual(waiter.status, Activity.Status.RUNNING)
+        engine_activities = {item["id"]: item for item in engine_results[0]["activities"]}
+        self.assertEqual(engine_activities[waiter.pk]["remaining_seconds"], 10,
+                         msg=f"time={engine_results[0]['simulation_time']} "
+                             f"start={snapshot['simulation_time']} "
+                             f"events={engine_results[0]['events']} "
+                             f"activity={engine_activities[waiter.pk]}")
+        self.assertEqual(waiter.remaining_seconds, 10)
+        self.assertEqual(waiter.resource_requested_at, waiter_requested_at)
+
+    def test_restart_reuses_saved_answers_and_reclaims_only_expired_claims(self):
+        run = create_run(person_count=12, seed=20261231, provider="scripted")
+        boundary = run.boundaries.get(status=Boundary.Status.FROZEN)
+        decisions = list(boundary.decisions.order_by("id"))
+        saved = decisions[0]
+        saved_option_id = saved.packet["options"][0]["id"]
+        saved_answer = {"request_id": saved.packet["request_id"], "option_id": saved_option_id,
+                        "provider": "scripted", "model": "saved-before-restart"}
+        saved.answer = saved_answer
+        saved.status = DecisionRequest.Status.ANSWERED
+        saved.save(update_fields=["answer", "status"])
+
+        stale = decisions[1]
+        original_token = "abandoned-process-token"
+        stale.status = DecisionRequest.Status.CLAIMED
+        stale.claim_token = original_token
+        stale.claimed_at = timezone.now() - DECISION_CLAIM_LEASE - timedelta(seconds=1)
+        stale.attempt_count = 1
+        stale.save(update_fields=["status", "claim_token", "claimed_at", "attempt_count"])
+
+        class CountingProvider:
+            name = "counting"
+
+            def __init__(self):
+                self.requests = []
+
+            def choose(self, packet):
+                self.requests.append(packet.request_id)
+                return (ChoiceAnswer(request_id=packet.request_id, option_id=packet.options[0].id,
+                                     provider=self.name, model="test"), {"provider": self.name})
+
+        provider = CountingProvider()
+        with patch("world.services.provider_for", return_value=provider):
+            result = resolve_decisions(run, provider_name="scripted")
+
+        saved.refresh_from_db()
+        stale.refresh_from_db()
+        boundary.refresh_from_db()
+        self.assertTrue(result["applied"])
+        self.assertEqual(len(provider.requests), len(decisions) - 1)
+        self.assertNotIn(saved.packet["request_id"], provider.requests)
+        self.assertEqual(saved.answer, saved_answer)
+        self.assertEqual(saved.status, DecisionRequest.Status.APPLIED)
+        self.assertEqual(stale.attempt_count, 2)
+        self.assertNotEqual(stale.claim_token, original_token)
+        self.assertEqual(stale.status, DecisionRequest.Status.APPLIED)
+        self.assertEqual(boundary.status, Boundary.Status.APPLIED)
+
+    def test_restart_does_not_reclaim_a_fresh_decision_claim(self):
+        run = create_run(person_count=12, seed=20261232, provider="scripted")
+        boundary = run.boundaries.get(status=Boundary.Status.FROZEN)
+        decisions = list(boundary.decisions.order_by("id"))
+        claimed = decisions[0]
+        original_token = "active-process-token"
+        claimed.status = DecisionRequest.Status.CLAIMED
+        claimed.claim_token = original_token
+        claimed.claimed_at = timezone.now()
+        claimed.attempt_count = 1
+        claimed.save(update_fields=["status", "claim_token", "claimed_at", "attempt_count"])
+
+        class CountingProvider:
+            name = "counting"
+
+            def __init__(self):
+                self.requests = []
+
+            def choose(self, packet):
+                self.requests.append(packet.request_id)
+                return (ChoiceAnswer(request_id=packet.request_id, option_id=packet.options[0].id,
+                                     provider=self.name, model="test"), {"provider": self.name})
+
+        provider = CountingProvider()
+        with patch("world.services.provider_for", return_value=provider):
+            result = resolve_decisions(run, provider_name="scripted")
+
+        claimed.refresh_from_db()
+        self.assertTrue(result["waiting_for_provider"])
+        self.assertEqual(len(provider.requests), len(decisions) - 1)
+        self.assertEqual(claimed.claim_token, original_token)
+        self.assertEqual(claimed.attempt_count, 1)
+
     def test_interrupted_activity_is_persisted_and_reopens_only_its_owner_for_choice(self):
         run = create_run(person_count=12, seed=20261214, provider="scripted")
         resolve_decisions(run, provider_name="scripted")

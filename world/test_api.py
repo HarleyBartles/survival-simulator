@@ -1,19 +1,22 @@
 import json
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.db.models.deletion import RestrictedError
 from django.test import TestCase
+from django.utils import timezone
 from django.urls import reverse
 
 from world.codex import (ActivityKindName, ActivityStageName, CONTRACT_ID, CONTRACT_VERSION,
                          RoomVisitEventName, StaffWorkEventName, StaffWorkName)
 from world.map_layout import SELECTED_MARKER_RADIUS, grid_capacity, marker_grid_for
-from world.models import (Activity, Evidence, Person, RoomVisitRequest, RoomVisitResponse, Run,
+from world.models import (Activity, Boundary, DecisionRequest, Evidence, Person,
+                          RoomVisitRequest, RoomVisitResponse, Run,
                           StaffTask, WorldEvent)
 from world.knowledge import EvidenceKind
 from world.services import (_current_evidence_for_people, _knowledge_for_people,
                             create_room_visit_request, create_run, record_corrective_evidence,
-                            route_between)
+                            route_between, DECISION_CLAIM_LEASE)
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import ROOM_VISIT_RESPONSE_WINDOW_SECONDS
 
@@ -22,6 +25,31 @@ MINIMUM_MARKER_CLEARANCE = 2
 
 
 class HotelRunApiTests(TestCase):
+    def test_run_detail_explains_fresh_and_expired_decision_claims(self):
+        run = create_run(person_count=12, seed=20261233, provider="scripted")
+        boundary = run.boundaries.get(status=Boundary.Status.FROZEN)
+        fresh, stale, pending = list(boundary.decisions.order_by("id")[:3])
+        now = timezone.now()
+        fresh.claimed_at = now - timedelta(seconds=30)
+        fresh.status = DecisionRequest.Status.CLAIMED
+        fresh.claim_token = "fresh-token"
+        fresh.save(update_fields=["claimed_at", "status", "claim_token"])
+        stale.claimed_at = now - DECISION_CLAIM_LEASE - timedelta(seconds=3)
+        stale.status = DecisionRequest.Status.CLAIMED
+        stale.claim_token = "stale-token"
+        stale.save(update_fields=["claimed_at", "status", "claim_token"])
+
+        detail = self.client.get(reverse("run-detail", args=[run.pk])).json()
+        decisions = {item["id"]: item for item in detail["pending_decisions"]}
+        self.assertEqual(decisions[fresh.pk]["claimed_at"], fresh.claimed_at.isoformat())
+        self.assertGreaterEqual(decisions[fresh.pk]["claim_age_seconds"], 30)
+        self.assertFalse(decisions[fresh.pk]["claim_is_stale"])
+        self.assertGreater(decisions[stale.pk]["claim_age_seconds"], DECISION_CLAIM_LEASE.total_seconds())
+        self.assertTrue(decisions[stale.pk]["claim_is_stale"])
+        self.assertIsNone(decisions[pending.pk]["claimed_at"])
+        self.assertIsNone(decisions[pending.pk]["claim_age_seconds"])
+        self.assertFalse(decisions[pending.pk]["claim_is_stale"])
+
     def test_room_visit_projection_exposes_only_each_participants_own_response(self):
         run = create_storm_hotel_run(person_count=20, seed=20261242, provider="scripted")
         housekeeper = run.people.get(job_code="housekeeper")

@@ -410,9 +410,15 @@ export default function App() {
     if (!run || playLock.current) return
     playLock.current = true
     try {
-      const outstanding = run.pending_decisions.some((decision) => ['pending', 'failed'].includes(decision.status))
-      if (outstanding) {
+      const decisions = run.pending_decisions
+      const outstanding = decisions.some((decision) => ['pending', 'failed'].includes(decision.status) ||
+        (decision.status === 'claimed' && decision.claim_is_stale))
+      const allAnswered = decisions.length > 0 && decisions.every((decision) => decision.status === 'answered')
+      const freshClaimed = decisions.some((decision) => decision.status === 'claimed' && !decision.claim_is_stale)
+      if (outstanding || allAnswered) {
         await api(`/api/runs/${run.id}/resolve/`, { method: 'POST', body: JSON.stringify({ provider }) })
+      } else if (freshClaimed) {
+        // A live provider call owns this boundary. Refresh its state without advancing simulation time.
       } else {
         const result = await api(`/api/runs/${run.id}/advance/`, { method: 'POST', body: '{}' })
         if (result.no_future_work) setPlaying(false)
@@ -438,7 +444,13 @@ export default function App() {
   }
 
   const selectPerson = (id) => { setSelectedId(id); setPersonDetail(null) }
-  const pendingCount = run?.pending_decisions.filter((item) => item.status !== 'applied').length || 0
+  const decisions = run?.pending_decisions || []
+  const pendingCount = decisions.filter((item) => item.status !== 'applied').length
+  const retryableDecisionCount = decisions.filter((item) => ['pending', 'failed'].includes(item.status) ||
+    (item.status === 'claimed' && item.claim_is_stale)).length
+  const freshClaimedDecisions = decisions.filter((item) => item.status === 'claimed' && !item.claim_is_stale)
+  const answeredDecisionCount = decisions.filter((item) => item.status === 'answered').length
+  const canApplySavedAnswers = decisions.length > 0 && answeredDecisionCount === decisions.length
   const activities = run?.people.filter((person) => person.activity).length || 0
 
   return <main className="app-shell">
@@ -489,8 +501,11 @@ export default function App() {
             {playing ? 'Ⅱ Pause playback' : '▶ Play'}
           </button>
           <button className="control-button" onClick={togglePause} disabled={busy}>{run.status === 'paused' ? 'Resume' : 'Pause'}</button>
-          <button className="control-button" onClick={pendingCount ? resolve : advance} disabled={busy || playing}>
-            {busy ? 'Working…' : pendingCount ? `Resolve ${pendingCount} decisions` : 'Next boundary →'}
+          <button className="control-button" onClick={pendingCount ? resolve : advance}
+            disabled={busy || playing || (pendingCount > 0 && retryableDecisionCount === 0 && !canApplySavedAnswers)}>
+            {busy ? 'Working…' : retryableDecisionCount ? `Resolve ${retryableDecisionCount} decisions`
+              : canApplySavedAnswers ? 'Apply saved answers' : freshClaimedDecisions.length
+                ? 'Decision response in progress' : 'Next boundary →'}
           </button>
         </div>
       </section>
@@ -498,8 +513,33 @@ export default function App() {
       {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={() => setError('')}>Dismiss</button></div>}
       {pendingCount > 0 && <section className="decision-banner">
         <span className="decision-icon">◇</span><div><strong>{pendingCount} frozen person decisions</strong>
-          <small>Each packet contains only that person's profile, current pressures, own evidence and eligible options.</small></div>
-        <button onClick={resolve} disabled={busy}>{busy ? 'Waiting…' : `Ask ${provider === 'jev' ? 'Jev' : 'scripted policy'}`}</button>
+          <small>{freshClaimedDecisions.length
+            ? `${freshClaimedDecisions.length} decision response${freshClaimedDecisions.length === 1 ? '' : 's'} in progress. ` +
+              `The oldest has been running for ${Math.max(...freshClaimedDecisions.map((item) => item.claim_age_seconds || 0))} seconds.`
+            : canApplySavedAnswers ? 'Responses are saved and ready to apply.'
+              : 'Each packet contains only that person’s profile, current pressures, own evidence and eligible options.'}</small></div>
+        <details className="decision-status-details">
+          <summary>Decision status details</summary>
+          <div className="decision-status-list" role="region" aria-label="Decision statuses and retry attempts" tabIndex={0}>
+            {decisions.filter((item) => item.status !== 'applied').map((item) => {
+              const statusLabel = item.status === 'claimed'
+                ? item.claim_is_stale ? 'Stale claim · retry ready'
+                  : `Response in progress · ${item.claim_age_seconds ?? 0}s`
+                : item.status === 'answered' ? 'Answer saved · ready to apply'
+                  : item.status === 'failed' ? `Failed · ${item.error_code || 'provider error'}`
+                    : item.status === 'pending' ? 'Waiting for a decision'
+                      : item.status.replaceAll('_', ' ')
+              return <div className="decision-status-row" key={item.id}>
+                <strong>{item.person_name}</strong><span>{statusLabel}</span>
+                <small>Attempts: {item.attempt_count}</small>
+              </div>
+            })}
+          </div>
+        </details>
+        <button onClick={resolve} disabled={busy || (retryableDecisionCount === 0 && !canApplySavedAnswers)}>
+          {busy ? 'Working…' : retryableDecisionCount ? `Ask ${provider === 'jev' ? 'Jev' : 'scripted policy'}`
+            : canApplySavedAnswers ? 'Apply saved answers' : 'Decision response in progress'}
+        </button>
       </section>}
 
       <div className="workspace">

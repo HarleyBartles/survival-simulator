@@ -44,6 +44,7 @@ STAFF_TASK_OFFER_EVENT_NAMES = frozenset({
     StaffWorkEventName.OFFER_DECLINED.value,
     StaffWorkEventName.OFFER_EXPIRED.value,
 })
+DECISION_CLAIM_LEASE = timedelta(minutes=2)
 
 
 def clock_label(simulation_time):
@@ -515,6 +516,7 @@ def _snapshot(run):
                         "staff_task_id": item.staff_task.code if item.staff_task_id else None,
                         "route": item.route, "route_index": item.route_index,
                         "stage": item.stage, "status": item.status,
+                        "resource_requested_at": item.resource_requested_at,
                         "remaining_seconds": item.remaining_seconds,
                         "duration_seconds": item.duration_seconds,
                         "created_sequence": item.created_sequence,
@@ -586,7 +588,8 @@ def _claim_decision(decision_id):
         if decision.status in (DecisionRequest.Status.ANSWERED, DecisionRequest.Status.APPLIED):
             return None
         stale_claim = (decision.status == DecisionRequest.Status.CLAIMED
-                       and decision.claimed_at and decision.claimed_at < now - timedelta(minutes=2))
+                       and (decision.claimed_at is None
+                            or decision.claimed_at < now - DECISION_CLAIM_LEASE))
         if decision.status == DecisionRequest.Status.CLAIMED and not stale_claim:
             return None
         decision.status = DecisionRequest.Status.CLAIMED
@@ -596,6 +599,15 @@ def _claim_decision(decision_id):
         decision.error_code = ""
         decision.save(update_fields=["status", "claim_token", "claimed_at", "attempt_count", "error_code"])
     return token
+
+
+def _decision_claim_state(decision, now=None):
+    now = now or timezone.now()
+    age = (max(0, int((now - decision.claimed_at).total_seconds()))
+           if decision.claimed_at is not None else None)
+    stale = (decision.status == DecisionRequest.Status.CLAIMED
+             and (decision.claimed_at is None or now - decision.claimed_at > DECISION_CLAIM_LEASE))
+    return age, stale
 
 
 def _release_room_visit_task(run, visit, causal_decision):
@@ -896,8 +908,10 @@ def _apply_boundary(boundary_id):
                     visit.save(update_fields=["status"])
                     visit.activity.status = Activity.Status.CANCELLED
                     visit.activity.remaining_seconds = 0
+                    visit.activity.resource_requested_at = None
                     visit.activity.open_token = None
-                    visit.activity.save(update_fields=["status", "remaining_seconds", "open_token"])
+                    visit.activity.save(update_fields=["status", "remaining_seconds", "resource_requested_at",
+                                                       "open_token"])
                     _release_room_visit_task(run, visit, request)
                     event_kind = RoomVisitEventName.ACCESS_BLOCKED.value
                     event_payload = {"request_id": visit.code, "task_id": visit.task.code,
@@ -925,8 +939,10 @@ def _apply_boundary(boundary_id):
                     visit.save(update_fields=["status"])
                     visit.activity.status = Activity.Status.CANCELLED
                     visit.activity.remaining_seconds = 0
+                    visit.activity.resource_requested_at = None
                     visit.activity.open_token = None
-                    visit.activity.save(update_fields=["status", "remaining_seconds", "open_token"])
+                    visit.activity.save(update_fields=["status", "remaining_seconds", "resource_requested_at",
+                                                       "open_token"])
                     _release_room_visit_task(run, visit, request)
                     event_kind = RoomVisitEventName.SKIPPED.value
                     event_payload = {"request_id": visit.code, "task_id": visit.task.code,
@@ -1137,8 +1153,10 @@ def _apply_boundary(boundary_id):
                 visit.save(update_fields=["status", "active_task"])
                 visit.activity.status = Activity.Status.CANCELLED
                 visit.activity.remaining_seconds = 0
+                visit.activity.resource_requested_at = None
                 visit.activity.open_token = None
-                visit.activity.save(update_fields=["status", "remaining_seconds", "open_token"])
+                visit.activity.save(update_fields=["status", "remaining_seconds", "resource_requested_at",
+                                                   "open_token"])
                 _release_room_visit_task(
                     run, visit, next((item.causal_decision for item in responses
                                       if item.status == RoomVisitResponse.Status.REFUSED), None),
@@ -1252,6 +1270,7 @@ def advance_run(run):
             activity.stage = item["stage"]
             activity.route_index = item["route_index"]
             activity.remaining_seconds = item["remaining_seconds"]
+            activity.resource_requested_at = item.get("resource_requested_at")
             activity.due_at = result["simulation_time"] + item["remaining_seconds"]
             if item["status"] == Activity.Status.COMPLETE:
                 activity.completed_at = result["simulation_time"]
@@ -1263,7 +1282,7 @@ def advance_run(run):
                 activity.open_token = None
         Activity.objects.bulk_update(
             activities.values(),
-            ["status", "stage", "route_index", "remaining_seconds", "due_at",
+            ["status", "stage", "route_index", "resource_requested_at", "remaining_seconds", "due_at",
              "completed_at", "interrupted_at", "open_token"],
         )
         current_run.save(update_fields=["simulation_time", "revision"])
@@ -1481,10 +1500,16 @@ def serialize_run(run):
     latest_boundary = run.boundaries.order_by("-sequence").first()
     pending = []
     if latest_boundary and latest_boundary.status != Boundary.Status.APPLIED:
-        pending = [{"id": item.id, "person_id": item.person.code, "person_name": item.person.name,
-                    "status": item.status, "reasons": item.reasons, "packet": item.packet,
-                    "attempt_count": item.attempt_count, "error_code": item.error_code}
-                   for item in latest_boundary.decisions.select_related("person").order_by("id")]
+        now = timezone.now()
+        pending = []
+        for item in latest_boundary.decisions.select_related("person").order_by("id"):
+            claim_age_seconds, claim_is_stale = _decision_claim_state(item, now)
+            pending.append({"id": item.id, "person_id": item.person.code, "person_name": item.person.name,
+                            "status": item.status, "reasons": item.reasons, "packet": item.packet,
+                            "attempt_count": item.attempt_count, "error_code": item.error_code,
+                            "claimed_at": item.claimed_at.isoformat() if item.claimed_at else None,
+                            "claim_age_seconds": claim_age_seconds,
+                            "claim_is_stale": claim_is_stale})
     events = [{"sequence": event.sequence, "time": event.simulation_time, "clock": clock_label(event.simulation_time),
                "kind": event.kind, "actors": event.actors, "location": event.location.name if event.location else None,
                "causal_event_sequence": event.causal_event_sequence,

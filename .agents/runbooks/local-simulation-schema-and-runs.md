@@ -28,6 +28,21 @@ The command prompts before deleting all simulation run state. `--yes` is for an 
 
 Never delete migration files or edit `django_migrations` rows to bypass schema alignment. Make a real forward migration, apply it, restart Django, and confirm `/api/health/` reports `schema: current`.
 
+Some schema changes require clearing stored runs because their missing historical facts cannot be recovered. In particular, migration `0025_activity_resource_requested_at` cannot reconstruct when already-running or waiting activities first requested their shared resource. After applying that migration, clear old disposable runs with `clear_simulation_runs` before advancing them; do not guess their FIFO order from activity creation sequence. Create a fresh run after the backend restart and health check.
+
+## Recover an interrupted run
+
+The current engine persists timed activity state and frozen decision requests in MySQL. Before restarting Django, allow any request in progress to finish when possible; a provider response that arrived but was not saved may be requested again after recovery. A restart does not advance simulation time.
+
+After restart, open the run again and inspect its decision banner and people/activity state:
+
+- A decision with `pending` or `failed` status can be resolved through the usual UI action.
+- A `claimed` decision younger than the configured real-time lease is still treated as owned by a potentially live provider request. The UI reports its age and does not advance the simulation while it is unresolved.
+- A `claimed` decision beyond the lease is marked stale and can be retried through the normal resolve action. Saved `answered` choices are reused and are not sent to the provider again.
+- Provider-return-before-persist remains an uncertain interval: if the process dies before MySQL stores the answer, retrying may duplicate the external request. Do not describe provider delivery as exactly once.
+
+For a local restart acceptance check, use a disposable scripted run with a timed activity and a separate frozen decision batch containing one saved answer and one expired claim. Restart Django only, leave MySQL running, reopen the run, advance/resume it, and verify that timed work has one terminal outcome, saved answers keep their attempt count, and only the expired claim is reclaimed. Keep this manual process-restart check out of the regular test suite.
+
 ## Diagnose a run picker that appears inert
 
 The picker loads a selected run through `GET /api/runs/<id>/`. Check that endpoint and `/api/health/` first. A stale schema now produces a visible migration error. If the schema is current but an old run still fails because its stored ruleset is incompatible, clear only disposable runs using the command above and create a fresh run. Keep the UI error visible; do not silently leave the previous selection looking like a successful selection.

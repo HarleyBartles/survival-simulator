@@ -111,6 +111,7 @@ def advance_to_next_boundary(snapshot):
             if not staff_task and activity["activity_code"] not in target.get("activities", []):
                 activity["status"] = ActivityStatusName.FAILED.value
                 activity["remaining_seconds"] = 0
+                activity["resource_requested_at"] = None
                 state["events"].append({
                     "kind": ActivityEventName.FAILED.value, "time": env.now, "person_id": person["id"],
                     "activity_id": activity["id"], "activity_code": activity["activity_code"],
@@ -121,6 +122,8 @@ def advance_to_next_boundary(snapshot):
 
             resource = None if staff_task else resources.get(_resource_key(activity))
             if resource is not None:
+                if activity.get("resource_requested_at") is None:
+                    activity["resource_requested_at"] = env.now
                 request = resource.request()
                 if not request.triggered:
                     activity["status"] = ActivityStatusName.WAITING_RESOURCE.value
@@ -135,6 +138,7 @@ def advance_to_next_boundary(snapshot):
             activity["status"] = ActivityStatusName.COMPLETE.value
             activity["remaining_seconds"] = 0
             activity["completed_at"] = env.now
+            activity["resource_requested_at"] = None
             person["location_id"] = activity["target_location_id"]
             completed_activities.append(activity)
             if staff_task:
@@ -155,6 +159,7 @@ def advance_to_next_boundary(snapshot):
                                         "activity_code": activity["activity_code"],
                                         "location_id": activity["target_location_id"]})
         except simpy.Interrupt as interrupted:
+            activity["resource_requested_at"] = None
             if activity["status"] == ActivityStatusName.WAITING_RESOURCE.value:
                 activity["remaining_seconds"] = activity["duration_seconds"]
             else:
@@ -183,7 +188,21 @@ def advance_to_next_boundary(snapshot):
                 else:
                     request.cancel()
 
-    for activity in sorted(active, key=lambda item: (item["created_sequence"], item["id"])):
+    active_resource_requests = [
+        activity for activity in active
+        if activity["stage"] == ActivityStageName.SERVICE.value
+        and activity.get("staff_task_id") is None
+        and _resource_key(activity) in resources
+    ]
+    active_resource_request_ids = {activity["id"] for activity in active_resource_requests}
+    active_resource_requests.sort(key=lambda item: (
+        item.get("resource_requested_at") is None,
+        item.get("resource_requested_at") if item.get("resource_requested_at") is not None else now,
+        item["created_sequence"], item["id"],
+    ))
+    other_active = sorted((item for item in active if item["id"] not in active_resource_request_ids),
+                          key=lambda item: (item["created_sequence"], item["id"]))
+    for activity in (*active_resource_requests, *other_active):
         processes[activity["person_id"]] = env.process(work(activity))
 
     for interrupt in sorted(state.get("interruptions", []), key=lambda item: (item["time"], item["sequence"])):
