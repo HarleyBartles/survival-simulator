@@ -137,6 +137,6 @@ Run frontend: `npm run lint` and `npm run build` from `frontend` because the cod
 
 Run `git diff --check`; confirm no local `.env`, database, generated output or unrelated formatter changes are included.
 
-- [ ] **Step 3: Update PR and request fresh independent review**
+- [x] **Step 3: Update PR and request fresh independent review**
 
 Open or update a PR into `codex/version-2-simpy`. The reviewer checks the exact head against ADR-0017 and the simulation invariants. Merge only after the fresh review is green and any required checks report green; fast-forward the v2 checkout afterward.
