@@ -100,7 +100,10 @@ def roadmap_records(markdown, plans):
 
 def percentage(done, total):
     # Never display 100% while any checklist item remains open.
-    return done * 100 // total if total else 0
+    if not total:
+        return 0
+    value = round(done * 100 / total)
+    return min(value, 99) if done < total else value
 
 
 def badge(status):
