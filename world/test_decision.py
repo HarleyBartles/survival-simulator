@@ -1,7 +1,9 @@
 from django.test import SimpleTestCase
 from pydantic import ValidationError
 
-from world.codex import CODEX, CONTRACT_ID, CONTRACT_VERSION, DecisionOption, DecisionPacket, PersonState
+from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
+                         CONTRACT_VERSION, PRESSURE_DEFINITIONS, SETTING_DEFINITIONS,
+                         TRAIT_DEFINITIONS, DecisionOption, DecisionPacket, PersonState)
 from world.decision import DecisionError, JevProvider, ScriptedProvider
 
 
@@ -16,9 +18,11 @@ def packet():
                            location_id="room-1",
                            needs={"hunger": 0.7, "thirst": 0.2, "fatigue": 0.1, "recreation": 0.1,
                                   "danger": 0.0}, traits={"composure": 0.5}),
-        pressure_definitions={"hunger": {"meaning": "need for food"}},
-        setting_definitions={"dining": {"meaning": "Shared dining room"},
-                             "communal": {"meaning": "Shared guest space"}},
+        pressure_definitions=PRESSURE_DEFINITIONS,
+        trait_definitions=TRAIT_DEFINITIONS,
+        condition_definitions=CONDITION_DEFINITIONS,
+        activity_definitions=ACTIVITY_DEFINITIONS,
+        setting_definitions=SETTING_DEFINITIONS,
         known_facts=[{"subject_id": "road", "predicate": "status", "value": "closed",
                        "kind": "reported", "source": "reception", "learned_at": 10, "effective_at": 10}],
         options=[
@@ -51,12 +55,34 @@ class DecisionProviderTests(SimpleTestCase):
 
         self.assertEqual(answer.option_id, "tv")
 
-    def test_decision_packet_rejects_the_previous_contract_revision(self):
+    def test_packet_rejects_the_previous_contract_revision(self):
         raw = packet().model_dump(mode="json")
-        raw["contract_version"] = 2
+        raw["contract_version"] = 3
 
         with self.assertRaises(ValidationError):
             DecisionPacket.model_validate(raw)
+
+    def test_frozen_packets_reject_invalid_shared_catalog_values(self):
+        invalid_catalog_edits = [
+            ("pressure threshold", "pressure_definitions", "hunger", ("offers_at",), 1.01),
+            ("activity duration", "activity_definitions", "eat", ("duration_seconds",), 0),
+            ("activity effect", "activity_definitions", "eat", ("effect", "hunger"), 1.1),
+            ("setting scalar", "setting_definitions", "private", ("privacy",), -0.1),
+            ("trait definition", "trait_definitions", "composure", ("meaning",), None),
+        ]
+        for label, collection, name, path, value in invalid_catalog_edits:
+            with self.subTest(label=label):
+                raw = packet().model_dump(mode="json")
+                target = raw[collection][name]
+                for field in path[:-1]:
+                    target = target[field]
+                if value is None:
+                    target.pop(path[-1])
+                else:
+                    target[path[-1]] = value
+
+                with self.assertRaises(ValidationError):
+                    DecisionPacket.model_validate(raw)
 
     def test_scripted_provider_selects_the_option_for_the_greatest_pressure(self):
         answer, evidence = ScriptedProvider().choose(packet())
@@ -96,7 +122,7 @@ class DecisionProviderTests(SimpleTestCase):
                 self.assertNotIn("pressures", state)
                 self.assertIn("Eat at the restaurant", criteria["eat"])
                 self.assertIn("hungry", criteria["eat"])
-                self.assertIn("Shared dining room", criteria["eat"])
+                self.assertIn("Shared dining space with ordinary interaction possible", criteria["eat"])
                 self.assertIn("300 simulated seconds", criteria["eat"])
                 self.assertIn("Get a drink at the lounge", criteria["drink"])
                 self.assertIn("thirsty", criteria["drink"])

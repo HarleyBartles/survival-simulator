@@ -26,39 +26,39 @@
 
 **Files:** Modify `world/test_rules.py`, `world/test_decision.py`, and `world/test_api.py`.
 
-- [ ] Add tests showing unknown trait names are rejected while declared normalized traits remain valid.
-- [ ] Replace the current vacuous shelter assertion with a location that actually offers shelter. Prove low danger suppresses it and pressure at the documented threshold offers it. Prove rest similarly crosses its own threshold.
-- [ ] Add boundary cases just below, exactly at and above at least one threshold; document and assert the inclusive threshold behavior.
-- [ ] Add negative tests showing `hide`, `safety`, an unknown activity and an unknown setting cannot silently disappear into a seemingly valid simulation.
-- [ ] Capture the packet/API catalog payload and prove it has explicit per-scale endpoint meanings and units. Replace the stale-revision assertion with rejection of packet contract revision 3 after the bump to 4.
-- [ ] Run focused tests before implementation and observe the relevant failures. Temporarily break the threshold path or catalog validation to prove the positive/negative tests fail for the intended reason; restore behavior before proceeding.
+- [x] Add tests showing unknown trait names are rejected while declared normalized traits remain valid.
+- [x] Replace the current vacuous shelter assertion with a location that actually offers shelter. Prove low danger suppresses it and pressure at the documented threshold offers it. Prove rest similarly crosses its own threshold.
+- [x] Add boundary cases just below, exactly at and above at least one threshold; document and assert the inclusive threshold behavior.
+- [x] Add negative tests showing `hide`, `safety`, an unknown activity and an unknown setting cannot silently disappear into a seemingly valid simulation.
+- [x] Capture the packet/API catalog payload and prove it has explicit per-scale endpoint meanings and units. Replace the stale-revision assertion with rejection of packet contract revision 3 after the bump to 4.
+- [x] Run focused tests before implementation and observe the relevant failures. Temporarily break the threshold path or catalog validation to prove the positive/negative tests fail for the intended reason; restore behavior before proceeding.
 
 ## Task 2: Model the canonical catalog with Pydantic
 
 **Files:** Modify `world/codex.py`.
 
-- [ ] Add a `TraitName` enum and strict Pydantic models for pressure, activity, setting, trait and condition definitions. Use the existing `NormalizedScalar` for bounded values, a separate bounded signed delta for activity effects, and strict positive integer durations.
-- [ ] Give each pressure and trait explicit zero/one endpoint descriptions. Keep thresholds and rates in one definition, with rates named to show their time unit. Define activity effects as signed changes applied on completion. Define setting privacy and social-opportunity endpoints without implying probability.
-- [ ] Instantiate the catalogs through the models with `extra="forbid"`; validate all profile traits against `TraitName` and normalized range.
-- [ ] Provide a small canonical serialization function using `model_dump(mode="json")` for catalog maps; avoid duplicate mapping/field names and keep enum serialization stable.
-- [ ] Update the packet numeric version to 4 exactly once. Keep the contract ID unversioned and add the new scalar/effect semantics to the canonical terms sent with each packet.
+- [x] Add a `TraitName` enum and strict Pydantic models for pressure, activity, setting, trait and condition definitions. Use the existing `NormalizedScalar` for bounded values, a separate bounded signed delta for activity effects, and strict positive integer durations.
+- [x] Give each pressure and trait explicit zero/one endpoint descriptions. Keep thresholds and rates in one definition, with rates named to show their time unit. Define activity effects as signed changes applied on completion. Define setting privacy and social-opportunity endpoints without implying probability.
+- [x] Instantiate the catalogs through the models with `extra="forbid"`; validate all profile traits against `TraitName` and normalized range.
+- [x] Provide a small canonical serialization function using `model_dump(mode="json")` for catalog maps; avoid duplicate mapping/field names and keep enum serialization stable.
+- [x] Update the packet numeric version to 4 exactly once. Keep the contract ID unversioned and add the new scalar/effect semantics to the canonical terms sent with each packet.
 
 ## Task 3: Use typed catalog definitions and deterministic eligibility
 
 **Files:** Modify `world/rules.py`, `world/decision.py`, `world/engine.py`, `world/bootstrap.py`, and `world/views.py`.
 
-- [ ] Replace dictionary indexing with typed model access in option building, pressure ranking, bootstrap rates/effects and SimPy mechanics.
-- [ ] Make `build_options` reject unknown location activity and setting identifiers with a useful, stable error. Preserve role/party checks and the existing reachable-location boundary; do not add pathfinding here.
-- [ ] Build option reasons from the actual person's pressure, the catalog threshold and the location's declared offering/setting. Preserve stable sorting and opaque stable option IDs.
-- [ ] Serialize the typed catalogs at the packet and `/api/codex` boundaries from the same model instances. Keep internal target IDs out of Jev criteria.
-- [ ] Do not add generic `wait`, `hide`, `safety` or other activities. Do not change bootstrap choice weighting, SimPy time scheduling, activity effects, provider retries, or run persistence beyond the required packet schema bump.
+- [x] Replace dictionary indexing with typed model access in option building, pressure ranking, bootstrap rates/effects and SimPy mechanics.
+- [x] Make `build_options` reject unknown location activity and setting identifiers with a useful, stable error. Preserve role/party checks and the existing reachable-location boundary; do not add pathfinding here.
+- [x] Build option reasons from the actual person's pressure, the catalog threshold and the location's declared offering/setting. Preserve stable sorting and opaque stable option IDs.
+- [x] Serialize the typed catalogs at the packet and `/api/codex` boundaries from the same model instances. Keep internal target IDs out of Jev criteria.
+- [x] Do not add generic `wait`, `hide`, `safety` or other activities. Do not change bootstrap choice weighting, SimPy time scheduling, activity effects, provider retries, or run persistence beyond the required packet schema bump.
 
 ## Task 4: Close documentation and validate
 
 **Files:** Modify `docs/v2/feature-map.md`, `docs/v2/roadmap.md`, `docs/v2/codex-and-personal-knowledge-design.md`, and this plan.
 
-- [ ] Mark Plan 02a and Stage 2a complete at PR #45 merge commit `6ff7ecc`. Keep PR #45 evidence distinct from real-provider, replay and recovery claims.
-- [ ] Update the feature map to state that catalog definitions are now typed and note any uncovered eligibility or behavioral evidence.
-- [ ] Run the focused rule/decision/API tests, then `manage.py test world --keepdb`, frontend lint and production build. Preserve only observed warnings.
-- [ ] Run `git diff --check`; confirm no database, generated output, cache or environment files are included.
+- [x] Mark Plan 02a and Stage 2a complete at PR #45 merge commit `6ff7ecc`. Keep PR #45 evidence distinct from real-provider, replay and recovery claims.
+- [x] Update the feature map to state that catalog definitions are now typed and note any uncovered eligibility or behavioral evidence.
+- [x] Run the focused rule/decision/API tests, then `manage.py test world --keepdb`, frontend lint and production build. Preserve only observed warnings. The full backend suite passed (39 tests); frontend lint passed with one pre-existing `react(set-state-in-effect)` warning in `src/App.jsx:242`; production build passed.
+- [x] Run `git diff --check`; confirm no database, generated output, cache or environment files are included.
 - [ ] Commit the plan before implementation, then implementation and documentation. Publish a PR into `codex/version-2-simpy`, obtain a fresh independent Luna review of the exact final head, and merge only when the review and any configured checks are green. Fast-forward the v2 checkout before beginning stage 2c.

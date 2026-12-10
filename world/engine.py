@@ -9,15 +9,15 @@ from world.codex import ACTIVITY_DEFINITIONS, ActivityName, PRESSURE_DEFINITIONS
 
 
 NEED_RATES_PER_SECOND = {
-    name.value: definition["growth_per_hour"] / 3_600
-    for name, definition in PRESSURE_DEFINITIONS.items() if definition["growth_per_hour"] > 0
+    name.value: definition.growth_per_hour / 3_600
+    for name, definition in PRESSURE_DEFINITIONS.items() if definition.growth_per_hour > 0
 }
 ACTIVITY_EFFECTS = {
-    activity.value: {need.value: amount for need, amount in definition["effect"].items()}
+    activity.value: {need.value: amount for need, amount in definition.effect.items()}
     for activity, definition in ACTIVITY_DEFINITIONS.items()
 }
 NEED_THRESHOLDS = {
-    name.value: definition["offers_at"] for name, definition in PRESSURE_DEFINITIONS.items()
+    name.value: definition.offers_at for name, definition in PRESSURE_DEFINITIONS.items()
     if name != PressureName.DANGER
 }
 

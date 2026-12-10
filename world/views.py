@@ -6,7 +6,9 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 from pydantic import ValidationError
 
-from world.codex import CODEX, CONDITION_DEFINITIONS, CONTRACT_ID, CONTRACT_VERSION, PRESSURE_DEFINITIONS, TRAIT_DEFINITIONS
+from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
+                         CONTRACT_VERSION, PRESSURE_DEFINITIONS, SETTING_DEFINITIONS,
+                         TRAIT_DEFINITIONS, serialize_catalog)
 from world.decision import DecisionError
 from world.models import Run
 from world.services import (advance_run, clock_label, create_run, resolve_decisions,
@@ -38,8 +40,11 @@ def health(request):
 @require_http_methods(["GET"])
 def codex(request):
     return JsonResponse({"contract_id": CONTRACT_ID, "contract_version": CONTRACT_VERSION,
-                         "terms": CODEX, "pressures": PRESSURE_DEFINITIONS,
-                         "traits": TRAIT_DEFINITIONS, "conditions": CONDITION_DEFINITIONS})
+                         "terms": CODEX, "pressures": serialize_catalog(PRESSURE_DEFINITIONS),
+                         "traits": serialize_catalog(TRAIT_DEFINITIONS),
+                         "conditions": serialize_catalog(CONDITION_DEFINITIONS),
+                         "activities": serialize_catalog(ACTIVITY_DEFINITIONS),
+                         "settings": serialize_catalog(SETTING_DEFINITIONS)})
 
 
 @csrf_exempt
