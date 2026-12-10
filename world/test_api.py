@@ -27,6 +27,8 @@ class HotelRunApiTests(TestCase):
         self.assertIn("1 means full privacy", codex["terms"]["privacy"])
         self.assertIn("0 means no social opportunity", codex["terms"]["social_opportunity"])
         self.assertIn("1 means the highest modeled opportunity", codex["terms"]["social_opportunity"])
+        self.assertIn("source-attributed", codex["terms"]["evidence"])
+        self.assertIn("Observed, reported, experienced, or generated", codex["terms"]["evidence_kind"])
         self.assertEqual(codex["activities"]["rest"]["duration_seconds"], 1200)
         self.assertEqual(codex["settings"]["private"]["privacy"], 0.95)
 

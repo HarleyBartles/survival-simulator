@@ -94,6 +94,6 @@ def build_packet(request_id, simulation_time, person, locations, evidence):
                               for option in options},
         setting_definitions={SettingName(option.setting): SETTING_DEFINITIONS[SettingName(option.setting)]
                              for option in options},
-        known_facts=project_knowledge(person.id, evidence, as_of=simulation_time),
+        known_evidence=project_knowledge(person.id, evidence, as_of=simulation_time),
         options=options,
     )

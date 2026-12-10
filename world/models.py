@@ -2,6 +2,7 @@ from django.db import models
 from django.db.models import Q
 
 from world.codex import SettingName
+from world.knowledge import EVIDENCE_KIND_CHOICES, EVIDENCE_SUBJECT_KIND_CHOICES
 from world.scenario_contract import BOOTSTRAP_RULESET_ID
 
 
@@ -173,19 +174,13 @@ class DecisionRequest(models.Model):
 
 
 class Evidence(models.Model):
-    class Kind(models.TextChoices):
-        OBSERVED = "observed", "Observed"
-        REPORTED = "reported", "Reported"
-        EXPERIENCED = "experienced", "Experienced"
-        GENERATED = "generated", "Generated background"
-
     run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="evidence")
     owner = models.ForeignKey(Person, on_delete=models.CASCADE, related_name="known_evidence")
-    subject_kind = models.CharField(max_length=16)
+    subject_kind = models.CharField(max_length=16, choices=EVIDENCE_SUBJECT_KIND_CHOICES)
     subject_code = models.CharField(max_length=80)
     predicate = models.CharField(max_length=80)
     value = models.JSONField()
-    kind = models.CharField(max_length=16, choices=Kind.choices)
+    kind = models.CharField(max_length=16, choices=EVIDENCE_KIND_CHOICES)
     source = models.CharField(max_length=120)
     learned_at = models.BigIntegerField()
     effective_at = models.BigIntegerField()

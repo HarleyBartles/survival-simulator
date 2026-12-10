@@ -1,7 +1,8 @@
 from django.test import SimpleTestCase
 from pydantic import ValidationError
 
-from world.codex import EvidenceRecord, PersonState
+from world.codex import PersonState
+from world.knowledge import EvidenceRecord
 from world.rules import build_options, build_packet, project_knowledge
 
 
@@ -123,29 +124,46 @@ class DriveDrivenOptionsTests(SimpleTestCase):
             PersonState(**{**guest().model_dump(), "traits": {"bravery": 0.8}})
 
     def test_evidence_can_keep_a_typed_json_fact_value(self):
-        evidence = EvidenceRecord(owner_id="guest-1", subject_id="road", predicate="status",
-                                  value={"state": "closed"}, kind="reported", source="reception",
-                                  learned_at=50, effective_at=40)
+        evidence = EvidenceRecord(owner_id="guest-1", subject_kind="world", subject_id="road",
+                                  predicate="status", value={"state": "closed"}, kind="reported",
+                                  source="reception", learned_at=-50, effective_at=-60,
+                                  source_event_sequence=7)
 
         self.assertEqual(evidence.value, {"state": "closed"})
+        self.assertEqual(evidence.learned_at, -50)
+        self.assertEqual(evidence.source_event_sequence, 7)
+
+    def test_evidence_schema_rejects_undeclared_kinds_and_noninteger_time(self):
+        evidence = {"owner_id": "guest-1", "subject_kind": "world", "subject_id": "road",
+                    "predicate": "status", "value": "closed", "kind": "reported",
+                    "source": "reception", "learned_at": 50, "effective_at": 40}
+
+        for field, invalid in (("subject_kind", "person"), ("kind", "heard"),
+                               ("learned_at", "50"), ("effective_at", True)):
+            with self.subTest(field=field), self.assertRaises(ValidationError):
+                EvidenceRecord.model_validate({**evidence, field: invalid})
 
     def test_knowledge_projection_excludes_future_evidence_and_preserves_time(self):
         evidence = [
-            EvidenceRecord(owner_id="guest-1", subject_id="road", predicate="status", value="closed",
-                           kind="reported", source="manager", learned_at=-600, effective_at=-1200),
-            EvidenceRecord(owner_id="guest-2", subject_id="road", predicate="status", value="open",
-                           kind="reported", source="rumour_8", learned_at=101, effective_at=100),
-            EvidenceRecord(owner_id="guest-1", subject_id="road", predicate="status", value="closed",
-                           kind="reported", source="manager", learned_at=100, effective_at=100),
-            EvidenceRecord(owner_id="guest-1", subject_id="road", predicate="status", value="open",
-                           kind="reported", source="later_report", learned_at=101, effective_at=100),
+            EvidenceRecord(owner_id="guest-1", subject_kind="world", subject_id="road", predicate="status",
+                           value="closed", kind="reported", source="manager", learned_at=-600, effective_at=-1200),
+            EvidenceRecord(owner_id="guest-2", subject_kind="world", subject_id="road", predicate="status",
+                           value="open", kind="reported", source="rumour_8", learned_at=101, effective_at=100),
+            EvidenceRecord(owner_id="guest-1", subject_kind="world", subject_id="road", predicate="status",
+                           value="closed", kind="reported", source="manager", learned_at=100, effective_at=100,
+                           source_event_sequence=17),
+            EvidenceRecord(owner_id="guest-1", subject_kind="world", subject_id="road", predicate="status",
+                           value="open", kind="reported", source="later_report", learned_at=101, effective_at=100),
         ]
 
-        view = build_packet("request-1", 100, guest(), hotel_locations(), evidence).known_facts
+        view = [item.model_dump(mode="json") for item in
+                build_packet("request-1", 100, guest(), hotel_locations(), evidence).known_evidence]
 
         self.assertEqual(view, [
             {"subject_id": "road", "predicate": "status", "value": "closed", "kind": "reported",
-             "source": "manager", "learned_at": -600, "effective_at": -1200},
+             "subject_kind": "world", "source": "manager", "learned_at": -600,
+             "effective_at": -1200, "source_event_sequence": None},
             {"subject_id": "road", "predicate": "status", "value": "closed", "kind": "reported",
-             "source": "manager", "learned_at": 100, "effective_at": 100},
+             "subject_kind": "world", "source": "manager", "learned_at": 100,
+             "effective_at": 100, "source_event_sequence": 17},
         ])
