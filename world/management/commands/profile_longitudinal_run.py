@@ -162,10 +162,42 @@ def _window_for(elapsed_seconds):
 
 
 def _window_duration_seconds(label):
+    start, end = _window_bounds(label)
+    return end - start
+
+
+def _window_bounds(label):
     start, end = label.split("-")
     start_hours, start_minutes = (int(item) for item in start.split(":"))
     end_hours, end_minutes = (int(item) for item in end.split(":"))
-    return (end_hours * 3_600 + end_minutes * 60) - (start_hours * 3_600 + start_minutes * 60)
+    return (start_hours * 3_600 + start_minutes * 60,
+            end_hours * 3_600 + end_minutes * 60)
+
+
+def _split_elapsed_interval(start_seconds, end_seconds):
+    """Split logical-time advancement at reporting window edges."""
+    segments = []
+    cursor = start_seconds
+    while cursor < end_seconds:
+        window = _window_for(cursor)
+        _, window_end = _window_bounds(window)
+        segment_end = min(end_seconds, window_end)
+        if segment_end <= cursor:
+            raise ValueError("profiling window did not advance logical time")
+        segments.append((window, segment_end - cursor))
+        cursor = segment_end
+    return segments
+
+
+def _new_window_sample():
+    return {
+        "wall_seconds": 0.0, "harness_wall_seconds": 0.0, "api_calls": 0,
+        "engine_seconds": 0.0, "sql_seconds": 0.0, "sql_queries": 0, "sql_writes": 0,
+        "simulation_gaps": [], "boundary_gaps": [], "simulation_seconds_advanced": 0,
+        "boundaries": 0, "same_time_boundaries": 0, "decisions": 0,
+        "provider_attempt_seconds": [], "history": None, "memory": None,
+        "request_metrics": [], "diagnostic_seconds": 0.0,
+    }
 
 
 def _decision_observations(run, boundary_sequence):
@@ -399,14 +431,17 @@ class Command(BaseCommand):
                     key = reason if isinstance(reason, str) else json.dumps(reason, sort_keys=True)
                     reason_counts[key] = reason_counts.get(key, 0) + 1
             elapsed_simulation = simulation_time - start_simulation_time
-            current_window = _window_for(elapsed_simulation)
+            elapsed_before_action = before_time - start_simulation_time
+            processing_window = _window_for(elapsed_before_action)
+            end_window = _window_for(elapsed_simulation)
+            window_segments = _split_elapsed_interval(elapsed_before_action, elapsed_simulation)
             memory = _memory_reading()
             measurement_seconds = 0.0
-            if current_window != last_history_window:
+            if end_window != last_history_window:
                 measurement_started = time.perf_counter()
                 last_history = _history_size(run)
                 measurement_seconds = time.perf_counter() - measurement_started
-                last_history_window = current_window
+                last_history_window = end_window
             observation_seconds = time.perf_counter() - observation_started
             pulse_requests = [action_metrics, detail_metrics, list_metrics]
             pulse_wall_seconds = sum(item.get("wall_seconds", 0.0) for item in pulse_requests)
@@ -433,6 +468,9 @@ class Command(BaseCommand):
                 "history_checkpoint": last_history if measurement_seconds else None,
                 "history_measurement_seconds": measurement_seconds,
                 "post_request_observation_seconds": observation_seconds,
+                "window_simulation_segments": [
+                    {"window": name, "seconds": seconds} for name, seconds in window_segments
+                ],
             }
             elapsed_wall = time.monotonic() - started
             harness_wall_delta = elapsed_wall - previous_elapsed_wall
@@ -440,18 +478,14 @@ class Command(BaseCommand):
             record["elapsed_simulation_seconds"] = elapsed_simulation
             record["elapsed_wall_seconds"] = elapsed_wall
             record["harness_wall_delta_seconds"] = harness_wall_delta
-            record["window"] = current_window
+            record["window"] = processing_window
+            record["simulation_end_window"] = end_window
             rows.append(record)
-            sample = window_samples.setdefault(record["window"], {
-                "wall_seconds": 0.0, "api_calls": 0, "engine_seconds": 0.0,
-                "sql_seconds": 0.0, "sql_queries": 0, "sql_writes": 0,
-                "simulation_gaps": [], "simulation_seconds_advanced": 0,
-                "boundaries": 0, "same_time_boundaries": 0, "decisions": 0,
-                "provider_attempt_seconds": [], "history": last_history, "memory": memory,
-                "request_metrics": [],
-                "diagnostic_seconds": 0.0,
-                "harness_wall_seconds": 0.0,
-            })
+            sample = window_samples.setdefault(processing_window, _new_window_sample())
+            boundary_sample = window_samples.setdefault(end_window, _new_window_sample())
+            for name, seconds in window_segments:
+                segment_sample = window_samples.setdefault(name, _new_window_sample())
+                segment_sample["simulation_seconds_advanced"] += seconds
             sample["wall_seconds"] += pulse_wall_seconds
             sample["harness_wall_seconds"] += harness_wall_delta
             sample["api_calls"] += len(pulse_requests)
@@ -460,19 +494,20 @@ class Command(BaseCommand):
             sample["sql_queries"] += pulse_sql_queries
             sample["sql_writes"] += pulse_sql_writes
             sample["simulation_gaps"].append(gap)
-            sample["boundaries"] += int(action == "advance" and not result.get("no_future_work"))
-            sample["same_time_boundaries"] += int(
+            if action == "advance" and not result.get("no_future_work"):
+                boundary_sample["boundary_gaps"].append(gap)
+                boundary_sample["boundaries"] += 1
+            boundary_sample["same_time_boundaries"] += int(
                 action == "advance" and gap == 0 and not result.get("no_future_work")
             )
-            sample["simulation_seconds_advanced"] += gap
             sample["decisions"] += len(observations)
             sample["provider_attempt_seconds"].extend(
                 item["duration_seconds"] for item in provider_attempts
             )
             sample["request_metrics"].extend(pulse_requests)
-            sample["diagnostic_seconds"] += observation_seconds + measurement_seconds
-            sample["history"] = last_history
-            sample["memory"] = memory
+            boundary_sample["diagnostic_seconds"] += observation_seconds + measurement_seconds
+            boundary_sample["history"] = last_history
+            boundary_sample["memory"] = memory
             if result.get("no_future_work") or detail["status"] == Run.Status.COMPLETE:
                 terminal_reason = "run_complete"
                 break
@@ -508,6 +543,12 @@ class Command(BaseCommand):
             "final_status": detail.get("status"),
             "trace_sql": options["trace_sql"],
             "window_axis": "elapsed simulated time since run creation; world clock begins at 18:00",
+            "window_allocation_policy": (
+                "API, SQL, engine, decision and provider costs, plus harness pulse time, are "
+                "assigned to the elapsed-time window where the pulse starts; simulated seconds "
+                "are split across every elapsed-time window the pulse crosses; boundary counts, "
+                "gaps, history and memory samples are assigned to the window where the pulse ends"
+            ),
             "harness_wall_scope": (
                 "monotonic command elapsed time; includes bootstrap, API calls and profiling work, "
                 "but not TCP, Vite, browser rendering or the React polling interval"
@@ -569,7 +610,8 @@ class Command(BaseCommand):
         summaries = {}
         for name, sample in samples.items():
             gaps = sample["simulation_gaps"]
-            positive = sum(gap for gap in gaps if gap > 0)
+            boundary_gaps = sample["boundary_gaps"]
+            positive = [gap for gap in boundary_gaps if gap > 0]
             window_duration = _window_duration_seconds(name)
             summaries[name] = {
                 "api_request_seconds_in_window": round(sample["wall_seconds"], 3),
@@ -590,11 +632,9 @@ class Command(BaseCommand):
                 "sql_queries": sample["sql_queries"], "sql_writes": sample["sql_writes"],
                 "zero_time_api_pulses": sum(gap == 0 for gap in gaps),
                 "same_time_simulation_boundaries": sample["same_time_boundaries"],
-                "one_second_gaps": sum(gap == 1 for gap in gaps),
-                "minimum_positive_gap_seconds": min((gap for gap in gaps if gap > 0), default=None),
-                "median_positive_gap_seconds": statistics.median(
-                    gap for gap in gaps if gap > 0
-                ) if positive else None,
+                "one_second_gaps": sum(gap == 1 for gap in boundary_gaps),
+                "minimum_positive_gap_seconds": min(positive, default=None),
+                "median_positive_gap_seconds": statistics.median(positive) if positive else None,
                 "provider_attempt_seconds": [round(value, 3)
                                              for value in sample["provider_attempt_seconds"]],
                 "provider_attempt_count": len(sample["provider_attempt_seconds"]),
