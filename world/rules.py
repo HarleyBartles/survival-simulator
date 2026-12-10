@@ -3,9 +3,9 @@
 import json
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
-                         CONTRACT_VERSION, PRESSURE_DEFINITIONS, SETTING_DEFINITIONS,
-                         TRAIT_DEFINITIONS, ActivityName, DecisionOption, SettingName,
-                         DecisionPacket, PersonState)
+                         CONTRACT_VERSION, INTENTION_DEFINITIONS, INTENTION_FOR_PRESSURE,
+                         PRESSURE_DEFINITIONS, SETTING_DEFINITIONS, TRAIT_DEFINITIONS,
+                         ActivityName, DecisionOption, SettingName, DecisionPacket, PersonState)
 from world.knowledge import (CLAIM_POLICIES, ClaimPredicate, ClaimResolution,
                              EvidenceCitation, EvidenceRecord,
                              KnownEvidence, KnownUnderstanding, UnderstandingStatus)
@@ -117,6 +117,10 @@ def build_options(person: PersonState, locations: list[dict]) -> list[DecisionOp
         for activity_code, activity_name in declared_activities:
             definition = ACTIVITY_DEFINITIONS[activity_name]
             pressure_name = definition.pressure
+            intention_name = INTENTION_FOR_PRESSURE.get(pressure_name)
+            if intention_name is None:
+                raise ValueError(f"No intention is declared for pressure {pressure_name.value!r}")
+            intention = INTENTION_DEFINITIONS[intention_name]
             threshold = PRESSURE_DEFINITIONS[pressure_name].offers_at
             pressure = person.needs.get(pressure_name)
             if pressure is None or not threshold <= pressure <= 1:
@@ -138,9 +142,11 @@ def build_options(person: PersonState, locations: list[dict]) -> list[DecisionOp
                 kind=option_kind,
                 target_location_id=target,
                 activity_code=activity_name.value,
+                intention_code=intention_name,
                 setting=setting,
                 reason=(f"{pressure_name.value} pressure is {pressure:.2f}, meeting threshold {threshold:.2f}; "
-                        f"{activity_name.value} is offered in the {setting} setting"),
+                        f"{activity_name.value} is offered in the {setting} setting to pursue "
+                        f"{intention.label.lower()}"),
                 label=label,
                 estimated_duration_seconds=definition.duration_seconds,
             ))
@@ -161,6 +167,8 @@ def build_packet(request_id, simulation_time, person, locations, evidence, curre
         pressure_definitions=PRESSURE_DEFINITIONS,
         trait_definitions=TRAIT_DEFINITIONS,
         condition_definitions=CONDITION_DEFINITIONS,
+        intention_definitions={option.intention_code: INTENTION_DEFINITIONS[option.intention_code]
+                               for option in options},
         activity_definitions={ActivityName(option.activity_code): ACTIVITY_DEFINITIONS[ActivityName(option.activity_code)]
                               for option in options},
         setting_definitions={SettingName(option.setting): SETTING_DEFINITIONS[SettingName(option.setting)]

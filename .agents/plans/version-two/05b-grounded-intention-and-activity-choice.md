@@ -72,9 +72,9 @@ This complements ADR-0002, ADR-0017 and ADR-0018. It does not settle generic act
 
 ### Task 1: Encode typed purpose/activity pairs
 
-- [ ] Add canonical intention IDs/definitions and connect each to the corresponding pressure semantics.
-- [ ] Extend decision options and packet construction so each offered choice is a typed pair; serialize only definitions relevant to offered pairs.
-- [ ] Update the provider instructions and ScriptedProvider to consume the same typed semantics, preserving one frozen Jev choice call.
+- [x] Add canonical intention IDs/definitions and connect each to the corresponding pressure semantics.
+- [x] Extend decision options and packet construction so each offered choice is a typed pair; serialize only definitions relevant to offered pairs.
+- [x] Update the provider instructions and ScriptedProvider to consume the same typed semantics, preserving one frozen Jev choice call.
 
 ### Task 2: Make the engine own pair eligibility and persistence
 

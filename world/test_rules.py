@@ -133,6 +133,19 @@ class PersonalUnderstandingTests(SimpleTestCase):
 
 
 class DriveDrivenOptionsTests(SimpleTestCase):
+    def test_recreation_activity_has_a_distinct_broad_intention(self):
+        options = build_options(guest(), hotel_locations())
+        reading = next(option for option in options if option.activity_code == "read")
+
+        self.assertEqual(reading.intention_code, "recreation")
+        self.assertNotEqual(reading.intention_code, reading.activity_code)
+
+    def test_packet_explains_only_the_intentions_used_by_its_options(self):
+        packet = build_packet("request-1", 64_800, guest(), hotel_locations(), [])
+
+        self.assertEqual(set(packet.intention_definitions), {"recreation"})
+        self.assertEqual(packet.intention_definitions["recreation"].pressure.value, "recreation")
+
     def test_built_packet_carries_the_canonical_codex_terms(self):
         person = guest(needs={"hunger": 0.15, "thirst": 0.1, "fatigue": 0.6,
                               "recreation": 0.7, "danger": 0.05})

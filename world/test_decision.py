@@ -2,8 +2,9 @@ from django.test import SimpleTestCase
 from pydantic import ValidationError
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
-                         CONTRACT_VERSION, PRESSURE_DEFINITIONS, SETTING_DEFINITIONS,
-                         TRAIT_DEFINITIONS, DecisionOption, DecisionPacket, PersonState)
+                         CONTRACT_VERSION, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
+                         SETTING_DEFINITIONS, TRAIT_DEFINITIONS, DecisionOption,
+                         DecisionPacket, IntentionName, PersonState)
 from world.decision import DecisionError, JevProvider, ScriptedProvider
 
 
@@ -21,6 +22,8 @@ def packet():
         pressure_definitions=PRESSURE_DEFINITIONS,
         trait_definitions=TRAIT_DEFINITIONS,
         condition_definitions=CONDITION_DEFINITIONS,
+        intention_definitions={IntentionName.OBTAIN_FOOD: INTENTION_DEFINITIONS[IntentionName.OBTAIN_FOOD],
+                               IntentionName.OBTAIN_DRINK: INTENTION_DEFINITIONS[IntentionName.OBTAIN_DRINK]},
         activity_definitions=ACTIVITY_DEFINITIONS,
         setting_definitions=SETTING_DEFINITIONS,
         known_evidence=[{"subject_kind": "world", "subject_id": "road", "predicate": "status",
@@ -33,16 +36,24 @@ def packet():
                                             "source_event_sequence": 1,
                                             "corrects_event_sequence": None}]}],
         options=[
-            DecisionOption(id="eat", kind="eat", activity_code="eat", setting="dining", reason="hungry",
+            DecisionOption(id="eat", kind="eat", activity_code="eat", intention_code="obtain_food",
+                           setting="dining", reason="hungry",
                            label="Eat at the restaurant", estimated_duration_seconds=300),
             DecisionOption(id="drink", kind="go_to_activity", target_location_id="internal-lounge-code",
-                           activity_code="drink", setting="communal", reason="thirsty",
+                           activity_code="drink", intention_code="obtain_drink", setting="communal", reason="thirsty",
                            label="Get a drink at the lounge", estimated_duration_seconds=300),
         ],
     )
 
 
 class DecisionProviderTests(SimpleTestCase):
+    def test_frozen_packet_rejects_an_intention_not_supported_by_activity_pressure(self):
+        raw = packet().model_dump(mode="json")
+        raw["options"][0]["intention_code"] = "obtain_drink"
+
+        with self.assertRaisesRegex(ValidationError, "activity pressure does not support its intention"):
+            DecisionPacket.model_validate(raw)
+
     def test_person_needs_are_the_single_pressure_source_for_choice(self):
         typed = packet()
         answer, _ = ScriptedProvider().choose(typed)
@@ -54,9 +65,15 @@ class DecisionProviderTests(SimpleTestCase):
         person = original.person.model_copy(update={
             "needs": {**original.person.needs, "hunger": 0.1, "recreation": 0.8},
         })
-        watch_tv = DecisionOption(id="tv", kind="watch_tv", activity_code="watch_tv", setting="communal",
+        watch_tv = DecisionOption(id="tv", kind="watch_tv", activity_code="watch_tv",
+                                  intention_code="recreation", setting="communal",
                                   reason="recreation pressure", label="Watch TV", estimated_duration_seconds=1800)
-        choices = original.model_copy(update={"person": person, "options": [original.options[0], watch_tv]})
+        choices = original.model_copy(update={"person": person, "options": [original.options[0], watch_tv],
+                                              "intention_definitions": {
+                                                  **original.intention_definitions,
+                                                  IntentionName.RECREATION:
+                                                      INTENTION_DEFINITIONS[IntentionName.RECREATION],
+                                              }})
 
         answer, _ = ScriptedProvider().choose(choices)
 
@@ -146,6 +163,8 @@ class DecisionProviderTests(SimpleTestCase):
                 self.assertIn("Shared dining space with ordinary interaction possible", criteria["eat"])
                 self.assertIn("300 simulated seconds", criteria["eat"])
                 self.assertIn("Get a drink at the lounge", criteria["drink"])
+                self.assertIn("Purpose: Get food", criteria["eat"])
+                self.assertIn("Purpose: Get a drink", criteria["drink"])
                 self.assertIn("thirsty", criteria["drink"])
                 self.assertNotIn("internal-lounge-code", criteria["drink"])
                 self.assertEqual(evidence["usage"]["input_tokens"], 17)
