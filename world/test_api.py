@@ -446,22 +446,23 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(created.status_code, 201)
         run = Run.objects.get(pk=created.json()["id"])
         people = list(run.people.order_by("id")[:2])
+        as_of = run.simulation_time + 100
         for person in people:
             for ordinal in range(31):
                 Evidence.objects.create(
                     run=run, owner=person, subject_kind="event", subject_code=f"event-{ordinal}",
                     predicate="occurred", value={"ordinal": ordinal}, kind=EvidenceKind.EXPERIENCED.value,
                     source=f"source-{person.code}-{ordinal:02}",
-                    learned_at=run.simulation_time - 30 + ordinal, effective_at=run.simulation_time - 30 + ordinal,
+                    learned_at=as_of - 31 + ordinal, effective_at=as_of - 31 + ordinal,
                 )
             Evidence.objects.create(
                 run=run, owner=person, subject_kind="world", subject_code="road", predicate="status",
                 value="open", kind=EvidenceKind.REPORTED.value, source=f"future-{person.code}",
-                learned_at=run.simulation_time + 1, effective_at=run.simulation_time,
+                learned_at=as_of + 1, effective_at=as_of,
             )
 
         with self.assertNumQueries(1):
-            evidence_by_person = _knowledge_for_people(run, people, run.simulation_time)
+            evidence_by_person = _knowledge_for_people(run, people, as_of)
 
         self.assertEqual(set(evidence_by_person), {person.code for person in people})
         for person in people:

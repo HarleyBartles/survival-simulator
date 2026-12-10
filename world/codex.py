@@ -310,14 +310,20 @@ class StaffShiftDefinition(TypedModel):
     start_seconds: StrictInt = Field(ge=0, lt=SECONDS_PER_DAY)
     end_seconds: StrictInt = Field(ge=0, lt=SECONDS_PER_DAY)
     bootstrap_hotel_arrival_window: tuple[StrictInt, StrictInt]
+    bootstrap_wake_window: tuple[StrictInt, StrictInt] | None = None
     bootstrap_meal_window: tuple[StrictInt, StrictInt]
 
     @model_validator(mode="after")
     def nonzero_shift(self):
         if self.start_seconds == self.end_seconds:
             raise ValueError("staff shift must have a nonzero duration")
-        for name, window in (("arrival", self.bootstrap_hotel_arrival_window),
-                             ("meal", self.bootstrap_meal_window)):
+        if self.start_seconds > self.end_seconds and self.bootstrap_wake_window is None:
+            raise ValueError("overnight staff shift requires a bootstrap wake window")
+        windows = [("arrival", self.bootstrap_hotel_arrival_window),
+                   ("meal", self.bootstrap_meal_window)]
+        if self.bootstrap_wake_window is not None:
+            windows.append(("wake", self.bootstrap_wake_window))
+        for name, window in windows:
             if (len(window) != 2 or window[0] < 0 or window[0] >= window[1]
                     or window[1] > SECONDS_PER_DAY):
                 raise ValueError(f"staff bootstrap {name} window must have positive duration")
@@ -606,7 +612,10 @@ STAFF_SHIFT_DEFINITIONS = {
                                                    meaning="Scheduled on-duty coverage from 18:00 to 06:00.",
                                                    start_seconds=18 * 60 * 60,
                                                    end_seconds=6 * 60 * 60,
-                                                   bootstrap_hotel_arrival_window=(16 * 60 * 60, 17 * 60 * 60),
+                                                   bootstrap_hotel_arrival_window=(16 * 60 * 60 + 15 * 60,
+                                                                                   17 * 60 * 60),
+                                                   bootstrap_wake_window=(14 * 60 * 60,
+                                                                          15 * 60 * 60 + 30 * 60),
                                                    bootstrap_meal_window=(17 * 60 * 60, 18 * 60 * 60)),
 }
 STAFF_SCHEDULE_DEFINITIONS = {

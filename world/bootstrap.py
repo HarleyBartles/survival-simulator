@@ -131,10 +131,21 @@ def _initial_history(profile, rng, stay_days, events):
         if stay_days and day < -stay_days:
             continue
         # A compact daily routine records only state-relevant completed activities.
-        meal_time = day * DAY_SECONDS + rng.randint(17 * 3_600, 20 * 3_600)
-        water_time = day * DAY_SECONDS + rng.randint(19 * 3_600, 22 * 3_600)
-        wake_time = day * DAY_SECONDS + rng.randint(6 * 3_600, 9 * 3_600)
-        leisure_time = day * DAY_SECONDS + rng.randint(18 * 3_600, 22 * 3_600)
+        overnight_staff = False
+        if profile["role"] == "staff":
+            shift = STAFF_SHIFT_DEFINITIONS[STAFF_SCHEDULE_DEFINITIONS[
+                StaffScheduleName(profile["schedule_code"])].shift]
+            overnight_staff = shift.start_seconds > shift.end_seconds
+        if overnight_staff:
+            meal_time = day * DAY_SECONDS + rng.randint(16 * 3_600, 17 * 3_600)
+            water_time = day * DAY_SECONDS + rng.randint(22 * 3_600, 23 * 3_600)
+            wake_time = day * DAY_SECONDS + rng.randint(11 * 3_600, 14 * 3_600)
+            leisure_time = day * DAY_SECONDS + rng.randint(14 * 3_600, 16 * 3_600)
+        else:
+            meal_time = day * DAY_SECONDS + rng.randint(17 * 3_600, 20 * 3_600)
+            water_time = day * DAY_SECONDS + rng.randint(19 * 3_600, 22 * 3_600)
+            wake_time = day * DAY_SECONDS + rng.randint(6 * 3_600, 9 * 3_600)
+            leisure_time = day * DAY_SECONDS + rng.randint(18 * 3_600, 22 * 3_600)
         routine_locations = (public_locations if stay_days else
                              {name: [OUTSIDE] for name in ("food", "recreation")})
         routine = [
@@ -167,9 +178,10 @@ def _initial_history(profile, rng, stay_days, events):
                                          max(0, BOOTSTRAP_START - last_at["leisure"])),
         "danger": 0,
     }
-    # The person is asleep from midnight. The first night of sleep is already
-    # underway at the bootstrap boundary, so subtract its elapsed recovery.
-    needs["fatigue"] = integrate_pressure(needs["fatigue"], -SLEEP_RECOVERY_PER_HOUR, 2 * 3_600)
+    if profile["role"] != "staff" or not overnight_staff:
+        # Guests and day staff are asleep at the midnight bootstrap boundary.
+        # Overnight staff are already on duty, so their fatigue does not recover.
+        needs["fatigue"] = integrate_pressure(needs["fatigue"], -SLEEP_RECOVERY_PER_HOUR, 2 * 3_600)
     profile["_last_meal_reference"] = last_reference.get("meal")
     profile["_last_water_reference"] = last_reference.get("water")
     return needs
@@ -251,10 +263,12 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
     def expose_to_rain(code, cause_key):
         profile = people[code]
         if profile["conditions"].get("wet"):
-            return
+            return profile.get("_weather_exposure_key")
         profile["conditions"]["wet"] = True
-        emit(env.now, EVENT["WEATHER_EXPOSURE"], [code], None, causal_key=cause_key,
-             payload={"condition": "wet", "cause": "outdoors_after_storm_start"})
+        exposure_key = emit(env.now, EVENT["WEATHER_EXPOSURE"], [code], None, causal_key=cause_key,
+                            payload={"condition": "wet", "cause": "outdoors_after_storm_start"})
+        profile["_weather_exposure_key"] = exposure_key
+        return exposure_key
 
     def storm_process():
         nonlocal storm_event
@@ -338,10 +352,13 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                  "reason": option.reason}
                 for option in options]
 
-    def local_hydration(profile, decision_parent, basis):
+    def local_hydration(profile, decision_parent, basis, *, finish_before=None):
         """Complete one due local-water choice using the shared activity catalog."""
         options = [option for option in activity_options(profile)
-                   if option.activity_code == ActivityName.DRINK_WATER.value]
+                   if option.activity_code == ActivityName.DRINK_WATER.value
+                   and option.target_location_id in (None, profile["location_code"])
+                   and (finish_before is None
+                        or env.now + option.estimated_duration_seconds < finish_before)]
         if not options:
             return None
         selected, offered = choose_option(profile, options)
@@ -773,9 +790,11 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
     def staff_post_until(profile, decision_parent, until, hydration_basis):
         code = profile["code"]
         while env.now < until:
-            water_completion_key = yield from local_hydration(profile, decision_parent, hydration_basis)
+            water_completion_key = yield from local_hydration(
+                profile, decision_parent, hydration_basis, finish_before=until)
             if water_completion_key is not None:
                 decision_parent = water_completion_key
+                profile["_bootstrap_shift_event_key"] = decision_parent
                 continue
             remaining = until - env.now
             threshold_wait = seconds_to_threshold(
@@ -785,22 +804,78 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             )
             wait_seconds = remaining if threshold_wait is None else min(remaining, threshold_wait)
             if wait_seconds <= 0:
-                break
+                wait_seconds = remaining
             yield env.timeout(wait_seconds)
             accrue(code, env.now)
         return decision_parent
+
+    def staff_shift_transition_process():
+        transition_times = set()
+        for profile in people.values():
+            if profile["role"] != "staff":
+                continue
+            schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(profile["schedule_code"])]
+            shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
+            transition_times.update(clock_time for clock_time in (shift.start_seconds, shift.end_seconds)
+                                    if BOOTSTRAP_START < clock_time < LIVE_START)
+        transition_times = sorted(transition_times)
+        for transition_time in transition_times:
+            yield env.timeout(transition_time - env.now)
+            ending = []
+            starting = []
+            for profile in people.values():
+                if profile["role"] != "staff":
+                    continue
+                schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(profile["schedule_code"])]
+                shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
+                if shift.end_seconds == transition_time:
+                    ending.append(profile)
+                if shift.start_seconds == transition_time:
+                    starting.append(profile)
+            for profile in sorted(ending, key=lambda item: item["code"]):
+                cause_key = profile.get("_bootstrap_shift_event_key")
+                if cause_key is None:
+                    raise RuntimeError(f"no prior shift activity recorded for {profile['code']}")
+                shift_end_key = emit(
+                    env.now, EVENT["STAFF_SHIFT_ENDED"], [profile["code"]], profile["post_code"],
+                    causal_key=cause_key,
+                    payload={"schedule_code": profile["schedule_code"],
+                             "shift_end": transition_time})
+                profile["_bootstrap_shift_end_key"] = shift_end_key
+            for profile in sorted(starting, key=lambda item: item["code"]):
+                post_ready_key = profile.get("_bootstrap_post_ready_key")
+                if post_ready_key is None:
+                    raise RuntimeError(f"{profile['code']} did not reach their post before shift start")
+                shift_start_key = emit(
+                    env.now, EVENT["STAFF_SHIFT_STARTED"], [profile["code"]], profile["post_code"],
+                    causal_key=post_ready_key,
+                    payload={"schedule_code": profile["schedule_code"],
+                             "shift_start": transition_time})
+                profile["_bootstrap_shift_start_key"] = shift_start_key
+                profile["_bootstrap_shift_event_key"] = shift_start_key
 
     def staff_process(profile):
         code = profile["code"]
         rng = rngs[code]
         schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(profile["schedule_code"])]
         shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
-        hotel_arrival_target = rng.randint(*shift.bootstrap_hotel_arrival_window)
+        overnight = shift.start_seconds > shift.end_seconds
+        if overnight:
+            hotel_arrival_target = rng.randint(*shift.bootstrap_hotel_arrival_window)
+            commute_seconds = hotel_arrival_target - STORM_START
+            commute_start = STORM_START
+            if shift.bootstrap_wake_window is None:
+                raise ValueError(f"overnight shift for {code} has no bootstrap wake window")
+            wake_at = rng.randint(*shift.bootstrap_wake_window)
+        else:
+            hotel_arrival_target = rng.randint(*shift.bootstrap_hotel_arrival_window)
+            commute_seconds = rng.randint(15 * 60, 60 * 60)
+            commute_start = hotel_arrival_target - commute_seconds
+            wake_at = commute_start - rng.randint(30 * 60, 90 * 60)
         meal_location = "staff-room"
         hotel_entry_route = _route(graph, "lobby", meal_location)
         if hotel_entry_route is None:
             raise RuntimeError(f"lobby cannot reach staff meal location for {code}")
-        commute_seconds = rng.randint(15 * 60, 60 * 60)
         post_route = _route(graph, meal_location, profile["post_code"])
         if post_route is None:
             raise RuntimeError(f"staff meal location cannot reach post for {code}")
@@ -808,18 +883,15 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
         meal_start, meal_end = shift.bootstrap_meal_window
         meal_duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds
         latest_meal_start = min(meal_end - meal_duration,
-                                shift.start_seconds - post_travel_seconds - meal_duration)
+                                shift.start_seconds - post_travel_seconds - meal_duration - 1)
         earliest_meal_start = max(hotel_arrival_target + sum(segment["seconds"] for segment in hotel_entry_route),
                                   meal_start)
         if earliest_meal_start > latest_meal_start:
             raise ValueError(f"no feasible pre-shift meal window for {code}")
         meal_at = rng.randint(earliest_meal_start, latest_meal_start)
-        commute_seconds = rng.randint(15 * 60, 60 * 60)
-        commute_start = hotel_arrival_target - commute_seconds
-        wake_at = commute_start - rng.randint(30 * 60, 90 * 60)
         if wake_at < BOOTSTRAP_START:
             raise ValueError(f"staff bootstrap wake time precedes day one for {code}")
-        if shift.start_seconds > shift.end_seconds:
+        if overnight:
             profile["location_code"] = profile["post_code"]
             scheduled_key = outside_cause.pop(code)
             shift_in_progress_key = emit(
@@ -828,14 +900,13 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                 payload={"schedule_code": profile["schedule_code"],
                          "scheduled_shift_start": shift.start_seconds - SECONDS_PER_DAY,
                          "shift_end": shift.end_seconds})
+            profile["_bootstrap_shift_event_key"] = shift_in_progress_key
             shift_in_progress_key = yield from staff_post_until(
                 profile, shift_in_progress_key, shift.end_seconds,
                 "local_hydration_during_carried_in_overnight_shift")
-            shift_end_key = emit(
-                env.now, EVENT["STAFF_SHIFT_ENDED"], [code], profile["post_code"],
-                causal_key=shift_in_progress_key,
-                payload={"schedule_code": profile["schedule_code"],
-                         "shift_end": shift.end_seconds})
+            shift_end_key = profile.get("_bootstrap_shift_end_key")
+            if shift_end_key is None:
+                raise RuntimeError(f"{code} did not reach the scheduled overnight shift handoff")
             if not (yield from move_to(profile, "lobby", shift_end_key)):
                 raise RuntimeError(f"staff post is unreachable from the lobby for {code}")
             home_travel_seconds = rng.randint(15 * 60, 60 * 60)
@@ -853,25 +924,36 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                 payload={"from": "lobby", "to": OUTSIDE,
                          "travel_seconds": home_travel_seconds})
         _, wake_key = yield from sleep_until_waking(profile, wake_at)
-        if env.now < commute_start:
-            yield env.timeout(commute_start - env.now)
-            accrue(code, env.now, {"fatigue": -SLEEP_RECOVERY_PER_HOUR})
-
-        commute_key = emit(
-            env.now, EVENT["STAFF_COMMUTE_STARTED"], [code], None, causal_key=wake_key,
-            payload={"from": OUTSIDE, "to": "lobby", "travel_seconds": commute_seconds,
-                     "planned_hotel_arrival": int(hotel_arrival_target)})
-        outside_cause[code] = commute_key
-        travel_end = env.now + commute_seconds
-        if not storm_event.triggered:
-            result = yield env.any_of([env.timeout(commute_seconds), storm_event])
-            if storm_event in result:
-                expose_to_rain(code, commute_key)
-                remaining = max(0, travel_end - env.now)
-                if remaining:
-                    yield env.timeout(remaining)
-        else:
+        if overnight:
+            if not storm_event.triggered:
+                yield storm_event
+            rain_key = expose_to_rain(code, outside_cause.get(code))
+            commute_key = emit(
+                env.now, EVENT["STAFF_COMMUTE_STARTED"], [code], None, causal_key=rain_key,
+                payload={"from": OUTSIDE, "to": "lobby", "travel_seconds": commute_seconds,
+                         "planned_hotel_arrival": int(hotel_arrival_target),
+                         "reason": "storm_shelter_before_shift"})
+            outside_cause[code] = commute_key
             yield env.timeout(commute_seconds)
+        else:
+            if env.now < commute_start:
+                yield env.timeout(commute_start - env.now)
+                accrue(code, env.now, {"fatigue": -SLEEP_RECOVERY_PER_HOUR})
+            commute_key = emit(
+                env.now, EVENT["STAFF_COMMUTE_STARTED"], [code], None, causal_key=wake_key,
+                payload={"from": OUTSIDE, "to": "lobby", "travel_seconds": commute_seconds,
+                         "planned_hotel_arrival": int(hotel_arrival_target)})
+            outside_cause[code] = commute_key
+            travel_end = env.now + commute_seconds
+            if not storm_event.triggered:
+                result = yield env.any_of([env.timeout(commute_seconds), storm_event])
+                if storm_event in result:
+                    expose_to_rain(code, commute_key)
+                    remaining = max(0, travel_end - env.now)
+                    if remaining:
+                        yield env.timeout(remaining)
+            else:
+                yield env.timeout(commute_seconds)
         accrue(code, env.now)
         profile["location_code"] = "lobby"
         hotel_arrival_key = emit(
@@ -980,18 +1062,15 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
         if env.now < shift.start_seconds:
             yield env.timeout(shift.start_seconds - env.now)
             accrue(code, env.now)
-        shift_start_key = emit(env.now, EVENT["STAFF_SHIFT_STARTED"], [code], profile["post_code"],
-                               causal_key=post_ready_key,
-                               payload={"schedule_code": profile["schedule_code"],
-                                        "shift_start": shift.start_seconds})
-        profile["_bootstrap_shift_start_key"] = shift_start_key
-        shift_event = shift_start_key
-        yield from staff_post_until(profile, shift_event, STORM_START,
+        shift_start_key = profile.get("_bootstrap_shift_start_key")
+        if shift_start_key is not None:
+            yield from staff_post_until(profile, shift_start_key, STORM_START,
                                     "local_hydration_while_on_shift")
 
     env = simpy.Environment(initial_time=BOOTSTRAP_START)
     storm_event = env.event()
     env.process(storm_process())
+    env.process(staff_shift_transition_process())
     for profile in sorted(people.values(), key=lambda item: item["code"]):
         if profile["role"] == "guest":
             env.process(guest_process(profile))
@@ -1029,7 +1108,10 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                 profile["intention_cause_key"] = None
         profile.pop("_traits", None)
         profile.pop("_returning", None)
+        profile.pop("_bootstrap_shift_event_key", None)
+        profile.pop("_bootstrap_shift_end_key", None)
         profile.pop("intention_cause_key", None)
+        profile.pop("_weather_exposure_key", None)
         profile.pop("_last_meal_reference", None)
         profile.pop("_last_water_reference", None)
         profile.pop("bootstrap_public_locations", None)
