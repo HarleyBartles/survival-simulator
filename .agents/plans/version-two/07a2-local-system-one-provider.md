@@ -1,6 +1,6 @@
 # Stage 7a.2: Local System One provider and hosted fallback Implementation Plan
 
-Status: Refreshed against v2 baseline `09baa54864205108fcd7144199e40318a912c995` after merged PR #74 and the Task 0 context-admission spike. This implements accepted [ADR-0026](../../../docs/decisions/0026-local-system-one-with-hosted-jev-fallback.md); it does not claim local/hosted choice equivalence or full-day performance.
+Status: Complete in PR #75, merged to `codex/version-2-simpy` at `00563f4ac00697ffb07c0b538641b3040646e896` after fresh exact-head Luna review found no actionable findings. This implements accepted [ADR-0026](../../../docs/decisions/0026-local-system-one-with-hosted-jev-fallback.md); it does not claim local/hosted choice equivalence or full-day performance.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` to implement this plan task by task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -243,7 +243,7 @@ class DecisionProviderEvidence(TypedModel):
 - [x] Run 173 naturally exercised 12 local choice-limit fallbacks. A live person detail showed the ordered local rejection and Jev success, including Jev usage; the persisted packet and exact-byte same-packet fallback are covered by provider tests. Did not rewrite a frozen packet to manufacture a context-limit scenario; local context refusal and fallback remain covered by automated tests.
 - [x] Kept provider/run evidence out of Git; recorded aggregate acceptance evidence in `Z:\_agent-scratch\survival-simulator\system-one-run-173-summary.json`. Updated ADR, feature map and roadmap from the observed count and provider outcomes.
 - [x] Focused backend tests passed (111 tests): `world.test_provider_selection`, `world.test_decision`, `world.test_services`, and `world.test_api`; `manage.py check`, `makemigrations --check --dry-run`, frontend lint and build passed. Long full-day/overnight acceptance remains outside this stage and outside the regular test path.
-- [ ] Obtain a fresh exact-head independent Luna review; resolve findings, merge to `codex/version-2-simpy` only with green review and required checks, then fast-forward the v2 checkout before planning 7a.2a.
+- [x] Obtain fresh exact-head independent Luna review for `881147017995e6cd83466a0244c1942a4c0c8a3b`; no actionable findings. Merge PR #75 to `codex/version-2-simpy` at `00563f4ac00697ffb07c0b538641b3040646e896`, then fast-forward the v2 checkout to that commit before planning 7a.2a.
 
 ## Exit Conditions
 

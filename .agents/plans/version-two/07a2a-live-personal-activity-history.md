@@ -1,0 +1,140 @@
+# Stage 7a.2a: Live personal activity history
+
+Status: JIT plan refreshed against merged v2 commit `00563f4ac00697ffb07c0b538641b3040646e896` after PR #75. The plan implements the accepted bounded scope in [Live personal history and perception](../../../docs/v2/live-personal-history-and-perception.md). Same-time bystander perception, doors, spatial attention and relationship inference are explicitly later work.
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` to complete this plan task by task.
+
+**Goal:** Give each person compact, private, source-linked evidence of their own completed, failed or interrupted activities and already-modeled room-visit interactions actually delivered to them. Make that evidence available to later eligible frozen decisions without waking people for passive knowledge changes.
+
+**Architecture:** Reuse the existing `WorldEvent` plus owner-scoped `Evidence` model. Persist each owner experience in the same run transaction as its source event and before any same-boundary decision is frozen. Enforce a stable event/owner/fact identity in MySQL. Project only the owner's latest bounded evidence through the existing typed packet. Existing current-understanding claims remain separate from raw experiences. No observer simulation, event bus, out-of-band materializer or Jev context-ranking layer is added.
+
+**Tech Stack:** Django 6.1, MySQL, Pydantic evidence/decision contracts, SimPy activity events, React person inspection, and the verified local System One provider with hosted Jev fallback for live acceptance.
+
+**Spec:** [Stage 7a.2a roadmap](../../../docs/v2/roadmap.md#current-sequence), [live personal history and perception design](../../../docs/v2/live-personal-history-and-perception.md), [simulation invariants](../../../docs/v2/simulation-invariants.md), [feature map](../../../docs/v2/feature-map.md), [ADR-0012](../../../docs/decisions/0012-record-observed-co-presence-as-causal-events.md), [ADR-0019](../../../docs/decisions/0019-time-bounded-person-evidence.md), [ADR-0020](../../../docs/decisions/0020-person-specific-current-understanding.md), [ADR-0023](../../../docs/decisions/0023-persist-scoped-room-visit-requests.md), and [ADR-0026](../../../docs/decisions/0026-local-system-one-with-hosted-jev-fallback.md).
+
+**Execution Strategy:** `executing-plans` - the evidence vocabulary, activity and interaction event persistence, run transaction, frozen packet, privacy projection and playback-facing person detail share one contract. Keeping one implementation context avoids handoffs between event owners; the closest alternative, subagent-driven development, would split tightly coupled privacy and transaction semantics without independent delivery value. The active goal already authorizes inline execution.
+
+## Global Constraints
+
+- A `WorldEvent` records what happened. `Evidence` records only what its named owner experienced, observed directly as a modeled participant, or was actually told. Keep world state, personal evidence and current understanding separate.
+- Activity outcomes create evidence for the activity owner only. Do not create evidence for co-located people, route observers, indirect witnesses, or people merely present in a room.
+- Record only the existing room-visit request delivered to its requester/actual occupants, each person's own recorded response, and a refusal/deadline outcome actually delivered to the housekeeper. Silence is not an answer and never proves a room is vacant.
+- Use the existing event simulation time as both learned and effective time for a contemporaneous personal experience. Preserve the source event foreign key and causal links. Evidence must be written before same-time decisions freeze.
+- Event and evidence creation must be inside the same run boundary transaction. A failed transaction leaves neither state nor event nor evidence. No mutable-location reconstruction after the event.
+- Give event-scoped evidence a database-enforced stable identity on `(event, owner, subject kind, subject code, predicate)`. A repeat with identical meaning is idempotent; a conflicting repeat must fail visibly rather than rewrite history.
+- Keep the current latest-30 owner evidence projection and separately sourced current-understanding projection unless measurements prove a concrete defect. Measure history and packet size after adding live evidence. Do not silently change a frozen packet, truncate, summarize, or drop fields to satisfy System One. Context refusal uses the existing same-packet Jev fallback or visible failure path.
+- Evidence updates never cause a decision by themselves. Existing event/activity triggers decide who is already eligible for a decision; owner evidence is context only.
+- Do not add a general sensory/attention model, bystander observations, global door-state model, relationship scoring, shared narratives, outbreak behavior, SLM summaries, or relevance ranking.
+- Keep extended performance and restart diagnostics out of the regular full test path. Preserve run/provider identity and owner privacy in any UI or scratch report.
+
+## Review Focus
+
+- A completed, failed, or interrupted activity gives exactly its owner one source-linked experience, while an arrival, travel segment, unrelated event or another person's activity creates none. Cover in Tasks 2 and 4.
+- Only the requester's actual room-visit participants receive request evidence; response evidence is scoped to the responder, and the housekeeper learns only an explicitly delivered refusal or timeout. No silence-to-vacancy inference. Cover in Task 3.
+- Evidence insertion failure after event generation rolls the complete boundary back. A repeated source event/fact cannot create a duplicate or rewrite an existing value. Cover in Tasks 1, 2 and 4.
+- New evidence is available to a decision frozen at that same simulation time, but cannot alter a prior frozen packet or appear in another person's packet. Cover in Task 4.
+- Added history remains bounded and fits the measured local context where eligible; any hosted fallback is recorded distinctly from successful local admission. Measure in Task 5.
+
+## Current Code Seams
+
+- `world/engine.py` emits `activity_completed`, `activity_failed`, `activity_interrupted`, and `staff_task_completed` at logical boundaries. Activity outcomes include the activity ID/code and location; this is a source event, not yet owner evidence.
+- `world/services.py::advance_run` updates state and bulk-creates all boundary events inside one revision-checked transaction, then creates room-visit requests and freezes decisions before commit. This is the atomic insertion point for ordinary activity outcomes.
+- `create_room_visit_request` creates one request event with actors for the requester and occupants found in the room at the event time. `RoomVisitResponse` records individual decisions; explicit refusals and deadlines can be delivered to the housekeeper. Silence and bystanders have no positive evidence.
+- `Evidence`, `EvidenceRecord`, and `KnownEvidence` in `world/models.py` and `world/knowledge.py` already carry owner, subject, predicate, value, kind, source, learned/effective time, source event and correction provenance. `_knowledge_for_people` freezes the latest 30 owner records; `_current_evidence_for_people` projects only current world-status claims separately.
+- `world/rules.py::project_knowledge` and `DecisionPacket.known_evidence` already provide a typed, person-scoped packet. `frontend/src/App.jsx` displays the selected person's evidence, but currently omits subject kind/id from the evidence card.
+- `world/test_services.py`, `world/test_rules.py` and `world/test_api.py` own the service transaction, projection and API privacy tests. The schema has no event/owner/fact uniqueness constraint yet.
+
+## Tasks
+
+### Task 1: Define evidence vocabulary and immutable event identity
+
+**Files:**
+- Modify: `world/knowledge.py`
+- Modify: `world/codex.py`
+- Modify: `world/models.py`
+- Create: `world/migrations/0028_unique_event_owner_evidence.py` (use the next actual migration number after refreshing the tree)
+- Test: `world/test_rules.py` or a focused `world/test_knowledge.py`
+
+**Interfaces:**
+- Consumes: existing Evidence model, typed knowledge packet and source-linked WorldEvent.
+- Produces: canonical predicates for activity outcomes and room-visit experiences, plus a conditional database uniqueness constraint for event-scoped owner facts.
+
+- [ ] Add focused tests first for the canonical evidence predicates, existing subject/kind contract, and duplicate `(event, owner, subject_kind, subject_code, predicate)` rejection. Include two distinct predicates for the same event/owner to prove the constraint does not collapse distinct facts. Temporarily remove the new uniqueness constraint and show its negative test fails for that reason; restore it before continuing.
+- [ ] Confirm the live MySQL database has no conflicting historical duplicate keys before applying the migration; do not edit migration history or delete runs to evade a constraint.
+- [ ] Add typed names and codex descriptions for the bounded experience facts and their value meanings. Do not scatter predicate strings across event handlers or invent person facts from the world payload.
+- [ ] Add a conditional unique constraint only for evidence with a source event. Preserve source-less generated/bootstrap evidence and explicit corrections. Ensure identical event/owner/fact identity cannot be duplicated and distinct activity or interaction predicates remain representable.
+- [ ] Generate the forward Django migration, inspect it, apply it to the local schema and verify `/api/health/` reports `schema: current`. Do not add a second hand-maintained schema version.
+
+### Task 2: Persist each person's terminal activity experience atomically
+
+**Files:**
+- Modify: `world/services.py`
+- Test: `world/test_services.py`
+
+**Interfaces:**
+- Consumes: typed terminal activity events and the uniqueness rule from Task 1.
+- Produces: one compact `EXPERIENCED` Evidence row for the activity owner, linked to the actual terminal event and written before decision freezing.
+
+- [ ] Add a focused failing test for owner-only evidence from a completed ordinary activity, with exact `learned_at == effective_at == event.simulation_time`, source event identity and the semantic activity/outcome/known target fields. Confirm it fails before the evidence writer exists, then restore the behavior.
+- [ ] Cover failure and interruption, including staff work completion and interruption during a delivered room-visit sequence. Use the typed reason only when the event already establishes what its owner knew; do not serialize raw hidden engine state or unbounded exception text.
+- [ ] Persist terminal activity evidence in `advance_run`'s revision-checked transaction after source events are persisted and before `freeze_decisions`. Skip travel and arrival events. Do not create evidence from current co-location or from status alone without its matching source event.
+- [ ] Prove a failure during evidence insertion rolls back run time/revision, activity transition, event and Evidence together. Prove retry/replay after a committed boundary leaves one source-linked owner fact.
+- [ ] Verify the owner is already in the relevant decision wake set for these terminal outcomes; adding evidence does not create extra wakeups or decisions.
+
+### Task 3: Record only delivered room-visit participant experience
+
+**Files:**
+- Modify: `world/services.py`
+- Test: `world/test_services.py`
+
+**Interfaces:**
+- Consumes: current RoomVisitRequest participants, RoomVisitResponse records and explicit delivered refusal/deadline outcomes.
+- Produces: owner-scoped request and response evidence without inventing conversation or awareness.
+
+- [ ] Add negative tests showing an off-room guest, a bystander, and a guest in another room receive no request evidence; an ignored response or unanswered deadline never produces a response fact or room-vacancy claim. Temporarily broaden recipient selection to include an off-room guest and prove the privacy negative test catches it; restore the owner/recipient restriction.
+- [ ] Record the request for the actual requester and occupants represented by the persisted request/response records, linked to the request event. Record each guest's own response against their `room_visit_response_recorded` event.
+- [ ] Record an explicit refusal or elapsed response deadline for the housekeeper only when the corresponding existing event lists the housekeeper as an actor/recipient. Preserve the refuser identity only where the world event explicitly delivers it; do not expose another occupant's private state.
+- [ ] Record the housekeeper's `room_cleaning_started` as an all-occupants-allowed result only because the existing source event explicitly says `all_occupants_allowed`; do not infer which individual allowed entry from this aggregate outcome.
+- [ ] Keep the response choice and same-boundary event/evidence transaction atomic. Ensure evidence is present before any consequent requester decision freezes, and that it creates no new wakeup beyond the current response/deadline rules.
+
+### Task 4: Preserve packet, privacy and inspection behavior
+
+**Files:**
+- Modify: `frontend/src/App.jsx` only if needed to make the existing selected-person evidence readable; keep person evidence owner-scoped.
+- Test: `world/test_services.py`, `world/test_api.py`, `world/test_rules.py`
+
+**Interfaces:**
+- Consumes: persisted personal activity and interaction evidence from Tasks 2-3.
+- Produces: future frozen decisions with bounded owner history and a clear person-detail evidence trace.
+
+- [ ] Test that same-time owner evidence is in the next frozen packet and visible in that owner's `known_evidence`; a request frozen before the experience retains its exact prior JSON packet after later evidence is added.
+- [ ] Test that another person's request and person-detail endpoint cannot retrieve the owner evidence, even when both share a party, room, or interaction event.
+- [ ] Test that event/owner/fact uniqueness rejects a duplicate without mutating the original value/source, while a different fact on the same event remains allowed. The same negative test must fail when the database constraint is removed, not only when a helper validates its own input.
+- [ ] Preserve the separate current-understanding projection and its road/status claims when activity experiences fill the 30-item evidence window. If a relevant claim is lost or the local packet fails admission, record the exact failure and resolve it within this slice only if the accepted design provides a non-lossy bounded path; never truncate a frozen packet.
+- [ ] Make the UI evidence card identify subject kind/id and predicate in plain language, or verify the existing display already communicates the activity and its event source. Do not show an owner's private packet on another person's detail.
+- [ ] Keep an already-saved answer reusable and do not send it back to local System One or Jev when continuing a partially answered boundary.
+
+### Task 5: Measure bounded history growth and run live acceptance
+
+**Files:**
+- Modify: `docs/v2/live-personal-history-and-perception.md` only to record clarified implementation limits, if the current design text is inaccurate.
+- Modify: `docs/v2/feature-map.md`
+- Modify: `docs/v2/roadmap.md`
+- Modify: this plan's checkboxes with verified evidence
+- Keep run aggregates in: `Z:\_agent-scratch\survival-simulator\`
+
+**Interfaces:**
+- Consumes: committed activity/participant evidence, provider admission and person inspection.
+- Produces: finite evidence-backed 7a.2a disposition and a reviewed PR ready for the 7a.3 meal-service plan.
+
+- [ ] Run at least three fresh 100-person scripted seeds from 18:00 through 19:00. Let each reach the stated simulated target; record decisions, activity outcomes, owner Evidence count, packet size, max evidence entries/person, elapsed engine/database time, and duplicate/foreign-owner audit results. Keep this diagnostic outside the normal test suite.
+- [ ] Run one fresh real local-System-One hotel scenario through at least one completed/failed/interrupted activity and the owner's subsequent decision using that evidence. Allow the measured provider time plus margin rather than imposing an arbitrary short cap. Record actual frozen-decision count, provider winners/fallback reasons, exact local prompt token counts, context proximity, elapsed time and UI evidence. Inspect at least one person's causal chain; this is not a quality or full-day claim.
+- [ ] Demonstrate recovery on committed evidence: preserve a timed activity and a partially answered decision batch, restart the local Django process, then resume. Verify committed evidence remains once, persisted answers are reused, unfinished activity timing is preserved, and no provider call occurs for a saved answer. Keep the provider-response-before-persist uncertainty explicit; this slice does not make external delivery exactly once.
+- [ ] Inspect representative completed, failed and interrupted cases, plus the room-visit request/refusal/timeout examples when present. Confirm no bystander inference, no generic history-driven option, no passive wakeup, and no loss of a still-current world-status understanding.
+- [ ] Save aggregate evidence and limitations to scratch, not Git. Update feature-map disposition and roadmap status; do not claim population calibration from three seeds or local/hosted quality equivalence.
+- [ ] Run focused Django coverage (`world.test_rules`, `world.test_services`, `world.test_api`, and any new focused evidence module), `manage.py check`, migration drift check, frontend lint/build and `git diff --check`. Keep extended multi-seed and restart runs out of the regular test path.
+- [ ] Obtain a fresh exact-head independent Luna review, resolve findings, merge to `codex/version-2-simpy` only with green review and required checks, then fast-forward the v2 checkout before planning Stage 7a.3.
+
+## Exit Conditions
+
+Stage 7a.2a closes when the database can identify event-scoped personal facts without duplicates; every persisted activity outcome is available only to its actual owner; room-visit evidence is limited to modeled delivered participants and their own responses; evidence and source events commit atomically before affected choices freeze; the 30-item retrieval and current-understanding separation are measured under the System One context contract; packet history remains private and frozen; recovery resumes committed evidence and saved answers without repeating provider calls; representative scripted and live-provider results are recorded with limitations; focused checks and fresh exact-head review are green; and PR merge is followed by a fast-forward of the v2 checkout. This stage does not implement bystander attention, calibrated perception, relationships, door state, SLM context ranking, meal service, full-day acceptance or population calibration.
