@@ -19,7 +19,7 @@ Make normalized needs advance consistently as simulation time passes, regardless
 
 - Keep pressure in the normalized 0..1 range and keep the current `growth_per_hour` and completion-effect values. Store and calculate pressures at 12 decimal places internally and in MySQL, with one named precision/quantum and an explicit rounding mode. User-facing percentages may remain rounded for display.
 - Use `Decimal` from canonical string values for pressure deltas, elapsed seconds, threshold deadlines, and activity per-hour effects. Keep Jev packet fields numeric; do not serialize decimal values as prose strings.
-- Extend `ActivityDefinition` with typed `ongoing_effects_per_hour`, separate from effects applied once on completion. Document the ongoing effect as applying only during the activity's running service phase. Move the current live rest rate (three times the natural fatigue growth in the negative direction) into the `rest` definition, preserving both its current continuous rate and completion effect in this slice.
+- Extend `ActivityDefinition` with typed `ongoing_effects_per_hour`, separate from effects applied once on completion. Document the ongoing effect as applying only during the activity's running service phase and as additive to baseline growth. For current fatigue growth of `+0.035/hour`, encode rest as `-0.14/hour`, yielding the existing net `-0.105/hour`; preserve the existing completion effect in this slice. Bootstrap sleep recovery is `-0.072/hour`, additive to baseline growth.
 - Apply each interval's pressure change using the activity phase that was active over that elapsed interval, then resolve completion/interruption effects at its endpoint. A service completion at time `t` receives its ongoing effect through `t`; no ongoing service effect accrues during travel or resource waiting. Threshold deadlines use the net rate active during the interval and are recomputed after activity transitions.
 - Use one shared pressure-arithmetic helper in bootstrap and live advancement. Preserve the bootstrap sleep-recovery rate and schedule, but express it as a named per-hour ongoing effect passed to that helper. Keep seed inputs and RNG stream ownership unchanged.
 - Bump `CONTRACT_VERSION` once because the serialized activity definition now includes rate semantics. Bump `BOOTSTRAP_RULESET_ID` once because bootstrap precision/output changes. Leave consumers importing those constants; do not duplicate version literals or add a change-detector test. Existing ADR-0017 already requires a single centralized contract version and permits clearing obsolete local runs.
@@ -50,30 +50,30 @@ Make normalized needs advance consistently as simulation time passes, regardless
 
 ### Task 1: Establish a falsifiable pressure contract
 
-- [ ] Add partition tests for equal elapsed time, baseline growth, runtime rest, bootstrap sleep, threshold crossing, completion and interruption. Include deterministic irregular partitions as well as one-second partitions.
-- [ ] Run the partition assertion against current code and prove it fails with the known repeated-rounding drift, then keep the failure rationale tied to the pressure result rather than implementation shape.
-- [ ] Add tests for completion-boundary rate accounting and verify movement/resource-wait phases do not receive service effects.
+- [x] Add partition tests for equal elapsed time, baseline growth, runtime rest, bootstrap sleep, threshold crossing, completion and interruption. Include deterministic irregular partitions as well as one-second partitions.
+- [x] Run the partition assertion against current code and prove it fails with the known repeated-rounding drift, then keep the failure rationale tied to the pressure result rather than implementation shape.
+- [x] Add tests for completion-boundary rate accounting and verify movement/resource-wait phases do not receive service effects.
 
 ### Task 2: Centralize pressure arithmetic and packet meanings
 
-- [ ] Implement named Decimal precision, rate conversion, normalized clamping, elapsed integration and first-whole-second threshold calculation in `world/pressures.py`.
-- [ ] Add `ongoing_effects_per_hour` to the typed activity definition and codex terms; express rest recovery and bootstrap sleep recovery as named per-hour effects.
-- [ ] Bump only the centralized Jev contract and bootstrap ruleset constants; preserve their use across APIs, stored runs and packet creation.
+- [x] Implement named Decimal precision, rate conversion, normalized clamping, elapsed integration and first-whole-second threshold calculation in `world/pressures.py`.
+- [x] Add `ongoing_effects_per_hour` to the typed activity definition and codex terms; express rest recovery and bootstrap sleep recovery as named per-hour effects.
+- [x] Bump only the centralized Jev contract and bootstrap ruleset constants; preserve their use across APIs, stored runs and packet creation.
 
 ### Task 3: Apply pressure rates at bootstrap and live boundaries
 
-- [ ] Increase all normalized pressure columns to 12 decimal places while retaining 0..1 check constraints.
-- [ ] Replace bootstrap and live three-decimal per-boundary rounding with the shared integrator; keep bootstrap schedules and RNG streams unchanged.
-- [ ] In live SimPy advancement, integrate the time interval using the activity phase active before the boundary is resolved, then apply completion effects and collect same-time threshold/completion events in deterministic order.
-- [ ] Calculate threshold deadlines from net pressure rate, recomputing them when an activity starts, completes or is interrupted.
-- [ ] Persist exact-enough pressure values through `advance_run` without formatting them back to three decimals; continue exposing numeric values to Jev/API consumers.
+- [x] Increase all normalized pressure columns to 12 decimal places while retaining 0..1 check constraints.
+- [x] Replace bootstrap and live three-decimal per-boundary rounding with the shared integrator; keep bootstrap schedules and RNG streams unchanged.
+- [x] In live SimPy advancement, integrate the time interval using the activity phase active before the boundary is resolved, then apply completion effects and collect same-time threshold/completion events in deterministic order.
+- [x] Calculate threshold deadlines from net pressure rate, recomputing them when an activity starts, completes or is interrupted.
+- [x] Persist exact-enough pressure values through `advance_run` without formatting them back to three decimals; continue exposing numeric values to Jev/API consumers.
 
 ### Task 4: Validate and close Stage 5a
 
-- [ ] Run focused tests, the full backend suite, migration checks, Django checks, frontend lint/build if packet/API output changes, and `git diff --check`.
-- [ ] Run seeded bootstrap cases and a 100-person calm scripted run through pressure thresholds; inspect same-time events, eligible decision counts, activity rates and rate effects around completion.
-- [ ] Compare equal elapsed time under different boundary partitions and confirm the independent regression test passes within its stated tolerance.
-- [ ] Update the feature map and roadmap with only the verified Stage 5a behavior; leave Stage 5b lifecycle/failure work pending.
+- [x] Run focused tests, the full backend suite, migration checks, Django checks, frontend lint/build if packet/API output changes, and `git diff --check`.
+- [x] Run seeded bootstrap cases and a 100-person calm scripted run through pressure thresholds; inspect same-time events, eligible decision counts, activity rates and rate effects around completion.
+- [x] Compare equal elapsed time under different boundary partitions and confirm the independent regression test passes within its stated tolerance.
+- [x] Update the feature map and roadmap with only the verified Stage 5a behavior; leave Stage 5b lifecycle/failure work pending.
 - [ ] Obtain a fresh independent exact-head review, address findings, merge only with clean review and green available checks, then fast-forward `codex/version-2-simpy`.
 
 ## Research

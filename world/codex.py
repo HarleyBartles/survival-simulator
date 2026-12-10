@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_
 from world.knowledge import KnownEvidence, KnownUnderstanding
 
 
-CONTRACT_VERSION = 6
+CONTRACT_VERSION = 7
 CONTRACT_ID = "hotel-person-decision"
 
 
@@ -70,6 +70,7 @@ class ActivityDefinition(TypedModel):
     pressure: PressureName
     duration_seconds: int = Field(gt=0, strict=True)
     effect: dict[PressureName, SignedPressureEffect]
+    ongoing_effects_per_hour: dict[PressureName, SignedPressureEffect] = Field(default_factory=dict)
     verb: str
     local_label: str
     remote_label: str
@@ -97,11 +98,13 @@ class ConditionDefinition(TypedModel):
 CODEX = {
     "need": "A changing condition that can create pressure for an action.",
     "pressure": "A normalized urgency scalar from 0 (no current pressure) to 1 (highest defined urgency); intermediate values are model intensity, not probability.",
+    "pressure_rate": "A signed pressure change per simulated hour. While an activity is running, its ongoing effect is added to the pressure's baseline growth rate.",
     "trait": "A normalized, stable profile scalar whose zero and one meanings are defined per trait; it informs choice and is not a probability.",
     "setting_scalar": "A normalized model value from 0 (none) to 1 (highest defined level); it describes a setting, not a probability.",
     "privacy": "A normalized setting scalar: 0 means no privacy and 1 means full privacy.",
     "social_opportunity": "A normalized setting scalar: 0 means no social opportunity and 1 means the highest modeled opportunity.",
     "activity_effect": "A signed change to a normalized pressure applied once when an activity completes; the resulting pressure is clamped to 0 through 1.",
+    "activity_ongoing_effect": "An additional signed per-hour pressure change applied only while the activity is in its running service phase; it is added to baseline pressure growth and is separate from completion effects.",
     "simulation_time": "Integer simulated seconds since Day 1 00:00, never wall time; 64,800 seconds is Day 1 18:00.",
     "evidence": "A source-attributed record available to one person; learned time is distinct from the world time it describes.",
     "evidence_kind": "Observed, reported, experienced, or generated evidence describes how this person acquired the record.",
@@ -148,7 +151,8 @@ ACTIVITY_DEFINITIONS = {
                                            effect={PressureName.THIRST: -0.3}, verb="Get a drink",
                                            local_label="Get a drink here", remote_label="Get a drink at {location}"),
     ActivityName.REST: ActivityDefinition(pressure=PressureName.FATIGUE, duration_seconds=1_200,
-                                          effect={PressureName.FATIGUE: -0.3}, verb="Rest",
+                                          effect={PressureName.FATIGUE: -0.3},
+                                          ongoing_effects_per_hour={PressureName.FATIGUE: -0.14}, verb="Rest",
                                           local_label="Rest here", remote_label="Rest at {location}"),
     ActivityName.WATCH_TV: ActivityDefinition(pressure=PressureName.RECREATION, duration_seconds=1_800,
                                               effect={PressureName.RECREATION: -0.3}, verb="Watch TV",

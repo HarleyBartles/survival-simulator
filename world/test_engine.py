@@ -28,6 +28,133 @@ def shared_resource_snapshot():
 
 
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_rest_applies_its_ongoing_rate_through_the_completion_boundary(self):
+        state = {
+            "simulation_time": 0,
+            "people": [{"id": "p1", "location_id": "room", "needs": {
+                "hunger": 0, "thirst": 0, "fatigue": 0.8, "recreation": 0}}],
+            "locations": [{"id": "room", "activities": ["rest"], "capacities": {"rest": 1}}],
+            "connections": [],
+            "activities": [{"id": 1, "person_id": "p1", "activity_code": "rest",
+                            "target_location_id": "room", "route": [], "route_index": 0,
+                            "stage": "service", "status": "running", "remaining_seconds": 1_200,
+                            "duration_seconds": 1_200, "created_sequence": 1}],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 1_200)
+        self.assertEqual(result["activities"][0]["status"], "complete")
+        self.assertAlmostEqual(result["people"][0]["needs"]["fatigue"], 0.465, places=9)
+
+    def test_waiting_for_rest_resource_does_not_receive_rest_recovery(self):
+        state = shared_resource_snapshot()
+        state["people"][0]["needs"]["fatigue"] = 0.8
+        state["people"][1]["needs"]["fatigue"] = 0.5
+        state["locations"][0]["activities"] = ["rest"]
+        state["locations"][0]["capacities"] = {"rest": 1}
+        for activity in state["activities"]:
+            activity["activity_code"] = "rest"
+            activity["duration_seconds"] = 1_200
+            activity["remaining_seconds"] = 1_200
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 1_200)
+        self.assertEqual(result["activities"][1]["status"], "running")
+        self.assertAlmostEqual(result["people"][1]["needs"]["fatigue"], 0.511666666667, places=9)
+
+    def test_negative_net_activity_rate_suppresses_pressure_threshold_wakeup(self):
+        state = {
+            "simulation_time": 0,
+            "people": [{"id": "p1", "location_id": "room", "needs": {
+                "hunger": 0, "thirst": 0, "fatigue": 0.449, "recreation": 0}}],
+            "locations": [{"id": "room", "activities": ["rest"], "capacities": {"rest": 1}}],
+            "connections": [],
+            "activities": [{"id": 1, "person_id": "p1", "activity_code": "rest",
+                            "target_location_id": "room", "route": [], "route_index": 0,
+                            "stage": "service", "status": "running", "remaining_seconds": 1_200,
+                            "duration_seconds": 1_200, "created_sequence": 1}],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 1_200)
+        self.assertFalse(any(event["kind"] == "pressure_threshold_reached"
+                             and event["pressure"] == "fatigue" for event in result["events"]))
+
+    def test_interrupted_rest_accrues_rate_until_interruption_without_completion_effect(self):
+        state = {
+            "simulation_time": 0,
+            "people": [{"id": "p1", "location_id": "room", "needs": {
+                "hunger": 0, "thirst": 0, "fatigue": 0.8, "recreation": 0}}],
+            "locations": [{"id": "room", "activities": ["rest"], "capacities": {"rest": 1}}],
+            "connections": [],
+            "activities": [{"id": 1, "person_id": "p1", "activity_code": "rest",
+                            "target_location_id": "room", "route": [], "route_index": 0,
+                            "stage": "service", "status": "running", "remaining_seconds": 1_200,
+                            "duration_seconds": 1_200, "created_sequence": 1}],
+            "interruptions": [{"time": 600, "sequence": 1, "person_id": "p1", "reason": "alarm"}],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 600)
+        self.assertEqual(result["activities"][0]["status"], "interrupted")
+        self.assertAlmostEqual(result["people"][0]["needs"]["fatigue"], 0.7825, places=9)
+
+    def test_rest_does_not_reduce_fatigue_while_travelling(self):
+        state = {
+            "simulation_time": 0,
+            "people": [{"id": "p1", "location_id": "corridor", "needs": {
+                "hunger": 0, "thirst": 0, "fatigue": 0.8, "recreation": 0}}],
+            "locations": [{"id": "corridor", "activities": [], "capacities": {}},
+                          {"id": "room", "activities": ["rest"], "capacities": {"rest": 1}}],
+            "connections": [],
+            "activities": [{"id": 1, "person_id": "p1", "activity_code": "rest",
+                            "target_location_id": "room", "route": [{"to": "room", "seconds": 600}],
+                            "route_index": 0, "stage": "travel", "status": "running",
+                            "remaining_seconds": 600, "duration_seconds": 1_200,
+                            "created_sequence": 1}],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 600)
+        self.assertEqual(result["people"][0]["location_id"], "room")
+        self.assertAlmostEqual(result["people"][0]["needs"]["fatigue"], 0.805833333333, places=9)
+
+    def test_need_growth_is_invariant_to_boundaries_from_unrelated_activities(self):
+        def snapshot_with_completion_times(completion_times):
+            people = [{"id": "p-target", "location_id": "room", "needs": {
+                "hunger": 0.1, "thirst": 0.0, "fatigue": 0.0, "recreation": 0.0}}]
+            activities = []
+            for index, seconds in enumerate(completion_times):
+                person_id = f"p-{index:03d}"
+                people.append({"id": person_id, "location_id": "room", "needs": {
+                    "hunger": 0.0, "thirst": 0.0, "fatigue": 0.0, "recreation": 0.0}})
+                activities.append({"id": index + 1, "person_id": person_id,
+                                   "activity_code": "read", "target_location_id": "room",
+                                   "route": [], "route_index": 0, "stage": "service", "status": "running",
+                                   "remaining_seconds": seconds, "duration_seconds": seconds,
+                                   "created_sequence": index + 1})
+            return {"simulation_time": 0, "people": people,
+                    "locations": [{"id": "room", "activities": [], "capacities": {}}],
+                    "connections": [], "activities": activities}
+
+        one_boundary = advance_to_next_boundary(snapshot_with_completion_times([3_600]))
+        partitioned = snapshot_with_completion_times(range(60, 3_601, 60))
+        while partitioned["simulation_time"] < 3_600:
+            partitioned = advance_to_next_boundary(partitioned)
+
+        whole_hour_pressure = next(person["needs"]["hunger"] for person in one_boundary["people"]
+                                   if person["id"] == "p-target")
+        partitioned_pressure = next(person["needs"]["hunger"] for person in partitioned["people"]
+                                    if person["id"] == "p-target")
+        self.assertAlmostEqual(one_boundary["simulation_time"], 3_600)
+        self.assertAlmostEqual(partitioned["simulation_time"], 3_600)
+        self.assertLessEqual(abs(whole_hour_pressure - partitioned_pressure), 0.000000002)
+
     def test_reconstructed_fifo_resource_releases_capacity_at_completion(self):
         before = shared_resource_snapshot()
 

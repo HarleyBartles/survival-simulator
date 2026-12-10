@@ -134,13 +134,18 @@ class PersonalUnderstandingTests(SimpleTestCase):
 
 class DriveDrivenOptionsTests(SimpleTestCase):
     def test_built_packet_carries_the_canonical_codex_terms(self):
-        packet = build_packet("request-1", 64_800, guest(), hotel_locations(), [])
+        person = guest(needs={"hunger": 0.15, "thirst": 0.1, "fatigue": 0.6,
+                              "recreation": 0.7, "danger": 0.05})
+        packet = build_packet("request-1", 64_800, person, hotel_locations(), [])
 
         self.assertIn("0 (no current pressure)", packet.terms["pressure"])
         self.assertIn("1 (highest defined urgency)", packet.terms["pressure"])
         self.assertIn("not probability", packet.terms["pressure"])
+        self.assertIn("per simulated hour", packet.terms["pressure_rate"])
+        self.assertIn("added to baseline", packet.terms["activity_ongoing_effect"])
         self.assertIn("64,800 seconds is Day 1 18:00", packet.terms["simulation_time"])
         self.assertIn("zero and one meanings", packet.terms["trait"])
+        self.assertEqual(packet.activity_definitions["rest"].ongoing_effects_per_hour["fatigue"], -0.14)
 
     def test_high_recreation_pressure_has_private_and_communal_activity_choices(self):
         options = build_options(guest(), hotel_locations())

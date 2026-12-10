@@ -3,7 +3,6 @@
 import heapq
 import uuid
 from datetime import timedelta
-from decimal import Decimal
 
 from django.db import transaction
 from django.db.models import Exists, F, Max, OuterRef, Prefetch, Window
@@ -18,6 +17,7 @@ from world.knowledge import ClaimPredicate, EvidenceRecord, EvidenceSubjectKind
 from world.map_layout import marker_grid_for
 from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence,
                           Location, Person, Run, WorldEvent)
+from world.pressures import pressure_decimal
 from world.rules import build_options, build_packet, project_understanding
 from world.scenario import create_storm_hotel_run
 
@@ -435,7 +435,7 @@ def advance_run(run):
             person = people_by_code[snapshot_person["id"]]
             person.location_id = locations_by_code[snapshot_person["location_id"]].id
             for field, pressure in NEED_MODEL_FIELDS.items():
-                setattr(person, field, Decimal(f"{snapshot_person['needs'][pressure]:.3f}"))
+                setattr(person, field, pressure_decimal(snapshot_person["needs"][pressure]))
             changed_people.append(person)
         Person.objects.bulk_update(changed_people, ["location", *NEED_MODEL_FIELDS.keys()])
 
