@@ -11,7 +11,7 @@ import simpy
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityName,
                          SETTING_DEFINITIONS, IntentionName, PersonState, PressureName, SettingName,
-                         StaffJobName, StaffProfile, StaffScheduleName, StaffSupervisor,
+                         StaffJobName, StaffProfile, StaffScheduleEventName, StaffScheduleName, StaffSupervisor,
                          STAFF_JOB_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.rules import build_options
@@ -57,8 +57,8 @@ EVENT = {
     "STAFF_HOTEL_ARRIVAL": "staff_arrived_at_hotel",
     "WEATHER_EXPOSURE": "person_exposed_to_storm_rain",
     "STAFF_ARRIVED": "staff_arrived_for_shift",
-    "STAFF_SHIFT_STARTED": "staff_shift_started",
-    "STAFF_SHIFT_ENDED": "staff_shift_ended",
+    "STAFF_SHIFT_STARTED": StaffScheduleEventName.SHIFT_STARTED.value,
+    "STAFF_SHIFT_ENDED": StaffScheduleEventName.SHIFT_ENDED.value,
     "WOKE": "person_woke_for_day",
     "MOVED": "person_moved_during_bootstrap",
 }

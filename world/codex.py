@@ -131,6 +131,13 @@ class StaffScheduleName(StrEnum):
     OVERNIGHT_COOK_LATE = "overnight_cook_late"
 
 
+class StaffScheduleEventName(StrEnum):
+    SHIFT_STARTED = "staff_shift_started"
+    SHIFT_ENDED = "staff_shift_ended"
+    BREAK_OPENED = "staff_break_window_opened"
+    BREAK_CLOSED = "staff_break_window_closed"
+
+
 class StaffWorkName(StrEnum):
     KITCHEN_PREPARATION = "kitchen_preparation"
     GUEST_ROOM_CLEANING = "guest_room_cleaning"

@@ -6,7 +6,8 @@ import simpy
 from django.test import SimpleTestCase
 
 from world.codex import (ActivityFailureReason, RoomVisitEventName,
-                         StaffTaskOfferExpiryOutcomeName, StaffWorkEventName)
+                         StaffScheduleEventName, StaffScheduleName, StaffTaskOfferExpiryOutcomeName,
+                         StaffWorkEventName, StaffWorkName, STAFF_SCHEDULE_DEFINITIONS)
 from world.engine import advance_to_next_boundary
 
 
@@ -32,7 +33,91 @@ def shared_resource_snapshot():
     }
 
 
+def staff_schedule_snapshot(now, schedule_codes, staff_tasks=None):
+    return {
+        "simulation_time": now,
+        "people": [{"id": person_id, "role": "staff",
+                    "job_code": STAFF_SCHEDULE_DEFINITIONS[schedule_code].job_code.value,
+                    "staff_schedule_code": schedule_code.value, "supervisor_id": None,
+                    "location_id": "staff-room",
+                    "needs": {"hunger": 0.95, "thirst": 0.95, "fatigue": 0.95,
+                              "recreation": 0.95, "danger": 0.05}}
+                   for person_id, schedule_code in schedule_codes],
+        "locations": [{"id": "kitchen", "activities": [], "capacities": {}}],
+        "connections": [], "activities": [], "staff_tasks": staff_tasks or [],
+    }
+
+
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_simultaneous_shift_transition_precedes_task_publication_and_wakes_only_on_shift_cook(self):
+        task = {"id": "kitchen-preparation:night", "template_code": StaffWorkName.KITCHEN_PREPARATION.value,
+                "status": "scheduled", "target_location_id": "kitchen", "available_at": 18 * 3_600,
+                "expires_at": 24 * 3_600, "owner_person_id": None,
+                "offered_by_person_id": None, "offered_to_person_id": None,
+                "offer_expires_at": None, "responses": []}
+        state = staff_schedule_snapshot(
+            18 * 3_600 - 1,
+            [("day-cook", StaffScheduleName.DAY_COOK_LATE),
+             ("night-cook", StaffScheduleName.OVERNIGHT_COOK_EARLY)], [task])
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 18 * 3_600)
+        kinds = [event["kind"] for event in result["events"]]
+        end_index = kinds.index(StaffScheduleEventName.SHIFT_ENDED.value)
+        start_index = kinds.index(StaffScheduleEventName.SHIFT_STARTED.value)
+        available_index = kinds.index(StaffWorkEventName.AVAILABLE.value)
+        self.assertLess(end_index, start_index)
+        self.assertLess(start_index, available_index)
+        available = result["events"][available_index]
+        self.assertEqual(available["actor_ids"], ["night-cook"])
+
+    def test_same_time_break_transitions_are_stable_and_do_not_wake_people(self):
+        state = staff_schedule_snapshot(
+            10 * 3_600 - 1,
+            [("receptionist", StaffScheduleName.DAY_RECEPTIONIST),
+             ("cook", StaffScheduleName.DAY_COOK_EARLY)])
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 10 * 3_600)
+        self.assertEqual(result["events"], [
+            {"kind": StaffScheduleEventName.BREAK_OPENED.value, "time": 10 * 3_600,
+             "person_id": "cook", "schedule_code": StaffScheduleName.DAY_COOK_EARLY.value},
+            {"kind": StaffScheduleEventName.BREAK_OPENED.value, "time": 10 * 3_600,
+             "person_id": "receptionist", "schedule_code": StaffScheduleName.DAY_RECEPTIONIST.value},
+        ])
+
+    def test_overnight_break_transitions_cross_midnight_once(self):
+        state = staff_schedule_snapshot(
+            24 * 3_600 - 1, [("receptionist", StaffScheduleName.OVERNIGHT_RECEPTIONIST)])
+
+        opened = advance_to_next_boundary(state)
+        closed = advance_to_next_boundary(opened)
+
+        self.assertEqual(opened["simulation_time"], 24 * 3_600)
+        self.assertEqual([event["kind"] for event in opened["events"]],
+                         [StaffScheduleEventName.BREAK_OPENED.value])
+        self.assertEqual(closed["simulation_time"], 25 * 3_600)
+        self.assertEqual([event["kind"] for event in closed["events"]],
+                         [StaffScheduleEventName.BREAK_CLOSED.value])
+
+    def test_start_at_shift_boundary_does_not_replay_transition_and_idle_guest_has_no_staff_deadline(self):
+        at_shift_start = staff_schedule_snapshot(
+            18 * 3_600, [("night-cook", StaffScheduleName.OVERNIGHT_COOK_EARLY)])
+        next_break = advance_to_next_boundary(at_shift_start)
+        self.assertEqual(next_break["simulation_time"], 20 * 3_600)
+        self.assertEqual([event["kind"] for event in next_break["events"]],
+                         [StaffScheduleEventName.BREAK_OPENED.value])
+
+        idle_guest = {"simulation_time": 18 * 3_600,
+                      "people": [{"id": "guest", "role": "guest", "location_id": "room",
+                                  "needs": {"hunger": 0.95, "thirst": 0.95, "fatigue": 0.95,
+                                            "recreation": 0.95, "danger": 0.05}}],
+                      "locations": [], "connections": [], "activities": []}
+        idle_result = advance_to_next_boundary(idle_guest)
+        self.assertTrue(idle_result["no_future_work"])
+
     def test_offer_expiry_returns_reserved_task_to_available_pool_at_deadline(self):
         state = {
             "simulation_time": 100,

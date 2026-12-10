@@ -1,5 +1,5 @@
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.db.models import Max
 from django.test import TestCase
@@ -10,7 +10,8 @@ from world.codex import (ActivityFailureReason, ActivityKindName, ActivityStageN
                          RoomVisitAccessActionName, RoomVisitAccessOption, RoomVisitEventName,
                          RoomVisitResponseActionName, RoomVisitResponseOption,
                          StaffWorkActionName, StaffWorkName,
-                         StaffWorkEventName, StaffWorkOption, STAFF_WORK_DEFINITIONS)
+                         StaffScheduleEventName, StaffWorkEventName, StaffWorkOption,
+                         STAFF_WORK_DEFINITIONS)
 from world.decision import DecisionError
 from world.engine import advance_to_next_boundary
 from world.knowledge import EvidenceKind
@@ -26,6 +27,66 @@ from world.scenario_contract import LIVE_START, ROOM_VISIT_RESPONSE_WINDOW_SECON
 
 
 class BoundaryRecoveryTests(TestCase):
+    def test_snapshot_carries_each_persisted_staff_schedule_into_the_simpy_working_state(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261270, provider="scripted")
+
+        snapshot_people = {person["id"]: person for person in _snapshot(run)["people"]}
+        staff = run.people.filter(role=Person.Role.STAFF)
+
+        for person in staff:
+            with self.subTest(person=person.code):
+                self.assertEqual(snapshot_people[person.code]["staff_schedule_code"],
+                                 person.staff_schedule_code)
+
+    def test_same_time_shift_and_pressure_events_queue_one_decision_for_the_person(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261271, provider="scripted")
+        staff = run.people.get(code="staff-cook-3")
+        run.simulation_time = 18 * 3_600 - 1
+        run.save(update_fields=["simulation_time"])
+        task = run.staff_tasks.filter(template_code=StaffWorkName.KITCHEN_PREPARATION.value).first()
+        task.status = StaffTask.Status.SCHEDULED
+        task.available_at = 18 * 3_600
+        task.expires_at = 22 * 3_600
+        task.save(update_fields=["status", "available_at", "expires_at"])
+        result = _snapshot(run)
+        result["simulation_time"] = 18 * 3_600
+        next(item for item in result["staff_tasks"] if item["id"] == task.code)["status"] = \
+            StaffTask.Status.AVAILABLE
+        result["events"] = [
+            {"kind": StaffScheduleEventName.SHIFT_STARTED.value,
+             "time": result["simulation_time"], "person_id": staff.code,
+             "schedule_code": staff.staff_schedule_code},
+            {"kind": "pressure_threshold_reached", "time": result["simulation_time"],
+             "person_id": staff.code, "pressure": "hunger"},
+            {"kind": StaffWorkEventName.AVAILABLE.value,
+             "time": result["simulation_time"], "task_id": task.code,
+             "task_code": task.template_code, "actor_ids": [staff.code],
+             "location_id": task.target.code},
+        ]
+        boundary = Mock()
+        boundary.decisions.count.return_value = 0
+
+        with patch("world.services.advance_to_next_boundary", return_value=result), \
+                patch("world.services.freeze_decisions", return_value=boundary) as freeze:
+            advance_run(run)
+
+        freeze.assert_called_once_with(run, person_codes={staff.code})
+
+    def test_break_window_opening_is_recorded_without_waking_an_unpressured_employee(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261272, provider="scripted")
+        staff = run.people.get(code="staff-reception")
+        result = _snapshot(run)
+        result["simulation_time"] = run.simulation_time + 1
+        result["events"] = [{"kind": StaffScheduleEventName.BREAK_OPENED.value,
+                             "time": result["simulation_time"], "person_id": staff.code,
+                             "schedule_code": staff.staff_schedule_code}]
+
+        with patch("world.services.advance_to_next_boundary", return_value=result), \
+                patch("world.services.freeze_decisions") as freeze:
+            advance_run(run)
+
+        freeze.assert_called_once_with(run, person_codes=set())
+
     def test_resource_holder_and_queue_order_survive_database_snapshot_and_boundary_commit(self):
         run = create_run(person_count=20, seed=20261230, provider="scripted")
         resolve_decisions(run, provider_name="scripted")

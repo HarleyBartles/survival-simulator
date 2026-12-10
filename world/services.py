@@ -20,7 +20,8 @@ from world.codex import (INTENTION_DEFINITIONS, ActivityEventName, ActivityKindN
                          StaffTaskOfferActionName, StaffTaskOfferConflictName,
                          StaffTaskOfferExpiryOutcomeName, StaffTaskOfferOption,
                          StaffWorkActionName, StaffWorkEventName, StaffWorkName,
-                         StaffWorkStatusName, STAFF_WORK_DEFINITIONS, StaffWorkOption)
+                         StaffScheduleEventName, StaffWorkStatusName, STAFF_WORK_DEFINITIONS,
+                         StaffWorkOption)
 from world.decision import DecisionError, provider_for
 from world.engine import advance_to_next_boundary
 from world.knowledge import ClaimPredicate, EvidenceKind, EvidenceRecord, EvidenceSubjectKind
@@ -31,7 +32,7 @@ from world.models import (Activity, Boundary, Connection, DecisionRequest, Evide
 from world.pressures import pressure_decimal
 from world.rules import build_options, build_packet, project_understanding
 from world.scenario import create_storm_hotel_run
-from world.scenario_contract import ROOM_VISIT_RESPONSE_WINDOW_SECONDS
+from world.scenario_contract import ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY
 
 
 OPEN_ACTIVITY_STATUSES = (Activity.Status.QUEUED, Activity.Status.RUNNING, Activity.Status.WAITING_RESOURCE,
@@ -48,7 +49,7 @@ DECISION_CLAIM_LEASE = timedelta(minutes=2)
 
 
 def clock_label(simulation_time):
-    _, seconds = divmod(simulation_time, 86_400)
+    _, seconds = divmod(simulation_time, SECONDS_PER_DAY)
     hour, seconds = divmod(seconds, 3_600)
     minute, second = divmod(seconds, 60)
     return f"{hour:02}:{minute:02}:{second:02}"
@@ -502,6 +503,7 @@ def _snapshot(run):
     return {
         "simulation_time": run.simulation_time,
         "people": [{"id": person.code, "role": person.role, "job_code": person.job_code,
+                    "staff_schedule_code": person.staff_schedule_code,
                     "supervisor_id": person.supervisor.code if person.supervisor_id else None,
                     "location_id": person.location.code,
                     "intention": person.intention or None,
@@ -1315,6 +1317,10 @@ def advance_run(run):
                                   RoomVisitEventName.DEADLINE_REACHED.value):
                 if person is not None:
                     affected.add(person.code)
+            if (item["kind"] in (StaffScheduleEventName.SHIFT_STARTED.value,
+                                  StaffScheduleEventName.SHIFT_ENDED.value)
+                    and person is not None):
+                affected.add(person.code)
             if item["kind"] in (StaffWorkEventName.AVAILABLE.value,
                                  StaffWorkEventName.OFFER_EXPIRED.value):
                 affected.update(item.get("actor_ids", []))
@@ -1519,7 +1525,7 @@ def serialize_run(run):
         "id": run.pk, "scenario": run.scenario, "status": run.status,
         "simulation_time": run.simulation_time, "clock": clock_label(run.simulation_time),
         "seed": run.seed, "bootstrap_ruleset": run.bootstrap_ruleset,
-        "day": run.simulation_time // 86_400 + 1,
+        "day": run.simulation_time // SECONDS_PER_DAY + 1,
         "revision": run.revision, "provider": run.provider,
         "people": [{"id": person.code, "name": person.name, "role": person.role,
                     "staff_profile": _staff_profile_payload(person), "party_code": person.party_code,
