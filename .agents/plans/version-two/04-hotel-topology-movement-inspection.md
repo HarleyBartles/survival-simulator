@@ -75,8 +75,8 @@
 
 - [x] Run focused geometry and API/UI coverage, the applicable backend checks, frontend checks, and `git diff --check`.
 - [x] Inspect the 100-person layout and representative same-floor and cross-floor routes. Confirm the map is legible at Fit and labels the route as planned.
-- [ ] Request fresh independent Luna review of the exact PR head; address findings and obtain a fresh exact-head review if code changes.
-- [ ] Merge only with a clean review and green available checks, then fast-forward `codex/version-2-simpy`.
+- [x] Request fresh independent Luna review of exact PR #52 head `1fc5c05f401463fa803f26548182413cafea1397`; clean review, no findings.
+- [x] Merge after the clean review and available local checks; PR #52 merged as `3726d0b1b07005fddf7a147a1c72316dc5387762`, then fast-forward `codex/version-2-simpy`.
 
 ## Research
 
