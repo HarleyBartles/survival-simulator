@@ -36,7 +36,7 @@ For every boundary, record simulated-time gap (including zero and one-second gap
 - Add focused tests only for reusable aggregation or command safety behavior if the implementation contains nontrivial logic that can be falsified cheaply; do not commit a telemetry result or a development receipt.
 
 - [ ] Verify the current model, provider, API and playback polling contract before implementation; identify exact call boundaries to wrap without changing simulation behavior.
-- [ ] Require explicit person count, provider, seed, simulated-time limit, wall-time limit and output directory. Default to scripted and conservative bounds; refuse destructive cleanup and refuse to overwrite an existing result file.
+- [ ] Require explicit person count, provider, seed, simulated-time limit, wall-time limit and output directory. Default each 100-person scripted run to a 30-minute wall cap; run three seeds through the 60-minute logical window, then extend one seed to later hours with a 90-minute total wall cap. Bound the real-Jev sample to 12 people, 15 simulated minutes, 60 choice requests and 15 minutes wall time. Stop between calls; a single provider request can overrun the cap by at most its configured transport timeout and retry envelope. Refuse destructive cleanup and refuse to overwrite an existing result file.
 - [ ] Create the run through the API or owning service, start it, and drive the ordinary resolve/advance loop. Mirror UI refreshes after each applied boundary. Stop between requests when the wall budget expires, the run completes or the logical-time cap is reached; preserve truthful partial-window reporting.
 - [ ] Instrument API/service, engine, SQL and provider layers separately. Avoid changing application schemas, persistent run formats, provider packet contents or execution concurrency.
 - [ ] Measure process memory by a validated available mechanism; if unavailable, report only the narrower metric actually collected. Keep detailed SQL capture opt-in and document observer overhead.
@@ -45,8 +45,8 @@ For every boundary, record simulated-time gap (including zero and one-second gap
 
 ## Task 2: Measure the bounded scripted baseline
 
-- [ ] Run three comparable 100-person scripted seeds through at least the 60-minute window when within the agreed wall cap. Use fixed explicit seeds and identical ruleset/settings; record generated run IDs and exact code commit in scratch metadata.
-- [ ] Extend one scripted seed through later hours and overnight where practical, with a finite wall-time cap and clean between-boundary stop. If the cap prevents overnight, record the attained logical time and leave overnight explicitly unproven.
+- [ ] Run three comparable 100-person scripted seeds through the 60-minute window, capped at 30 minutes wall time per seed. Use fixed explicit seeds and identical ruleset/settings; record generated run IDs and exact code commit in scratch metadata.
+- [ ] Extend one of the same scripted seeds through later hours and overnight where practical, capped at 90 minutes total wall time for that run, with a clean between-boundary stop. If the cap prevents overnight, record the attained logical time and leave overnight explicitly unproven.
 - [ ] Report wall seconds per simulated minute and per boundary by logical-time window; boundary gap distribution, zero/one-second share and decisions per boundary; event/decision reasons, option counts, engine/API/SQL time, query counts, memory metric, cumulative rows and JSON payload bytes.
 - [ ] Inspect the slowest boundaries and representative guest/staff paths, including their actual activity, intention, pressures, decision reasons, options, choice and outcome. Distinguish expected service/task bursts from repeated unchanged decisions or failures.
 - [ ] Identify the measured critical path per window. Do not infer memory, serialization, query or scheduler cost from total wall time without the corresponding timing evidence.
@@ -54,7 +54,7 @@ For every boundary, record simulated-time gap (including zero and one-second gap
 ## Task 3: Measure a separate bounded real-Jev sample
 
 - [ ] Confirm a usable Jev route and credentials are configured without printing or persisting secrets. If unavailable or provider failure prevents the cap, report that blocker accurately and do not substitute scripted measurements as real-provider evidence.
-- [ ] Run a separate small-person-count real-Jev scenario with a maximum logical duration, decision-count cap and wall-time cap. Keep it operationally separate from the scripted 100-person comparison and clear it when complete.
+- [ ] Run a separate 12-person real-Jev scenario with a 15 simulated-minute cap, a 60-choice-request cap and a 15-minute wall-time cap. Keep it operationally separate from the scripted 100-person comparison and clear it when complete.
 - [ ] Record total request latency, transport-attempt count, retry/failure category and available token usage; separate provider wait from engine and database work. Exclude packet bodies, credentials and sensitive response content from output.
 - [ ] State that this smaller run characterizes provider behavior only; do not treat it as a throughput comparison with scripted 100-person runs.
 
