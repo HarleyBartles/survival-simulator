@@ -1,6 +1,6 @@
 # Plan 01: Boundary completeness and decision recovery
 
-Status: implementation complete on `codex/v2-baseline-import`, PR #44 into `codex/version-2-simpy`; fresh review pending. Written JIT against imported commit `75cf928` after a fresh review identified a crash window.
+Status: implementation complete on `codex/v2-baseline-import`, PR #44 into `codex/version-2-simpy`; fresh review pending. Written JIT against imported commit `75cf928` after a fresh review identified a crash window. A fresh review of `1285723` also found that the no-future-work return left the persisted run status as `running`; the follow-up now commits completion status under a run lock after revision and pending-boundary checks.
 
 ## Objective
 
@@ -24,6 +24,7 @@ At each earliest simulation time, process every scheduled threshold event at tha
 
 - Two people with the same earliest pressure deadline produce two threshold events at the same simulation time; the service freezes one decision for each eligible affected person.
 - A forced failure while freezing decisions leaves the source simulation time, revision, people, activities and event history unchanged. The test must fail against the pre-fix implementation and pass after the transaction boundary is corrected.
+- When the scheduler reports no future work, mark the run complete atomically only if its source revision is current and no decision boundary is pending.
 - SimPy still returns all completion/arrival events at the same earliest timestamp in its stable order; same timestamp handling cannot advance simulation time past due events.
 - Provider calls remain outside database transactions, and persisted answers can be applied only against the matching boundary revision.
 - The feature map and this plan distinguish source behavior from the behavior actually established by these cases. No run-wide performance or replay guarantee is claimed by this slice.
@@ -35,6 +36,7 @@ At each earliest simulation time, process every scheduled threshold event at tha
 - [x] Update the engine to emit every earliest-time threshold event deterministically.
 - [x] Move decision freezing into the state/event transaction without moving provider calls into it.
 - [x] Keep the no-future-work completion status in the state transaction.
+- [x] Mark no-future-work runs complete under a revision-checked transaction; prove the status path fails before the fix.
 - [x] Run the focused tests and relevant repository checks; inspect database transaction boundaries.
 - [x] Update audit, feature map, roadmap and plan closeout from observed results.
-- [ ] Obtain a fresh green subagent review of the new PR head before merge into v2.
+- [ ] Obtain a fresh green subagent review of the latest PR head before merge into v2.

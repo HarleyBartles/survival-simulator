@@ -7,6 +7,17 @@ from world.services import advance_run, create_run, resolve_decisions
 
 
 class BoundaryRecoveryTests(TestCase):
+    def test_run_is_marked_complete_when_no_future_work_remains(self):
+        run = create_run(person_count=6, seed=20261209, provider="scripted")
+        resolve_decisions(run, provider_name="scripted")
+
+        with patch("world.services.advance_to_next_boundary", return_value={"no_future_work": True}):
+            result = advance_run(run)
+
+        run.refresh_from_db()
+        self.assertTrue(result["no_future_work"])
+        self.assertEqual(run.status, run.Status.COMPLETE)
+
     def test_same_time_pressure_events_freeze_one_decision_per_eligible_person(self):
         run = create_run(person_count=6, seed=20261209, provider="scripted")
         resolve_decisions(run, provider_name="scripted")

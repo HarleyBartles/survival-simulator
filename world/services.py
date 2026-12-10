@@ -313,6 +313,16 @@ def advance_run(run):
     source_revision = run.revision
     result = advance_to_next_boundary(_snapshot(run))
     if result.get("no_future_work"):
+        with transaction.atomic():
+            current_run = Run.objects.select_for_update().get(pk=run.pk)
+            if current_run.revision != source_revision:
+                raise DecisionError("stale_state", "The run changed while SimPy was advancing")
+            pending_boundary = Boundary.objects.filter(run=current_run).exclude(
+                status__in=(Boundary.Status.APPLIED, Boundary.Status.STALE),
+            ).exists()
+            if not pending_boundary:
+                current_run.status = Run.Status.COMPLETE
+                current_run.save(update_fields=["status"])
         return {"simulation_time": run.simulation_time, "event_count": 0, "no_future_work": True}
     with transaction.atomic():
         current_run = Run.objects.select_for_update().get(pk=run.pk)
