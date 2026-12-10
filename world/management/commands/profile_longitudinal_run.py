@@ -360,6 +360,9 @@ class Command(BaseCommand):
         previous_elapsed_wall = 0.0
 
         while time.monotonic() < deadline:
+            if detail["simulation_time"] - start_simulation_time >= sim_limit:
+                terminal_reason = "simulation_limit"
+                break
             pending = detail.get("pending_decisions", [])
             outstanding = [item for item in pending if item["status"] in ("pending", "failed")
                            or (item["status"] == "claimed" and item.get("claim_is_stale"))]
@@ -376,10 +379,6 @@ class Command(BaseCommand):
                     terminal_reason = "choice_limit"
                     break
                 choices += new_choices
-            if action == "advance" and detail["simulation_time"] - start_simulation_time >= sim_limit:
-                terminal_reason = "simulation_limit"
-                break
-
             provider_attempts.clear()
             before_time = detail["simulation_time"]
             before_boundary = (detail.get("latest_boundary") or {}).get("sequence", 0)
@@ -563,6 +562,16 @@ class Command(BaseCommand):
             "terminal_reason": terminal_reason, "elapsed_wall_seconds": time.monotonic() - started,
             "final_simulation_time": detail.get("simulation_time"),
             "final_status": detail.get("status"),
+            "actual_simulation_seconds": detail.get("simulation_time", start_simulation_time)
+            - start_simulation_time,
+            "simulation_limit_overrun_seconds": max(
+                0, detail.get("simulation_time", start_simulation_time)
+                - start_simulation_time - sim_limit,
+            ),
+            "simulation_cap_semantics": (
+                "checked before each API action; an advance already underway may land at the next "
+                "scheduled event past the threshold, and no new decision resolution is sent afterward"
+            ),
             "trace_sql": options["trace_sql"],
             "window_axis": "elapsed simulated time since run creation; world clock begins at 18:00",
             "window_allocation_policy": (
