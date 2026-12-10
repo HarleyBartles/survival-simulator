@@ -16,6 +16,7 @@ ROUTES = {
     "typesafe": ("https://api.typesafe.ai/v1/systemone", "jev-latest"),
     "openrouter": ("https://openrouter.ai/api/alpha/decisions", "typesafe/jev-1.13"),
 }
+MAX_JEV_REQUEST_BYTES = 75_000
 
 
 class DecisionError(Exception):
@@ -109,6 +110,7 @@ class JevProvider:
                 recipient_name = recipient.name if recipient else packet.person.name
                 description = [f"Work: {definition.meaning}", option.label,
                                f"Task action: {option.action.value}",
+                               f"Task location: {option.target_location_name} ({option.target_location_id})",
                                f"Recipient: {recipient_name}",
                                f"Eligible because: {option.reason}",
                                f"Estimated duration: {option.estimated_duration_seconds} simulated seconds"]
@@ -147,7 +149,7 @@ class JevProvider:
             }},
         }
         encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        if len(encoded) > 75_000:
+        if len(encoded) > MAX_JEV_REQUEST_BYTES:
             raise DecisionError("context_limit", "Frozen decision packet exceeds 75 KB")
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         attempts = 0

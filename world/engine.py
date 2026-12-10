@@ -311,9 +311,12 @@ def advance_to_next_boundary(snapshot):
             eligible = [person["id"] for person in state["people"]
                         if person.get("role") == "staff" and person.get("job_code") in
                         {job.value for job in definition.eligible_jobs}]
+            supervisors = [person["supervisor_id"] for person in state["people"]
+                           if person["id"] in eligible and person.get("supervisor_id")]
             state["events"].append({"kind": StaffWorkEventName.AVAILABLE.value, "time": next_time,
                                     "task_id": task["id"], "task_code": task["template_code"],
-                                    "actor_ids": eligible, "location_id": task["target_location_id"]})
+                                    "actor_ids": sorted(set(eligible) | set(supervisors)),
+                                    "location_id": task["target_location_id"]})
     for task in sorted(state.get("staff_tasks", []), key=lambda item: (item["available_at"], item["id"])):
         if task["status"] == StaffWorkStatusName.PAUSED.value and task.get("review_at") == next_time:
             task["review_at"] = None

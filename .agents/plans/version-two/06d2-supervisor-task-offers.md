@@ -16,7 +16,7 @@
 
 - The engine creates feasible task opportunities from typed rules; Jev chooses among them.
 - A task offer never changes its owner. Only the recipient's recorded acceptance may claim it.
-- Supervisors can see only direct reports' stable identity/job eligibility and due task facts required for an offer; no coworker live state or private knowledge.
+- Supervisors can see only the stable identity/job eligibility of direct reports targeted by an offer choice, plus due task facts including the destination; no unrelated report, coworker live state or private knowledge.
 - The recipient sees only their own offer and task facts needed to accept or decline it.
 - An offered task is unavailable to other claimers until it is accepted, declined, or expires.
 - Accepting work uses the existing task claim and activity path; it cannot bypass job, access, knowledge, reachability, or one-task ownership rules.
@@ -25,7 +25,8 @@
 
 ## Review Focus
 
-- **Roster privacy:** a supervisor offer packet contains direct reports' stable identity/job only, never their location, activity, needs, health, or private knowledge. Tests assert both inclusion and suppression.
+- **Roster privacy:** a supervisor offer packet contains only direct reports targeted by an offer choice, with stable identity/job only, never their location, activity, needs, health, or private knowledge. Packets without offer choices contain no direct-report roster.
+- **Grounded offer identity:** each task offer and response identifies the destination in its typed option and Jev criteria, so otherwise-identical tasks remain distinguishable without recipient live state.
 - **Offer versus ownership:** an offer does not claim work; only the target's acceptance changes task owner and starts work. Decline/expiry returns the task to the pool.
 - **Single live offer:** an offered task cannot also be accepted by another eligible worker, and an expired/stale offer cannot be accepted later.
 - **Wakeup without interruption:** a busy recipient is not interrupted; their offer is available at their next genuine decision if it remains valid.
@@ -57,7 +58,7 @@
 - Test: `world/test_staff_offers.py`
 
 **Interfaces:**
-- Add a typed `StaffDirectReportContext` containing only stable person ID, name and job code, plus a typed supervisor-offer option carrying task ID, direct-report person ID, task code/status, reason and action.
+- Add a typed `StaffDirectReportContext` containing only stable person ID, name and job code, plus a typed supervisor-offer option carrying task ID, direct-report person ID, task code/status, destination ID/name, reason and action.
 - Add typed recipient accept/decline options carrying only the offer addressed to that person.
 - Add an `OFFERED` task status plus nullable `offered_by`, `offered_to` and `offer_expires_at` fields. Enforce in the database that `OFFERED` tasks have no owner and complete offer fields, and that all non-offered statuses clear those fields. Validate same-run supervisor and target relationships in the application transaction.
 - Add canonical offer-created, accepted, declined and expired event kinds in the codex.
@@ -76,11 +77,13 @@
 - Test: `world/test_api.py`
 
 **Interfaces:**
-- Extend the option builder with `direct_reports` containing only stable `id`, `name`, and `job_code` fields for the decision owner's direct reports.
+- Extend the option builder with `direct_reports` containing only stable `id`, `name`, and `job_code` fields for reports needed to form due offers. The frozen packet contains only reports targeted by at least one offer choice.
 - Offer candidates are pairs of one available typed task and one direct report whose job matches the task definition. A due task can be offered by its direct supervisor; no role-specific script is added.
+- Include the task destination in offer and recipient-response choices so Jev can distinguish multiple due tasks at different rooms.
 - Recipient option generation includes only the pending offer whose `offered_to` is the decision owner. An offer to a busy person stays persisted until their next genuine decision and does not interrupt their current activity.
 
 - [x] Generate supervisor offers only when a real available task and at least one eligible direct report exist; keep personal needs/options in the same packet.
+- [x] Keep only offer-target reports in the frozen packet and identify each offered task's destination in its option.
 - [x] Generate accept/decline only for the target's current pending offer. Suppress the task from all ordinary task claimers while offered.
 - [x] Test a supervisor with no tasks, an ineligible direct report, a non-supervisor, a recipient with no offer and a busy recipient. Assert no live coworker state enters any packet.
 
@@ -95,6 +98,7 @@
 - Test: `world/test_api.py`
 
 **Interfaces:**
+- A newly available work item reaches eligible workers and their eligible direct supervisors through the reliable work list. Its availability event queues only those recipients in the same frozen boundary; busy people wait for their next genuine decision.
 - Offer creation records the supervisor decision and causal offer event, reserves the task, and queues the target for a decision when they are idle.
 - Acceptance validates the frozen task/offer revision, target, direct supervisor, role, task scope, owner limit and reachability before one transaction records acceptance, claims the task and starts the existing timed work activity.
 - Decline and expiry clear the reservation and restore `AVAILABLE` (or `EXPIRED` when the task's own deadline has passed). Use the existing typed review interval bounded by `task.expires_at`; no arbitrary wall-clock timeout.
@@ -103,6 +107,7 @@
 - [x] Add offer-expiry time to the deterministic due-work schedule. At equal times, expire before exposing ordinary claim options; the old target cannot accept after expiry.
 - [x] Prove a supervisor cannot offer another supervisor's task, an ineligible job cannot accept, and two same-boundary claimant/offer decisions cannot both obtain one task. A losing frozen choice records a causal conflict and does not roll back the winning outcome or fail the boundary; stale/duplicate responses leave one valid outcome.
 - [x] Prove an offer received during an activity neither interrupts that activity nor forces a decision; the offer is presented at the next activity completion boundary if it has not expired.
+- [x] Prove scheduled housekeeping availability wakes only the eligible worker and direct supervisor together, while unrelated supervisors and busy people are not added to the decision boundary.
 
 ### Task 5: Make offers visible in run inspection
 
@@ -124,12 +129,15 @@
 - Modify: `docs/v2/feature-map.md`
 - Modify: `docs/v2/roadmap.md`
 
-- [x] Add falsifiable engine/API coverage for no-task suppression, eligible supervisor offer, wrong-recipient suppression, acceptance, decline, expiration, simultaneous task conflict, idempotency, privacy and non-interruption. Add provider coverage for task-offer criteria; the live Jev run exposed and fixed an activity-only `setting` assumption for the typed option union.
-- [x] Run focused tests: `.venv/Scripts/python.exe manage.py test world.test_decision world.test_rules world.test_staff_offers world.test_engine world.test_api --keepdb` (117 tests after the provider-parser fix; repeat final verification on the PR head).
+- [x] Add falsifiable engine/API coverage for no-task suppression, eligible supervisor offer, wrong-recipient suppression, acceptance, decline, expiration, simultaneous task conflict, idempotency, privacy and non-interruption. Add provider coverage for distinct room destinations in generated offer and recipient-response criteria; the live Jev run exposed and fixed an activity-only `setting` assumption for the typed option union.
+- [x] Build a manager packet for all scheduled housekeeping rooms in a seeded 100-person scenario; route it through the exact Jev serializer with a fake transport, verify each room has distinct criteria, and assert the request stays within the named provider guard. This verifies packet construction and size, not live room selection.
+- [x] Prove scheduled housekeeping availability queues only the housekeeper and manager together; verify no-task manager packets contain no roster, mixed task packets include only eligible offer targets, and Jev criteria distinguish room destinations.
+- [x] Run focused tests after the final documentation and implementation changes: `.venv/Scripts/python.exe manage.py test world.test_decision world.test_rules world.test_staff_offers world.test_engine world.test_api --keepdb` (121 tests passed).
 - [x] Inspect `showmigrations --plan`, apply `migrate`, restart Django through development autoreload and verify `/api/health/` reports `schema: current`. Clear the two disposable prior runs using `clear_simulation_runs --yes` under the user's standing authorization and create a fresh run.
 - [x] Run frontend lint/build and `git diff --check`; lint retains the existing `App.jsx:367` effect warning.
 - [x] Run a bounded current-v2 100-person real-Jev scenario from 18:00 through the due kitchen-preparation offer. Run 129, seed 61402, applied 92 choices over two same-time 18:00 boundaries. Jev selected one Head Chef offer to Cook Lawrence Johnson, who accepted; three same-boundary cook claims were recorded as conflicts. Offer-created event #4954 links to task-availability event #4869 and decision 1940; acceptance #4959 links to offer #4954 and decision 1945. The task entered its existing timed activity as claimed work. Reconstructed outbound requests from frozen packets and saved provider questions/criteria using the provider's exact JSON serializer: maximum 43,545 bytes with 7 options across 92 saved Jev requests. The first resolve attempt found the provider-parser bug before transport on the task-offer packet, after 87 answers had been persisted; after the parser fix, retry reused those saved answers and recovered the stale claim after its two-minute lease. This was a same-process retry, not a process-restart test, and it did not exercise the provider-response-before-persist uncertainty. This is one seed, short horizon and one offer, not a population-behavior claim.
-- [ ] Repeat focused tests after final documentation changes, obtain fresh exact-head subagent review, resolve findings, open/merge the implementation PR into `codex/version-2-simpy` only on a green review, then fast-forward the v2 integration checkout.
+- [x] Repeat migration check, frontend lint/build and `git diff --check` after final documentation changes; migration check and diff check are clean, frontend build passes and lint retains the existing `App.jsx:367` effect warning.
+- [ ] Obtain fresh exact-head subagent review, resolve findings, merge PR #66 into `codex/version-2-simpy` only on a green review, then fast-forward the v2 integration checkout.
 
 ## Explicitly deferred
 

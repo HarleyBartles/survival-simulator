@@ -176,7 +176,8 @@ class DriveDrivenOptionsTests(SimpleTestCase):
                    "access_roles": ["staff"], "setting": "staff_only"}
         task = {"code": "kitchen-preparation:day-1",
                 "template_code": StaffWorkName.KITCHEN_PREPARATION.value,
-                "status": "available", "target_location_id": "kitchen", "owner_person_id": None}
+                "status": "available", "target_location_id": "kitchen",
+                "target_location_name": "Kitchen", "owner_person_id": None}
 
         options = evaluate_options(
             supervisor, [kitchen], reachable_location_codes={"kitchen"}, staff_tasks=[task],
@@ -203,7 +204,8 @@ class DriveDrivenOptionsTests(SimpleTestCase):
                    "access_roles": ["staff"], "setting": "staff_only"}
         task = {"code": "kitchen-preparation:day-1",
                 "template_code": StaffWorkName.KITCHEN_PREPARATION.value,
-                "status": "available", "target_location_id": "kitchen", "owner_person_id": None}
+                "status": "available", "target_location_id": "kitchen",
+                "target_location_name": "Kitchen", "owner_person_id": None}
         ineligible_report = [{"id": "receptionist", "name": "Alex Reception", "job_code": "receptionist"}]
 
         without_task = evaluate_options(
@@ -235,7 +237,8 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         ]
         offer = {"code": "kitchen-preparation:day-1",
                  "template_code": StaffWorkName.KITCHEN_PREPARATION.value,
-                 "status": "offered", "target_location_id": "kitchen", "owner_person_id": None,
+                 "status": "offered", "target_location_id": "kitchen",
+                 "target_location_name": "Kitchen", "owner_person_id": None,
                  "offered_to_person_id": "cook-1", "offered_by_person_id": "head-chef",
                  "offer_expires_at": 66_000}
         another_persons_offer = {**offer, "code": "kitchen-preparation:day-2",
@@ -266,11 +269,13 @@ class DriveDrivenOptionsTests(SimpleTestCase):
                    "access_roles": ["staff"], "setting": "staff_only"}
         tasks = [
             {"code": "kitchen-preparation:offered", "template_code": "kitchen_preparation",
-             "status": "offered", "target_location_id": "kitchen", "owner_person_id": None,
+             "status": "offered", "target_location_id": "kitchen",
+             "target_location_name": "Kitchen", "owner_person_id": None,
              "offered_to_person_id": "cook-1", "offered_by_person_id": "head-chef",
              "offer_expires_at": 66_000},
             {"code": "kitchen-preparation:paused", "template_code": "kitchen_preparation",
-             "status": "paused", "target_location_id": "kitchen", "owner_person_id": "cook-1"},
+             "status": "paused", "target_location_id": "kitchen",
+             "target_location_name": "Kitchen", "owner_person_id": "cook-1"},
         ]
 
         options = evaluate_options(cook, [kitchen], reachable_location_codes={"kitchen"}, staff_tasks=tasks)

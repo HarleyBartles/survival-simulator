@@ -662,6 +662,8 @@ class StaffTaskOfferOption(TypedModel):
     task_status: StaffWorkStatusName
     owner_person_id: str | None = None
     target_person_id: str
+    target_location_id: str
+    target_location_name: str
     offered_by_person_id: str | None = None
     offer_expires_at: int | None = Field(default=None, ge=0, strict=True)
     reason: str
@@ -810,6 +812,14 @@ class DecisionPacket(TypedModel):
                 raise ValueError(
                     f"Option {option.id!r} activity pressure does not support its intention"
                 )
+        offer_target_ids = {
+            option.target_person_id for option in self.options
+            if isinstance(option, StaffTaskOfferOption) and option.action == StaffTaskOfferActionName.OFFER
+        }
+        direct_report_ids = [report.id for report in self.direct_reports]
+        if (len(direct_report_ids) != len(set(direct_report_ids))
+                or set(direct_report_ids) != offer_target_ids):
+            raise ValueError("direct-report context must match task offer choices")
         return self
 
     @field_validator("contract_id")

@@ -432,6 +432,7 @@ def freeze_decisions(run, person_codes=None):
             person_tasks.append({
                 "code": task.code, "template_code": task.template_code,
                 "status": task.status, "target_location_id": task.target.code,
+                "target_location_name": task.target.name,
                 "owner_person_id": owner_id,
                 "offered_by_person_id": task.offered_by.code if task.offered_by_id else None,
                 "offered_to_person_id": task.offered_to.code if task.offered_to_id else None,
@@ -485,7 +486,7 @@ def freeze_decisions(run, person_codes=None):
 
 
 def _snapshot(run):
-    people = list(run.people.select_related("location").order_by("id"))
+    people = list(run.people.select_related("location", "supervisor").order_by("id"))
     active = list(run.activities.filter(status__in=OPEN_ACTIVITY_STATUSES)
                   .select_related("person", "target").order_by("created_sequence", "id"))
     task_responses = {}
@@ -500,6 +501,7 @@ def _snapshot(run):
     return {
         "simulation_time": run.simulation_time,
         "people": [{"id": person.code, "role": person.role, "job_code": person.job_code,
+                    "supervisor_id": person.supervisor.code if person.supervisor_id else None,
                     "location_id": person.location.code,
                     "intention": person.intention or None,
                     "needs": {pressure: float(getattr(person, field))

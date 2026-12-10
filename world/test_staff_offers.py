@@ -1,11 +1,13 @@
+import json
+
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 
-from world.codex import (STAFF_WORK_DEFINITIONS, StaffTaskOfferActionName,
+from world.codex import (STAFF_WORK_DEFINITIONS, DecisionPacket, StaffTaskOfferActionName,
                          StaffTaskOfferConflictName,
                          StaffTaskOfferExpiryOutcomeName, StaffWorkActionName, StaffWorkEventName,
                          StaffWorkName)
-from world.decision import DecisionError
+from world.decision import MAX_JEV_REQUEST_BYTES, DecisionError, JevProvider
 from world.models import Activity, Boundary, DecisionRequest, Person, StaffTask, WorldEvent
 from world.scenario import create_storm_hotel_run
 from world.services import _apply_boundary, advance_run, freeze_decisions
@@ -83,8 +85,92 @@ class StaffTaskOfferPacketTests(TestCase):
 
         self.assertTrue(any(option["kind"] in {"eat", "go_to_activity"} for option in packet["options"]))
         self.assertFalse(any(option["kind"] == "staff_task_offer" for option in packet["options"]))
-        self.assertEqual({report["id"] for report in packet["direct_reports"]},
-                         set(self.run.people.filter(supervisor=manager).values_list("code", flat=True)))
+        self.assertEqual(packet["direct_reports"], [])
+
+    def test_manager_packet_only_names_reports_eligible_for_offered_room_tasks(self):
+        run = create_storm_hotel_run(person_count=100, seed=20261219, provider="scripted")
+        manager = run.people.get(code="staff-manager")
+        manager.hunger = 0.9
+        manager.save(update_fields=["hunger"])
+        room_tasks = list(run.staff_tasks.filter(
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+        ).order_by("code"))
+        self.assertGreater(len(room_tasks), 1)
+        for task in room_tasks:
+            task.status = StaffTask.Status.AVAILABLE
+            task.available_at = run.simulation_time
+            task.save(update_fields=["status", "available_at"])
+
+        boundary = freeze_decisions(run, person_codes=[manager.code])
+        packet = boundary.decisions.get(person=manager).packet
+        offers = [option for option in packet["options"] if option["kind"] == "staff_task_offer"]
+
+        housekeeper = run.people.get(job_code="housekeeper")
+        self.assertEqual({report["id"] for report in packet["direct_reports"]}, {housekeeper.code})
+        self.assertEqual({option["target_person_id"] for option in offers}, {housekeeper.code})
+        self.assertEqual(len(offers), len(room_tasks))
+        self.assertEqual({option["target_location_id"] for option in offers},
+                         {task.target.code for task in room_tasks})
+        self.assertEqual({option["target_location_name"] for option in offers},
+                         {task.target.name for task in room_tasks})
+
+        typed = DecisionPacket.model_validate(packet)
+        captured = []
+
+        def transport(endpoint, body, headers, timeout):
+            captured.append(body)
+            criteria = body["questions"][typed.request_id]["criteria"]
+            option_ids = list(criteria)
+            choice = option_ids[0]
+            return 200, {"model": "jev-prototype", "usage": {}, "answers": {
+                typed.request_id: {"type": "choice", "choice": choice,
+                                  "probabilities": {option_id: float(option_id == choice)
+                                                    for option_id in option_ids}}
+            }}
+
+        JevProvider(route="typesafe", api_key="test-key", transport=transport).choose(typed)
+
+        criteria = captured[0]["questions"][typed.request_id]["criteria"]
+        offer_criteria = {option["id"]: criteria[option["id"]] for option in offers}
+        self.assertTrue(all(option["target_location_name"] in offer_criteria[option["id"]]
+                            for option in offers))
+        self.assertEqual(len(set(offer_criteria.values())), len(offers))
+        request_bytes = len(json.dumps(captured[0], separators=(",", ":"),
+                                       ensure_ascii=False).encode("utf-8"))
+        self.assertLessEqual(request_bytes, MAX_JEV_REQUEST_BYTES)
+
+    def test_scheduled_housekeeping_work_wakes_manager_and_housekeeper_together(self):
+        Person.objects.filter(run=self.run).update(
+            hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
+        )
+        task = self.run.staff_tasks.filter(
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+        ).order_by("code").first()
+        task.status = StaffTask.Status.SCHEDULED
+        task.available_at = self.run.simulation_time + 60
+        task.expires_at = task.available_at + 86_400
+        task.save(update_fields=["status", "available_at", "expires_at"])
+
+        result = advance_run(self.run)
+
+        self.assertEqual(result["simulation_time"], self.run.simulation_time + 60)
+        boundary = self.run.boundaries.order_by("sequence").last()
+        decisions = {item.person.code: item for item in boundary.decisions.select_related("person")}
+        manager = self.run.people.get(code="staff-manager")
+        housekeeper = self.run.people.get(job_code="housekeeper")
+        self.assertEqual(set(decisions), {manager.code, housekeeper.code})
+        availability = self.run.events.get(
+            kind=StaffWorkEventName.AVAILABLE.value,
+            payload__task_id=task.code,
+        )
+        self.assertIn(manager.code, availability.actors)
+        self.assertIn(housekeeper.code, availability.actors)
+        manager_options = decisions[manager.code].packet["options"]
+        self.assertTrue(any(option["kind"] == "staff_task_offer"
+                            and option["task_id"] == task.code for option in manager_options))
+        housekeeper_options = decisions[housekeeper.code].packet["options"]
+        self.assertTrue(any(option.get("kind") == "task"
+                            and option["task_id"] == task.code for option in housekeeper_options))
 
     def test_non_supervisor_gets_ordinary_task_choice_without_roster_context(self):
         cook = self.run.people.get(code="staff-cook-1")
@@ -282,7 +368,9 @@ class StaffTaskOfferPacketTests(TestCase):
             "id": f"task-offer:{task.code}:offer:{cook.code}", "kind": "staff_task_offer", "action": "offer",
             "task_id": task.code, "task_code": StaffWorkName.KITCHEN_PREPARATION.value,
             "task_status": StaffTask.Status.AVAILABLE, "owner_person_id": None,
-            "target_person_id": cook.code, "reason": "This forged roster lists the head chef's report.",
+            "target_person_id": cook.code, "target_location_id": task.target.code,
+            "target_location_name": task.target.name,
+            "reason": "This forged roster lists the head chef's report.",
             "label": "Offer kitchen preparation", "estimated_duration_seconds": 1800,
         })
         decision.packet = packet

@@ -76,6 +76,14 @@ def task_packet(*, action="accept", status="available", owner=None):
 
 
 class DecisionProviderTests(SimpleTestCase):
+    def test_packet_rejects_direct_report_context_without_a_matching_offer_choice(self):
+        raw = packet().model_dump(mode="json")
+        raw["direct_reports"] = [{"id": "staff-housekeeper", "name": "Mara Housekeeper",
+                                  "job_code": "housekeeper"}]
+
+        with self.assertRaisesRegex(ValidationError, "direct-report context must match task offer choices"):
+            DecisionPacket.model_validate(raw)
+
     def test_supervisor_can_send_a_typed_task_offer_to_an_eligible_direct_report(self):
         raw = packet().model_dump(mode="json")
         raw["person"]["role"] = "staff"
@@ -97,6 +105,8 @@ class DecisionProviderTests(SimpleTestCase):
             "task_status": "available",
             "owner_person_id": None,
             "target_person_id": "staff-cook-1",
+            "target_location_id": "kitchen",
+            "target_location_name": "Kitchen",
             "reason": "This available kitchen task is eligible for a direct-report cook.",
             "label": "Offer kitchen preparation to Morgan Cook",
             "estimated_duration_seconds": 1800,
@@ -114,21 +124,68 @@ class DecisionProviderTests(SimpleTestCase):
         raw = packet().model_dump(mode="json")
         raw["person"]["role"] = "staff"
         raw["person"]["staff_profile"] = {
-            "job_code": "head_chef", "title": "Head Chef", "department": "kitchen",
-            "reports_to": {"id": "staff-manager", "name": "Manager", "job_code": "hotel_manager"},
+            "job_code": "hotel_manager", "title": "Hotel Manager", "department": "management",
+            "reports_to": None,
         }
-        raw["direct_reports"] = [{"id": "staff-cook-1", "name": "Morgan Cook", "job_code": "cook"}]
+        raw["direct_reports"] = [{"id": "staff-housekeeper", "name": "Mara Housekeeper",
+                                  "job_code": "housekeeper"}]
         raw["staff_work_definitions"] = {
-            StaffWorkName.KITCHEN_PREPARATION.value:
-                STAFF_WORK_DEFINITIONS[StaffWorkName.KITCHEN_PREPARATION].model_dump(mode="json")
+            StaffWorkName.GUEST_ROOM_CLEANING.value:
+                STAFF_WORK_DEFINITIONS[StaffWorkName.GUEST_ROOM_CLEANING].model_dump(mode="json")
         }
         raw["options"] = [{
-            "id": "offer:kitchen-prep:day-1:staff-cook-1", "kind": "staff_task_offer",
-            "action": "offer", "task_id": "kitchen-prep:day-1",
-            "task_code": "kitchen_preparation", "task_status": "available",
-            "owner_person_id": None, "target_person_id": "staff-cook-1",
-            "reason": "This available kitchen task is eligible for a direct-report cook.",
-            "label": "Offer kitchen preparation to Morgan Cook",
+            "id": "offer:room-cleaning:room-101:staff-housekeeper", "kind": "staff_task_offer",
+            "action": "offer", "task_id": "room-cleaning:room-101",
+            "task_code": "guest_room_cleaning", "task_status": "available",
+            "owner_person_id": None, "target_person_id": "staff-housekeeper",
+            "target_location_id": "room-101", "target_location_name": "Room 101",
+            "reason": "This available guest-room cleaning task is eligible for the housekeeper.",
+            "label": "Offer guest-room cleaning in Room 101 to Mara Housekeeper",
+            "estimated_duration_seconds": 600,
+        }, {
+            "id": "offer:room-cleaning:room-102:staff-housekeeper", "kind": "staff_task_offer",
+            "action": "offer", "task_id": "room-cleaning:room-102",
+            "task_code": "guest_room_cleaning", "task_status": "available",
+            "owner_person_id": None, "target_person_id": "staff-housekeeper",
+            "target_location_id": "room-102", "target_location_name": "Room 102",
+            "reason": "This available guest-room cleaning task is eligible for the housekeeper.",
+            "label": "Offer guest-room cleaning in Room 102 to Mara Housekeeper",
+            "estimated_duration_seconds": 600,
+        }]
+        typed = DecisionPacket.model_validate(raw)
+        calls = []
+
+        def transport(endpoint, body, headers, timeout):
+            calls.append(body)
+            option_id = typed.options[0].id
+            return 200, {"model": "jev-prototype", "usage": {}, "answers": {
+                typed.request_id: {"type": "choice", "choice": option_id,
+                                  "probabilities": {option.id: 0.5 for option in typed.options}}
+            }}
+
+        answer, _ = JevProvider(route="typesafe", api_key="test-key", transport=transport).choose(typed)
+
+        self.assertEqual(answer.option_id, typed.options[0].id)
+        criterion = calls[0]["questions"][typed.request_id]["criteria"][typed.options[0].id]
+        self.assertIn("Task action: offer", criterion)
+        self.assertIn("Mara Housekeeper", criterion)
+        self.assertIn("Eligible because", criterion)
+        second_criterion = calls[0]["questions"][typed.request_id]["criteria"][typed.options[1].id]
+        self.assertIn("Room 101", criterion)
+        self.assertIn("Room 102", second_criterion)
+        self.assertNotEqual(criterion, second_criterion)
+
+    def test_jev_explains_recipient_offer_response_target_location(self):
+        raw = task_packet().model_dump(mode="json")
+        raw["options"] = [{
+            "id": "offer:kitchen-prep:day-1:accept", "kind": "staff_task_offer",
+            "action": "accept", "task_id": "kitchen-prep:day-1",
+            "task_code": "kitchen_preparation", "task_status": "offered",
+            "owner_person_id": None, "target_person_id": "p1",
+            "offered_by_person_id": "staff-head-chef", "offer_expires_at": 65_000,
+            "target_location_id": "kitchen", "target_location_name": "Kitchen",
+            "reason": "Your supervisor offered kitchen work at the kitchen.",
+            "label": "Accept: kitchen preparation in Kitchen",
             "estimated_duration_seconds": 1800,
         }]
         typed = DecisionPacket.model_validate(raw)
@@ -142,13 +199,11 @@ class DecisionProviderTests(SimpleTestCase):
                                   "probabilities": {option_id: 1.0}}
             }}
 
-        answer, _ = JevProvider(route="typesafe", api_key="test-key", transport=transport).choose(typed)
+        JevProvider(route="typesafe", api_key="test-key", transport=transport).choose(typed)
 
-        self.assertEqual(answer.option_id, typed.options[0].id)
         criterion = calls[0]["questions"][typed.request_id]["criteria"][typed.options[0].id]
-        self.assertIn("Task action: offer", criterion)
-        self.assertIn("Morgan Cook", criterion)
-        self.assertIn("Eligible because", criterion)
+        self.assertIn("Kitchen", criterion)
+        self.assertIn("Task action: accept", criterion)
 
     def test_supervisor_task_offer_requires_an_eligible_listed_direct_report(self):
         raw = packet().model_dump(mode="json")
@@ -171,6 +226,8 @@ class DecisionProviderTests(SimpleTestCase):
             "task_status": "available",
             "owner_person_id": None,
             "target_person_id": "staff-reception",
+            "target_location_id": "kitchen",
+            "target_location_name": "Kitchen",
             "reason": "The task is not eligible for the named recipient.",
             "label": "Offer kitchen preparation to reception",
             "estimated_duration_seconds": 1800,
@@ -190,6 +247,8 @@ class DecisionProviderTests(SimpleTestCase):
             "task_status": "offered",
             "owner_person_id": None,
             "target_person_id": "staff-cook-2",
+            "target_location_id": "kitchen",
+            "target_location_name": "Kitchen",
             "reason": "This offer is addressed to another cook.",
             "label": "Accept kitchen preparation",
             "estimated_duration_seconds": 1800,
