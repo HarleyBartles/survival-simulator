@@ -1,14 +1,18 @@
 import json
+import random
 from copy import deepcopy
 
 from django.test import TestCase
 from django.urls import reverse
 
-from world.bootstrap import BootstrapOpportunityName, simulate_bootstrap_day
+from world.bootstrap import (BootstrapOpportunityName, _pre_shift_meal_schedule,
+                             simulate_bootstrap_day)
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityName, IntentionName)
 from world.scenario import create_storm_hotel_run
-from world.scenario_contract import BOOTSTRAP_RULESET_ID
+from world.scenario_contract import (BOOTSTRAP_RULESET_ID, BREAKFAST_WINDOW, LIVE_START,
+                                     LUNCH_WINDOW, STAFF_SHIFT_ARRIVAL_WINDOW, STORM_START)
+from world.pressures import integrate_pressure
 
 
 def bootstrap_fixture():
@@ -22,39 +26,47 @@ def bootstrap_fixture():
          "bootstrap_public_locations": public},
         {"code": "staff-manager", "name": "Casey Example", "role": "staff", "party_code": "",
          "age": 52, "gender": "male", "job_code": "hotel_manager", "post_code": "security-post",
-         "known_location_codes": ["security-post", "corridor-f1", "lobby", "restaurant", "lounge"],
+         "known_location_codes": ["security-post", "corridor-f1", "lobby", "restaurant", "lounge", "staff-room"],
          "traits": traits.copy(), "bootstrap_public_locations": public},
         {"code": "staff-1", "name": "Taylor Example", "role": "staff", "party_code": "",
          "age": 42, "gender": "female", "job_code": "security_officer", "post_code": "security-post",
          "supervisor_code": "staff-manager",
-         "known_location_codes": ["security-post", "corridor-f1", "lobby", "restaurant", "lounge"],
+         "known_location_codes": ["security-post", "corridor-f1", "lobby", "restaurant", "lounge", "staff-room"],
          "traits": traits.copy(), "bootstrap_public_locations": public},
     ]
     locations = [
-        {"code": "room-1", "name": "Room 1", "activities": ["rest", "watch_tv", "read"],
-         "capacities": {"rest": 2, "watch_tv": 2, "read": 2}, "access_roles": ["guest", "staff"],
+        {"code": "room-1", "name": "Room 1", "activities": ["rest", "watch_tv", "read", "drink_water"],
+         "capacities": {"rest": 2, "watch_tv": 2, "read": 2, "drink_water": 2},
+         "access_roles": ["guest", "staff"],
          "known_to_roles": ["staff"],
          "party_code": "party-1", "setting": "private"},
-        {"code": "corridor-f1", "name": "Floor 1 corridor", "activities": [], "capacities": {},
+        {"code": "corridor-f1", "name": "Floor 1 corridor", "activities": ["drink_water"],
+         "capacities": {"drink_water": 100},
          "access_roles": ["guest", "staff"], "known_to_roles": ["guest", "staff"],
          "party_code": "", "setting": "quiet_public"},
-        {"code": "lobby", "name": "Lobby", "activities": ["read"], "capacities": {"read": 2},
+        {"code": "lobby", "name": "Lobby", "activities": ["read", "drink_water"],
+         "capacities": {"read": 2, "drink_water": 100},
          "access_roles": ["guest", "staff"], "known_to_roles": ["guest", "staff"],
          "party_code": "", "setting": "quiet_public"},
-        {"code": "restaurant", "name": "Restaurant", "activities": ["eat"], "capacities": {"eat": 2},
+        {"code": "restaurant", "name": "Restaurant", "activities": ["eat", "drink_water"],
+         "capacities": {"eat": 2, "drink_water": 100},
          "access_roles": ["guest", "staff"], "known_to_roles": ["guest", "staff"],
          "party_code": "", "setting": "dining"},
         {"code": "lounge", "name": "Lounge", "activities": ["drink_water", "watch_tv", "play_games", "read"],
          "capacities": {"drink_water": 2, "watch_tv": 2, "play_games": 2, "read": 2},
          "access_roles": ["guest", "staff"], "known_to_roles": ["guest", "staff"],
          "party_code": "", "setting": "communal"},
-        {"code": "security-post", "name": "Security post", "activities": [], "capacities": {},
+        {"code": "security-post", "name": "Security post", "activities": ["drink_water"],
+         "capacities": {"drink_water": 12},
          "access_roles": ["staff"], "known_to_roles": ["staff"],
+         "party_code": "", "setting": "staff_only"},
+        {"code": "staff-room", "name": "Staff room", "activities": ["drink_water"],
+         "capacities": {"drink_water": 12}, "access_roles": ["staff"], "known_to_roles": ["staff"],
          "party_code": "", "setting": "staff_only"},
     ]
     pairs = [("room-1", "corridor-f1", 25), ("corridor-f1", "lobby", 30),
              ("lobby", "restaurant", 35), ("lobby", "lounge", 35),
-             ("security-post", "corridor-f1", 30)]
+             ("security-post", "corridor-f1", 30), ("staff-room", "corridor-f1", 30)]
     connections = [{"origin": origin, "destination": destination, "travel_seconds": seconds}
                    for origin, destination, seconds in pairs]
     connections.extend({"origin": edge["destination"], "destination": edge["origin"],
@@ -73,6 +85,178 @@ class HotelBootstrapKnowledgeTests(TestCase):
             with self.subTest(location=location.code):
                 self.assertIn("drink_water", location.activities)
                 self.assertGreaterEqual(location.capacities["drink_water"], location.occupant_capacity)
+
+    def test_guest_meal_events_are_inside_declared_windows(self):
+        profiles, locations, connections = bootstrap_fixture()
+        result = simulate_bootstrap_day(profiles, locations, connections, seed=713)
+
+        guest_codes = {profile["code"] for profile in profiles if profile["role"] == "guest"}
+        meals = [event for event in result["events"]
+                 if event["kind"] == "bootstrap_activity_completed"
+                 and event["payload"].get("activity_code") == "eat"
+                 and event["actors"][0] in guest_codes]
+
+        self.assertTrue(meals, "the fixed population should produce eligible day-one guest meals")
+        meal_duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds
+        for event in meals:
+            self.assertTrue(any(start <= event["payload"]["meal_time"]
+                                and event["payload"]["meal_time"] + meal_duration <= end
+                                for start, end in (BREAKFAST_WINDOW, LUNCH_WINDOW)),
+                            f"guest meal completed outside breakfast/lunch: {event}")
+            self.assertEqual(event["location"], "restaurant")
+            self.assertTrue(event["payload"].get("meal_window"))
+
+    def test_each_staff_member_eats_after_waking_before_shift(self):
+        profiles, locations, connections = bootstrap_fixture()
+        result = simulate_bootstrap_day(profiles, locations, connections, seed=713)
+
+        for profile in (item for item in profiles if item["role"] == "staff"):
+            with self.subTest(person=profile["code"]):
+                meals = [event for event in result["events"]
+                         if event["kind"] == "bootstrap_activity_completed"
+                         and event["payload"].get("activity_code") == "eat"
+                         and profile["code"] in event["actors"]]
+                wake = next(event for event in result["events"]
+                            if event["kind"] == "person_woke_for_day"
+                            and profile["code"] in event["actors"])
+                shift = next(event for event in result["events"]
+                             if event["kind"] == "staff_arrived_for_shift"
+                             and profile["code"] in event["actors"])
+
+                self.assertEqual(len(meals), 1)
+                self.assertLess(wake["time"], meals[0]["time"])
+                self.assertLess(meals[0]["time"], shift["time"])
+                self.assertEqual(meals[0]["location"], "staff-room")
+                self.assertTrue(meals[0]["payload"].get("meal_window"))
+                self.assertTrue(any(start <= meals[0]["payload"]["meal_time"]
+                                    and meals[0]["payload"]["meal_time"] +
+                                    ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds <= end
+                                    for start, end in (BREAKFAST_WINDOW, LUNCH_WINDOW)))
+
+        shift_hydration = [event for event in result["events"]
+                           if event["kind"] == "bootstrap_activity_completed"
+                           and event["payload"].get("activity_code") == ActivityName.DRINK_WATER.value
+                           and event["location"] == "security-post"
+                           and event["time"] < STORM_START]
+        self.assertTrue(shift_hydration, "staff at their post should hydrate when thirst reaches its threshold")
+
+    def test_staff_shift_edge_moves_only_when_meal_needs_the_time(self):
+        duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds
+        early_wake = 6 * 3_600 + 30 * 60
+        requested_arrival = STAFF_SHIFT_ARRIVAL_WINDOW[0]
+        breakfast, meal_at, arrival = _pre_shift_meal_schedule(
+            random.Random(4), early_wake, requested_arrival, post_travel_seconds=90)
+
+        self.assertEqual(breakfast, "breakfast")
+        self.assertEqual(arrival, requested_arrival)
+        self.assertGreaterEqual(meal_at, max(BREAKFAST_WINDOW[0], early_wake))
+        self.assertLessEqual(meal_at + duration + 90, arrival)
+
+        late_wake = BREAKFAST_WINDOW[1] - 60
+        lunch, meal_at, arrival = _pre_shift_meal_schedule(
+            random.Random(4), late_wake, BREAKFAST_WINDOW[1] + 60, post_travel_seconds=90)
+
+        self.assertEqual(lunch, "lunch")
+        self.assertGreater(arrival, BREAKFAST_WINDOW[1] + 60)
+        self.assertLessEqual(meal_at + duration + 90, arrival)
+        self.assertLessEqual(arrival, STAFF_SHIFT_ARRIVAL_WINDOW[1])
+
+    def test_meal_and_water_records_drive_handoff_pressures(self):
+        profiles, locations, connections = bootstrap_fixture()
+        result = simulate_bootstrap_day(profiles, locations, connections, seed=713)
+
+        for activity_code, need_name, effect in (("eat", "hunger", -0.25),
+                                                  ("drink_water", "thirst", -0.3)):
+            events_by_person = {}
+            for event in result["events"]:
+                if (event["kind"] == "bootstrap_activity_completed"
+                        and event["payload"].get("activity_code") == activity_code):
+                    events_by_person[event["actors"][0]] = event
+            self.assertTrue(events_by_person, f"no recorded {activity_code} completion found")
+            event_keys = {event["key"] for event in result["events"]}
+            for person_code, event in events_by_person.items():
+                with self.subTest(activity=activity_code, person=person_code):
+                    reference_key = ("last_meal_reference" if activity_code == "eat"
+                                     else "last_water_reference")
+                    self.assertIn(event["payload"][reference_key], event_keys)
+                    self.assertLess(event["payload"]["needs_before"][need_name], 1.0)
+                    self.assertAlmostEqual(event["payload"]["needs_after"][need_name],
+                                           max(0.0, event["payload"]["needs_before"][need_name] + effect))
+                    final_value = result["people"][person_code]["needs"][need_name]
+                    growth_per_hour = PRESSURE_DEFINITIONS[need_name].growth_per_hour
+                    expected = event["payload"]["needs_after"][need_name]
+                    if growth_per_hour:
+                        expected = integrate_pressure(expected, growth_per_hour, LIVE_START - event["time"])
+                    self.assertAlmostEqual(final_value, expected, places=9)
+
+    def test_meal_history_replays_and_varies_by_seed(self):
+        profiles, locations, connections = bootstrap_fixture()
+
+        def meals(seed):
+            result = simulate_bootstrap_day(profiles, locations, connections, seed=seed)
+            return [(event["actors"][0], event["time"], event["location"],
+                     event["payload"].get("meal_window"))
+                    for event in result["events"]
+                    if event["kind"] == "bootstrap_activity_completed"
+                    and event["payload"].get("activity_code") == "eat"]
+
+        first = meals(713)
+        replay = meals(713)
+        variant = meals(714)
+
+        self.assertTrue(first)
+        self.assertEqual(first, replay)
+        self.assertNotEqual(first, variant)
+
+    def test_guest_outside_during_meal_window_does_not_eat_at_hotel(self):
+        profiles, locations, connections = bootstrap_fixture()
+        guest_code = next(profile["code"] for profile in profiles if profile["role"] == "guest")
+        outside_window = None
+        result = None
+        for seed in range(24):
+            candidate = simulate_bootstrap_day(profiles, locations, connections, seed=seed)
+            outing = next((event for event in candidate["events"]
+                           if event["kind"] == "guest_day_outing_started"
+                           and guest_code in event["actors"]
+                           and event["time"] < LUNCH_WINDOW[1]
+                           and event["payload"]["planned_return_at"] > LUNCH_WINDOW[0]), None)
+            if outing is not None:
+                outside_window = outing
+                result = candidate
+                break
+
+        self.assertIsNotNone(outside_window, "the fixed seed range should include an outing overlapping lunch")
+        return_at = outside_window["payload"]["planned_return_at"]
+        hotel_meals = [event for event in result["events"]
+                       if event["kind"] == "bootstrap_activity_completed"
+                       and event["payload"].get("activity_code") == ActivityName.EAT.value
+                       and event["location"] == "restaurant"
+                       and guest_code in event["actors"]
+                       and outside_window["time"] <= event["time"] < return_at]
+
+        self.assertFalse(hotel_meals)
+
+    def test_offsite_guest_meals_are_need_grounded_and_stay_off_hotel_map(self):
+        profiles, locations, connections = bootstrap_fixture()
+        meal_records = []
+        for seed in range(48):
+            result = simulate_bootstrap_day(profiles, locations, connections, seed=seed)
+            event_keys = {event["key"] for event in result["events"]}
+            meal_records.extend((event, event_keys) for event in result["events"]
+                                if event["kind"] == "bootstrap_activity_completed"
+                                and event["payload"].get("activity_code") == ActivityName.EAT.value
+                                and event["payload"].get("location_code") == "offsite")
+
+        self.assertTrue(meal_records, "the fixed seed range should include need-driven offsite meals")
+        meal_duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds
+        hunger_threshold = PRESSURE_DEFINITIONS["hunger"].offers_at
+        for event, event_keys in meal_records:
+            self.assertIsNone(event["location"])
+            self.assertGreaterEqual(event["payload"]["needs_before"]["hunger"], hunger_threshold)
+            self.assertTrue(any(start <= event["payload"]["meal_time"]
+                                and event["payload"]["meal_time"] + meal_duration <= end
+                                for start, end in (BREAKFAST_WINDOW, LUNCH_WINDOW)))
+            self.assertIn(event["causal_key"], event_keys)
 
     def test_new_runs_get_fresh_seeds_and_explicit_seed_can_replay(self):
         def create(seed=None):
@@ -164,6 +348,10 @@ class HotelBootstrapKnowledgeTests(TestCase):
             self.assertEqual(payload["intention_code"], selected["intention_code"])
             self.assertEqual(payload["activity_code"], selected["activity_code"])
             self.assertTrue(payload["eligible_pairs"])
+            if selected["activity_code"] is None:
+                self.assertIsNone(selected["intention_code"])
+                self.assertEqual(payload["selected"], BootstrapOpportunityName.SKIP_OFFSITE_MEAL.value)
+                continue
             activity = ActivityName(selected["activity_code"])
             intention = IntentionName(selected["intention_code"])
             self.assertEqual(INTENTION_DEFINITIONS[intention].pressure,
