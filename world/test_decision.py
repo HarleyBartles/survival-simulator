@@ -208,6 +208,14 @@ class DecisionProviderTests(SimpleTestCase):
         with self.assertRaises(ValidationError):
             DecisionPacket.model_validate(raw)
 
+    def test_frozen_packet_rejects_an_activity_outside_its_role_setting_eligibility(self):
+        raw = packet().model_dump(mode="json")
+        eat = next(option for option in raw["options"] if option["activity_code"] == "eat")
+        eat["setting"] = "private"
+
+        with self.assertRaisesRegex(ValidationError, "not eligible for this person's role and setting"):
+            DecisionPacket.model_validate(raw)
+
     def test_frozen_packets_reject_invalid_shared_catalog_values(self):
         invalid_catalog_edits = [
             ("pressure threshold", "pressure_definitions", "hunger", ("offers_at",), 1.01),

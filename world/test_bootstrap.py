@@ -75,16 +75,22 @@ def bootstrap_fixture():
 
 
 class HotelBootstrapKnowledgeTests(TestCase):
-    def test_hotel_water_is_offered_at_each_interior_location(self):
+    def test_hotel_water_is_offered_only_at_declared_tap_locations(self):
         run = create_storm_hotel_run(person_count=12, seed=61_308)
 
         locations = list(run.locations.order_by("code"))
+        water_activity = ActivityName.DRINK_WATER.value
+        expected = {"kitchen", "lounge", "restaurant", "staff-room", "security-post"}
+        expected.update(location.code for location in locations if location.code.startswith("room-"))
+        offered = {location.code for location in locations if water_activity in location.activities}
 
-        self.assertGreater(len(locations), 0)
+        self.assertEqual(offered, expected)
         for location in locations:
             with self.subTest(location=location.code):
-                self.assertIn("drink_water", location.activities)
-                self.assertGreaterEqual(location.capacities["drink_water"], location.occupant_capacity)
+                if location.code in expected:
+                    self.assertGreaterEqual(location.capacities[water_activity], location.occupant_capacity)
+                else:
+                    self.assertNotIn(water_activity, location.capacities)
 
     def test_guest_meal_events_are_inside_declared_windows(self):
         profiles, locations, connections = bootstrap_fixture()

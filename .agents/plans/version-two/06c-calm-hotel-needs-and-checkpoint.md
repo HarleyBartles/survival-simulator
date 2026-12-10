@@ -119,7 +119,7 @@
 - [x] Verify v7 ruleset identity, second-resolution clock, person location, current activity, task outcome, local water choices and causal trail in the UI. The short v7 Jev and scripted samples do not establish calibrated need distributions or full-population real-Jev behavior.
 - [x] Update the feature map and roadmap with the results and limits. Close Stage 6c as a bounded diagnostic; move the measured 100-person packet overflow to the finite 6d.1 prerequisite before manager-directed choices. Keep automated PR #63 consent/refusal/silence coverage distinct from the empty-room live UI path.
 - [x] Run the backend test suite, migration check, Django check, frontend lint/build and `git diff --check` on the final source and documentation.
-- [ ] Commit the bounded checkpoint and fixture corrections, obtain a fresh exact-head review, resolve findings, merge into `codex/version-2-simpy` only on green, then fast-forward the integration checkout.
+- [x] Commit the bounded checkpoint and fixture corrections, obtain a fresh exact-head review, resolve findings, merge into `codex/version-2-simpy` only on green, then fast-forward the integration checkout (PR #64 merged as `261be64`).
 
 ### Stage 6c outcome and limits
 

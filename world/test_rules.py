@@ -185,6 +185,35 @@ class DriveDrivenOptionsTests(SimpleTestCase):
 
         self.assertFalse(any(option.target_location_id == "lounge" for option in options))
 
+    def test_staff_work_access_does_not_offer_personal_activities_in_guest_bedrooms(self):
+        staff = PersonState(
+            id="staff-cook", name="Casey Cook", role="staff", age=30, gender="female",
+            party_code=None, conditions={}, location_id="staff-room",
+            known_location_codes=["room-a", "staff-room", "lounge"],
+            needs={"hunger": 0.1, "thirst": 0.1, "fatigue": 0.8,
+                   "recreation": 0.8, "danger": 0.0},
+            traits={"composure": 0.5, "risk_tolerance": 0.5, "social_preference": 0.5},
+            staff_profile={"job_code": "cook", "title": "Cook", "department": "kitchen",
+                           "reports_to": {"id": "head-chef", "name": "Chef", "job_code": "head_chef"}},
+        )
+        locations = [
+            {"id": "room-a", "name": "Room A", "activities": ["read", "rest", "watch_tv"],
+             "access_roles": ["guest", "staff"], "party_code": "party-a", "setting": "private"},
+            {"id": "staff-room", "name": "Staff room", "activities": ["read", "rest", "watch_tv"],
+             "access_roles": ["staff"], "setting": "staff_only"},
+            {"id": "lounge", "name": "Lounge", "activities": ["read", "watch_tv", "play_games"],
+             "access_roles": ["guest", "staff"], "setting": "communal"},
+        ]
+
+        options = build_options(staff, locations)
+        personal_options = [option for option in options if isinstance(option, DecisionOption)]
+
+        self.assertFalse(any(option.target_location_id == "room-a" for option in personal_options))
+        self.assertTrue(any(option.activity_code == "rest" and option.target_location_id is None
+                            for option in personal_options))
+        self.assertTrue(any(option.activity_code == "watch_tv" and option.target_location_id == "lounge"
+                            for option in personal_options))
+
     def test_lounge_drink_is_not_a_thirst_option(self):
         self.assertNotIn("drink", {activity.value for activity in ActivityName})
 
@@ -395,16 +424,16 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         self.assertNotIn("room-b", targets)
         self.assertNotIn("staff-room", targets)
 
-    def test_staff_can_access_guest_room_even_when_it_is_party_assigned(self):
+    def test_staff_room_access_does_not_grant_personal_use_of_guest_room_amenities(self):
         person = guest().model_copy(update={"id": "staff-1", "role": "staff", "party_code": None,
                                             "known_location_codes": ["room-a", "room-b", "lounge", "staff-room"]})
 
         options = build_options(person, hotel_locations())
 
-        self.assertIn(("watch_tv", None), {(option.activity_code, option.target_location_id)
-                                             for option in options})
-        self.assertIn(("read", "staff-room"), {(option.activity_code, option.target_location_id)
-                                                 for option in options})
+        pairs = {(option.activity_code, option.target_location_id) for option in options}
+        self.assertNotIn(("watch_tv", None), pairs)
+        self.assertNotIn(("read", None), pairs)
+        self.assertIn(("read", "staff-room"), pairs)
 
     def test_an_unknown_location_is_not_an_eligible_opportunity(self):
         person = guest().model_copy(update={"known_location_codes": ["room-a"]})

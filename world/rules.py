@@ -126,6 +126,9 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             continue
         for activity_code, activity_name in declared_activities:
             definition = ACTIVITY_DEFINITIONS[activity_name]
+            if not any(eligibility.role == person.role and setting_name in eligibility.settings
+                       for eligibility in definition.eligible_contexts):
+                continue
             same_location = location["id"] == person.location_id
             if definition.local_only and not same_location:
                 continue

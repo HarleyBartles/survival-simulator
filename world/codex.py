@@ -10,7 +10,7 @@ from world.knowledge import KnownEvidence, KnownUnderstanding
 from world.scenario_contract import LIVE_START
 
 
-CONTRACT_VERSION = 13
+CONTRACT_VERSION = 14
 CONTRACT_ID = "hotel-person-decision"
 
 
@@ -207,11 +207,17 @@ class PressureDefinition(TypedModel):
     model_field: str
 
 
+class ActivityContextEligibility(TypedModel):
+    role: Literal["guest", "staff"]
+    settings: list[SettingName] = Field(min_length=1)
+
+
 class ActivityDefinition(TypedModel):
     pressure: PressureName
     duration_seconds: int = Field(gt=0, strict=True)
     effect: dict[PressureName, SignedPressureEffect]
     ongoing_effects_per_hour: dict[PressureName, SignedPressureEffect] = Field(default_factory=dict)
+    eligible_contexts: list[ActivityContextEligibility] = Field(min_length=1)
     local_only: StrictBool = False
     verb: str
     local_label: str
@@ -300,6 +306,7 @@ CODEX = {
     "privacy": "A normalized setting scalar: 0 means no privacy and 1 means full privacy.",
     "social_opportunity": "A normalized setting scalar: 0 means no social opportunity and 1 means the highest modeled opportunity.",
     "activity_effect": "A signed change to a normalized pressure applied once when an activity completes; the resulting pressure is clamped to 0 through 1.",
+    "eligible_activity_context": "A role and setting pair in which an activity may be offered; physical location access alone does not grant permission to use every activity there.",
     "activity_ongoing_effect": "An additional signed per-hour pressure change applied only while the activity is in its running service phase; it is added to baseline pressure growth and is separate from completion effects.",
     "simulation_time": "Integer simulated seconds since Day 1 00:00, never wall time; 64,800 seconds is Day 1 18:00.",
     "evidence": "A source-attributed record available to one person; learned time is distinct from the world time it describes.",
@@ -355,26 +362,68 @@ PRESSURE_DEFINITIONS = {
 ACTIVITY_DEFINITIONS = {
     ActivityName.EAT: ActivityDefinition(pressure=PressureName.HUNGER, duration_seconds=600,
                                          effect={PressureName.HUNGER: -0.75}, verb="Eat",
+                                         eligible_contexts=[
+                                             ActivityContextEligibility(role="guest", settings=[SettingName.DINING]),
+                                             ActivityContextEligibility(role="staff", settings=[SettingName.DINING]),
+                                         ],
                                          local_label="Eat here", remote_label="Eat at {location}"),
     ActivityName.DRINK_WATER: ActivityDefinition(pressure=PressureName.THIRST, duration_seconds=60,
                                                  effect={PressureName.THIRST: -0.3}, local_only=True,
+                                                 eligible_contexts=[
+                                                     ActivityContextEligibility(
+                                                         role="guest", settings=[SettingName.PRIVATE,
+                                                                                 SettingName.COMMUNAL,
+                                                                                 SettingName.DINING]),
+                                                     ActivityContextEligibility(
+                                                         role="staff", settings=[SettingName.COMMUNAL,
+                                                                                 SettingName.DINING,
+                                                                                 SettingName.STAFF_ONLY]),
+                                                 ],
                                                  verb="Drink water", local_label="Drink water here",
                                                  remote_label="Drink water at {location}"),
     ActivityName.REST: ActivityDefinition(pressure=PressureName.FATIGUE, duration_seconds=1_200,
                                           effect={PressureName.FATIGUE: -0.3},
                                           ongoing_effects_per_hour={PressureName.FATIGUE: -0.14}, verb="Rest",
+                                          eligible_contexts=[
+                                              ActivityContextEligibility(role="guest", settings=[SettingName.PRIVATE]),
+                                              ActivityContextEligibility(role="staff", settings=[SettingName.STAFF_ONLY]),
+                                          ],
                                           local_label="Rest here", remote_label="Rest at {location}"),
     ActivityName.WATCH_TV: ActivityDefinition(pressure=PressureName.RECREATION, duration_seconds=1_800,
                                               effect={PressureName.RECREATION: -0.3}, verb="Watch TV",
+                                              eligible_contexts=[
+                                                  ActivityContextEligibility(role="guest", settings=[
+                                                      SettingName.PRIVATE, SettingName.COMMUNAL]),
+                                                  ActivityContextEligibility(role="staff", settings=[
+                                                      SettingName.STAFF_ONLY, SettingName.COMMUNAL]),
+                                              ],
                                               local_label="Watch TV here", remote_label="Watch TV at {location}"),
     ActivityName.READ: ActivityDefinition(pressure=PressureName.RECREATION, duration_seconds=1_200,
                                           effect={PressureName.RECREATION: -0.2}, verb="Read",
+                                          eligible_contexts=[
+                                              ActivityContextEligibility(role="guest", settings=[
+                                                  SettingName.PRIVATE, SettingName.COMMUNAL,
+                                                  SettingName.QUIET_PUBLIC]),
+                                              ActivityContextEligibility(role="staff", settings=[
+                                                  SettingName.STAFF_ONLY, SettingName.COMMUNAL,
+                                                  SettingName.QUIET_PUBLIC]),
+                                          ],
                                           local_label="Read here", remote_label="Read at {location}"),
     ActivityName.PLAY_GAMES: ActivityDefinition(pressure=PressureName.RECREATION, duration_seconds=1_800,
                                                 effect={PressureName.RECREATION: -0.25}, verb="Play games",
+                                                eligible_contexts=[
+                                                    ActivityContextEligibility(role="guest", settings=[
+                                                        SettingName.COMMUNAL]),
+                                                    ActivityContextEligibility(role="staff", settings=[
+                                                        SettingName.COMMUNAL]),
+                                                ],
                                                 local_label="Play games here", remote_label="Play games at {location}"),
     ActivityName.SHELTER: ActivityDefinition(pressure=PressureName.DANGER, duration_seconds=300,
                                              effect={PressureName.DANGER: -0.1}, verb="Take shelter",
+                                             eligible_contexts=[
+                                                 ActivityContextEligibility(role="guest", settings=list(SettingName)),
+                                                 ActivityContextEligibility(role="staff", settings=list(SettingName)),
+                                             ],
                                              local_label="Take shelter here", remote_label="Take shelter at {location}"),
 }
 SETTING_DEFINITIONS = {
@@ -668,6 +717,10 @@ class DecisionPacket(TypedModel):
             if intention is None:
                 raise ValueError(f"Option {option.id!r} has no declared intention definition")
             activity = ACTIVITY_DEFINITIONS[ActivityName(option.activity_code)]
+            if not any(context.role == self.person.role
+                       and SettingName(option.setting) in context.settings
+                       for context in activity.eligible_contexts):
+                raise ValueError(f"Option {option.id!r} is not eligible for this person's role and setting")
             if activity.pressure != intention.pressure:
                 raise ValueError(
                     f"Option {option.id!r} activity pressure does not support its intention"
