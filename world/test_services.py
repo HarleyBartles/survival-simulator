@@ -14,7 +14,8 @@ from world.models import (Activity, Boundary, Connection, DecisionRequest, Evide
                           RoomVisitRequest, RoomVisitResponse, StaffTask, StaffTaskResponse, WorldEvent)
 from world.services import (_apply_boundary, _snapshot, advance_run, create_run,
                              create_room_visit_request, freeze_decisions, resolve_decisions,
-                             serialize_person, _validate_staff_task_scope)
+                             route_between, serialize_person, _adjacency,
+                             _validate_staff_task_scope)
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import LIVE_START, ROOM_VISIT_RESPONSE_WINDOW_SECONDS
 
@@ -62,6 +63,14 @@ class StaffWorkOpportunityTests(TestCase):
             location=other_room,
         )
         Person.objects.filter(pk__in=[item.pk for item in guests]).update(location=task.target)
+        # This fixture is about the housekeeping response deadline, not unrelated
+        # need thresholds that can create earlier decision boundaries.
+        Person.objects.filter(run=run).update(
+            hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
+        )
+        # Keep one independent drive available so a later decision can prove
+        # the housekeeper carries their new observation into a real packet.
+        Person.objects.filter(pk=housekeeper.pk).update(recreation=0.8)
         task.status = StaffTask.Status.CLAIMED
         task.owner = housekeeper
         task.save(update_fields=["status", "owner"])
@@ -908,13 +917,17 @@ class StaffWorkOpportunityTests(TestCase):
         resolve_decisions(run, provider_name="scripted")
         person = run.people.get(code="guest-001")
         Activity.objects.filter(run=run).update(status=Activity.Status.CANCELLED, open_token=None)
+        Person.objects.filter(run=run).exclude(pk=person.pk).update(
+            hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
+        )
         prior_decision = person.decisions.order_by("id").first()
         target = run.locations.get(code="restaurant")
         target.activities = [code for code in target.activities if code != "eat"]
         target.save(update_fields=["activities"])
         person.location = target
         person.hunger = 0.8
-        person.save(update_fields=["location", "hunger"])
+        person.recreation = 0.8
+        person.save(update_fields=["location", "hunger", "recreation"])
         activity = Activity.objects.create(
             run=run, person=person, kind="pursue_activity", activity_code="eat",
             status=Activity.Status.RUNNING, origin=person.location, target=target, route=[],
@@ -967,10 +980,20 @@ class StaffWorkOpportunityTests(TestCase):
             self.assertEqual(run.people.get(pk=person_id).decisions.count(), count)
 
     def test_completed_intention_outcome_keeps_its_decision_causal_link(self):
-        run = create_run(person_count=12, seed=20261212, provider="scripted")
-        resolve_decisions(run, provider_name="scripted")
+        run = create_storm_hotel_run(person_count=12, seed=20261212, provider="scripted")
         person = run.people.get(code="guest-001")
         room = run.locations.get(party_code=person.party_code)
+        Person.objects.filter(run=run).exclude(pk=person.pk).update(
+            hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
+        )
+        person.location = room
+        person.hunger = 0
+        person.thirst = 0
+        person.fatigue = 0
+        person.recreation = 0.55
+        person.save(update_fields=["location", "hunger", "thirst", "fatigue", "recreation"])
+        freeze_decisions(run, person_codes=[person.code])
+        resolve_decisions(run, provider_name="scripted")
         person.location = room
         person.recreation = 0.55
         person.intention = "recreation"
@@ -1003,10 +1026,13 @@ class StaffWorkOpportunityTests(TestCase):
     def test_unreachable_known_lounge_does_not_enter_frozen_options(self):
         run = create_storm_hotel_run(person_count=12, seed=20261211, provider="scripted")
         person = run.people.get(code="guest-001")
+        room = run.locations.get(party_code=person.party_code)
+        person.location = room
         person.recreation = 0.8
-        person.save(update_fields=["recreation"])
-        Connection.objects.filter(run=run, origin__code="corridor-f0", destination__code="stairs-f0").delete()
-        Connection.objects.filter(run=run, origin__code="stairs-f0", destination__code="corridor-f0").delete()
+        person.save(update_fields=["location", "recreation"])
+        Connection.objects.filter(run=run, origin__code="corridor-f1", destination__code="stairs-f1").delete()
+        Connection.objects.filter(run=run, origin__code="stairs-f1", destination__code="corridor-f1").delete()
+        self.assertIsNone(route_between(_adjacency(run), room.code, "lounge"))
 
         boundary = freeze_decisions(run, person_codes=[person.code])
 

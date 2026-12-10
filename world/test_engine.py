@@ -32,6 +32,32 @@ def shared_resource_snapshot():
 
 
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_simultaneous_local_water_activities_do_not_queue(self):
+        state = {
+            "simulation_time": 0,
+            "people": [
+                {"id": person_id, "location_id": "lounge", "needs": {
+                    "hunger": 0.0, "thirst": 0.5, "fatigue": 0.0, "recreation": 0.0}}
+                for person_id in ("p1", "p2")
+            ],
+            "locations": [{"id": "lounge", "activities": ["drink_water"],
+                           "capacities": {"drink_water": 2}}],
+            "connections": [],
+            "activities": [
+                {"id": index, "person_id": person_id, "activity_code": "drink_water",
+                 "target_location_id": "lounge", "route": [], "route_index": 0,
+                 "stage": "service", "status": "running", "remaining_seconds": 60,
+                 "duration_seconds": 60, "created_sequence": index}
+                for index, person_id in enumerate(("p1", "p2"), start=1)
+            ],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 60)
+        self.assertEqual([activity["status"] for activity in result["activities"]], ["complete", "complete"])
+        self.assertTrue(all(person["needs"]["thirst"] < 0.5 for person in result["people"]))
+
     def test_room_visit_arrival_keeps_other_same_time_completion_and_task_events(self):
         state = {
             "simulation_time": 100,
@@ -41,7 +67,7 @@ class ReconstructedSimPyTests(SimpleTestCase):
                      "hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0}},
                 {"id": "guest", "role": "guest", "location_id": "restaurant",
                  "intention": "obtain_food", "needs": {
-                     "hunger": 0.5, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0}},
+                     "hunger": 0.95, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0}},
                 {"id": "cook", "role": "staff", "job_code": "cook", "location_id": "kitchen",
                  "needs": {"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0}},
             ],
@@ -78,8 +104,8 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertEqual(result["simulation_time"], 110)
         self.assertEqual(result["activities"][0]["status"], "waiting_access")
         self.assertEqual(result["activities"][1]["status"], "complete")
-        self.assertGreater(result["people"][1]["needs"]["hunger"], 0.25)
-        self.assertLess(result["people"][1]["needs"]["hunger"], 0.3)
+        self.assertGreater(result["people"][1]["needs"]["hunger"], 0.2)
+        self.assertLess(result["people"][1]["needs"]["hunger"], 0.21)
         self.assertIsNone(result["people"][1]["intention"])
         self.assertEqual(result["staff_tasks"][1]["status"], "available")
         self.assertEqual({event["kind"] for event in result["events"]}, {
@@ -490,10 +516,10 @@ class ReconstructedSimPyTests(SimpleTestCase):
             "locations": [
                 {"id": "room", "activities": ["rest"], "capacities": {}},
                 {"id": "corridor", "activities": [], "capacities": {}},
-                {"id": "lounge", "activities": ["drink"], "capacities": {"drink": 2}},
+                {"id": "lounge", "activities": ["watch_tv"], "capacities": {"watch_tv": 2}},
             ],
             "connections": [],
-            "activities": [{"id": 1, "person_id": "p1", "activity_code": "drink", "target_location_id": "lounge",
+            "activities": [{"id": 1, "person_id": "p1", "activity_code": "watch_tv", "target_location_id": "lounge",
                 "route": [{"to": "corridor", "seconds": 5}, {"to": "lounge", "seconds": 7}],
                 "route_index": 0, "stage": "travel", "status": "running", "remaining_seconds": 5,
                 "duration_seconds": 600, "created_sequence": 1}],
@@ -521,12 +547,12 @@ class ReconstructedSimPyTests(SimpleTestCase):
             ],
             "locations": [
                 {"id": "room", "activities": [], "capacities": {}},
-                {"id": "lounge", "activities": ["drink"], "capacities": {"drink": 1}},
+                {"id": "lounge", "activities": ["watch_tv"], "capacities": {"watch_tv": 1}},
                 {"id": "restaurant", "activities": ["eat"], "capacities": {"eat": 1}},
             ],
             "connections": [],
             "activities": [
-                {"id": 1, "person_id": "p-arriving", "activity_code": "drink", "target_location_id": "lounge",
+                {"id": 1, "person_id": "p-arriving", "activity_code": "watch_tv", "target_location_id": "lounge",
                  "route": [{"to": "lounge", "seconds": 10}], "route_index": 0, "stage": "travel",
                  "status": "running", "remaining_seconds": 10, "duration_seconds": 15, "created_sequence": 1},
                 {"id": 2, "person_id": "p-finishing", "activity_code": "eat", "target_location_id": "restaurant",

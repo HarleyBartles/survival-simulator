@@ -1,7 +1,7 @@
 from django.test import SimpleTestCase
 from pydantic import ValidationError
 
-from world.codex import (DecisionOption, PersonState, RoomVisitAccessActionName,
+from world.codex import (ActivityName, DecisionOption, PersonState, RoomVisitAccessActionName,
                          RoomVisitAccessOption, RoomVisitResponseActionName,
                          RoomVisitResponseOption, StaffJobName, StaffWorkName, StaffWorkOption)
 from world.knowledge import EvidenceRecord
@@ -51,7 +51,7 @@ def hotel_locations():
          "access_roles": ["guest", "staff"], "party_code": "party-a", "setting": "private"},
         {"id": "room-b", "name": "Room B", "activities": ["rest", "watch_tv", "read"],
          "access_roles": ["guest", "staff"], "party_code": "party-b", "setting": "private"},
-        {"id": "lounge", "name": "Lounge", "activities": ["drink", "watch_tv", "read", "play_games"],
+        {"id": "lounge", "name": "Lounge", "activities": ["drink_water", "watch_tv", "read", "play_games"],
          "access_roles": ["guest", "staff"], "setting": "communal"},
         {"id": "staff-room", "name": "Staff room", "activities": ["rest", "read"],
          "access_roles": ["staff"], "setting": "staff_only"},
@@ -162,6 +162,32 @@ class PersonalUnderstandingTests(SimpleTestCase):
 
 
 class DriveDrivenOptionsTests(SimpleTestCase):
+    def test_thirsty_person_gets_local_water_option(self):
+        person = guest({"hunger": 0.1, "thirst": 0.4, "fatigue": 0.1,
+                        "recreation": 0.1, "danger": 0.0})
+        room = {"id": "room-a", "name": "Room A", "activities": ["drink_water"],
+                "access_roles": ["guest", "staff"], "party_code": "party-a", "setting": "private"}
+
+        options = build_options(person, [room])
+        water = [option for option in options if option.intention_code.value == "quench_thirst"]
+
+        self.assertEqual(len(water), 1)
+        self.assertEqual(water[0].activity_code, "drink_water")
+        self.assertIsNone(water[0].target_location_id)
+
+    def test_local_only_water_is_not_offered_as_a_remote_destination(self):
+        person = guest({"hunger": 0.1, "thirst": 0.4, "fatigue": 0.1,
+                        "recreation": 0.1, "danger": 0.0})
+        lounge = {"id": "lounge", "name": "Lounge", "activities": ["drink_water"],
+                  "access_roles": ["guest", "staff"], "setting": "communal"}
+
+        options = build_options(person, [lounge])
+
+        self.assertFalse(any(option.target_location_id == "lounge" for option in options))
+
+    def test_lounge_drink_is_not_a_thirst_option(self):
+        self.assertNotIn("drink", {activity.value for activity in ActivityName})
+
     def test_frozen_packet_can_compete_between_a_need_and_an_eligible_duty(self):
         person = PersonState(
             id="cook-1", name="Casey Cook", role="staff", age=30, gender="female",

@@ -9,11 +9,13 @@ import random
 import simpy
 
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
+                         ActivityName,
                          SETTING_DEFINITIONS, IntentionName, PersonState, PressureName, SettingName,
                          StaffJobName, StaffProfile, StaffSupervisor, STAFF_JOB_DEFINITIONS)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.rules import build_options
-from world.scenario_contract import BOOTSTRAP_START, LIVE_START, STORM_START
+from world.scenario_contract import (BOOTSTRAP_START, LIVE_START, MEAL_WINDOWS,
+                                     STAFF_SHIFT_ARRIVAL_WINDOW, STORM_START)
 
 
 DAY_SECONDS = 24 * 60 * 60
@@ -23,6 +25,9 @@ SLEEP_RECOVERY_PER_HOUR = 0.072
 
 class BootstrapOpportunityName(StrEnum):
     DAY_OUTING = "day_outing"
+    PRE_SHIFT_MEAL = "pre_shift_meal"
+    OFFSITE_MEAL = "offsite_meal"
+    SKIP_OFFSITE_MEAL = "skip_offsite_meal"
 
 EVENT = {
     "STAY_STARTED": "guest_stay_started",
@@ -30,6 +35,7 @@ EVENT = {
     "CHOICE": "bootstrap_choice_made",
     "ACTIVITY_STARTED": "bootstrap_activity_started",
     "ACTIVITY_COMPLETED": "bootstrap_activity_completed",
+    "ACTIVITY_SKIPPED": "bootstrap_activity_skipped",
     "INTENTION_COMPLETED": "bootstrap_intention_completed",
     "INTENTION_UNSUPPORTED": "bootstrap_intention_no_longer_supported",
     "OUTING_STARTED": "guest_day_outing_started",
@@ -38,6 +44,8 @@ EVENT = {
     "CHECKIN_SCHEDULED": "guest_checkin_scheduled",
     "HOTEL_ARRIVAL": "guest_arrived_at_hotel",
     "CHECKIN_COMPLETED": "guest_checkin_completed",
+    "STAFF_COMMUTE_STARTED": "staff_commute_started",
+    "STAFF_HOTEL_ARRIVAL": "staff_arrived_at_hotel",
     "WEATHER_EXPOSURE": "person_exposed_to_storm_rain",
     "STAFF_ARRIVED": "staff_arrived_for_shift",
     "WOKE": "person_woke_for_day",
@@ -91,12 +99,36 @@ def _route(graph, origin, destination):
     return list(reversed(result))
 
 
+def _pre_shift_meal_schedule(rng, wake_at, requested_arrival, post_travel_seconds,
+                             hotel_arrival_at=None):
+    """Fit one seeded staff meal into the latest feasible window before shift."""
+    duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds
+    latest_shift_arrival = STAFF_SHIFT_ARRIVAL_WINDOW[1]
+    earliest_meal_at = wake_at if hotel_arrival_at is None else max(wake_at, hotel_arrival_at)
+    for meal_window, (window_start, window_end) in reversed(MEAL_WINDOWS):
+        earliest = max(window_start, earliest_meal_at)
+        latest = min(window_end - duration,
+                     requested_arrival - post_travel_seconds - duration)
+        if earliest <= latest:
+            return meal_window, rng.randint(earliest, latest), requested_arrival
+    for meal_window, (window_start, window_end) in reversed(MEAL_WINDOWS):
+        earliest = max(window_start, earliest_meal_at)
+        latest = window_end - duration
+        if (earliest <= latest
+                and earliest + duration + post_travel_seconds <= latest_shift_arrival):
+            meal_at = rng.randint(earliest, latest)
+            arrival = max(requested_arrival, meal_at + duration + post_travel_seconds)
+            return meal_window, meal_at, arrival
+    raise ValueError("no feasible staff meal window before the latest shift arrival")
+
+
 def _initial_history(profile, rng, stay_days, events):
     """Create compact prior-day events; needs below are derived from their times."""
     code = profile["code"]
     room = profile.get("room_code", profile.get("post_code", "offsite"))
     public_locations = profile["bootstrap_public_locations"]
     last_at = {}
+    last_reference = {}
     stay_started_at = None
     if stay_days:
         stay_started_at = -stay_days * DAY_SECONDS + rng.randint(8 * 3_600, 16 * 3_600)
@@ -109,14 +141,14 @@ def _initial_history(profile, rng, stay_days, events):
             continue
         # A compact daily routine records only state-relevant completed activities.
         meal_time = day * DAY_SECONDS + rng.randint(17 * 3_600, 20 * 3_600)
-        drink_time = day * DAY_SECONDS + rng.randint(19 * 3_600, 22 * 3_600)
+        water_time = day * DAY_SECONDS + rng.randint(19 * 3_600, 22 * 3_600)
         wake_time = day * DAY_SECONDS + rng.randint(6 * 3_600, 9 * 3_600)
         leisure_time = day * DAY_SECONDS + rng.randint(18 * 3_600, 22 * 3_600)
         routine_locations = (public_locations if stay_days else
-                             {name: [OUTSIDE] for name in ("food", "drink", "recreation")})
+                             {name: [OUTSIDE] for name in ("food", "recreation")})
         routine = [
             (meal_time, "meal", rng.choice(routine_locations["food"])),
-            (drink_time, "drink", rng.choice(routine_locations["drink"])),
+            (water_time, "water", room if stay_days else OUTSIDE),
             (wake_time, "wake", room if stay_days else OUTSIDE),
             (leisure_time, "leisure", rng.choice(routine_locations["recreation"])),
         ]
@@ -128,15 +160,16 @@ def _initial_history(profile, rng, stay_days, events):
                            "actors": [code], "location": location,
                            "payload": {"activity": action, "day_offset": day,
                                        "source": "compressed_seeded_daily_routine"}})
-            if action in ("meal", "drink", "wake", "leisure"):
+            if action in ("meal", "water", "wake", "leisure"):
                 last_at[action] = at
+                last_reference[action] = key
     if not last_at:
         raise ValueError("bootstrap must generate at least one prior routine day")
     needs = {
         "hunger": integrate_pressure(0, _RATES_PER_HOUR["hunger"],
                                       max(0, BOOTSTRAP_START - last_at["meal"])),
         "thirst": integrate_pressure(0, _RATES_PER_HOUR["thirst"],
-                                     max(0, BOOTSTRAP_START - last_at["drink"])),
+                                     max(0, BOOTSTRAP_START - last_at["water"])),
         "fatigue": integrate_pressure(0, _RATES_PER_HOUR["fatigue"],
                                       max(0, BOOTSTRAP_START - last_at["wake"])),
         "recreation": integrate_pressure(0, _RATES_PER_HOUR["recreation"],
@@ -146,6 +179,8 @@ def _initial_history(profile, rng, stay_days, events):
     # The person is asleep from midnight. The first night of sleep is already
     # underway at the bootstrap boundary, so subtract its elapsed recovery.
     needs["fatigue"] = integrate_pressure(needs["fatigue"], -SLEEP_RECOVERY_PER_HOUR, 2 * 3_600)
+    profile["_last_meal_reference"] = last_reference.get("meal")
+    profile["_last_water_reference"] = last_reference.get("water")
     return needs
 
 
@@ -233,7 +268,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
         reachable = []
         for item in locations:
             code = item["code"]
-            if code.startswith("room-") and code != profile["room_code"]:
+            if code.startswith("room-") and code != profile.get("room_code"):
                 continue
             if _route(graph, profile["location_code"], code) is not None:
                 reachable.append({"id": code, "name": item["name"], "activities": item["activities"],
@@ -298,6 +333,136 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                  "reason": option.reason}
                 for option in options]
 
+    def local_hydration(profile, decision_parent, basis):
+        """Complete one due local-water choice using the shared activity catalog."""
+        options = [option for option in activity_options(profile)
+                   if option.activity_code == ActivityName.DRINK_WATER.value]
+        if not options:
+            return None
+        selected, offered = choose_option(profile, options)
+        option = selected[2]
+        previous_intention = profile.get("intention")
+        profile["intention"] = option.intention_code.value
+        choice_key = emit(
+            env.now, EVENT["CHOICE"], [profile["code"]], profile["location_code"],
+            causal_key=decision_parent,
+            payload={"offered": offered, "eligible_pairs": pair_evidence(options),
+                     "selected": option.id, "prior_intention": previous_intention,
+                     "intention_code": profile["intention"],
+                     "activity_code": option.activity_code, "basis": basis})
+        resource_key = (profile["location_code"], option.activity_code)
+        if resource_key not in resources:
+            location = location_by_code[profile["location_code"]]
+            capacity = max(1, location.get("capacities", {}).get(option.activity_code, 1))
+            resources[resource_key] = simpy.Resource(env, capacity=capacity)
+        start_key = emit(
+            env.now, EVENT["ACTIVITY_STARTED"], [profile["code"]], profile["location_code"],
+            causal_key=choice_key,
+            payload={"activity_code": option.activity_code,
+                     "last_water_reference": profile.get("_last_water_reference"),
+                     "duration_seconds": option.estimated_duration_seconds})
+        with resources[resource_key].request() as request:
+            yield request
+            accrue(profile["code"], env.now)
+            yield env.timeout(option.estimated_duration_seconds)
+        accrue(profile["code"], env.now)
+        need_name = PressureName.THIRST.value
+        needs_before = profile["needs"][need_name]
+        effect = _EFFECTS[option.activity_code][need_name]
+        profile["needs"][need_name] = clamp_pressure(needs_before + effect)
+        completion_key = emit(
+            env.now, EVENT["ACTIVITY_COMPLETED"], [profile["code"]], profile["location_code"],
+            causal_key=start_key,
+            payload={"activity_code": option.activity_code,
+                     "needs_before": {need_name: needs_before},
+                     "needs_after": profile["needs"].copy(),
+                     "last_water_reference": profile.get("_last_water_reference")})
+        profile["_last_water_reference"] = completion_key
+        threshold = PRESSURE_DEFINITIONS[PressureName.THIRST].offers_at
+        if profile["needs"][need_name] < threshold:
+            emit(env.now, EVENT["INTENTION_COMPLETED"], [profile["code"]], profile["location_code"],
+                 causal_key=completion_key,
+                 payload={"intention_code": profile["intention"], "pressure": need_name,
+                          "pressure_value": profile["needs"][need_name], "threshold": threshold})
+            profile["intention"] = None
+        return completion_key
+
+    def offsite_meal(profile, meal_window, latest_completion_at, decision_parent):
+        """Roll a need-weighted meal choice while the person is outside the hotel."""
+        window_start, window_end = dict(MEAL_WINDOWS)[meal_window]
+        duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds
+        earliest = max(env.now, window_start)
+        latest = min(window_end - duration, latest_completion_at - duration)
+        if earliest > latest:
+            return None
+        meal_at = rngs[profile["code"]].randint(earliest, latest)
+        if env.now < meal_at:
+            yield env.timeout(meal_at - env.now)
+            accrue(profile["code"], env.now)
+        pressure_name = PressureName.HUNGER.value
+        pressure = profile["needs"][pressure_name]
+        threshold = PRESSURE_DEFINITIONS[PressureName.HUNGER].offers_at
+        if pressure < threshold:
+            return None
+        meal_weight = max(0.02, pressure)
+        skip_weight = max(0.02, 1 - pressure)
+        options = [
+            {"id": BootstrapOpportunityName.OFFSITE_MEAL.value,
+             "activity_code": ActivityName.EAT.value,
+             "intention_code": IntentionName.OBTAIN_FOOD.value,
+             "weight": round(meal_weight, 4),
+             "reason": f"hunger pressure is {pressure:.2f}, above the meal threshold {threshold:.2f}"},
+            {"id": BootstrapOpportunityName.SKIP_OFFSITE_MEAL.value,
+             "activity_code": None, "intention_code": None,
+             "weight": round(skip_weight, 4),
+             "reason": "continue the current offsite routine without stopping to eat"},
+        ]
+        total = meal_weight + skip_weight
+        selected = (options[0] if rngs[profile["code"]].random() * total < meal_weight else options[1])
+        choice_key = emit(
+            env.now, EVENT["CHOICE"], [profile["code"]], OUTSIDE,
+            causal_key=decision_parent,
+            payload={"offered": [{"id": item["id"], "weight": item["weight"]} for item in options],
+                     "eligible_pairs": options,
+                     "selected": selected["id"],
+                     "intention_code": selected["intention_code"],
+                     "activity_code": selected["activity_code"],
+                     "meal_window": meal_window,
+                     "basis": "offsite_meal_need_pressure_seeded_choice"})
+        if selected["id"] == BootstrapOpportunityName.SKIP_OFFSITE_MEAL.value:
+            return choice_key
+        profile["intention"] = IntentionName.OBTAIN_FOOD.value
+        profile["intention_cause_key"] = choice_key
+        start_key = emit(
+            env.now, EVENT["ACTIVITY_STARTED"], [profile["code"]], OUTSIDE,
+            causal_key=choice_key,
+            payload={"location_code": OUTSIDE, "activity_code": ActivityName.EAT.value,
+                     "meal_window": meal_window, "meal_time": int(env.now),
+                     "last_meal_reference": profile.get("_last_meal_reference"),
+                     "duration_seconds": duration})
+        yield env.timeout(duration)
+        accrue(profile["code"], env.now)
+        hunger_before = profile["needs"][pressure_name]
+        effect = _EFFECTS[ActivityName.EAT.value][pressure_name]
+        profile["needs"][pressure_name] = clamp_pressure(hunger_before + effect)
+        completion_key = emit(
+            env.now, EVENT["ACTIVITY_COMPLETED"], [profile["code"]], OUTSIDE,
+            causal_key=start_key,
+            payload={"location_code": OUTSIDE, "activity_code": ActivityName.EAT.value,
+                     "meal_window": meal_window, "meal_time": int(env.now - duration),
+                     "needs_before": {pressure_name: hunger_before},
+                     "needs_after": profile["needs"].copy(),
+                     "last_meal_reference": profile.get("_last_meal_reference")})
+        profile["_last_meal_reference"] = completion_key
+        if profile["needs"][pressure_name] < threshold:
+            emit(env.now, EVENT["INTENTION_COMPLETED"], [profile["code"]], OUTSIDE,
+                 causal_key=completion_key,
+                 payload={"intention_code": profile["intention"], "pressure": pressure_name,
+                          "pressure_value": profile["needs"][pressure_name], "threshold": threshold})
+            profile["intention"] = None
+            profile["intention_cause_key"] = None
+        return completion_key
+
     def move_to(profile, destination, cause_key):
         code = profile["code"]
         path = _route(graph, profile["location_code"], destination)
@@ -340,7 +505,27 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             seconds = seconds_to_threshold(value, threshold, _RATES_PER_HOUR.get(need, 0))
             if seconds is not None:
                 waits.append(seconds)
+        waits.extend(start - env.now for _, (start, _) in MEAL_WINDOWS if start > env.now)
         return min(waits, default=LIVE_START - env.now)
+
+    def meal_window_for(profile, option):
+        if option.activity_code != ActivityName.EAT.value:
+            return None
+        target = option.target_location_id or profile["location_code"]
+        path = _route(graph, profile["location_code"], target)
+        if path is None:
+            return None
+        duration = option.estimated_duration_seconds
+        travel_seconds = sum(segment["seconds"] for segment in path)
+        target_location = location_by_code[target]
+        capacity = max(1, target_location.get("capacities", {}).get(ActivityName.EAT.value, 1))
+        resource = resources.get((target, ActivityName.EAT.value))
+        occupied = (resource.count + len(resource.queue)) if resource is not None else 0
+        queue_delay = (occupied // capacity) * duration
+        service_start = env.now + travel_seconds + queue_delay
+        service_end = service_start + duration
+        return next((name for name, (start, end) in MEAL_WINDOWS
+                     if start <= service_start and service_end <= end), None)
 
     def sleep_until_waking(profile):
         code = profile["code"]
@@ -358,6 +543,16 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
         code = profile["code"]
         while env.now < STORM_START:
             options = activity_options(profile)
+            meal_windows = {}
+            feasible_options = []
+            for option in options:
+                if option.activity_code == ActivityName.EAT.value:
+                    meal_window = meal_window_for(profile, option)
+                    if meal_window is None:
+                        continue
+                    meal_windows[option.id] = meal_window
+                feasible_options.append(option)
+            options = feasible_options
             if not options:
                 review = min(next_need_review(profile), STORM_START - env.now)
                 if review <= 0:
@@ -367,25 +562,33 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                 continue
             selected, offered = choose_option(profile, options)
             option = selected[2]
+            meal_window = meal_windows.get(option.id)
             previous_intention = profile.get("intention")
             profile["intention"] = option.intention_code.value
+            choice_payload = {"offered": offered, "eligible_pairs": pair_evidence(options),
+                              "selected": option.id,
+                              "prior_intention": previous_intention,
+                              "intention_code": profile["intention"],
+                              "activity_code": option.activity_code,
+                              "basis": "need_pressure_weighted_seeded_choice"}
+            if meal_window is not None:
+                choice_payload["meal_window"] = meal_window
             choice_key = emit(env.now, EVENT["CHOICE"], [code], profile["location_code"],
                               causal_key=decision_parent,
-                              payload={"offered": offered, "eligible_pairs": pair_evidence(options),
-                                       "selected": option.id,
-                                       "prior_intention": previous_intention,
-                                       "intention_code": profile["intention"],
-                                       "activity_code": option.activity_code,
-                                       "basis": "need_pressure_weighted_seeded_choice"})
+                              payload=choice_payload)
             profile["intention_cause_key"] = choice_key
             target = option.target_location_id or profile["location_code"]
             if option.target_location_id:
                 yield from move_to(profile, target, choice_key)
+            start_payload = {"activity_code": option.activity_code, "setting": option.setting,
+                             "target": target, "duration_seconds": option.estimated_duration_seconds}
+            if meal_window is not None:
+                start_payload["meal_window"] = meal_window
+                start_payload["last_meal_reference"] = profile.get("_last_meal_reference")
+            elif option.activity_code == ActivityName.DRINK_WATER.value:
+                start_payload["last_water_reference"] = profile.get("_last_water_reference")
             start_key = emit(env.now, EVENT["ACTIVITY_STARTED"], [code], target,
-                             causal_key=choice_key,
-                             payload={"activity_code": option.activity_code, "setting": option.setting,
-                                      "target": target,
-                                      "duration_seconds": option.estimated_duration_seconds})
+                             causal_key=choice_key, payload=start_payload)
             resource_key = (target, option.activity_code)
             if resource_key not in resources:
                 capacity = max(1, location_by_code[target].get("capacities", {}).get(option.activity_code, 1))
@@ -393,16 +596,41 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             with resources[resource_key].request() as request:
                 yield request
                 accrue(code, env.now)
+                if meal_window is not None:
+                    window_end = dict(MEAL_WINDOWS)[meal_window][1]
+                    if env.now + option.estimated_duration_seconds > window_end:
+                        skipped_key = emit(
+                            env.now, EVENT["ACTIVITY_SKIPPED"], [code], target,
+                            causal_key=start_key,
+                            payload={"activity_code": option.activity_code,
+                                     "meal_window": meal_window,
+                                     "reason": "meal_window_closes_before_service_can_finish",
+                                     "window_closes_at": window_end})
+                        decision_parent = skipped_key
+                        continue
+                meal_time = int(env.now)
                 yield env.timeout(option.estimated_duration_seconds)
             accrue(code, env.now, _ONGOING_EFFECTS_PER_HOUR.get(option.activity_code))
+            needs_before = {need: profile["needs"].get(need, 0)
+                            for need in _EFFECTS.get(option.activity_code, {})}
             for need, effect in _EFFECTS.get(option.activity_code, {}).items():
                 profile["needs"][need] = clamp_pressure(profile["needs"].get(need, 0) + effect)
             profile["location_code"] = target
+            completion_payload = {"activity_code": option.activity_code, "setting": option.setting,
+                                  "target": target, "needs_before": needs_before,
+                                  "needs_after": profile["needs"].copy()}
+            if meal_window is not None:
+                completion_payload["meal_window"] = meal_window
+                completion_payload["meal_time"] = meal_time
+                completion_payload["last_meal_reference"] = profile.get("_last_meal_reference")
+            elif option.activity_code == ActivityName.DRINK_WATER.value:
+                completion_payload["last_water_reference"] = profile.get("_last_water_reference")
             completion_key = emit(env.now, EVENT["ACTIVITY_COMPLETED"], [code], target,
-                                  causal_key=start_key,
-                                  payload={"activity_code": option.activity_code, "setting": option.setting,
-                                           "target": target,
-                                           "needs_after": profile["needs"]})
+                                  causal_key=start_key, payload=completion_payload)
+            if meal_window is not None:
+                profile["_last_meal_reference"] = completion_key
+            elif option.activity_code == ActivityName.DRINK_WATER.value:
+                profile["_last_water_reference"] = completion_key
             intention_code = profile.get("intention")
             if intention_code:
                 intention = INTENTION_DEFINITIONS[IntentionName(intention_code)]
@@ -421,14 +649,22 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
         code = profile["code"]
         rng = rngs[code]
         if profile["bootstrap_mode"] == "same_day_checkin":
-            yield from sleep_until_waking(profile)
+            _, wake_key = yield from sleep_until_waking(profile)
             # Arrival completes by 17:50, leaving time to enter the assigned room.
             completion = rng.randint(12 * 3_600, 17 * 3_600 + 40 * 60)
             travel = rng.randint(12 * 60, 35 * 60)
             departure = max(env.now, completion - travel - 8 * 60)
+            departure_parent = wake_key
+            for meal_window, _ in MEAL_WINDOWS:
+                meal_key = yield from offsite_meal(profile, meal_window, departure, departure_parent)
+                if meal_key is not None:
+                    departure_parent = meal_key
+                if env.now >= departure:
+                    break
             if env.now < departure:
                 yield env.timeout(departure - env.now)
             checkin_key = emit(env.now, EVENT["CHECKIN_STARTED"], [code], None,
+                               causal_key=departure_parent,
                                payload={"planned_completion": completion, "travel_seconds": travel})
             outside_cause[code] = checkin_key
             arrival_time = env.now + travel
@@ -503,9 +739,16 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                                        "destination": "offsite_day_activity",
                                        "planned_return_at": planned_return})
             outside_cause[code] = return_key
+            meal_parent = return_key
+            for meal_window, (window_start, window_end) in MEAL_WINDOWS:
+                if planned_return <= window_start or env.now >= window_end:
+                    continue
+                meal_key = yield from offsite_meal(profile, meal_window, planned_return, meal_parent)
+                if meal_key is not None:
+                    meal_parent = meal_key
             if planned_return > STORM_START:
                 yield storm_event
-                expose_to_rain(code, return_key)
+                expose_to_rain(code, outside_cause.get(code))
                 travel = rng.randint(15 * 60, 60 * 60)
             else:
                 yield env.timeout(max(0, planned_return - env.now))
@@ -525,13 +768,107 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
     def staff_process(profile):
         code = profile["code"]
         rng = rngs[code]
-        yield from sleep_until_waking(profile)
-        arrival = rng.randint(9 * 3_600, 15 * 3_600 + 30 * 60)
+        _, wake_key = yield from sleep_until_waking(profile)
+        arrival = rng.randint(*STAFF_SHIFT_ARRIVAL_WINDOW)
+        meal_location = "staff-room"
+        hotel_entry_route = _route(graph, "lobby", meal_location)
+        if hotel_entry_route is None:
+            raise RuntimeError(f"lobby cannot reach staff meal location for {code}")
+        hotel_entry_seconds = sum(segment["seconds"] for segment in hotel_entry_route)
+        commute_seconds = rng.randint(15 * 60, 60 * 60)
+        hotel_arrival_at = env.now + commute_seconds + hotel_entry_seconds
+        post_route = _route(graph, meal_location, profile["post_code"])
+        if post_route is None:
+            raise RuntimeError(f"staff meal location cannot reach post for {code}")
+        post_travel_seconds = sum(segment["seconds"] for segment in post_route)
+        meal_window, meal_at, arrival = _pre_shift_meal_schedule(
+            rng, env.now, arrival, post_travel_seconds, hotel_arrival_at=hotel_arrival_at)
+        meal_duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds
+
+        commute_key = emit(
+            env.now, EVENT["STAFF_COMMUTE_STARTED"], [code], None, causal_key=wake_key,
+            payload={"from": OUTSIDE, "to": "lobby", "travel_seconds": commute_seconds,
+                     "planned_hotel_arrival": int(env.now + commute_seconds)})
+        yield env.timeout(commute_seconds)
+        accrue(code, env.now)
+        profile["location_code"] = "lobby"
+        hotel_arrival_key = emit(
+            env.now, EVENT["STAFF_HOTEL_ARRIVAL"], [code], "lobby", causal_key=commute_key,
+            payload={"from": OUTSIDE, "to": "lobby", "travel_seconds": commute_seconds})
+        moved = yield from move_to(profile, meal_location, hotel_arrival_key)
+        if not moved:
+            raise RuntimeError(f"staff meal location is unreachable for {code}")
+        if env.now < meal_at:
+            yield env.timeout(meal_at - env.now)
+            accrue(code, env.now)
+        meal_choice_key = emit(
+            env.now, EVENT["CHOICE"], [code], meal_location, causal_key=hotel_arrival_key,
+            payload={"offered": [{"id": BootstrapOpportunityName.PRE_SHIFT_MEAL.value,
+                                   "weight": 1.0}],
+                     "eligible_pairs": [{"id": BootstrapOpportunityName.PRE_SHIFT_MEAL.value,
+                                         "activity_code": ActivityName.EAT.value,
+                                         "intention_code": IntentionName.OBTAIN_FOOD.value,
+                                         "meal_window": meal_window}],
+                     "selected": BootstrapOpportunityName.PRE_SHIFT_MEAL.value,
+                     "intention_code": IntentionName.OBTAIN_FOOD.value,
+                     "activity_code": ActivityName.EAT.value,
+                     "meal_window": meal_window,
+                     "meal_time": int(meal_at),
+                     "planned_shift_arrival": int(arrival),
+                     "basis": "seeded_pre_shift_meal_window"})
+        meal_start_key = emit(
+            env.now, EVENT["ACTIVITY_STARTED"], [code], meal_location, causal_key=meal_choice_key,
+            payload={"activity_code": ActivityName.EAT.value,
+                     "meal_window": meal_window,
+                     "meal_time": int(env.now),
+                     "last_meal_reference": profile.get("_last_meal_reference"),
+                     "duration_seconds": meal_duration})
+        yield env.timeout(meal_duration)
+        accrue(code, env.now)
+        hunger_before = profile["needs"][PressureName.HUNGER.value]
+        hunger_effect = _EFFECTS[ActivityName.EAT.value][PressureName.HUNGER.value]
+        profile["needs"][PressureName.HUNGER.value] = clamp_pressure(hunger_before + hunger_effect)
+        meal_completion_key = emit(
+            env.now, EVENT["ACTIVITY_COMPLETED"], [code], meal_location, causal_key=meal_start_key,
+            payload={"activity_code": ActivityName.EAT.value, "meal_window": meal_window,
+                     "meal_time": int(env.now - meal_duration),
+                     "needs_before": {PressureName.HUNGER.value: hunger_before},
+                     "needs_after": profile["needs"].copy(),
+                     "last_meal_reference": profile.get("_last_meal_reference")})
+        profile["_last_meal_reference"] = meal_completion_key
+        pre_shift_ready_key = meal_completion_key
+
+        water_completion_key = yield from local_hydration(
+            profile, meal_completion_key, "seeded_local_need_choice")
+        if water_completion_key is not None:
+            pre_shift_ready_key = water_completion_key
+
+        if profile["location_code"] != profile["post_code"]:
+            yield from move_to(profile, profile["post_code"], pre_shift_ready_key)
         if env.now < arrival:
             yield env.timeout(arrival - env.now)
+            accrue(code, env.now)
         profile["location_code"] = profile["post_code"]
-        emit(env.now, EVENT["STAFF_ARRIVED"], [code], profile["post_code"],
-             payload={"job_code": profile["job_code"], "shift_arrival": int(env.now)})
+        shift_event = emit(env.now, EVENT["STAFF_ARRIVED"], [code], profile["post_code"],
+                           causal_key=pre_shift_ready_key,
+                           payload={"job_code": profile["job_code"], "shift_arrival": int(env.now)})
+        while env.now < STORM_START:
+            water_completion_key = yield from local_hydration(
+                profile, shift_event, "local_hydration_while_on_shift")
+            if water_completion_key is not None:
+                shift_event = water_completion_key
+                continue
+            remaining = STORM_START - env.now
+            threshold_wait = seconds_to_threshold(
+                profile["needs"][PressureName.THIRST.value],
+                PRESSURE_DEFINITIONS[PressureName.THIRST].offers_at,
+                _RATES_PER_HOUR[PressureName.THIRST.value],
+            )
+            wait_seconds = remaining if threshold_wait is None else min(remaining, threshold_wait)
+            if wait_seconds <= 0:
+                break
+            yield env.timeout(wait_seconds)
+            accrue(code, env.now)
 
     env = simpy.Environment(initial_time=BOOTSTRAP_START)
     storm_event = env.event()
@@ -561,6 +898,8 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
         profile.pop("_traits", None)
         profile.pop("_returning", None)
         profile.pop("intention_cause_key", None)
+        profile.pop("_last_meal_reference", None)
+        profile.pop("_last_water_reference", None)
         profile.pop("bootstrap_public_locations", None)
     events.sort(key=lambda item: (item["time"], item["key"]))
     return {"people": people, "events": events, "simulation_time": LIVE_START,

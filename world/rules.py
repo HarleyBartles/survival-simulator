@@ -126,6 +126,9 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             continue
         for activity_code, activity_name in declared_activities:
             definition = ACTIVITY_DEFINITIONS[activity_name]
+            same_location = location["id"] == person.location_id
+            if definition.local_only and not same_location:
+                continue
             pressure_name = definition.pressure
             intention_name = INTENTION_FOR_PRESSURE.get(pressure_name)
             if intention_name is None:
@@ -135,7 +138,6 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             pressure = person.needs.get(pressure_name)
             if pressure is None or not threshold <= pressure <= 1:
                 continue
-            same_location = location["id"] == person.location_id
             if same_location:
                 label = definition.local_label
                 option_kind = activity_name.value

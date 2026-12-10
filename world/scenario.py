@@ -8,7 +8,7 @@ from django.db import transaction
 from faker import Faker
 
 from world.bootstrap import EVENT as BOOTSTRAP_EVENT, simulate_bootstrap_day
-from world.codex import (StaffJobName, StaffWorkEventName, StaffWorkName,
+from world.codex import (ActivityName, StaffJobName, StaffWorkEventName, StaffWorkName,
                          STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS, StaffWorkStatusName,
                          StaffWorkTargetScopeName)
 from world.models import Connection, Evidence, Location, Person, Run, StaffTask, WorldEvent
@@ -125,8 +125,9 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
         ("security-post", "Security post", 0, 500, 540, 300, 150, 12, [], {}, ["staff"], "", "staff_only"),
         ("corridor-f0", "Ground floor corridor", 0, 220, 400, 580, 140, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
         ("restaurant", "Restaurant", 0, 350, 0, 250, 400, 100, ["eat"], {"eat": 4}, ["guest", "staff"], "", "dining"),
-        ("lounge", "Lounge", 0, 100, 0, 250, 400, 100, ["drink", "watch_tv", "play_games", "read"],
-         {"drink": 2, "watch_tv": 4, "play_games": 4, "read": 4}, ["guest", "staff"], "", "communal"),
+        ("lounge", "Lounge", 0, 100, 0, 250, 400, 100, ["drink_water", "watch_tv", "play_games", "read"],
+         {"drink_water": 100, "watch_tv": 4, "play_games": 4, "read": 4},
+         ["guest", "staff"], "", "communal"),
         ("stairs-f0", "Ground floor stairs", 0, 0, 400, 220, 244, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
     ]
     for floor in range(1, FLOOR_COUNT):
@@ -138,7 +139,11 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
         code: Location.objects.create(
             run=run, code=code, name=name, floor=floor, x=x + width / 2, y=y + height / 2,
             map_geometry={"x": x, "y": y, "width": width, "height": height},
-            occupant_capacity=occupant_capacity, activities=activities, capacities=capacities,
+            occupant_capacity=occupant_capacity,
+            activities=sorted(set(activities) | {ActivityName.DRINK_WATER.value}),
+            capacities={**capacities,
+                        ActivityName.DRINK_WATER.value: max(
+                            occupant_capacity, capacities.get(ActivityName.DRINK_WATER.value, 0))},
             access_roles=access_roles,
             known_to_roles=[Person.Role.STAFF] if setting == "staff_only" else
             [Person.Role.GUEST, Person.Role.STAFF],
@@ -184,8 +189,10 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
             run=run, code=room_code, name=f"Room {room_index + 1}", floor=floor,
             x=room_x + 52.5, y=room_y + 77.5,
             map_geometry=room_geometry,
-            occupant_capacity=size, activities=["rest", "watch_tv", "read"],
-            capacities={"rest": size, "watch_tv": size, "read": size},
+            occupant_capacity=size,
+            activities=["rest", "watch_tv", "read", ActivityName.DRINK_WATER.value],
+            capacities={"rest": size, "watch_tv": size, "read": size,
+                        ActivityName.DRINK_WATER.value: size},
             access_roles=["guest", "staff"], known_to_roles=[Person.Role.STAFF],
             party_code=party_code, setting="private",
         )
@@ -215,9 +222,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
         Connection.objects.create(run=run, origin=locations[destination], destination=locations[origin],
                                   travel_seconds=duration, door=door)
 
-    public_locations = {
-        "food": ["restaurant"], "drink": ["lounge"], "recreation": ["lounge"],
-    }
+    public_locations = {"food": ["restaurant"], "recreation": ["lounge"]}
     profiles = []
     guest_number = 1
     for party in parties:
