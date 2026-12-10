@@ -34,6 +34,7 @@ class Location(models.Model):
     activities = models.JSONField(default=list)
     capacities = models.JSONField(default=dict)
     access_roles = models.JSONField(default=list)
+    known_to_roles = models.JSONField(default=list)
     party_code = models.CharField(max_length=80, blank=True)
     setting = models.CharField(max_length=24, choices=[(item.value, item.value) for item in SettingName],
                                default=SettingName.QUIET_PUBLIC.value)
@@ -83,6 +84,7 @@ class Person(models.Model):
                                           decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
     traits = models.JSONField(default=dict)
     intention = models.CharField(max_length=120, blank=True)
+    known_location_codes = models.JSONField(default=list)
 
     class Meta:
         constraints = [

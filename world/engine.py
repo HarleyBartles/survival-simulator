@@ -4,7 +4,8 @@ from copy import deepcopy
 
 import simpy
 
-from world.codex import ACTIVITY_DEFINITIONS, PRESSURE_DEFINITIONS, PressureName
+from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS,
+                         PRESSURE_DEFINITIONS, PressureName)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 
 
@@ -171,6 +172,22 @@ def advance_to_next_boundary(snapshot):
         person = people[activity["person_id"]]
         for need, effect in ACTIVITY_EFFECTS.get(activity["activity_code"], {}).items():
             person["needs"][need] = clamp_pressure(person["needs"].get(need, 0) + effect)
+        intention_code = person.get("intention")
+        if intention_code:
+            definition = INTENTION_DEFINITIONS.get(intention_code)
+            if definition is None:
+                raise ValueError(f"Person {person['id']} has undeclared intention {intention_code!r}")
+            pressure = definition.pressure.value
+            threshold = PRESSURE_DEFINITIONS[definition.pressure].offers_at
+            if person["needs"].get(pressure, 0) < threshold:
+                person["intention"] = None
+                state["events"].append({
+                    "kind": "intention_completed", "time": next_time,
+                    "person_id": person["id"], "activity_id": activity["id"],
+                    "intention": intention_code, "pressure": pressure,
+                    "pressure_value": person["needs"].get(pressure, 0),
+                    "threshold": threshold,
+                })
     for activity in active:
         if activity["status"] == "running":
             activity["remaining_seconds"] = max(0, activity.get("_stage_due_at", next_time) - next_time)

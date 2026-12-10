@@ -9,7 +9,7 @@ from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictInt, field
 from world.knowledge import KnownEvidence, KnownUnderstanding
 
 
-CONTRACT_VERSION = 8
+CONTRACT_VERSION = 9
 CONTRACT_ID = "hotel-person-decision"
 
 
@@ -128,6 +128,8 @@ CODEX = {
     "evidence_correction": "A new evidence record explicitly supersedes one earlier evidence record for the same subject and predicate; the original record remains available.",
     "intention": "A person's current broad purpose, distinct from its concrete activity. Its pressure and feasible options determine whether it remains supported; it grants no hidden knowledge or physical ability.",
     "opportunity": "An engine-verified action that can address a current pressure or duty.",
+    "known_location": "A hotel location this person knows about; knowledge is separate from a route or permission to enter.",
+    "reachable_location": "A location connected by a currently available hotel route from the person's current position.",
     "option": "A specific opportunity eligible for this person now and offered to Jev.",
     "activity": "Timed engine work that carries out a selected option and can be interrupted.",
     "facility": "A place feature that makes one or more typed activities possible.",
@@ -249,6 +251,8 @@ class PersonState(TypedModel):
     gender: Literal["female", "male", "nonbinary"]
     conditions: dict[str, StrictBool] = Field(default_factory=dict)
     location_id: str
+    known_location_codes: list[str] = Field(default_factory=list)
+    reachable_location_codes: list[str] = Field(default_factory=list)
     needs: dict[str, NormalizedScalar]
     traits: dict[str, NormalizedScalar]
     intention: IntentionName | None = None
@@ -266,6 +270,20 @@ class PersonState(TypedModel):
     def declared_conditions_only(cls, values):
         if not set(values).issubset({item.value for item in ConditionName}):
             raise ValueError("person conditions must use declared condition names")
+        return values
+
+    @field_validator("known_location_codes")
+    @classmethod
+    def unique_known_locations(cls, values):
+        if len(values) != len(set(values)):
+            raise ValueError("known location codes must be unique")
+        return values
+
+    @field_validator("reachable_location_codes")
+    @classmethod
+    def unique_reachable_locations(cls, values):
+        if len(values) != len(set(values)):
+            raise ValueError("reachable location codes must be unique")
         return values
 
     @field_validator("traits")

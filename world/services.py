@@ -10,7 +10,8 @@ from django.db.models.functions import DenseRank, RowNumber
 from django.utils import timezone
 from pydantic import ValidationError
 
-from world.codex import DecisionPacket, NEED_MODEL_FIELDS, PersonState
+from world.codex import (INTENTION_DEFINITIONS, DecisionPacket, NEED_MODEL_FIELDS,
+                         PersonState)
 from world.decision import DecisionError, provider_for
 from world.engine import advance_to_next_boundary
 from world.knowledge import ClaimPredicate, EvidenceRecord, EvidenceSubjectKind
@@ -34,12 +35,14 @@ def clock_label(simulation_time):
     return f"{hour:02}:{minute:02}:{second:02}"
 
 
-def _person_state(person, activity=None):
+def _person_state(person, activity=None, reachable_location_codes=None):
     return PersonState(
         id=person.code, name=person.name, role=person.role, job_title=person.job_title or None,
         party_code=person.party_code or None, age=person.age, gender=person.gender,
         conditions=person.conditions,
         location_id=person.location.code,
+        known_location_codes=person.known_location_codes,
+        reachable_location_codes=reachable_location_codes or [],
         needs={pressure: float(getattr(person, field)) for field, pressure in NEED_MODEL_FIELDS.items()},
         traits={key: float(value) for key, value in person.traits.items()},
         intention=person.intention or None, activity_id=str(activity.pk) if activity else None,
@@ -182,6 +185,8 @@ def _location_state(location):
             "x": float(location.x), "y": float(location.y),
             "activities": location.activities, "capacities": location.capacities,
             "access_roles": location.access_roles or [Person.Role.GUEST, Person.Role.STAFF],
+            "known_to_roles": location.known_to_roles,
+            "known_to_roles": location.known_to_roles,
             "party_code": location.party_code or None, "setting": location.setting}
 
 
@@ -214,8 +219,8 @@ def freeze_decisions(run, person_codes=None):
         people_query = people_query.filter(code__in=person_codes)
     candidate_contexts = []
     for person in people_query:
-        state = _person_state(person)
         visible_locations = _reachable_locations(person, locations, graph)
+        state = _person_state(person, reachable_location_codes=[location.code for location in visible_locations])
         if not build_options(state, [_location_state(location) for location in visible_locations]):
             continue
         request_id = str(uuid.uuid4())
@@ -259,6 +264,7 @@ def _snapshot(run):
     return {
         "simulation_time": run.simulation_time,
         "people": [{"id": person.code, "location_id": person.location.code,
+                    "intention": person.intention or None,
                     "needs": {pressure: float(getattr(person, field))
                               for field, pressure in NEED_MODEL_FIELDS.items()}} for person in people],
         "locations": [_location_state(location) for location in run.locations.order_by("id")],
@@ -347,7 +353,8 @@ def _apply_boundary(boundary_id):
             if selected is None:
                 raise DecisionError("invalid_answer", "Stored answer no longer matches frozen options")
             person = request.person
-            person.intention = selected.label
+            previous_intention = person.intention or None
+            person.intention = selected.intention_code.value
             person.save(update_fields=["intention"])
             if selected.kind != "continue":
                 target_code = selected.target_location_id or person.location.code
@@ -372,7 +379,10 @@ def _apply_boundary(boundary_id):
                 kind="decision_applied", actors=[person.code], location=person.location,
                 causal_decision=request,
                 payload={"option_id": selected.id, "label": selected.label,
-                         "intention": person.intention, "reason": selected.reason},
+                         "prior_intention": previous_intention,
+                         "intention": person.intention,
+                         "activity_code": selected.activity_code,
+                         "reason": selected.reason},
             )
             next_event_sequence += 1
             request.status = DecisionRequest.Status.APPLIED
@@ -434,10 +444,11 @@ def advance_run(run):
         for snapshot_person in result["people"]:
             person = people_by_code[snapshot_person["id"]]
             person.location_id = locations_by_code[snapshot_person["location_id"]].id
+            person.intention = snapshot_person.get("intention") or ""
             for field, pressure in NEED_MODEL_FIELDS.items():
                 setattr(person, field, pressure_decimal(snapshot_person["needs"][pressure]))
             changed_people.append(person)
-        Person.objects.bulk_update(changed_people, ["location", *NEED_MODEL_FIELDS.keys()])
+        Person.objects.bulk_update(changed_people, ["location", "intention", *NEED_MODEL_FIELDS.keys()])
 
         snapshot_activities = {item["id"]: item for item in result["activities"]}
         activities = {item.id: item for item in current_run.activities.filter(pk__in=snapshot_activities)
@@ -466,7 +477,8 @@ def advance_run(run):
         event_rows = []
         for item in result["events"]:
             person = people_by_code.get(item.get("person_id"))
-            if item["kind"] in ("activity_completed", "activity_interrupted", "pressure_threshold_reached"):
+            if item["kind"] in ("activity_completed", "activity_interrupted", "pressure_threshold_reached",
+                                 "intention_completed"):
                 affected.add(person.code)
             activity = activities.get(item.get("activity_id"))
             location = locations_by_code.get(item.get("location_id"))
@@ -523,7 +535,9 @@ def serialize_run(run):
                     "floor": person.location.floor,
                     "needs": {pressure: float(getattr(person, field))
                               for field, pressure in NEED_MODEL_FIELDS.items()},
-                    "traits": person.traits, "intention": person.intention,
+                    "traits": person.traits, "intention": person.intention or None,
+                    "intention_label": (INTENTION_DEFINITIONS[person.intention].label
+                                        if person.intention else None),
                     "activity": ({"kind": person.open_activities[0].kind,
                                   "activity_code": person.open_activities[0].activity_code,
                                   "status": person.open_activities[0].status,
@@ -571,6 +585,8 @@ def serialize_person(run, code):
     return {"id": person.code, "name": person.name, "role": person.role, "job_title": person.job_title,
             "party_code": person.party_code, "age": person.age, "gender": person.gender,
             "conditions": person.conditions, "location": person.location.name,
+            "intention": person.intention or None,
+            "intention_label": (INTENTION_DEFINITIONS[person.intention].label if person.intention else None),
             "needs": {pressure: float(getattr(person, field))
                       for field, pressure in NEED_MODEL_FIELDS.items()}, "traits": person.traits,
             "known_evidence": [item.model_dump(mode="json") for item in evidence],

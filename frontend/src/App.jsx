@@ -167,12 +167,12 @@ function HotelMap({ run, floor, onSelectPerson, selectedId }) {
           return occupants.slice(0, grid.display_count).map((person, index) => {
             const { x: cx, y: cy } = grid.slots[index]
             return <g key={person.id} className="person-marker" role="button" tabIndex="0"
-              aria-label={`${person.name}, ${person.role}, ${person.activity?.stage || person.intention || 'available'}`}
+              aria-label={`${person.name}, ${person.role}, ${person.activity?.stage || person.intention_label || 'available'}`}
               onClick={() => onSelectPerson(person.id)}
               onKeyDown={(event) => event.key === 'Enter' && onSelectPerson(person.id)}>
               <title>{person.name} · {person.role === 'staff' ? person.job_title : 'Guest'} · At {person.location_name}
                 {person.activity?.stage === 'travel' ? ` · Going to ${person.activity.target}` : ''}
-                {person.intention ? ` · ${person.intention}` : ' · No current intention'}</title>
+                {person.intention_label ? ` · ${person.intention_label}` : ' · No current intention'}</title>
               <circle cx={cx} cy={cy} r={selectedId === person.id ? grid.selected_marker_radius : grid.marker_radius}
                 className={`marker-ring ${person.role} ${person.activity?.stage === 'travel' ? 'moving' : person.activity ? 'working' : 'idle'}`} />
               <circle cx={cx} cy={cy} r={grid.marker_radius * 0.6875} className={`marker-core ${person.role}`} />
@@ -220,7 +220,7 @@ function PersonPanel({ person, detail, onClose }) {
     </div>
     <div className="intent-card">
       <div className="eyebrow">Current intention</div>
-      <strong>{person.intention || 'None'}</strong>
+      <strong>{person.intention_label || 'None'}</strong>
       {activity && <div className="activity-line">
         <span className={`activity-state ${activity.stage}`}>{activity.stage === 'travel' ? 'Moving' : activity.status}</span>
         <span>{activity.stage === 'travel' ? `At ${person.location_name} · planned for ${activity.target}` : activity.target}</span>

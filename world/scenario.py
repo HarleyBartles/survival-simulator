@@ -70,7 +70,10 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
             run=run, code=code, name=name, floor=floor, x=x + width / 2, y=y + height / 2,
             map_geometry={"x": x, "y": y, "width": width, "height": height},
             occupant_capacity=occupant_capacity, activities=activities, capacities=capacities,
-            access_roles=access_roles, party_code=party_code, setting=setting)
+            access_roles=access_roles,
+            known_to_roles=[Person.Role.STAFF] if setting == "staff_only" else
+            [Person.Role.GUEST, Person.Role.STAFF],
+            party_code=party_code, setting=setting)
         for code, name, floor, x, y, width, height, occupant_capacity, activities, capacities,
         access_roles, party_code, setting in location_specs
     }
@@ -114,7 +117,8 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
             map_geometry=room_geometry,
             occupant_capacity=size, activities=["rest", "watch_tv", "read"],
             capacities={"rest": size, "watch_tv": size, "read": size},
-            access_roles=["guest", "staff"], party_code=party_code, setting="private",
+            access_roles=["guest", "staff"], known_to_roles=[Person.Role.STAFF],
+            party_code=party_code, setting="private",
         )
         edges.append((room_code, f"corridor-f{floor}", 25 + rng.randrange(20)))
         parties.append({"code": party_code, "surname": surname, "room": room_code, "size": size})
@@ -158,6 +162,10 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
                              "name": f"{first_name} {party['surname']}", "role": Person.Role.GUEST,
                              "job_title": "", "age": rng.randint(18, 78), "gender": gender,
                              "room_code": party["room"], "traits": traits,
+                             "known_location_codes": sorted(
+                                 {location.code for location in locations.values()
+                                  if Person.Role.GUEST in location.known_to_roles}
+                                 | {party["room"]}),
                              "bootstrap_public_locations": public_locations})
             guest_number += 1
 
@@ -175,6 +183,10 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
         profiles.append({"code": code, "party_code": "", "name": name, "role": Person.Role.STAFF,
                          "job_title": job_title, "age": rng.randint(24, 62), "gender": gender,
                          "post_code": post_code, "traits": traits,
+                         "known_location_codes": sorted(
+                             {location.code for location in locations.values()
+                              if Person.Role.STAFF in location.known_to_roles}
+                             | {post_code}),
                          "bootstrap_public_locations": public_locations})
 
     profile_inputs = [{**profile, "traits": profile["traits"]} for profile in profiles]
@@ -182,6 +194,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
         profile_inputs,
         [{"code": location.code, "name": location.name, "activities": location.activities,
           "capacities": location.capacities, "access_roles": location.access_roles,
+          "known_to_roles": location.known_to_roles,
           "party_code": location.party_code or None, "setting": location.setting}
          for location in locations.values()],
         [{"origin": origin, "destination": destination, "travel_seconds": duration}
@@ -198,6 +211,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
             run=run, code=profile["code"], party_code=profile["party_code"], name=profile["name"],
             role=profile["role"], job_title=profile["job_title"], age=profile["age"],
             gender=profile["gender"], location=locations[state["location_code"]],
+            known_location_codes=profile["known_location_codes"],
             conditions=state["conditions"], hunger=state["needs"]["hunger"],
             thirst=state["needs"]["thirst"], fatigue=state["needs"]["fatigue"],
             recreation=state["needs"]["recreation"], perceived_danger=state["needs"]["danger"],

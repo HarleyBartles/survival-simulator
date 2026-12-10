@@ -46,7 +46,7 @@ This complements ADR-0002, ADR-0017 and ADR-0018. It does not settle generic act
 - `docs/decisions/0021-choose-intention-and-first-activity-together.md` and `docs/decisions/README.md`: retain the accepted and indexed durable one-choice pair contract already in this branch.
 - `world/codex.py`: add typed intention IDs/definitions, link an intention to its pressure semantics, add `intention_code` to `DecisionOption`, and include relevant definitions in the frozen packet. Keep the canonical choice contract version centralized and bump it once for the packet shape/meaning change.
 - `world/views.py` and `world/services.py`: expose the intention catalog from the codex endpoint and serialize both the stored intention code and its human-readable label from the same definition.
-- `world/models.py`, `world/scenario.py`, `world/codex.py`, `world/rules.py`: persist each person's static `known_location_codes` and serialize them in `PersonState`; derive public locations from `Location.known_to_roles` and add the person's own room or assigned work post. Generate pairs only from pressure-supported activities in locations declared known, reachable and access-permitted. Include a reason naming the supporting pressure and offering; keep known location and access as separate checks. Reject unknown catalog values clearly.
+- `world/models.py`, `world/scenario.py`, `world/codex.py`, `world/rules.py`: persist each person's static `known_location_codes` and serialize them in `PersonState`; derive public locations from `Location.known_to_roles` and add the person's own room or assigned work post. Carry current route reachability separately from personal knowledge and physical access. Generate pairs only from pressure-supported activities in locations declared known, reachable and access-permitted. Include a reason naming the supporting pressure and offering; keep known location, reachability and access as separate checks. Reject unknown catalog values clearly. Bump the centralized bootstrap ruleset identity because these eligibility changes can alter generated prehistory.
 - `world/engine.py` and `world/services.py`: carry intention codes in semantic snapshots, clear an intention mechanically when its associated pressure falls below threshold after activity completion, and persist the result with the same atomic boundary update. Record intention completion alongside the causal activity outcome.
 - `world/services.py`: persist the selected intention code rather than the display label; load and save it through snapshots; record prior and selected intention plus activity in the causal decision event.
 - `world/decision.py`: describe the pair semantics to Jev and keep option-ID validation against the frozen packet. Update the deterministic ScriptedProvider using the typed pair definitions.
@@ -78,9 +78,9 @@ This complements ADR-0002, ADR-0017 and ADR-0018. It does not settle generic act
 
 ### Task 2: Make the engine own pair eligibility and persistence
 
-- [ ] Generate pairs only from pressure-supported, declared, known, reachable and access-permitted activities, with person-and-situation reasons. Prove known-location and access rules independently so one cannot mask the other.
-- [ ] Persist the selected purpose code separately from activity labels, keep or clear it according to its pressure after completion, and trace the pair through the causal event.
-- [ ] Prove unsupported pressure, unknown catalog values, inaccessible locations and unreachable destinations cannot create eligible options.
+- [x] Generate pairs only from pressure-supported, declared, known, reachable and access-permitted activities, with person-and-situation reasons. Prove known-location and access rules independently so one cannot mask the other.
+- [x] Persist the selected purpose code separately from activity labels, keep or clear it according to its pressure after completion, and trace the pair through the causal event.
+- [x] Prove unsupported pressure, unknown catalog values, inaccessible locations and unreachable destinations cannot create eligible options.
 
 ### Task 3: Carry seeded purpose through bootstrap
 

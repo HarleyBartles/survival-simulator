@@ -109,6 +109,10 @@ def build_options(person: PersonState, locations: list[dict]) -> list[DecisionOp
                 declared_activities.append((activity_code, activity_name))
             except ValueError as error:
                 raise ValueError(f"Location {location['id']} offers undeclared activity {activity_code!r}") from error
+        if location["id"] not in person.known_location_codes:
+            continue
+        if location["id"] not in person.reachable_location_codes:
+            continue
         if person.role not in location.get("access_roles", ["guest", "staff"]):
             continue
         if (person.role == "guest" and location.get("party_code")
@@ -145,7 +149,8 @@ def build_options(person: PersonState, locations: list[dict]) -> list[DecisionOp
                 intention_code=intention_name,
                 setting=setting,
                 reason=(f"{pressure_name.value} pressure is {pressure:.2f}, meeting threshold {threshold:.2f}; "
-                        f"{activity_name.value} is offered in the {setting} setting to pursue "
+                        f"{activity_name.value} is offered in the {setting} setting at {location['name']}, "
+                        f"which this person knows and can reach and access; it pursues "
                         f"{intention.label.lower()}"),
                 label=label,
                 estimated_duration_seconds=definition.duration_seconds,

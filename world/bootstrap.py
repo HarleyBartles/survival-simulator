@@ -222,13 +222,6 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                 expose_to_rain(profile["code"], outside_cause.get(profile["code"]))
 
     def activity_options(profile):
-        state = PersonState(
-            id=profile["code"], name=profile["name"], role=profile["role"],
-            job_title=profile.get("job_title") or None, party_code=profile.get("party_code") or None,
-            age=profile["age"], gender=profile["gender"],
-            conditions=profile["conditions"], location_id=profile["location_code"],
-            needs=profile["needs"], traits=profile["traits"],
-        )
         reachable = []
         for item in locations:
             code = item["code"]
@@ -238,7 +231,17 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                 reachable.append({"id": code, "name": item["name"], "activities": item["activities"],
                                   "capacities": item["capacities"],
                                   "access_roles": item.get("access_roles", ["guest", "staff"]),
+                                  "known_to_roles": item.get("known_to_roles", []),
                                   "party_code": item.get("party_code"), "setting": item.get("setting")})
+        state = PersonState(
+            id=profile["code"], name=profile["name"], role=profile["role"],
+            job_title=profile.get("job_title") or None, party_code=profile.get("party_code") or None,
+            age=profile["age"], gender=profile["gender"],
+            conditions=profile["conditions"], location_id=profile["location_code"],
+            known_location_codes=profile.get("known_location_codes", []),
+            reachable_location_codes=[item["id"] for item in reachable],
+            needs=profile["needs"], traits=profile["traits"],
+        )
         return build_options(state, reachable)
 
     def choose_option(profile, options, *, extra=None):
