@@ -26,7 +26,7 @@ Run 124's location projection also shows that `drink_water` is being added autom
 - [x] Inspect the selected paused Run 128 in the UI and the guest Matthew Holt's recorded choices. The UI displayed 100 people, 18:15:06, current position/activity and causal history; his water choices were local in his assigned bedroom and thirst fell before he later chose food. No staff personal options targeted guest bedrooms.
 - [x] Refresh this plan, feature map and roadmap with evidence and limits. Stage 6d.2 remains pending after this scale gate.
 - [x] Run behavior coverage and the full validation gate: 150 backend tests, Django check, `makemigrations --check --dry-run`, frontend lint/build and `git diff --check` passed. Lint retains the pre-existing `react(set-state-in-effect)` warning at `frontend/src/App.jsx:353`.
-- [ ] Obtain a fresh exact-head subagent review, resolve findings, merge to `codex/version-2-simpy` on green, then fast-forward the integration checkout.
+- [x] Obtain a fresh exact-head subagent review, resolve findings, merge to `codex/version-2-simpy` on green, then fast-forward the integration checkout. Review was green at `34162340fd9c2b8f2e3ba5e4165a72a212921ba8`; PR #65 merged to the v2 branch as `3bacdd7d861114118120f0de424354090950524c`, and the integration checkout was fast-forwarded.
 
 ## Implemented outcome
 

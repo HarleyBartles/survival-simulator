@@ -5,7 +5,8 @@ from unittest.mock import patch
 import simpy
 from django.test import SimpleTestCase
 
-from world.codex import ActivityFailureReason, RoomVisitEventName, StaffWorkEventName
+from world.codex import (ActivityFailureReason, RoomVisitEventName,
+                         StaffTaskOfferExpiryOutcomeName, StaffWorkEventName)
 from world.engine import advance_to_next_boundary
 
 
@@ -32,6 +33,70 @@ def shared_resource_snapshot():
 
 
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_offer_expiry_returns_reserved_task_to_available_pool_at_deadline(self):
+        state = {
+            "simulation_time": 100,
+            "people": [
+                {"id": "head-chef", "role": "staff", "job_code": "head_chef",
+                 "location_id": "kitchen", "needs": {"hunger": 0, "thirst": 0,
+                 "fatigue": 0, "recreation": 0, "danger": 0}},
+                {"id": "cook", "role": "staff", "job_code": "cook",
+                 "location_id": "kitchen", "needs": {"hunger": 0, "thirst": 0,
+                 "fatigue": 0, "recreation": 0, "danger": 0}},
+            ],
+            "locations": [{"id": "kitchen", "activities": [], "capacities": {}}],
+            "connections": [],
+            "activities": [],
+            "staff_tasks": [{
+                "id": "kitchen-preparation:001", "template_code": "kitchen_preparation",
+                "status": "offered", "target_location_id": "kitchen", "available_at": 100,
+                "expires_at": 1_000, "owner_person_id": None,
+                "offered_by_person_id": "head-chef", "offered_to_person_id": "cook",
+                "offer_expires_at": 200, "causal_event_sequence": 8, "offer_decision_id": 3,
+                "responses": [],
+            }],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        task = result["staff_tasks"][0]
+        self.assertEqual(result["simulation_time"], 200)
+        self.assertEqual(task["status"], "available")
+        self.assertIsNone(task["offered_by_person_id"])
+        self.assertIsNone(task["offered_to_person_id"])
+        self.assertIsNone(task["offer_expires_at"])
+        self.assertEqual(result["events"], [{
+            "kind": StaffWorkEventName.OFFER_EXPIRED.value, "time": 200,
+            "person_id": "cook", "actor_ids": ["cook", "head-chef"],
+            "task_id": "kitchen-preparation:001", "task_code": "kitchen_preparation",
+            "offered_by_person_id": "head-chef", "offered_to_person_id": "cook",
+            "outcome": StaffTaskOfferExpiryOutcomeName.RETURNED_TO_AVAILABLE.value,
+            "causal_event_sequence": 8, "offer_decision_id": 3, "location_id": "kitchen",
+        }])
+
+    def test_offer_expiry_at_task_deadline_expires_task_instead_of_releasing_it(self):
+        state = {
+            "simulation_time": 100,
+            "people": [{"id": person_id, "role": "staff", "job_code": "cook",
+                        "location_id": "kitchen", "needs": {"hunger": 0, "thirst": 0,
+                        "fatigue": 0, "recreation": 0, "danger": 0}}
+                       for person_id in ("chef", "cook")],
+            "locations": [{"id": "kitchen", "activities": [], "capacities": {}}],
+            "connections": [], "activities": [],
+            "staff_tasks": [{
+                "id": "kitchen-preparation:001", "template_code": "kitchen_preparation",
+                "status": "offered", "target_location_id": "kitchen", "available_at": 100,
+                "expires_at": 200, "owner_person_id": None,
+                "offered_by_person_id": "chef", "offered_to_person_id": "cook",
+                "offer_expires_at": 200, "causal_event_sequence": 8, "responses": [],
+            }],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["staff_tasks"][0]["status"], "expired")
+        self.assertEqual(result["events"][0]["outcome"], StaffTaskOfferExpiryOutcomeName.TASK_EXPIRED.value)
+
     def test_simultaneous_local_water_activities_do_not_queue(self):
         state = {
             "simulation_time": 0,

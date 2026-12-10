@@ -168,6 +168,7 @@ class StaffTask(models.Model):
     class Status(models.TextChoices):
         SCHEDULED = StaffWorkStatusName.SCHEDULED.value, "Scheduled"
         AVAILABLE = StaffWorkStatusName.AVAILABLE.value, "Available"
+        OFFERED = StaffWorkStatusName.OFFERED.value, "Offered"
         CLAIMED = StaffWorkStatusName.CLAIMED.value, "Claimed"
         PAUSED = StaffWorkStatusName.PAUSED.value, "Paused"
         COMPLETE = StaffWorkStatusName.COMPLETE.value, "Complete"
@@ -184,6 +185,11 @@ class StaffTask(models.Model):
     expires_at = models.PositiveBigIntegerField()
     owner = models.OneToOneField(Person, on_delete=models.PROTECT, null=True, blank=True,
                                  related_name="owned_staff_task")
+    offered_by = models.ForeignKey(Person, on_delete=models.PROTECT, null=True, blank=True,
+                                   related_name="offered_staff_tasks")
+    offered_to = models.ForeignKey(Person, on_delete=models.PROTECT, null=True, blank=True,
+                                   related_name="received_staff_task_offers")
+    offer_expires_at = models.PositiveBigIntegerField(null=True, blank=True)
     causal_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT, null=True, blank=True,
                                      related_name="staff_tasks")
     causal_decision = models.ForeignKey("DecisionRequest", on_delete=models.SET_NULL,
@@ -201,10 +207,26 @@ class StaffTask(models.Model):
                                          StaffWorkStatusName.PAUSED.value], owner__isnull=False)
                            | Q(status__in=[StaffWorkStatusName.SCHEDULED.value,
                                           StaffWorkStatusName.AVAILABLE.value,
+                                          StaffWorkStatusName.OFFERED.value,
                                           StaffWorkStatusName.COMPLETE.value,
                                           StaffWorkStatusName.FAILED.value,
                                           StaffWorkStatusName.EXPIRED.value], owner__isnull=True)),
                 name="staff_task_owner_matches_status",
+            ),
+            models.CheckConstraint(
+                condition=(Q(status=StaffWorkStatusName.OFFERED.value,
+                             offered_by__isnull=False, offered_to__isnull=False,
+                             offer_expires_at__isnull=False)
+                           | Q(status__in=[StaffWorkStatusName.SCHEDULED.value,
+                                          StaffWorkStatusName.AVAILABLE.value,
+                                          StaffWorkStatusName.CLAIMED.value,
+                                          StaffWorkStatusName.PAUSED.value,
+                                          StaffWorkStatusName.COMPLETE.value,
+                                          StaffWorkStatusName.FAILED.value,
+                                          StaffWorkStatusName.EXPIRED.value],
+                               offered_by__isnull=True, offered_to__isnull=True,
+                               offer_expires_at__isnull=True)),
+                name="staff_task_offer_fields_match_status",
             ),
         ]
         indexes = [models.Index(fields=["run", "status", "available_at"])]

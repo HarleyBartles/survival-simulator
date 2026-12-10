@@ -9,13 +9,14 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from pydantic import ValidationError
 
 from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, RoomVisitAccessOption,
-                         RoomVisitResponseOption, StaffWorkOption)
+                         RoomVisitResponseOption, StaffTaskOfferOption, StaffWorkOption)
 
 
 ROUTES = {
     "typesafe": ("https://api.typesafe.ai/v1/systemone", "jev-latest"),
     "openrouter": ("https://openrouter.ai/api/alpha/decisions", "typesafe/jev-1.13"),
 }
+MAX_JEV_REQUEST_BYTES = 75_000
 
 
 class DecisionError(Exception):
@@ -102,6 +103,22 @@ class JevProvider:
                                f"Task action: {option.action.value}",
                                f"Eligible because: {option.reason}",
                                f"Estimated duration: {option.estimated_duration_seconds} simulated seconds"]
+            elif isinstance(option, StaffTaskOfferOption):
+                definition = packet.staff_work_definitions[option.task_code]
+                recipient = next((item for item in packet.direct_reports
+                                  if item.id == option.target_person_id), None)
+                recipient_name = recipient.name if recipient else packet.person.name
+                description = [f"Work: {definition.meaning}", option.label,
+                               f"Task action: {option.action.value}",
+                               f"Task location: {option.target_location_name} ({option.target_location_id})",
+                               f"Recipient: {recipient_name}",
+                               f"Eligible because: {option.reason}",
+                               f"Estimated duration: {option.estimated_duration_seconds} simulated seconds"]
+                supervisor = packet.person.staff_profile.reports_to if packet.person.staff_profile else None
+                if option.offered_by_person_id and supervisor and supervisor.id == option.offered_by_person_id:
+                    description.append(f"Offered by: {supervisor.name}")
+                if option.offer_expires_at is not None:
+                    description.append(f"Offer expires at simulated second {option.offer_expires_at}")
             elif isinstance(option, RoomVisitResponseOption):
                 description = ["A housekeeping request is waiting at this guest's room.",
                                option.label, f"Eligible because: {option.reason}",
@@ -127,12 +144,12 @@ class JevProvider:
             "state": packet.model_dump(mode="json", exclude={"options"}),
             "questions": {packet.request_id: {
                 "type": "choice",
-                "instructions": "Given this person's profile, needs, knowledge, situation and current options, choose the one feasible activity, work action or room-visit response they take now. Choose only an offered option ID. The engine has checked its eligibility and mechanics.",
+                "instructions": "Given this person's profile, needs, knowledge, situation and current options, choose the one feasible activity, work action, task-offer decision or room-visit response they take now. Choose only an offered option ID. The engine has checked its eligibility and mechanics.",
                 "criteria": criteria,
             }},
         }
         encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        if len(encoded) > 75_000:
+        if len(encoded) > MAX_JEV_REQUEST_BYTES:
             raise DecisionError("context_limit", "Frozen decision packet exceeds 75 KB")
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         attempts = 0
