@@ -1,10 +1,50 @@
 import json
+from copy import deepcopy
 
 from django.test import TestCase
 from django.urls import reverse
 
+from world.bootstrap import simulate_bootstrap_day
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import BOOTSTRAP_RULESET_ID
+
+
+def bootstrap_fixture():
+    public = {"food": ["restaurant"], "drink": ["lounge"], "recreation": ["lounge"]}
+    traits = {"composure": 0.55, "risk_tolerance": 0.45,
+              "patience": 0.6, "social_preference": 0.7}
+    profiles = [
+        {"code": "guest-1", "name": "Alex Example", "role": "guest", "party_code": "party-1",
+         "age": 37, "gender": "nonbinary", "room_code": "room-1", "traits": traits.copy(),
+         "bootstrap_public_locations": public},
+        {"code": "staff-1", "name": "Taylor Example", "role": "staff", "party_code": "",
+         "age": 42, "gender": "female", "job_title": "Security Officer", "post_code": "security-post",
+         "traits": traits.copy(), "bootstrap_public_locations": public},
+    ]
+    locations = [
+        {"code": "room-1", "name": "Room 1", "activities": ["rest", "watch_tv", "read"],
+         "capacities": {"rest": 2, "watch_tv": 2, "read": 2}, "access_roles": ["guest", "staff"],
+         "party_code": "party-1", "setting": "private"},
+        {"code": "corridor-f1", "name": "Floor 1 corridor", "activities": [], "capacities": {},
+         "access_roles": ["guest", "staff"], "party_code": "", "setting": "quiet_public"},
+        {"code": "lobby", "name": "Lobby", "activities": ["read"], "capacities": {"read": 2},
+         "access_roles": ["guest", "staff"], "party_code": "", "setting": "quiet_public"},
+        {"code": "restaurant", "name": "Restaurant", "activities": ["eat"], "capacities": {"eat": 2},
+         "access_roles": ["guest", "staff"], "party_code": "", "setting": "dining"},
+        {"code": "lounge", "name": "Lounge", "activities": ["drink", "watch_tv", "play_games", "read"],
+         "capacities": {"drink": 2, "watch_tv": 2, "play_games": 2, "read": 2},
+         "access_roles": ["guest", "staff"], "party_code": "", "setting": "communal"},
+        {"code": "security-post", "name": "Security post", "activities": [], "capacities": {},
+         "access_roles": ["staff"], "party_code": "", "setting": "staff_only"},
+    ]
+    pairs = [("room-1", "corridor-f1", 25), ("corridor-f1", "lobby", 30),
+             ("lobby", "restaurant", 35), ("lobby", "lounge", 35),
+             ("security-post", "corridor-f1", 30)]
+    connections = [{"origin": origin, "destination": destination, "travel_seconds": seconds}
+                   for origin, destination, seconds in pairs]
+    connections.extend({"origin": edge["destination"], "destination": edge["origin"],
+                        "travel_seconds": edge["travel_seconds"]} for edge in list(connections))
+    return profiles, locations, connections
 
 
 class HotelBootstrapKnowledgeTests(TestCase):
@@ -38,6 +78,21 @@ class HotelBootstrapKnowledgeTests(TestCase):
 
         self.assertEqual(signature(first), signature(replay))
         self.assertNotEqual(signature(first), signature(variant))
+
+    def test_display_name_changes_do_not_perturb_bootstrap_choices_or_history(self):
+        profiles, locations, connections = bootstrap_fixture()
+        baseline = simulate_bootstrap_day(profiles, locations, connections, seed=713)
+        renamed_profiles = deepcopy(profiles)
+        renamed_profiles[0]["name"] = "Morgan Differentname"
+        renamed = simulate_bootstrap_day(renamed_profiles, locations, connections, seed=713)
+
+        self.assertEqual(baseline["events"], renamed["events"])
+        for code, original in baseline["people"].items():
+            original = original.copy()
+            changed = renamed["people"][code].copy()
+            original.pop("name")
+            changed.pop("name")
+            self.assertEqual(original, changed)
 
     def test_storm_start_and_live_start_are_fixed_across_seeds(self):
         first = create_storm_hotel_run(person_count=12, seed=17)
@@ -77,8 +132,16 @@ class HotelBootstrapKnowledgeTests(TestCase):
                 code for event in run.events.filter(kind="person_exposed_to_storm_rain")
                 for code in event.actors
             }
-            self.assertTrue(all(event.simulation_time == 16 * 60 * 60 for event in
-                                run.events.filter(kind="person_exposed_to_storm_rain")))
+            exposure_events = list(run.events.filter(kind="person_exposed_to_storm_rain"))
+            self.assertTrue(all(event.simulation_time == 16 * 60 * 60 for event in exposure_events))
+            self.assertEqual(exposed_codes, {
+                person.code for person in run.people.all() if person.conditions.get("wet", False)
+            })
+            event_kinds = dict(run.events.values_list("sequence", "kind"))
+            exposure_causes = [event_kinds[event.causal_event_sequence] for event in exposure_events]
+            self.assertTrue(all(cause in {
+                "guest_checkin_scheduled", "guest_day_outing_started", "guest_travel_to_hotel_started",
+            } for cause in exposure_causes), exposure_causes)
             for person in run.people.select_related("location"):
                 if person.conditions.get("wet", False):
                     self.assertIn(person.code, exposed_codes)
