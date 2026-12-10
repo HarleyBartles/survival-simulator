@@ -213,6 +213,7 @@ def _decision_observations(run, boundary_sequence):
         options = packet.get("options", [])
         selected = next((item for item in options if item.get("id") == option_id), None)
         observations.append({
+            "decision_id": decision.pk,
             "person_code": decision.person.code,
             "role": person.get("role"),
             "job_code": profile.get("job_code"),
@@ -352,6 +353,8 @@ class Command(BaseCommand):
         terminal_reason = "limit_reached"
         window_samples = {}
         provider_attempts = []
+        seen_decision_status = {}
+        completed_decision_ids = set()
         last_history_window = None
         last_history = None
         previous_elapsed_wall = 0.0
@@ -421,13 +424,29 @@ class Command(BaseCommand):
             observation_started = time.perf_counter()
             event_counts, last_event_sequence = _event_counts(run, last_event_sequence)
             decision_boundary_sequence = before_boundary if action == "resolve" else None
-            observations = (_decision_observations(run, decision_boundary_sequence)
-                            if decision_boundary_sequence else [])
+            boundary_observations = (_decision_observations(run, decision_boundary_sequence)
+                                     if decision_boundary_sequence else [])
+            observations = []
+            status_changes = []
+            for observation in boundary_observations:
+                decision_id = observation["decision_id"]
+                previous_status = seen_decision_status.get(decision_id)
+                current_status = observation["decision_status"]
+                if previous_status != current_status:
+                    status_changes.append({"decision_id": decision_id,
+                                           "from_status": previous_status,
+                                           "to_status": current_status})
+                if (current_status in (DecisionRequest.Status.ANSWERED, DecisionRequest.Status.APPLIED)
+                        and decision_id not in completed_decision_ids):
+                    observations.append(observation)
+                    completed_decision_ids.add(decision_id)
+                seen_decision_status[decision_id] = current_status
             decision_counts = {}
             reason_counts = {}
+            for change in status_changes:
+                decision_counts[change["to_status"]] = decision_counts.get(
+                    change["to_status"], 0) + 1
             for observation in observations:
-                decision_counts[observation["decision_status"]] = decision_counts.get(
-                    observation["decision_status"], 0) + 1
                 for reason in observation["reasons"]:
                     key = reason if isinstance(reason, str) else json.dumps(reason, sort_keys=True)
                     reason_counts[key] = reason_counts.get(key, 0) + 1
@@ -461,6 +480,7 @@ class Command(BaseCommand):
                 "boundary_sequence": boundary_sequence, "boundary_status": boundary.get("status"),
                 "decision_boundary_sequence": decision_boundary_sequence,
                 "event_counts_by_kind": event_counts, "decision_counts_by_status": decision_counts,
+                "decision_status_changes": status_changes,
                 "decision_reasons": reason_counts, "decision_count": len(observations),
                 "decision_observations": observations,
                 "provider_attempts": list(provider_attempts),

@@ -32,6 +32,8 @@ For every boundary, record simulated-time gap (including zero and one-second gap
 
 For a resolve pulse, attribute choices, statuses, selected options and reasons to the frozen decision boundary that was current before the provider call. A successful resolve may freeze a later boundary before returning; that new boundary is not the batch just answered.
 
+Record each successful decision outcome once by stable decision ID, even if the provider batch retries. Preserve failed-to-answered/applied status transitions and provider attempts separately so retry work remains measurable without inflating distinct choice counts.
+
 ## Task 1: Build the opt-in profiler and prove attribution
 
 **Files:**
