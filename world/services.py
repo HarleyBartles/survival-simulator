@@ -388,7 +388,7 @@ def freeze_decisions(run, person_codes=None):
             "task_id": visit.task.code,
             "target_location_id": visit.target.code,
             "deadline_at": visit.deadline_at,
-            "no_response_received": True,
+            "permission_granted": False,
         })
     for person in people_query:
         visible_locations = _reachable_locations(person, locations, graph)

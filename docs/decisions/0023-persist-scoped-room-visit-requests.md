@@ -25,6 +25,8 @@ At the knock boundary, create a private response record for each guest physicall
 
 Persist selected responses with the decision that caused them and an immutable response event. Use stored semantic state to reconstruct any later SimPy timeout; never persist SimPy event objects. Keep housekeeper knowledge of occupancy separate from actual occupancy and expose it only after the housekeeper makes an observation at the room.
 
+If the response window ends without full permission, the requester receives only the fact that entry permission was not granted. Do not report that nobody responded or reveal individual answers; a shared room can contain a mix of allowed and unanswered responses.
+
 The task and request must remain within one run and hotel. A pending-task reference with a database uniqueness constraint enforces one active request per task on MySQL, where partial unique constraints are unsupported. Other cross-row run and person-scope checks belong in the transactional service.
 
 ## Consequences

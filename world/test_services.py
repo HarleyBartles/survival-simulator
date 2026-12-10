@@ -51,15 +51,17 @@ class BoundaryRecoveryTests(TestCase):
 
 
 class StaffWorkOpportunityTests(TestCase):
-    def _expired_room_visit(self, *, guest_remains_in_room):
+    def _expired_room_visit(self, *, guest_remains_in_room, partial_response=False):
         run = create_storm_hotel_run(person_count=20, seed=20261239, provider="scripted")
         housekeeper = run.people.get(job_code="housekeeper")
-        guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code")[:2 if partial_response else 1])
+        guest = guests[0]
         task = run.staff_tasks.filter(template_code=StaffWorkName.GUEST_ROOM_CLEANING.value).order_by("code").first()
         other_room = run.locations.exclude(pk=task.target_id).filter(code__startswith="room-").first()
-        run.people.filter(role=Person.Role.GUEST).exclude(pk=guest.pk).update(location=other_room)
-        guest.location = task.target
-        guest.save(update_fields=["location"])
+        run.people.filter(role=Person.Role.GUEST).exclude(pk__in=[item.pk for item in guests]).update(
+            location=other_room,
+        )
+        Person.objects.filter(pk__in=[item.pk for item in guests]).update(location=task.target)
         task.status = StaffTask.Status.CLAIMED
         task.owner = housekeeper
         task.save(update_fields=["status", "owner"])
@@ -82,6 +84,11 @@ class StaffWorkOpportunityTests(TestCase):
             run=run, requester=housekeeper, task=task, activity=activity,
             requested_at=run.simulation_time, arrival_event=arrival,
         )
+        if partial_response:
+            response = visit.responses.get(person=guest)
+            response.status = RoomVisitResponse.Status.ALLOWED
+            response.responded_at = run.simulation_time + 1
+            response.save(update_fields=["status", "responded_at"])
         if not guest_remains_in_room:
             guest.location = other_room
             guest.save(update_fields=["location"])
@@ -95,6 +102,20 @@ class StaffWorkOpportunityTests(TestCase):
         decision = boundary.decisions.get(person=housekeeper)
         packet = DecisionPacket.model_validate(decision.packet)
         return run, housekeeper, guest, task, activity, visit, boundary, decision, packet
+
+    def test_expired_shared_room_packet_says_permission_was_not_granted_without_revealing_answers(self):
+        _, housekeeper, guest, _, _, visit, _, _, packet = self._expired_room_visit(
+            guest_remains_in_room=True, partial_response=True,
+        )
+        other_guest = visit.responses.exclude(person=guest).get().person
+
+        access_prompt = packet.room_visit_access[0]
+
+        self.assertFalse(access_prompt.permission_granted)
+        packet_json = packet.model_dump_json()
+        self.assertNotIn(guest.code, packet_json)
+        self.assertNotIn(other_guest.code, packet_json)
+        self.assertNotIn("no_response_received", packet_json)
 
     def _answer_boundary(self, boundary, task_people=()):
         task_people = set(task_people)

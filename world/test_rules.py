@@ -311,7 +311,7 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         )
         access_prompt = {"request_id": "room-visit:cleaning:001", "task_id": "cleaning:001",
                          "target_location_id": "room-a", "deadline_at": 65_000,
-                         "no_response_received": True}
+                         "permission_granted": False}
         packet = freeze_packet(
             "request-1", 65_000, person, hotel_locations(), [],
             reachable_location_codes={"room-a"}, room_visit_access=[access_prompt],

@@ -86,12 +86,12 @@ class DecisionProviderTests(SimpleTestCase):
         raw["room_visit_access"] = [{
             "request_id": "room-visit:clean-room-1:001", "task_id": "clean-room-1",
             "target_location_id": "room-1", "deadline_at": 65_100,
-            "no_response_received": True,
+            "permission_granted": False,
         }]
         raw["options"] = [{
             "id": f"room-visit:room-visit:clean-room-1:001:{action.value}",
             "kind": "room_visit_access", "request_id": "room-visit:clean-room-1:001",
-            "action": action.value, "reason": "No response was received; occupancy remains unknown.",
+            "action": action.value, "reason": "No permission was granted; occupancy remains unknown.",
             "label": label, "estimated_duration_seconds": 0,
         } for action, label in ((RoomVisitAccessActionName.USE_KEY, "Use the work key"),
                                 (RoomVisitAccessActionName.LEAVE, "Leave this room for now"))]
@@ -112,7 +112,8 @@ class DecisionProviderTests(SimpleTestCase):
         self.assertEqual(jev_answer.option_id, typed.options[0].id)
         criteria = calls[0]["questions"]["request-1"]["criteria"]
         self.assertIn("Use the work key", criteria[typed.options[0].id])
-        self.assertIn("occupancy remains unknown", criteria[typed.options[0].id])
+        self.assertIn("without permission to enter", criteria[typed.options[0].id])
+        self.assertIn("does not say whether any individual occupant responded", criteria[typed.options[0].id])
         self.assertNotIn("occupants", str(calls[0]["state"]))
 
     def test_frozen_packet_rejects_an_intention_not_supported_by_activity_pressure(self):
@@ -191,7 +192,7 @@ class DecisionProviderTests(SimpleTestCase):
 
     def test_packet_rejects_the_previous_contract_revision(self):
         raw = packet().model_dump(mode="json")
-        raw["contract_version"] = 5
+        raw["contract_version"] = CONTRACT_VERSION - 1
 
         with self.assertRaises(ValidationError):
             DecisionPacket.model_validate(raw)

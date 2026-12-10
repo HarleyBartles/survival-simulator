@@ -107,8 +107,9 @@ class JevProvider:
                                option.label, f"Eligible because: {option.reason}",
                                "This response applies only to the person who received the request."]
             elif isinstance(option, RoomVisitAccessOption):
-                description = ["A housekeeping request received no response before its deadline.",
+                description = ["A housekeeping access request reached its deadline without permission to enter.",
                                option.label, f"Eligible because: {option.reason}",
+                               "This does not say whether any individual occupant responded.",
                                "Actual room occupancy remains unknown until the work key is used."]
             else:
                 setting = packet.setting_definitions.get(option.setting)

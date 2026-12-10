@@ -31,7 +31,7 @@ Prove that the shared staff-work lifecycle can run housekeeping without a separa
 2. The housekeeper's packet contains only currently eligible room tasks, based on job, task status, known/reachable target, access and existing one-task ownership rules. Need and danger choices remain in the same packet. Do not reveal actual room occupants to the housekeeper before an observation at the door.
 3. Travel to an empty room and start timed cleaning through the shared activity lifecycle. At a room with a present guest, emit a knock/request that names the cleaning purpose and its source. Only actual room occupants receive the response opportunity; passive co-location elsewhere does not wake people.
 4. Persist a room-visit request separately from the immutable narrative event. It identifies the visitor, target room, purpose, request time, deadline, response state and causal work activity/task. A frozen occupant packet contains the request they actually receive, not hidden occupancy facts about other rooms.
-5. The occupant may allow entry, refuse, or ignore the knock. Permission is explicit; a refusal blocks entry. SimPy carries a bounded response window. If no answer is received, the housekeeper sees only that there was no answer and can choose to use the work key or leave this room for now. No answer does not prove the room is vacant.
+5. The occupant may allow entry, refuse, or ignore the knock. Permission is explicit; a refusal blocks entry. SimPy carries a bounded response window. If the deadline passes without permission from every occupant, the housekeeper may choose to use the work key or leave this room for now. The packet says permission was not granted, without exposing whether or how each guest responded. No answer does not prove the room is vacant.
 6. A work key changes physical access, not consent or knowledge. If the housekeeper uses it and observes a silent occupant on entry, record the observation and do not begin cleaning without permission. If the room is empty, begin the timed cleaning activity. Do not expose the actual occupant state to the prior key-use choice.
 7. A refusal or an explicit choice to leave ends this room attempt without recording cleaning completion. Release or defer the task using the shared lifecycle so the housekeeper can choose another room; do not immediately offer the unchanged task again. Record a typed, causal outcome such as `access_refused` or `visit_skipped`, distinct from `cleaning_completed`.
 8. Every transition links the task occurrence, accepting decision, travel, request, individual recipients and responses, entry/skip result and eventual cleaning outcome. Keep each guest's observation/evidence owner-scoped. Store only decision-relevant outcomes; passive notice does not imply a Jev call.
@@ -43,8 +43,8 @@ Prove that the shared staff-work lifecycle can run housekeeping without a separa
 - A typed target-scope declaration that can instantiate the shared work template against the generated guest-room locations without checking a role name in the engine loop.
 - A bounded housekeeping schedule and per-room task occurrences, with deterministic stable identifiers and explicit expiry/review semantics.
 - A durable room-visit request and response state suitable for reconstructing the SimPy wait after a boundary or process restart.
-- Door knock, permission/refusal/ignore, timed response deadline and the housekeeper's grounded no-answer choice.
-- A work-key physical access rule for the housekeeper after no answer, with actual occupancy becoming visible only at the door and no cleaning without explicit permission when a guest is observed.
+- Door knock, permission/refusal/ignore, timed response deadline and the housekeeper's grounded choice when full entry permission was not obtained.
+- A work-key physical access rule for the housekeeper after full entry permission was not obtained, with actual occupancy becoming visible only at the door and no cleaning without explicit permission when a guest is observed.
 - Timed room cleaning, interruption or access outcomes, owner release/deferral and causal API/timeline inspection.
 - Person-specific packets and decisions that preserve the active-activity response policy and the resolved rule for multiple occupants.
 
@@ -71,7 +71,7 @@ Prove that the shared staff-work lifecycle can run housekeeping without a separa
 - A task is not offered before its due time, to a guest or ineligible job, when its target is unknown/unreachable, after claim/completion, or to a worker who already owns a paused task. Work choices and eligible personal needs coexist in the same packet.
 - A housekeeper can travel to and clean a truly empty room; cleaning duration advances simulation time and completion applies exactly one causal typed outcome.
 - Only people physically in the target room receive the knock response packet. Their packets contain the request and known information, never global occupancy or another guest's private state.
-- Allow results in authorized entry and timed cleaning. Refusal blocks entry and is recorded as an unsuccessful visit, never as completed cleaning. Ignore/no answer proceeds to the housekeeper's use-key-or-leave decision without revealing whether the room is empty.
+- Allow results in authorized entry and timed cleaning. Refusal blocks entry and is recorded as an unsuccessful visit, never as completed cleaning. Ignore, partial response or no answer proceeds to the housekeeper's use-key-or-leave decision. The packet says entry permission was not granted, but does not reveal individual answers or whether anyone responded; it does not reveal whether the room is empty.
 - Use-key on an empty room permits entry. If a silent occupant is physically present, the housekeeper first observes them, and cleaning does not begin without explicit consent. The pre-entry request and option packet do not leak that fact.
 - No answer, refusal, defer and skip do not cause immediate repeated decisions at unchanged state. The housekeeper can move on to a different room without retaining a blocked task as an active owner.
 - Interruption, simultaneous requests, exact-deadline response ordering, request expiry, restart from serialized state and atomic boundary rollback preserve one owner, one outcome and the correct causal links.
@@ -95,6 +95,7 @@ Prove that the shared staff-work lifecycle can run housekeeping without a separa
 - [x] Generate private response choices for each guest physically present when the knock occurs; interrupt ordinary in-room activities so each occupant can answer, refuse or ignore.
 - [x] Keep guest packets limited to the request message and the owner's own state; keep the housekeeper's packet free of hidden occupancy and other guests' responses.
 - [x] Add migration, frozen-boundary, privacy, multiple-occupant and interruption tests, including demonstrated red/green behavior.
+- [x] Bump the frozen Jev packet contract once at its single authoritative declaration for room-access packet semantics; old frozen packet compatibility is not retained.
 
 ### Task 3: Resolve access, timeouts and cleaning outcomes
 
@@ -109,7 +110,8 @@ Prove that the shared staff-work lifecycle can run housekeeping without a separa
 - [x] Refuse API access while database migrations are pending, surface run-load errors in the picker, and add a prompted command for authorized incompatible-run cleanup; verify using a freshly migrated database and a newly created selectable run.
 - [x] Arrange the ground-floor lounge, restaurant, kitchen, staff room and reception as adjacent physical spaces that match the approved staff/service topology; verify doors, non-overlap and capacity in the 100-person map projection.
 - [x] Expose the active visit/request and latest typed outcome through person/run API projections and the React inspection surface without leaking other guests' private responses.
-- [ ] Inspect representative small and 100-person runs in the browser when practical; verify dots reflect recorded locations and routes only.
+- [x] After clearing the incompatible contract-version run, create and select fresh 100-person Run 8 at 18:00; confirm its floor map, people, initial decisions and work queue load from the current schema.
+- [ ] Inspect a representative persisted room-visit sequence in the browser (allowed, refused or no-answer) and compare displayed locations/outcomes with recorded run state. The available run is paused at 18:15, before housekeeping tasks become due, so this remains unverified without advancing or replacing it.
 - [x] Run focused behavior suites, migration checks, Django checks, the complete backend suite, frontend lint/build and `git diff --check`.
 - [ ] Refresh the feature map, roadmap, ADR if needed, and this plan from evidence; obtain a fresh exact-head independent review and merge only after green review and available checks.
 

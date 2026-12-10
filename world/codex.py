@@ -10,7 +10,7 @@ from world.knowledge import KnownEvidence, KnownUnderstanding
 from world.scenario_contract import LIVE_START
 
 
-CONTRACT_VERSION = 11
+CONTRACT_VERSION = 12
 CONTRACT_ID = "hotel-person-decision"
 
 
@@ -592,7 +592,7 @@ class RoomVisitAccessPrompt(TypedModel):
     task_id: str
     target_location_id: str
     deadline_at: int = Field(gt=0)
-    no_response_received: Literal[True] = True
+    permission_granted: Literal[False] = False
 
 
 class RoomVisitAccessOption(TypedModel):

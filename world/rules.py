@@ -221,7 +221,8 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
     if (person.role == "staff" and person.staff_profile
             and person.staff_profile.job_code == StaffJobName.HOUSEKEEPER):
         for visit in sorted(room_visit_access or [], key=lambda item: item["request_id"]):
-            reason = ("The guest room has not responded before the housekeeping request deadline. "
+            reason = ("The response window ended without permission to enter. "
+                      "This does not say whether an occupant responded. "
                       "Room occupancy is still unknown until the housekeeper uses the work key.")
             for action, label in (
                 (RoomVisitAccessActionName.USE_KEY, "Use the work key"),
