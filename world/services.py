@@ -460,7 +460,10 @@ def _apply_boundary(boundary_id):
                 _validate_staff_task_scope(run, person, task)
                 definition = STAFF_WORK_DEFINITIONS[selected.task_code]
                 if selected.action == StaffWorkActionName.ACCEPT:
-                    if task.status != StaffTask.Status.AVAILABLE or task.owner_id is not None:
+                    already_owns_task = StaffTask.objects.filter(
+                        owner_id=person.pk).exclude(pk=task.pk).exists()
+                    if (task.status != StaffTask.Status.AVAILABLE or task.owner_id is not None
+                            or already_owns_task):
                         review_at = min(run.simulation_time + definition.review_interval_seconds,
                                         task.expires_at)
                         StaffTaskResponse.objects.update_or_create(

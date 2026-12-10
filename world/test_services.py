@@ -3,7 +3,7 @@ from unittest.mock import patch
 from django.test import TestCase
 
 from world.codex import (ActivityFailureReason, ActivityKindName, ActivityStageName, DecisionPacket,
-                         StaffWorkActionName,
+                         StaffWorkActionName, StaffWorkName,
                          StaffWorkEventName, StaffWorkOption)
 from world.decision import DecisionError
 from world.models import Activity, Boundary, Connection, DecisionRequest, Person, StaffTask, WorldEvent
@@ -92,6 +92,50 @@ class StaffWorkOpportunityTests(TestCase):
 
         with self.assertRaisesRegex(DecisionError, "must remain within one run and hotel"):
             _validate_staff_task_scope(run, person, task)
+
+    def test_paused_owner_cannot_claim_another_task_even_from_a_stale_packet(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261226, provider="scripted")
+        person = run.people.get(code="staff-cook-1")
+        available = run.staff_tasks.get(status=StaffTask.Status.AVAILABLE)
+        paused = StaffTask.objects.create(
+            run=run, code="kitchen-preparation:paused-test", template_code=available.template_code,
+            status=StaffTask.Status.PAUSED, target=available.target,
+            available_at=run.simulation_time, expires_at=run.simulation_time + 86_400,
+            owner=person,
+        )
+        boundary = freeze_decisions(run, person_codes=[person.code])
+        request = boundary.decisions.get(person=person)
+        packet = DecisionPacket.model_validate(request.packet)
+        self.assertFalse(any(isinstance(option, StaffWorkOption)
+                             and option.action == StaffWorkActionName.ACCEPT
+                             for option in packet.options))
+        self.assertTrue(any(isinstance(option, StaffWorkOption)
+                            and option.action == StaffWorkActionName.RESUME
+                            for option in packet.options))
+
+        raw_packet = packet.model_dump(mode="json")
+        stale_accept = StaffWorkOption(
+            id=f"task:{available.code}:accept", kind="task", action=StaffWorkActionName.ACCEPT,
+            task_id=available.code, task_code=StaffWorkName.KITCHEN_PREPARATION,
+            task_status=StaffTask.Status.AVAILABLE, owner_person_id=None,
+            reason="Stale frozen task choice", label="Accept the stale task", estimated_duration_seconds=1_800,
+        )
+        raw_packet["options"].append(stale_accept.model_dump(mode="json"))
+        request.packet = raw_packet
+        request.answer = {"option_id": stale_accept.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["packet", "answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        available.refresh_from_db()
+        paused.refresh_from_db()
+        self.assertEqual(available.status, StaffTask.Status.AVAILABLE)
+        self.assertIsNone(available.owner_id)
+        self.assertEqual(paused.status, StaffTask.Status.PAUSED)
+        self.assertEqual(paused.owner_id, person.pk)
+        self.assertTrue(available.responses.filter(person=person).exists())
+        self.assertEqual(run.events.filter(kind=StaffWorkEventName.CLAIM_CONFLICT.value).count(), 1)
 
     def test_deferred_task_response_is_included_in_engine_state_with_its_cause(self):
         run = create_run(person_count=12, seed=20261222, provider="scripted")

@@ -161,6 +161,11 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
     task_options = []
     if person.role == "staff" and person.staff_profile is not None:
         locations_by_code = {location["id"]: location for location in locations}
+        owns_paused_task = any(
+            task["status"] == StaffWorkStatusName.PAUSED.value
+            and task.get("owner_person_id") == person.id
+            for task in staff_tasks or []
+        )
         for task in sorted(staff_tasks or [], key=lambda item: item["code"]):
             task_code = StaffWorkName(task["template_code"])
             definition = STAFF_WORK_DEFINITIONS[task_code]
@@ -174,7 +179,7 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             status = StaffWorkStatusName(task["status"])
             owner_id = task.get("owner_person_id")
             actions = []
-            if status == StaffWorkStatusName.AVAILABLE and owner_id is None:
+            if status == StaffWorkStatusName.AVAILABLE and owner_id is None and not owns_paused_task:
                 actions = [StaffWorkActionName.ACCEPT]
             elif status == StaffWorkStatusName.PAUSED and owner_id == person.id:
                 actions = [StaffWorkActionName.RESUME, StaffWorkActionName.RELEASE]
