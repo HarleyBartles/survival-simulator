@@ -1,5 +1,7 @@
 import json
 
+import httpx
+from asgiref.sync import async_to_sync
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.urls import reverse
@@ -12,6 +14,14 @@ from world.decision import MAX_JEV_REQUEST_BYTES, DecisionError, JevProvider
 from world.models import Activity, Boundary, DecisionRequest, Person, StaffTask, WorldEvent
 from world.scenario import create_storm_hotel_run
 from world.services import _apply_boundary, advance_run, freeze_decisions
+
+
+def httpx_transport(handler):
+    def send(request):
+        status, payload = handler(str(request.url), json.loads(request.content), request.headers, 30)
+        return httpx.Response(status, json=payload) if payload is not None else httpx.Response(status)
+
+    return httpx.MockTransport(send)
 
 
 class StaffTaskOfferConstraintTests(TestCase):
@@ -168,7 +178,9 @@ class StaffTaskOfferPacketTests(TestCase):
                                                     for option_id in option_ids}}
             }}
 
-        JevProvider(route="typesafe", api_key="test-key", transport=transport).choose(typed)
+        async_to_sync(JevProvider(
+            route="typesafe", api_key="test-key", transport=httpx_transport(transport),
+        ).choose)(typed)
 
         criteria = captured[0]["questions"][typed.request_id]["criteria"]
         offer_criteria = {option["id"]: criteria[option["id"]] for option in offers}

@@ -689,7 +689,7 @@ class HotelRunApiTests(TestCase):
         run_id = created.json()["id"]
 
         resolved = self.client.post(reverse("run-resolve", args=[run_id]),
-                                    data=json.dumps({"provider": "scripted"}),
+                                    data=json.dumps({}),
                                     content_type="application/json")
         self.assertEqual(resolved.status_code, 200)
         self.assertGreater(resolved.json()["activities_started"], 0)
@@ -709,7 +709,7 @@ class HotelRunApiTests(TestCase):
         self.assertGreaterEqual(advanced.json()["event_count"], 1)
 
         repeated = self.client.post(reverse("run-resolve", args=[run_id]),
-                                    data=json.dumps({"provider": "scripted"}),
+                                    data=json.dumps({}),
                                     content_type="application/json")
         self.assertEqual(repeated.status_code, 409)
 
@@ -724,7 +724,7 @@ class HotelRunApiTests(TestCase):
             run_id = created.json()["id"]
             resolved = self.client.post(
                 reverse("run-resolve", args=[run_id]),
-                data=json.dumps({"provider": "scripted"}),
+                data=json.dumps({}),
                 content_type="application/json",
             )
             return resolved

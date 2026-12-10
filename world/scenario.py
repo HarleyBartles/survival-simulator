@@ -16,6 +16,7 @@ from world.codex import (ActivityName, StaffDutyStateName, StaffJobName, StaffSc
 from world.models import Connection, Evidence, Location, Person, Run, StaffTask, WorldEvent
 from world.map_layout import doorway_between, grid_capacity
 from world.knowledge import EvidenceKind
+from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER, DecisionProviderCode
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START, STAFF_SERVICE_COVERAGE_WINDOWS,
                                     STORM_START, STORM_START_EVENT_KEY)
 
@@ -151,7 +152,7 @@ def _event(run, spec, sequence_by_key, locations):
 
 
 @transaction.atomic
-def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
+def create_storm_hotel_run(*, person_count=12, seed=None, provider=None):
     validate_staff_roster()
     if not MINIMUM_PERSON_COUNT <= person_count <= MAX_PERSON_COUNT:
         raise ValueError(f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_PERSON_COUNT}")
@@ -159,6 +160,16 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
         seed = secrets.randbits(31)
     if type(seed) is not int or not 0 <= seed < 2**31:
         raise ValueError("seed must be an integer from 0 through 2147483647")
+    if provider is None:
+        provider = DEFAULT_DECISION_PROVIDER.value
+    if not isinstance(provider, str):
+        raise ValueError("provider must be selected from the decision provider catalog")
+    try:
+        provider = DecisionProviderCode(provider).value
+    except ValueError:
+        raise ValueError("provider must be selected from the decision provider catalog") from None
+    if provider not in {code.value for code in DECISION_PROVIDER_CATALOG}:
+        raise ValueError("provider must be selected from the decision provider catalog")
     run = Run.objects.create(seed=seed, provider=provider, simulation_time=START_TIME,
                              bootstrap_ruleset=BOOTSTRAP_RULESET_ID)
     rng = random.Random(seed)

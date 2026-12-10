@@ -7,6 +7,7 @@ from world.codex import (ActivityKindName, ActivityStageName, ActivityStatusName
                          STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS)
 from world.knowledge import EVIDENCE_KIND_CHOICES, EVIDENCE_SUBJECT_KIND_CHOICES
 from world.pressures import PRESSURE_DECIMAL_PLACES
+from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER
 from world.scenario_contract import BOOTSTRAP_RULESET_ID
 
 
@@ -27,7 +28,11 @@ class Run(models.Model):
     revision = models.PositiveIntegerField(default=0)
     seed = models.PositiveIntegerField(default=1)
     bootstrap_ruleset = models.CharField(max_length=80, default=current_bootstrap_ruleset_id)
-    provider = models.CharField(max_length=16, default="scripted")
+    provider = models.CharField(
+        max_length=16,
+        choices=[(code.value, definition.label) for code, definition in DECISION_PROVIDER_CATALOG.items()],
+        default=DEFAULT_DECISION_PROVIDER.value,
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
 

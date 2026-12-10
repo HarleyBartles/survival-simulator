@@ -1,9 +1,12 @@
 """Transactional persistence and immutable decision-boundary services."""
 
 import heapq
+import inspect
+import time
 import uuid
 from datetime import timedelta
 
+from asgiref.sync import async_to_sync
 from django.db import transaction
 from django.db.models import Exists, F, Max, OuterRef, Prefetch, Window
 from django.db.models.functions import DenseRank, RowNumber
@@ -26,6 +29,9 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, ActivityEv
                          STAFF_SHIFT_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS,
                          staff_duty_context, staff_work_fits_shift)
 from world.decision import DecisionError, provider_for
+from world.provider_catalog import (DECISION_CLAIM_LEASE_SECONDS, DecisionProviderCode,
+                                    DecisionProviderEvidence, ProviderAttempt,
+                                    ProviderAttemptOutcome, ProviderUsage, ProviderWinner)
 from world.engine import advance_to_next_boundary
 from world.knowledge import ClaimPredicate, EvidenceKind, EvidenceRecord, EvidenceSubjectKind
 from world.map_layout import marker_grid_for
@@ -48,7 +54,7 @@ STAFF_TASK_OFFER_EVENT_NAMES = frozenset({
     StaffWorkEventName.OFFER_DECLINED.value,
     StaffWorkEventName.OFFER_EXPIRED.value,
 })
-DECISION_CLAIM_LEASE = timedelta(minutes=2)
+DECISION_CLAIM_LEASE = timedelta(seconds=DECISION_CLAIM_LEASE_SECONDS)
 
 
 def clock_label(simulation_time):
@@ -281,7 +287,7 @@ def _reachable_locations(person, locations, graph):
 
 
 @transaction.atomic
-def create_run(*, person_count=12, seed=None, provider="scripted"):
+def create_run(*, person_count=12, seed=None, provider=None):
     run = create_storm_hotel_run(person_count=person_count, seed=seed, provider=provider)
     freeze_decisions(run)
     return run
@@ -735,20 +741,110 @@ def _release_room_visit_task(run, visit, causal_decision):
         )
 
 
+def _choose_provider(provider, packet):
+    if inspect.iscoroutinefunction(provider.choose):
+        return async_to_sync(provider.choose)(packet)
+    return provider.choose(packet)
+
+
+def _decision_provider_code(provider, run):
+    try:
+        return DecisionProviderCode(provider.name)
+    except ValueError:
+        return DecisionProviderCode(run.provider)
+
+
+def _provider_usage(usage):
+    if not isinstance(usage, dict):
+        return None
+    input_tokens = usage.get("input_tokens")
+    output_tokens = usage.get("output_tokens", 0)
+    if (not isinstance(input_tokens, int) or isinstance(input_tokens, bool) or input_tokens < 0
+            or not isinstance(output_tokens, int) or isinstance(output_tokens, bool) or output_tokens < 0):
+        return None
+    return ProviderUsage(input_tokens=input_tokens, output_tokens=output_tokens)
+
+
+def _provider_attempt_outcome(error_code):
+    if error_code in {"context_limit", "local_context_limit"}:
+        return ProviderAttemptOutcome.CONTEXT_LIMIT
+    if error_code == "local_context_unverified":
+        return ProviderAttemptOutcome.CONTEXT_UNVERIFIED
+    if error_code == "local_model_missing":
+        return ProviderAttemptOutcome.MODEL_MISSING
+    if error_code == "local_version_unsupported":
+        return ProviderAttemptOutcome.UNSUPPORTED_VERSION
+    if error_code in {"local_model_unsupported", "local_template_unsupported"}:
+        return ProviderAttemptOutcome.UNSUPPORTED_PROFILE
+    if error_code == "local_choice_limit":
+        return ProviderAttemptOutcome.CHOICE_LIMIT
+    if error_code in {"invalid_answer", "invalid_packet", "local_invalid_response"}:
+        return ProviderAttemptOutcome.INVALID_ANSWER
+    if error_code == "provider_deadline_exceeded":
+        return ProviderAttemptOutcome.DEADLINE_EXCEEDED
+    return ProviderAttemptOutcome.UNAVAILABLE
+
+
+def _provider_success_evidence(provider, answer, evidence, elapsed_ms, run):
+    try:
+        return DecisionProviderEvidence.model_validate(evidence).model_dump(mode="json")
+    except (ValidationError, TypeError):
+        code = _decision_provider_code(provider, run)
+        usage = _provider_usage(answer.usage)
+        attempt = ProviderAttempt(
+            provider=code, model=answer.model, outcome=ProviderAttemptOutcome.ANSWERED,
+            elapsed_ms=elapsed_ms, usage=usage, probabilities=answer.probabilities,
+        )
+        winner = ProviderWinner(provider=code, model=answer.model, usage=usage,
+                                probabilities=answer.probabilities)
+        return DecisionProviderEvidence(requested_provider=code, attempts=[attempt], winner=winner).model_dump(mode="json")
+
+
+def _provider_failure_evidence(provider, error, elapsed_ms, run):
+    if error.provider_evidence is not None:
+        try:
+            return DecisionProviderEvidence.model_validate(error.provider_evidence).model_dump(mode="json")
+        except (ValidationError, TypeError):
+            pass
+    code = _decision_provider_code(provider, run)
+    attempt = ProviderAttempt(
+        provider=code, model=getattr(provider, "model", None),
+        outcome=_provider_attempt_outcome(error.code), elapsed_ms=elapsed_ms,
+        error_code=error.code,
+    )
+    return DecisionProviderEvidence(requested_provider=code, attempts=[attempt],
+                                    winner=None).model_dump(mode="json")
+
+
 def _resolve_one(decision_id, provider):
     decision = DecisionRequest.objects.select_related("person", "boundary__run").get(pk=decision_id)
     token = _claim_decision(decision.id)
     if token is None:
         return False
+    provider_started = time.perf_counter()
     try:
         packet = DecisionPacket.model_validate(decision.packet)
-        answer, evidence = provider.choose(packet)
+        answer, evidence = _choose_provider(provider, packet)
+        evidence = _provider_success_evidence(
+            provider, answer, evidence, int((time.perf_counter() - provider_started) * 1_000),
+            decision.boundary.run,
+        )
     except (DecisionError, ValidationError) as error:
+        if isinstance(error, ValidationError):
+            error_code = "invalid_packet"
+            provider_error = DecisionError(error_code, "Frozen decision packet is invalid")
+            provider_error.provider_evidence = None
+        else:
+            provider_error = error
+        failure_evidence = _provider_failure_evidence(
+            provider, provider_error, int((time.perf_counter() - provider_started) * 1_000),
+            decision.boundary.run,
+        )
         with transaction.atomic():
             DecisionRequest.objects.filter(pk=decision.id, claim_token=token).update(
                 status=DecisionRequest.Status.FAILED,
-                error_code=getattr(error, "code", "invalid_packet"),
-                provider_evidence={"provider": provider.name, "error": getattr(error, "code", "invalid_packet")},
+                error_code=provider_error.code,
+                provider_evidence=failure_evidence,
             )
         raise
     with transaction.atomic():
@@ -1353,11 +1449,11 @@ def _apply_boundary(boundary_id):
         return created
 
 
-def resolve_decisions(run, provider_name=None):
+def resolve_decisions(run):
     boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
     if boundary is None or boundary.status == Boundary.Status.APPLIED:
         raise DecisionError("no_pending_boundary", "There is no unapplied decision boundary")
-    provider = provider_for(provider_name or run.provider)
+    provider = provider_for(run.provider)
     for decision in boundary.decisions.order_by("id"):
         if decision.status not in (DecisionRequest.Status.ANSWERED, DecisionRequest.Status.APPLIED):
             _resolve_one(decision.id, provider)

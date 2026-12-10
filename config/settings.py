@@ -12,12 +12,15 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 
 from pathlib import Path
 import environ
+from world.provider_catalog import SYSTEM_ONE_VERIFIED_PROFILE
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 env = environ.Env(
     DJANGO_DEBUG=(bool, False),
     DB_PORT=(int, 33336),
+    SYSTEM_ONE_EXPECTED_CONTEXT_TOKENS=(int, SYSTEM_ONE_VERIFIED_PROFILE.context_tokens),
+    SYSTEM_ONE_OUTPUT_RESERVE_TOKENS=(int, SYSTEM_ONE_VERIFIED_PROFILE.output_reserve_tokens),
 )
 environ.Env.read_env(BASE_DIR / '.env')
 
@@ -32,6 +35,11 @@ SECRET_KEY = env('DJANGO_SECRET_KEY')
 DEBUG = env('DJANGO_DEBUG')
 
 ALLOWED_HOSTS = env.list('DJANGO_ALLOWED_HOSTS', default=['127.0.0.1', 'localhost'])
+
+OLLAMA_BASE_URL = env('OLLAMA_BASE_URL', default='http://127.0.0.1:11434').rstrip('/')
+SYSTEM_ONE_MODEL = env('SYSTEM_ONE_MODEL', default=SYSTEM_ONE_VERIFIED_PROFILE.model)
+SYSTEM_ONE_EXPECTED_CONTEXT_TOKENS = env('SYSTEM_ONE_EXPECTED_CONTEXT_TOKENS')
+SYSTEM_ONE_OUTPUT_RESERVE_TOKENS = env('SYSTEM_ONE_OUTPUT_RESERVE_TOKENS')
 
 
 # Application definition

@@ -1,15 +1,20 @@
 """Typed local and Jev choice providers for frozen decision packets."""
 
+import asyncio
 import json
+import math
 import os
 import time
-from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from pydantic import ValidationError
 
 from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, RoomVisitAccessOption,
                          RoomVisitResponseOption, StaffTaskOfferOption, StaffWorkOption)
+from world.provider_catalog import (DECISION_PROVIDER_CATALOG,
+                                    DECISION_PROVIDER_CHAIN_DEADLINE_SECONDS,
+                                    DecisionProviderCode, DecisionProviderEvidence,
+                                    ProviderAttempt, ProviderAttemptOutcome,
+                                    ProviderUsage, ProviderWinner)
 
 
 ROUTES = {
@@ -17,32 +22,76 @@ ROUTES = {
     "openrouter": ("https://openrouter.ai/api/alpha/decisions", "typesafe/jev-1.13"),
 }
 MAX_JEV_REQUEST_BYTES = 75_000
+DECISION_INSTRUCTIONS = (
+    "Given this person's profile, needs, knowledge, situation and current options, choose the one feasible "
+    "activity, work action, task-offer decision or room-visit response they take now. Choose only an offered "
+    "option ID. The engine has checked its eligibility and mechanics."
+)
 
 
 class DecisionError(Exception):
-    def __init__(self, code, message, *, retryable=False):
+    def __init__(self, code, message, *, retryable=False, provider_evidence=None):
         super().__init__(message)
         self.code = code
         self.retryable = retryable
+        self.provider_evidence = provider_evidence
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-def _http_post(endpoint, body, headers, timeout):
-    request = Request(endpoint, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-                      headers=headers, method="POST")
-    try:
-        with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
-            return response.status, json.loads(response.read().decode("utf-8"))
-    except HTTPError as error:
-        return error.code, None
-    except (URLError, TimeoutError, OSError) as error:
-        raise DecisionError("provider_unavailable", "Jev transport failed", retryable=True) from error
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise DecisionError("invalid_answer", "Jev returned unreadable JSON") from error
+def build_decision_body(packet, model):
+    """Build the unchanged typed packet and criteria shared by Jev and local System One."""
+    packet = DecisionPacket.model_validate(packet)
+    criteria = {}
+    for option in packet.options:
+        if isinstance(option, StaffWorkOption):
+            definition = packet.staff_work_definitions[option.task_code]
+            description = [f"Work: {definition.meaning}", option.label,
+                           f"Task action: {option.action.value}",
+                           f"Eligible because: {option.reason}",
+                           f"Estimated duration: {option.estimated_duration_seconds} simulated seconds"]
+        elif isinstance(option, StaffTaskOfferOption):
+            definition = packet.staff_work_definitions[option.task_code]
+            recipient = next((item for item in packet.direct_reports
+                              if item.id == option.target_person_id), None)
+            recipient_name = recipient.name if recipient else packet.person.name
+            description = [f"Work: {definition.meaning}", option.label,
+                           f"Task action: {option.action.value}",
+                           f"Task location: {option.target_location_name} ({option.target_location_id})",
+                           f"Recipient: {recipient_name}",
+                           f"Eligible because: {option.reason}",
+                           f"Estimated duration: {option.estimated_duration_seconds} simulated seconds"]
+            supervisor = packet.person.staff_profile.reports_to if packet.person.staff_profile else None
+            if option.offered_by_person_id and supervisor and supervisor.id == option.offered_by_person_id:
+                description.append(f"Offered by: {supervisor.name}")
+            if option.offer_expires_at is not None:
+                description.append(f"Offer expires at simulated second {option.offer_expires_at}")
+        elif isinstance(option, RoomVisitResponseOption):
+            description = ["A housekeeping request is waiting at this guest's room.",
+                           option.label, f"Eligible because: {option.reason}",
+                           "This response applies only to the person who received the request."]
+        elif isinstance(option, RoomVisitAccessOption):
+            description = ["A housekeeping access request reached its deadline without permission to enter.",
+                           option.label, f"Eligible because: {option.reason}",
+                           "This does not say whether any individual occupant responded.",
+                           "Actual room occupancy remains unknown until the work key is used."]
+        else:
+            setting = packet.setting_definitions.get(option.setting)
+            intention = packet.intention_definitions[option.intention_code]
+            description = [f"Purpose: {intention.label}. {intention.meaning}", option.label,
+                           f"Eligible because: {option.reason}"]
+            if setting is not None:
+                description.append(f"Setting: {setting.meaning}")
+            description.append(f"Estimated duration: {option.estimated_duration_seconds} simulated seconds")
+        criteria[option.id] = ". ".join(description)
+    body = {
+        "model": model,
+        "state": packet.model_dump(mode="json", exclude={"options"}),
+        "questions": {packet.request_id: {
+            "type": "choice",
+            "instructions": DECISION_INSTRUCTIONS,
+            "criteria": criteria,
+        }},
+    }
+    return body, criteria
 
 
 class ScriptedProvider:
@@ -80,7 +129,7 @@ class ScriptedProvider:
 class JevProvider:
     name = "jev"
 
-    def __init__(self, route=None, model=None, api_key=None, timeout=30, transport=_http_post):
+    def __init__(self, route=None, model=None, api_key=None, timeout=30, transport=None):
         self.route = route or os.environ.get("JEV_ROUTE", "openrouter")
         if self.route not in ROUTES:
             raise DecisionError("invalid_configuration", "JEV_ROUTE must select typesafe or openrouter")
@@ -93,84 +142,40 @@ class JevProvider:
         if not self.api_key:
             raise DecisionError("authentication", f"{env_key} or JEV_API_KEY is not configured")
 
-    def choose(self, packet: DecisionPacket) -> tuple[ChoiceAnswer, dict]:
+    async def choose(self, packet: DecisionPacket) -> tuple[ChoiceAnswer, dict]:
+        import httpx
+
         packet = DecisionPacket.model_validate(packet)
-        criteria = {}
-        for option in packet.options:
-            if isinstance(option, StaffWorkOption):
-                definition = packet.staff_work_definitions[option.task_code]
-                description = [f"Work: {definition.meaning}", option.label,
-                               f"Task action: {option.action.value}",
-                               f"Eligible because: {option.reason}",
-                               f"Estimated duration: {option.estimated_duration_seconds} simulated seconds"]
-            elif isinstance(option, StaffTaskOfferOption):
-                definition = packet.staff_work_definitions[option.task_code]
-                recipient = next((item for item in packet.direct_reports
-                                  if item.id == option.target_person_id), None)
-                recipient_name = recipient.name if recipient else packet.person.name
-                description = [f"Work: {definition.meaning}", option.label,
-                               f"Task action: {option.action.value}",
-                               f"Task location: {option.target_location_name} ({option.target_location_id})",
-                               f"Recipient: {recipient_name}",
-                               f"Eligible because: {option.reason}",
-                               f"Estimated duration: {option.estimated_duration_seconds} simulated seconds"]
-                supervisor = packet.person.staff_profile.reports_to if packet.person.staff_profile else None
-                if option.offered_by_person_id and supervisor and supervisor.id == option.offered_by_person_id:
-                    description.append(f"Offered by: {supervisor.name}")
-                if option.offer_expires_at is not None:
-                    description.append(f"Offer expires at simulated second {option.offer_expires_at}")
-            elif isinstance(option, RoomVisitResponseOption):
-                description = ["A housekeeping request is waiting at this guest's room.",
-                               option.label, f"Eligible because: {option.reason}",
-                               "This response applies only to the person who received the request."]
-            elif isinstance(option, RoomVisitAccessOption):
-                description = ["A housekeeping access request reached its deadline without permission to enter.",
-                               option.label, f"Eligible because: {option.reason}",
-                               "This does not say whether any individual occupant responded.",
-                               "Actual room occupancy remains unknown until the work key is used."]
-            else:
-                setting = packet.setting_definitions.get(option.setting)
-                intention = packet.intention_definitions[option.intention_code]
-                description = [f"Purpose: {intention.label}. {intention.meaning}", option.label,
-                               f"Eligible because: {option.reason}"]
-                if setting is not None:
-                    description.append(f"Setting: {setting.meaning}")
-                description.append(
-                    f"Estimated duration: {option.estimated_duration_seconds} simulated seconds"
-                )
-            criteria[option.id] = ". ".join(description)
-        body = {
-            "model": self.model,
-            "state": packet.model_dump(mode="json", exclude={"options"}),
-            "questions": {packet.request_id: {
-                "type": "choice",
-                "instructions": "Given this person's profile, needs, knowledge, situation and current options, choose the one feasible activity, work action, task-offer decision or room-visit response they take now. Choose only an offered option ID. The engine has checked its eligibility and mechanics.",
-                "criteria": criteria,
-            }},
-        }
+        body, criteria = build_decision_body(packet, self.model)
         encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
         if len(encoded) > MAX_JEV_REQUEST_BYTES:
             raise DecisionError("context_limit", "Frozen decision packet exceeds 75 KB")
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         attempts = 0
         payload = None
-        for attempts in range(1, 4):
-            try:
-                status, payload = self.transport(self.endpoint, body, headers, self.timeout)
-            except DecisionError as error:
-                if error.retryable and attempts < 3:
-                    time.sleep(0.05 * 2 ** (attempts - 1))
+        async with httpx.AsyncClient(transport=self.transport, follow_redirects=False) as client:
+            for attempts in range(1, 4):
+                try:
+                    response = await client.post(self.endpoint, json=body, headers=headers, timeout=self.timeout)
+                except (httpx.TimeoutException, httpx.NetworkError, httpx.RequestError) as error:
+                    if attempts < 3:
+                        await asyncio.sleep(0.05 * 2 ** (attempts - 1))
+                        continue
+                    raise DecisionError("provider_unavailable", "Jev transport failed", retryable=True) from error
+                if response.status_code == 200:
+                    try:
+                        payload = response.json()
+                    except (ValueError, json.JSONDecodeError) as error:
+                        raise DecisionError("invalid_answer", "Jev returned unreadable JSON") from error
+                    break
+                if response.status_code in (429, 500, 502, 503, 504, 524, 529) and attempts < 3:
+                    await asyncio.sleep(0.05 * 2 ** (attempts - 1))
                     continue
-                raise
-            if status == 200:
-                break
-            if status in (429, 500, 502, 503, 504, 524, 529) and attempts < 3:
-                time.sleep(0.05 * 2 ** (attempts - 1))
-                continue
-            if status in (401, 403):
-                raise DecisionError("authentication", f"Jev authentication failed (HTTP {status})")
-            raise DecisionError("provider_unavailable", f"Jev request failed (HTTP {status})",
-                                retryable=status in (429, 500, 502, 503, 504, 524, 529))
+                if response.status_code in (401, 403):
+                    raise DecisionError("authentication", f"Jev authentication failed (HTTP {response.status_code})")
+                retryable = response.status_code in (429, 500, 502, 503, 504, 524, 529)
+                raise DecisionError("provider_unavailable", f"Jev request failed (HTTP {response.status_code})",
+                                    retryable=retryable)
         if payload is None:
             raise DecisionError("provider_unavailable", "Jev returned no response")
         try:
@@ -197,9 +202,303 @@ class JevProvider:
         return typed, evidence
 
 
+class SystemOneProvider:
+    """Local Ollama d1 provider, admitted only for the exact measured serving profile."""
+
+    name = DecisionProviderCode.SYSTEM_ONE.value
+
+    def __init__(self, base_url=None, model=None, timeout=None, transport=None, tokenizer_path=None):
+        from django.conf import settings
+
+        self.base_url = (base_url or settings.OLLAMA_BASE_URL).rstrip("/")
+        self.model = model or settings.SYSTEM_ONE_MODEL
+        definition = DECISION_PROVIDER_CATALOG[DecisionProviderCode.SYSTEM_ONE]
+        self.timeout = float(timeout if timeout is not None else definition.per_attempt_timeout_seconds)
+        self.transport = transport
+        self.tokenizer_path = tokenizer_path
+        self._profile_verified = False
+
+    async def _json(self, client, method, path, *, json_body=None):
+        import httpx
+
+        try:
+            response = await client.request(method, f"{self.base_url}{path}", json=json_body,
+                                            timeout=self.timeout)
+        except (httpx.TimeoutException, httpx.NetworkError, httpx.RequestError) as error:
+            raise DecisionError("local_unavailable", "Local System One endpoint is unavailable",
+                                retryable=True) from error
+        try:
+            payload = response.json()
+        except (ValueError, json.JSONDecodeError) as error:
+            raise DecisionError("local_invalid_response", "Ollama returned unreadable JSON") from error
+        if response.status_code >= 400:
+            message = str(payload.get("error", "")) if isinstance(payload, dict) else ""
+            lowered = message.casefold()
+            if "exceeds the available context size" in lowered or "context length" in lowered:
+                raise DecisionError("local_context_limit", "Local System One refused the admitted context")
+            if response.status_code == 404 and "model" in lowered:
+                raise DecisionError("local_model_missing", "The configured local System One model is missing")
+            if response.status_code in (429, 500, 502, 503, 504):
+                raise DecisionError("local_unavailable", f"Local System One request failed (HTTP {response.status_code})",
+                                    retryable=True)
+            raise DecisionError("local_provider_error", f"Local System One request failed (HTTP {response.status_code})")
+        return payload
+
+    async def _verify_profile(self, client):
+        from world.systemone_context import verify_context_profile
+
+        version_data = await self._json(client, "GET", "/api/version")
+        tags_data = await self._json(client, "GET", "/api/tags")
+        show_data = await self._json(client, "POST", "/api/show", json_body={"model": self.model})
+        version = version_data.get("version") if isinstance(version_data, dict) else None
+        tags = tags_data.get("models") if isinstance(tags_data, dict) else None
+        if not isinstance(tags, list):
+            raise DecisionError("local_context_unverified", "Ollama did not provide its installed model catalog")
+        tag = next((item for item in tags
+                    if isinstance(item, dict) and item.get("name") == self.model), None)
+        if tag is None:
+            raise DecisionError("local_model_missing", "The pinned System One model is not installed")
+        model_info = show_data.get("model_info") if isinstance(show_data, dict) else None
+        template = model_info.get("tokenizer.chat_template.systemone") if isinstance(model_info, dict) else None
+        try:
+            verify_context_profile(model=tag.get("name"), model_digest=tag.get("digest"),
+                                   template=template,
+                                   context_tokens=show_data.get("serving_context_length") if isinstance(show_data, dict) else None,
+                                   version=version)
+        except (AttributeError, TypeError) as error:
+            raise DecisionError("local_context_unverified", "Ollama did not provide the verified model profile") from error
+        if self.model != tag.get("name"):
+            raise DecisionError("local_model_unsupported", "Configured System One model is outside the verified profile")
+
+    async def choose(self, packet: DecisionPacket) -> tuple[ChoiceAnswer, dict]:
+        import httpx
+
+        from world.systemone_context import (OUTPUT_RESERVE_TOKENS, VERIFIED_CONTEXT_TOKENS,
+                                             count_prompt_tokens)
+        from django.conf import settings
+
+        packet = DecisionPacket.model_validate(packet)
+        definition = DECISION_PROVIDER_CATALOG[DecisionProviderCode.SYSTEM_ONE]
+        if (settings.SYSTEM_ONE_EXPECTED_CONTEXT_TOKENS != VERIFIED_CONTEXT_TOKENS
+                or settings.SYSTEM_ONE_OUTPUT_RESERVE_TOKENS != OUTPUT_RESERVE_TOKENS):
+            raise DecisionError("local_context_unverified", "Configured local context policy is outside the verified profile")
+        if not definition.minimum_choices <= len(packet.options) <= definition.maximum_choices:
+            raise DecisionError("local_choice_limit", "Local System One supports 2 to 26 choices")
+        if self.model != definition.model:
+            raise DecisionError("local_model_unsupported", "Configured local model is outside the verified profile")
+        body, criteria = build_decision_body(packet, self.model)
+        try:
+            prompt_tokens = count_prompt_tokens(body, path=self.tokenizer_path)
+        except DecisionError:
+            raise
+        if prompt_tokens + OUTPUT_RESERVE_TOKENS > VERIFIED_CONTEXT_TOKENS:
+            raise DecisionError("local_context_limit", "Frozen decision packet exceeds the verified local context")
+
+        async with httpx.AsyncClient(transport=self.transport, follow_redirects=False) as client:
+            if not self._profile_verified:
+                await self._verify_profile(client)
+                self._profile_verified = True
+            payload = await self._json(client, "POST", "/v1/systemone", json_body=body)
+        try:
+            model = payload["model"]
+            usage_data = payload["usage"]
+            answers = payload["answers"]
+            answer = answers[packet.request_id]
+            option_id = answer["choice"]
+            probabilities = answer["probabilities"]
+            confidence = answer["confidence"]
+            input_tokens = usage_data["input_tokens"]
+            output_tokens = usage_data["output_tokens"]
+            if (model != self.model or set(answers) != {packet.request_id}
+                    or answer["type"] != "choice" or option_id not in criteria
+                    or set(probabilities) != set(criteria)
+                    or not all(isinstance(value, (float, int)) and not isinstance(value, bool)
+                               and math.isfinite(value) and 0 <= value <= 1
+                               for value in probabilities.values())
+                    or abs(sum(probabilities.values()) - 1) > 0.01
+                    or not isinstance(confidence, (int, float)) or isinstance(confidence, bool)
+                    or not math.isfinite(confidence) or not 0 <= confidence <= 1
+                    or not isinstance(input_tokens, int) or isinstance(input_tokens, bool) or input_tokens < 0
+                    or not isinstance(output_tokens, int) or isinstance(output_tokens, bool) or output_tokens < 0
+                    or input_tokens != prompt_tokens):
+                raise ValueError("choice answer does not match the verified local request")
+            usage = {"input_tokens": input_tokens, "output_tokens": output_tokens}
+            typed = ChoiceAnswer(request_id=packet.request_id, option_id=option_id, provider=self.name,
+                                 model=model, probabilities=probabilities, usage=usage)
+        except (KeyError, TypeError, ValueError, ValidationError) as error:
+            raise DecisionError("invalid_answer", "Local System One returned an invalid choice distribution") from error
+        evidence = {"provider": self.name, "model": model, "usage": usage,
+                    "confidence": confidence, "prompt_tokens": prompt_tokens}
+        return typed, evidence
+
+
+def _usage_for_answer(answer):
+    usage = answer.usage if isinstance(answer.usage, dict) else {}
+    input_tokens = usage.get("input_tokens")
+    output_tokens = usage.get("output_tokens", 0)
+    if (not isinstance(input_tokens, int) or isinstance(input_tokens, bool) or input_tokens < 0
+            or not isinstance(output_tokens, int) or isinstance(output_tokens, bool) or output_tokens < 0):
+        return None
+    return ProviderUsage(input_tokens=input_tokens, output_tokens=output_tokens)
+
+
+def _attempt_outcome_for_error(error_code):
+    if error_code in {"local_context_limit", "context_limit"}:
+        return ProviderAttemptOutcome.CONTEXT_LIMIT
+    if error_code in {"local_context_unverified"}:
+        return ProviderAttemptOutcome.CONTEXT_UNVERIFIED
+    if error_code in {"local_model_missing"}:
+        return ProviderAttemptOutcome.MODEL_MISSING
+    if error_code in {"local_version_unsupported"}:
+        return ProviderAttemptOutcome.UNSUPPORTED_VERSION
+    if error_code in {"local_model_unsupported", "local_template_unsupported"}:
+        return ProviderAttemptOutcome.UNSUPPORTED_PROFILE
+    if error_code in {"local_choice_limit"}:
+        return ProviderAttemptOutcome.CHOICE_LIMIT
+    if error_code in {"invalid_answer", "local_invalid_response"}:
+        return ProviderAttemptOutcome.INVALID_ANSWER
+    if error_code == "provider_deadline_exceeded":
+        return ProviderAttemptOutcome.DEADLINE_EXCEEDED
+    return ProviderAttemptOutcome.UNAVAILABLE
+
+
+class SystemOneWithJevFallback:
+    """Run local d1 first, then hosted Jev on the same frozen packet within one deadline."""
+
+    name = DecisionProviderCode.SYSTEM_ONE.value
+
+    def __init__(self, local_provider=None, hosted_provider=None, hosted_factory=None, deadline_seconds=None):
+        definition = DECISION_PROVIDER_CATALOG[DecisionProviderCode.SYSTEM_ONE]
+        self.local_provider = local_provider or SystemOneProvider()
+        self.hosted_provider = hosted_provider
+        self.hosted_factory = hosted_factory or JevProvider
+        self.deadline_seconds = (deadline_seconds if deadline_seconds is not None
+                                 else DECISION_PROVIDER_CHAIN_DEADLINE_SECONDS)
+        self.local_attempt_limit = definition.maximum_attempts
+
+    def _failure(self, error, attempts):
+        evidence = DecisionProviderEvidence(
+            requested_provider=DecisionProviderCode.SYSTEM_ONE,
+            attempts=attempts,
+            winner=None,
+        ).model_dump(mode="json")
+        return DecisionError(error.code, str(error), retryable=error.retryable,
+                             provider_evidence=evidence)
+
+    def _record_failure(self, attempts, provider, started, error):
+        usage = None
+        attempts.append(ProviderAttempt(
+            provider=provider,
+            model=getattr(self.local_provider if provider == DecisionProviderCode.SYSTEM_ONE
+                          else self.hosted_provider, "model", None),
+            outcome=_attempt_outcome_for_error(error.code),
+            elapsed_ms=max(0, int((time.perf_counter() - started) * 1_000)),
+            error_code=error.code,
+            usage=usage,
+        ))
+
+    def _record_success(self, attempts, provider, answer, started):
+        usage = _usage_for_answer(answer)
+        attempt = ProviderAttempt(
+            provider=provider,
+            model=answer.model,
+            outcome=ProviderAttemptOutcome.ANSWERED,
+            elapsed_ms=max(0, int((time.perf_counter() - started) * 1_000)),
+            usage=usage,
+            probabilities=answer.probabilities,
+        )
+        attempts.append(attempt)
+        return usage
+
+    async def choose(self, packet: DecisionPacket) -> tuple[ChoiceAnswer, dict]:
+        packet = DecisionPacket.model_validate(packet)
+        attempts = []
+        active_provider = None
+        active_started = None
+        active_model = None
+        last_error = None
+        try:
+            async with asyncio.timeout(self.deadline_seconds):
+                for attempt_number in range(1, self.local_attempt_limit + 1):
+                    active_provider = DecisionProviderCode.SYSTEM_ONE
+                    active_started = time.perf_counter()
+                    active_model = getattr(self.local_provider, "model", None)
+                    try:
+                        answer, _ = await self.local_provider.choose(packet)
+                    except DecisionError as error:
+                        last_error = error
+                        self._record_failure(attempts, DecisionProviderCode.SYSTEM_ONE,
+                                             active_started, error)
+                        active_started = None
+                        if attempt_number < self.local_attempt_limit and (
+                                error.retryable or error.code in {"invalid_answer", "local_invalid_response"}):
+                            continue
+                        break
+                    else:
+                        usage = self._record_success(attempts, DecisionProviderCode.SYSTEM_ONE,
+                                                     answer, active_started)
+                        winner = ProviderWinner(provider=DecisionProviderCode.SYSTEM_ONE,
+                                                model=answer.model, usage=usage,
+                                                probabilities=answer.probabilities)
+                        evidence = DecisionProviderEvidence(
+                            requested_provider=DecisionProviderCode.SYSTEM_ONE,
+                            attempts=attempts, winner=winner,
+                        )
+                        return answer, evidence.model_dump(mode="json")
+
+                try:
+                    hosted_provider = self.hosted_provider or self.hosted_factory()
+                    self.hosted_provider = hosted_provider
+                except DecisionError as error:
+                    self._record_failure(attempts, DecisionProviderCode.JEV, time.perf_counter(), error)
+                    raise self._failure(error, attempts) from error
+
+                active_provider = DecisionProviderCode.JEV
+                active_started = time.perf_counter()
+                active_model = getattr(hosted_provider, "model", None)
+                try:
+                    answer, _ = await hosted_provider.choose(packet)
+                except DecisionError as error:
+                    last_error = error
+                    self._record_failure(attempts, DecisionProviderCode.JEV, active_started, error)
+                    active_started = None
+                    raise self._failure(error, attempts) from error
+                usage = self._record_success(attempts, DecisionProviderCode.JEV, answer, active_started)
+                winner = ProviderWinner(provider=DecisionProviderCode.JEV,
+                                        model=answer.model, usage=usage,
+                                        probabilities=answer.probabilities)
+                evidence = DecisionProviderEvidence(
+                    requested_provider=DecisionProviderCode.SYSTEM_ONE,
+                    attempts=attempts, winner=winner,
+                )
+                return answer, evidence.model_dump(mode="json")
+        except TimeoutError as error:
+            if active_started is not None and active_provider is not None:
+                attempts.append(ProviderAttempt(
+                    provider=active_provider,
+                    model=active_model,
+                    outcome=ProviderAttemptOutcome.DEADLINE_EXCEEDED,
+                    elapsed_ms=max(0, int((time.perf_counter() - active_started) * 1_000)),
+                    error_code="provider_deadline_exceeded",
+                ))
+            deadline_error = DecisionError(
+                "provider_deadline_exceeded", "The local and hosted provider chain exceeded its deadline",
+            )
+            raise self._failure(deadline_error, attempts) from error
+        if last_error is not None:
+            raise self._failure(last_error, attempts)
+        raise DecisionError("provider_unavailable", "No decision provider completed the request",
+                            provider_evidence=DecisionProviderEvidence(
+                                requested_provider=DecisionProviderCode.SYSTEM_ONE,
+                                attempts=attempts, winner=None,
+                            ).model_dump(mode="json"))
+
+
 def provider_for(name):
-    if name == "scripted":
+    if name == DecisionProviderCode.SCRIPTED:
         return ScriptedProvider()
-    if name == "jev":
+    if name == DecisionProviderCode.SYSTEM_ONE:
+        return SystemOneWithJevFallback(local_provider=SystemOneProvider())
+    if name == DecisionProviderCode.JEV:
         return JevProvider()
-    raise DecisionError("invalid_provider", "Provider must be scripted or jev")
+    raise DecisionError("invalid_provider", "Provider must be selected from the decision provider catalog")
