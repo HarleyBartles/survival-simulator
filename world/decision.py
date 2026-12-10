@@ -8,7 +8,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from pydantic import ValidationError
 
-from world.codex import ChoiceAnswer, DecisionPacket
+from world.codex import ChoiceAnswer, DecisionPacket, StaffWorkOption
 
 
 ROUTES = {
@@ -52,11 +52,16 @@ class ScriptedProvider:
         pressure_values = packet.person.needs
         pressure_order = sorted(pressure_values.items(), key=lambda item: (-item[1], item[0]))
         rank = {name: index for index, (name, _) in enumerate(pressure_order)}
+        activity_options = [option for option in packet.options if not isinstance(option, StaffWorkOption)]
+        options = activity_options or packet.options
         selected = max(
-            packet.options,
+            options,
             key=lambda item: (
-                pressure_values.get(packet.intention_definitions[item.intention_code].pressure.value, 0),
-                -rank.get(packet.intention_definitions[item.intention_code].pressure.value, 100), item.id,
+                (pressure_values.get(packet.intention_definitions[item.intention_code].pressure.value, 0)
+                 if not isinstance(item, StaffWorkOption) else 0),
+                (-rank.get(packet.intention_definitions[item.intention_code].pressure.value, 100)
+                 if not isinstance(item, StaffWorkOption) else -101),
+                item.id,
             ),
         )
         evidence = {"provider": self.name, "model": "stable-pressure-policy", "attempts": 0,
@@ -85,22 +90,29 @@ class JevProvider:
         packet = DecisionPacket.model_validate(packet)
         criteria = {}
         for option in packet.options:
-            setting = packet.setting_definitions.get(option.setting)
-            intention = packet.intention_definitions[option.intention_code]
-            description = [f"Purpose: {intention.label}. {intention.meaning}", option.label,
-                           f"Eligible because: {option.reason}"]
-            if setting is not None:
-                description.append(f"Setting: {setting.meaning}")
-            description.append(
-                f"Estimated duration: {option.estimated_duration_seconds} simulated seconds"
-            )
+            if isinstance(option, StaffWorkOption):
+                definition = packet.staff_work_definitions[option.task_code]
+                description = [f"Work: {definition.meaning}", option.label,
+                               f"Task action: {option.action.value}",
+                               f"Eligible because: {option.reason}",
+                               f"Estimated duration: {option.estimated_duration_seconds} simulated seconds"]
+            else:
+                setting = packet.setting_definitions.get(option.setting)
+                intention = packet.intention_definitions[option.intention_code]
+                description = [f"Purpose: {intention.label}. {intention.meaning}", option.label,
+                               f"Eligible because: {option.reason}"]
+                if setting is not None:
+                    description.append(f"Setting: {setting.meaning}")
+                description.append(
+                    f"Estimated duration: {option.estimated_duration_seconds} simulated seconds"
+                )
             criteria[option.id] = ". ".join(description)
         body = {
             "model": self.model,
             "state": packet.model_dump(mode="json", exclude={"options"}),
             "questions": {packet.request_id: {
                 "type": "choice",
-                "instructions": "Given this person's stated needs, knowledge, situation and current options, which paired purpose and first activity do they choose now? Choose only an option ID. The engine has already checked that each pair is feasible.",
+                "instructions": "Given this person's profile, needs, knowledge, situation and current options, choose the one feasible activity or staff-work action they take now. Choose only an offered option ID. The engine has checked its eligibility and mechanics.",
                 "criteria": criteria,
             }},
         }

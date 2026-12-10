@@ -5,7 +5,7 @@ from unittest.mock import patch
 import simpy
 from django.test import SimpleTestCase
 
-from world.codex import ActivityFailureReason
+from world.codex import ActivityFailureReason, StaffWorkEventName
 from world.engine import advance_to_next_boundary
 
 
@@ -32,6 +32,68 @@ def shared_resource_snapshot():
 
 
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_deferred_work_reopens_only_its_person_at_the_declared_review_time(self):
+        state = {
+            "simulation_time": 0,
+            "people": [{"id": "cook-1", "role": "staff", "job_code": "cook",
+                        "location_id": "kitchen", "needs": {
+                            "hunger": 0.0, "thirst": 0.0, "fatigue": 0.0,
+                            "recreation": 0.0, "danger": 0.0}}],
+            "locations": [{"id": "kitchen", "activities": [], "capacities": {}}],
+            "connections": [],
+            "activities": [],
+            "staff_tasks": [{
+                "id": "kitchen-preparation:001", "template_code": "kitchen_preparation",
+                "status": "available", "target_location_id": "kitchen", "available_at": 0,
+                "expires_at": 1000, "owner_person_id": None, "review_at": None,
+                "responses": [{"person_id": "cook-1", "deferred_until": 10,
+                               "causal_decision_id": 42}],
+            }],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 10)
+        self.assertEqual(result["events"], [{
+            "kind": StaffWorkEventName.REVIEW_DUE.value, "time": 10, "person_id": "cook-1",
+            "task_id": "kitchen-preparation:001", "task_code": "kitchen_preparation",
+            "causal_decision_id": 42, "location_id": "kitchen",
+        }])
+
+    def test_interrupted_staff_work_preserves_ownership_and_remaining_duration(self):
+        state = {
+            "simulation_time": 0,
+            "people": [{"id": "cook-1", "role": "staff", "job_code": "cook",
+                        "location_id": "kitchen", "needs": {
+                            "hunger": 0.0, "thirst": 0.0, "fatigue": 0.0,
+                            "recreation": 0.0, "danger": 0.0}}],
+            "locations": [{"id": "kitchen", "activities": [], "capacities": {}}],
+            "connections": [],
+            "activities": [{"id": 1, "person_id": "cook-1", "activity_code": "kitchen_preparation",
+                            "target_location_id": "kitchen", "staff_task_id": "kitchen-preparation:001",
+                            "route": [], "route_index": 0, "stage": "service", "status": "running",
+                            "remaining_seconds": 1800, "duration_seconds": 1800, "created_sequence": 1}],
+            "staff_tasks": [{
+                "id": "kitchen-preparation:001", "template_code": "kitchen_preparation",
+                "status": "claimed", "target_location_id": "kitchen", "available_at": 0,
+                "expires_at": 1000, "owner_person_id": "cook-1", "review_at": None,
+                "responses": [],
+            }],
+            "interruptions": [{"time": 5, "sequence": 1, "person_id": "cook-1", "reason": "urgent_need"}],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 5)
+        self.assertEqual(result["activities"][0]["status"], "interrupted")
+        self.assertEqual(result["activities"][0]["remaining_seconds"], 1795)
+        self.assertEqual(result["staff_tasks"][0]["status"], "paused")
+        self.assertEqual(result["staff_tasks"][0]["owner_person_id"], "cook-1")
+        paused = next(event for event in result["events"] if event["kind"] == StaffWorkEventName.PAUSED.value)
+        self.assertEqual(paused["task_id"], "kitchen-preparation:001")
+        self.assertEqual(paused["activity_id"], 1)
+        self.assertFalse(any(event["kind"] == StaffWorkEventName.COMPLETED.value for event in result["events"]))
+
     def test_missing_activity_offering_fails_at_current_time_without_success_effect(self):
         state = {
             "simulation_time": 300,
