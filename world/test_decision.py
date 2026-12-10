@@ -1,6 +1,7 @@
 from django.test import SimpleTestCase
+from pydantic import ValidationError
 
-from world.codex import CONTRACT_ID, CONTRACT_VERSION, DecisionOption, DecisionPacket, PersonState
+from world.codex import CODEX, CONTRACT_ID, CONTRACT_VERSION, DecisionOption, DecisionPacket, PersonState
 from world.decision import DecisionError, JevProvider, ScriptedProvider
 
 
@@ -10,21 +11,53 @@ def packet():
         contract_id=CONTRACT_ID,
         contract_version=CONTRACT_VERSION,
         simulation_time=64_800,
+        terms=CODEX,
         person=PersonState(id="p1", name="Alex", role="guest", age=37, gender="male", conditions={"wet": True},
                            location_id="room-1",
                            needs={"hunger": 0.7, "thirst": 0.2, "fatigue": 0.1, "recreation": 0.1,
                                   "danger": 0.0}, traits={"composure": 0.5}),
-        pressures={"hunger": 0.7, "thirst": 0.2, "fatigue": 0.1, "recreation": 0.1, "danger": 0.0},
         pressure_definitions={"hunger": {"meaning": "need for food"}},
-        known_facts=[],
+        setting_definitions={"dining": {"meaning": "Shared dining room"},
+                             "communal": {"meaning": "Shared guest space"}},
+        known_facts=[{"subject_id": "road", "predicate": "status", "value": "closed",
+                       "kind": "reported", "source": "reception", "learned_at": 10, "effective_at": 10}],
         options=[
-            DecisionOption(id="eat", kind="eat", activity_code="eat", setting="dining", reason="hungry", label="Eat", estimated_duration_seconds=300),
-            DecisionOption(id="drink", kind="drink", activity_code="drink", setting="communal", reason="thirsty", label="Drink", estimated_duration_seconds=300),
+            DecisionOption(id="eat", kind="eat", activity_code="eat", setting="dining", reason="hungry",
+                           label="Eat at the restaurant", estimated_duration_seconds=300),
+            DecisionOption(id="drink", kind="go_to_activity", target_location_id="internal-lounge-code",
+                           activity_code="drink", setting="communal", reason="thirsty",
+                           label="Get a drink at the lounge", estimated_duration_seconds=300),
         ],
     )
 
 
 class DecisionProviderTests(SimpleTestCase):
+    def test_person_needs_are_the_single_pressure_source_for_choice(self):
+        typed = packet()
+        answer, _ = ScriptedProvider().choose(typed)
+
+        self.assertEqual(answer.option_id, "eat")
+
+    def test_scripted_choice_tracks_recreation_pressure_without_duplicate_values(self):
+        original = packet()
+        person = original.person.model_copy(update={
+            "needs": {**original.person.needs, "hunger": 0.1, "recreation": 0.8},
+        })
+        watch_tv = DecisionOption(id="tv", kind="watch_tv", activity_code="watch_tv", setting="communal",
+                                  reason="recreation pressure", label="Watch TV", estimated_duration_seconds=1800)
+        choices = original.model_copy(update={"person": person, "options": [original.options[0], watch_tv]})
+
+        answer, _ = ScriptedProvider().choose(choices)
+
+        self.assertEqual(answer.option_id, "tv")
+
+    def test_decision_packet_rejects_the_previous_contract_revision(self):
+        raw = packet().model_dump(mode="json")
+        raw["contract_version"] = 2
+
+        with self.assertRaises(ValidationError):
+            DecisionPacket.model_validate(raw)
+
     def test_scripted_provider_selects_the_option_for_the_greatest_pressure(self):
         answer, evidence = ScriptedProvider().choose(packet())
 
@@ -32,21 +65,44 @@ class DecisionProviderTests(SimpleTestCase):
         self.assertEqual(evidence["provider"], "scripted")
 
     def test_jev_provider_sends_the_frozen_packet_and_accepts_only_an_offered_id(self):
-        calls = []
+        for route, endpoint in (("typesafe", "https://api.typesafe.ai/v1/systemone"),
+                                ("openrouter", "https://openrouter.ai/api/alpha/decisions")):
+            with self.subTest(route=route):
+                calls = []
 
-        def transport(endpoint, body, headers, timeout):
-            calls.append((endpoint, body, headers, timeout))
-            return 200, {"model": "jev-prototype", "usage": {"input_tokens": 17}, "answers": {
-                "request-1": {"type": "choice", "choice": "drink", "probabilities": {"eat": 0.1, "drink": 0.9}}
-            }}
+                def transport(target, body, headers, timeout):
+                    calls.append((target, body, headers, timeout))
+                    return 200, {"model": "jev-prototype", "usage": {"input_tokens": 17}, "answers": {
+                        "request-1": {"type": "choice", "choice": "drink",
+                                      "probabilities": {"eat": 0.1, "drink": 0.9}}
+                    }}
 
-        answer, evidence = JevProvider(route="typesafe", api_key="test-key", transport=transport).choose(packet())
+                answer, evidence = JevProvider(route=route, api_key="test-key", transport=transport).choose(packet())
 
-        self.assertEqual(answer.option_id, "drink")
-        self.assertEqual(calls[0][0], "https://api.typesafe.ai/v1/systemone")
-        self.assertEqual(calls[0][1]["questions"]["request-1"]["criteria"], {"eat": "Eat", "drink": "Drink"})
-        self.assertEqual(evidence["usage"]["input_tokens"], 17)
-        self.assertNotIn("test-key", str(evidence))
+                self.assertEqual(answer.option_id, "drink")
+                self.assertEqual(calls[0][0], endpoint)
+                body = calls[0][1]
+                state = body["state"]
+                criteria = body["questions"]["request-1"]["criteria"]
+                self.assertIsInstance(state, dict)
+                self.assertEqual(state["person"]["needs"]["hunger"], 0.7)
+                self.assertIn("0 (no current pressure)", state["terms"]["pressure"])
+                self.assertIn("1 (highest defined urgency)", state["terms"]["pressure"])
+                self.assertIn("not probability", state["terms"]["pressure"])
+                self.assertIn("simulated seconds since Day 1 00:00", state["terms"]["simulation_time"])
+                self.assertIn("64,800 seconds is Day 1 18:00", state["terms"]["simulation_time"])
+                self.assertEqual(state["known_facts"][0]["value"], "closed")
+                self.assertNotIn("options", state)
+                self.assertNotIn("pressures", state)
+                self.assertIn("Eat at the restaurant", criteria["eat"])
+                self.assertIn("hungry", criteria["eat"])
+                self.assertIn("Shared dining room", criteria["eat"])
+                self.assertIn("300 simulated seconds", criteria["eat"])
+                self.assertIn("Get a drink at the lounge", criteria["drink"])
+                self.assertIn("thirsty", criteria["drink"])
+                self.assertNotIn("internal-lounge-code", criteria["drink"])
+                self.assertEqual(evidence["usage"]["input_tokens"], 17)
+                self.assertNotIn("test-key", str(evidence))
 
     def test_jev_provider_rejects_a_choice_that_was_not_in_the_frozen_packet(self):
         def transport(endpoint, body, headers, timeout):

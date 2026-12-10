@@ -2,10 +2,10 @@
 
 Audit started: 9 December 2026; refreshed 10 December 2026\
 V1 source baseline: `main` at `33e223691841d72af9505b4cb6a6f27ec11f533d` (PR #43 merged)\
-V2 working branch: `codex/version-2-simpy` at `adf2665d3fdbd2ac4e0962d9b080c3b9d7e4c776`\
-V2 prototype reviewed: `Z:/_agent-scratch/survival-simulator/simpy-prototype`, imported on `codex/v2-baseline-import` for review
+V2 working branch: `codex/version-2-simpy` at `d5f2aefca97a77f0005493634ac81288e522bc70` (PR #44 merged)\
+V2 prototype source: `Z:/_agent-scratch/survival-simulator/simpy-prototype`, imported and reviewed on PR #44
 
-This audit separates design intent, code present at the cited v1 baseline, source imported from the v2 scratch prototype, and observed behavior. A passing unit test or an accepted ADR does not by itself establish an end-to-end capability. V1 is retained in Git history. The v2 source import is in a pull request to the v2 integration target; its presence does not establish behavioral acceptance.
+This audit separates design intent, code present at the cited v1 baseline, source imported from the v2 scratch prototype, and observed behavior. A passing unit test or an accepted ADR does not by itself establish an end-to-end capability. V1 is retained in Git history. The v2 source import was merged into the integration target through PR #44; its presence does not establish behavioral acceptance.
 
 See the [feature map](feature-map.md) for a disposition by capability and the [v2 roadmap](roadmap.md) for the proposed sequence. Neither this inventory nor the roadmap is a claim that future work is implemented or authorized for execution.
 
@@ -63,17 +63,18 @@ The notes below describe the prototype source now imported by the v2 baseline PR
 
 ### Important unknowns and defects to resolve early
 
-1. **Same-time boundary completeness.** The imported baseline emitted only one minimum need threshold and committed state/events before freezing the resulting choices. PR #44 now emits every threshold tied at the earliest time and places state, events and resulting frozen choices in one transaction. Runs with no future work are marked complete after revision and pending-boundary validation. Focused behavioral tests cover simultaneous actors, rollback on freeze failure and terminal status. Process-kill recovery and longer-run replay remain unproven.
-2. **SimPy reconstruction and restart.** The engine is rebuilt from database semantics per operation because generator processes are not serializable. This is an intentional candidate design, but restart between frozen request, provider answer and application has not been demonstrated end-to-end.
-3. **Snapshot and throughput cost.** `_snapshot` and boundary advancement deep-copy world state; the persistence model writes state snapshots. No sustained 100-person run establishes its performance or storage behavior.
-4. **Behavioral coverage.** Audit did not run tests or a real Jev scenario. No proof is claimed for real-provider recovery, deterministic replay, sustained throughput, all interruption paths, role duties, resource conflicts or outbreak behavior.
-5. **People and opportunities.** Needs and activities are represented, but persistent intentions, richer belief correction, broad staff hierarchy, task lifecycle and resource chains are incomplete. Avoid adding choices through scattered role or pressure conditionals; define codex semantics and eligibility ownership first.
-6. **Operational boundary.** The scratch settings contain a committed development secret and `DEBUG=True`; views use CSRF exemptions and the local Compose configuration exposes development credentials. Keep this prototype bound to loopback/disposable local use. Do not expose it to a network or treat it as deployable.
+1. **Same-time boundary completeness.** The imported baseline emitted only one minimum need threshold and committed state/events before freezing the resulting choices. Merged PR #44 emits every threshold tied at the earliest time and places state, events and resulting frozen choices in one transaction. Runs with no future work are marked complete after revision and pending-boundary validation. Focused behavioral tests cover simultaneous actors, rollback on freeze failure and terminal status. Process-kill recovery and longer-run replay remain unproven.
+2. **Jev packet fidelity.** The v2 baseline sent JSON serialized as a text string and gave choice criteria only labels, although the frozen packet contained eligibility reasons. Plan 02a now sends structured state with the canonical codex terms and concise option details; PR #45 is pending fresh review. Full belief projection and catalog semantics remain separate work.
+3. **SimPy reconstruction and restart.** The engine is rebuilt from database semantics per operation because generator processes are not serializable. This is an intentional candidate design, but restart between frozen request, provider answer and application has not been demonstrated end-to-end.
+4. **Snapshot and throughput cost.** `_snapshot` and boundary advancement deep-copy world state; the persistence model writes state snapshots. No sustained 100-person run establishes its performance or storage behavior.
+5. **Behavioral coverage.** No proof is claimed for real-provider recovery, deterministic replay, sustained throughput, all interruption paths, role duties, resource conflicts or outbreak behavior.
+6. **People and opportunities.** Needs and activities are represented, but persistent intentions, richer belief correction, broad staff hierarchy, task lifecycle and resource chains are incomplete. Avoid adding choices through scattered role or pressure conditionals; define codex semantics and eligibility ownership first.
+7. **Operational boundary.** The scratch settings contain a committed development secret and `DEBUG=True`; views use CSRF exemptions and the local Compose configuration exposes development credentials. Keep this prototype bound to loopback/disposable local use. Do not expose it to a network or treat it as deployable.
 
 ## Planning and ADR audit
 
 - The v1 plans and `.agents/plans/people-routines-history/roadmap.md` are historical. Their completed status describes v1 work only; their tick, snapshot and scheduler prescriptions do not bind the SimPy design.
-- `docs/decisions/README.md` indexes ADR-0001 through ADR-0016. ADR-0015 and role/duty behavior are now part of the merged v1 baseline; older drafts claiming PR #43 is open are stale.
+- `docs/decisions/README.md` indexes ADR-0001 through ADR-0017. ADR-0015 and role/duty behavior are part of the merged v1 baseline; ADR-0017 records the v2 Jev packet boundary. Older drafts claiming PR #43 is open are stale.
 - ADR-0001 (Django/React/MySQL) remains compatible with v2. SimPy is a candidate backbone in the scratch prototype, not yet a settled replacement decision. ADR-0002 (engine rules / Jev choices), ADR-0003 (record/replay), owner-scoped knowledge, data-driven offerings, work and seeded lead-up remain useful contracts to revisit during v2 planning.
 - ADR-0004's relationship update direction and ADR-0013's exclusively-owned v1 state model are implementation-specific or exploratory for v2. Do not assume they settle v2 architecture. If v2 makes a different durable choice, create a successor ADR and update the index rather than rewriting historical rationale.
 - ADRs 0005-0007 (family/children), communications, room service, queues, social coordination and story discovery remain future requirements or proposals. They should inform data boundaries without expanding the first core slice.

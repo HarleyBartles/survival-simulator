@@ -24,6 +24,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0014](0014-bound-local-mysql-logs-and-run-history.md) | Bound disposable local MySQL and simulation history | Accepted |
 | [0015](0015-explicit-staff-reporting-and-role-work.md) | Represent staff reporting lines and duties explicitly | Accepted |
 | [0016](0016-rules-driven-hotel-lead-up.md) | Generate a rules-driven hotel lead-up | Accepted |
+| [0017](0017-structured-jev-state-and-grounded-option-criteria.md) | Send structured state and grounded option criteria to Jev | Accepted |
 
 ## Writing and changing decisions
 

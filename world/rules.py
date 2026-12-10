@@ -1,6 +1,6 @@
 """Deterministic eligibility rules for person-specific opportunities."""
 
-from world.codex import (ACTIVITY_DEFINITIONS, CONDITION_DEFINITIONS, CONTRACT_ID,
+from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          CONTRACT_VERSION, PRESSURE_DEFINITIONS, SETTING_DEFINITIONS,
                          TRAIT_DEFINITIONS, ActivityName, DecisionOption,
                          DecisionPacket, PersonState)
@@ -75,8 +75,8 @@ def build_packet(request_id, simulation_time, person, locations, evidence):
         contract_id=CONTRACT_ID,
         contract_version=CONTRACT_VERSION,
         simulation_time=simulation_time,
+        terms=CODEX,
         person=person,
-        pressures=person.needs,
         pressure_definitions=PRESSURE_DEFINITIONS,
         trait_definitions=TRAIT_DEFINITIONS,
         condition_definitions=CONDITION_DEFINITIONS,
