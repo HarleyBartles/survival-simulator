@@ -161,6 +161,13 @@ def _window_for(elapsed_seconds):
     return f"{hour_start:02}:00-{hour_start + 1:02}:00"
 
 
+def _window_duration_seconds(label):
+    start, end = label.split("-")
+    start_hours, start_minutes = (int(item) for item in start.split(":"))
+    end_hours, end_minutes = (int(item) for item in end.split(":"))
+    return (end_hours * 3_600 + end_minutes * 60) - (start_hours * 3_600 + start_minutes * 60)
+
+
 def _decision_observations(run, boundary_sequence):
     boundary = Boundary.objects.filter(run=run, sequence=boundary_sequence).first()
     if boundary is None:
@@ -563,18 +570,23 @@ class Command(BaseCommand):
         for name, sample in samples.items():
             gaps = sample["simulation_gaps"]
             positive = sum(gap for gap in gaps if gap > 0)
+            window_duration = _window_duration_seconds(name)
             summaries[name] = {
                 "api_request_seconds_in_window": round(sample["wall_seconds"], 3),
                 "harness_elapsed_wall_seconds_in_window": round(sample["harness_wall_seconds"], 3),
+                "simulated_seconds_advanced": sample["simulation_seconds_advanced"],
+                "simulated_minutes_advanced": round(sample["simulation_seconds_advanced"] / 60, 3),
+                "window_coverage_fraction": round(min(1.0, sample["simulation_seconds_advanced"] /
+                                                       window_duration), 4),
                 "boundaries": sample["boundaries"], "decisions": sample["decisions"],
                 "api_actions": sample["api_calls"], "engine_seconds": round(sample["engine_seconds"], 3),
                 "sql_seconds": round(sample["sql_seconds"], 3),
                 "api_request_seconds_per_simulated_minute": round(
                     sample["wall_seconds"] / (sample["simulation_seconds_advanced"] / 60), 3
-                ) if sample["simulation_seconds_advanced"] else None,
+                ) if sample["simulation_seconds_advanced"] >= 60 else None,
                 "harness_elapsed_wall_seconds_per_simulated_minute": round(
                     sample["harness_wall_seconds"] / (sample["simulation_seconds_advanced"] / 60), 3
-                ) if sample["simulation_seconds_advanced"] else None,
+                ) if sample["simulation_seconds_advanced"] >= 60 else None,
                 "sql_queries": sample["sql_queries"], "sql_writes": sample["sql_writes"],
                 "zero_time_api_pulses": sum(gap == 0 for gap in gaps),
                 "same_time_simulation_boundaries": sample["same_time_boundaries"],
