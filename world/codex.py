@@ -3,12 +3,13 @@
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
+from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator,
+                      model_validator)
 
 from world.knowledge import KnownEvidence, KnownUnderstanding
 
 
-CONTRACT_VERSION = 7
+CONTRACT_VERSION = 9
 CONTRACT_ID = "hotel-person-decision"
 
 
@@ -40,6 +41,14 @@ class SettingName(StrEnum):
 
 class ConditionName(StrEnum):
     WET = "wet"
+
+
+class IntentionName(StrEnum):
+    OBTAIN_FOOD = "obtain_food"
+    OBTAIN_DRINK = "obtain_drink"
+    REST = "rest"
+    RECREATION = "recreation"
+    REDUCE_PERCEIVED_DANGER = "reduce_perceived_danger"
 
 
 class TraitName(StrEnum):
@@ -95,6 +104,12 @@ class ConditionDefinition(TypedModel):
     effect: str
 
 
+class IntentionDefinition(TypedModel):
+    pressure: PressureName
+    label: str
+    meaning: str
+
+
 CODEX = {
     "need": "A changing condition that can create pressure for an action.",
     "pressure": "A normalized urgency scalar from 0 (no current pressure) to 1 (highest defined urgency); intermediate values are model intensity, not probability.",
@@ -111,8 +126,10 @@ CODEX = {
     "understanding": "A person-specific projection of time-scoped claims from their own evidence; it preserves support, disagreement, and explicit correction without asserting world truth.",
     "claim_status": "Consistent means all eligible sources for this time-scoped claim agree; disputed means they conflict; corrected means an explicit source-linked correction changed this person's view. None of these statuses asserts world truth.",
     "evidence_correction": "A new evidence record explicitly supersedes one earlier evidence record for the same subject and predicate; the original record remains available.",
-    "intention": "A person's current chosen goal. It does not grant hidden knowledge or make an action feasible.",
+    "intention": "A person's current broad purpose, distinct from its concrete activity. Its pressure and feasible options determine whether it remains supported; it grants no hidden knowledge or physical ability.",
     "opportunity": "An engine-verified action that can address a current pressure or duty.",
+    "known_location": "A hotel location this person knows about; knowledge is separate from a route or permission to enter.",
+    "reachable_location": "A location connected by a currently available hotel route from the person's current position.",
     "option": "A specific opportunity eligible for this person now and offered to Jev.",
     "activity": "Timed engine work that carries out a selected option and can be interrupted.",
     "facility": "A place feature that makes one or more typed activities possible.",
@@ -201,6 +218,21 @@ CONDITION_DEFINITIONS = {
                                            meaning="This person got wet while outside during the storm",
                                            effect="descriptive condition only in this prototype"),
 }
+INTENTION_DEFINITIONS = {
+    IntentionName.OBTAIN_FOOD: IntentionDefinition(
+        pressure=PressureName.HUNGER, label="Get food", meaning="Reduce the person's hunger by eating."),
+    IntentionName.OBTAIN_DRINK: IntentionDefinition(
+        pressure=PressureName.THIRST, label="Get a drink", meaning="Reduce the person's thirst by drinking."),
+    IntentionName.REST: IntentionDefinition(
+        pressure=PressureName.FATIGUE, label="Rest", meaning="Reduce fatigue through a feasible rest activity."),
+    IntentionName.RECREATION: IntentionDefinition(
+        pressure=PressureName.RECREATION, label="Find recreation",
+        meaning="Reduce recreation pressure through a feasible leisure activity."),
+    IntentionName.REDUCE_PERCEIVED_DANGER: IntentionDefinition(
+        pressure=PressureName.DANGER, label="Respond to perceived danger",
+        meaning="Reduce perceived danger through a feasible shelter activity."),
+}
+INTENTION_FOR_PRESSURE = {definition.pressure: intention for intention, definition in INTENTION_DEFINITIONS.items()}
 
 
 def serialize_catalog(catalog):
@@ -219,9 +251,10 @@ class PersonState(TypedModel):
     gender: Literal["female", "male", "nonbinary"]
     conditions: dict[str, StrictBool] = Field(default_factory=dict)
     location_id: str
+    known_location_codes: list[str] = Field(default_factory=list)
     needs: dict[str, NormalizedScalar]
     traits: dict[str, NormalizedScalar]
-    intention: str | None = None
+    intention: IntentionName | None = None
     activity_id: str | None = None
 
     @field_validator("needs")
@@ -238,6 +271,13 @@ class PersonState(TypedModel):
             raise ValueError("person conditions must use declared condition names")
         return values
 
+    @field_validator("known_location_codes")
+    @classmethod
+    def unique_known_locations(cls, values):
+        if len(values) != len(set(values)):
+            raise ValueError("known location codes must be unique")
+        return values
+
     @field_validator("traits")
     @classmethod
     def declared_traits_only(cls, values):
@@ -251,6 +291,7 @@ class DecisionOption(TypedModel):
     kind: str
     target_location_id: str | None = None
     activity_code: str
+    intention_code: IntentionName
     setting: str
     reason: str
     label: str
@@ -281,11 +322,25 @@ class DecisionPacket(TypedModel):
     pressure_definitions: dict[PressureName, PressureDefinition]
     trait_definitions: dict[TraitName, TraitDefinition] = Field(default_factory=dict)
     condition_definitions: dict[ConditionName, ConditionDefinition] = Field(default_factory=dict)
+    intention_definitions: dict[IntentionName, IntentionDefinition] = Field(default_factory=dict)
     activity_definitions: dict[ActivityName, ActivityDefinition] = Field(default_factory=dict)
     setting_definitions: dict[SettingName, SettingDefinition] = Field(default_factory=dict)
     known_evidence: list[KnownEvidence] = Field(max_length=30)
     known_understanding: list[KnownUnderstanding] = Field(default_factory=list, max_length=30)
     options: list[DecisionOption] = Field(min_length=1, max_length=255)
+
+    @model_validator(mode="after")
+    def intention_activity_pairs_are_supported(self):
+        for option in self.options:
+            intention = self.intention_definitions.get(option.intention_code)
+            if intention is None:
+                raise ValueError(f"Option {option.id!r} has no declared intention definition")
+            activity = ACTIVITY_DEFINITIONS[ActivityName(option.activity_code)]
+            if activity.pressure != intention.pressure:
+                raise ValueError(
+                    f"Option {option.id!r} activity pressure does not support its intention"
+                )
+        return self
 
     @field_validator("contract_id")
     @classmethod

@@ -1,15 +1,32 @@
 from django.test import SimpleTestCase
 from pydantic import ValidationError
 
-from world.codex import PersonState
+from world.codex import DecisionOption, PersonState
 from world.knowledge import EvidenceRecord
-from world.rules import build_options, build_packet, project_knowledge, project_understanding
+from world.rules import (build_options as evaluate_options, build_packet as freeze_packet,
+                         project_knowledge, project_understanding)
+
+
+def build_options(person, locations, reachable_location_codes=None):
+    """Treat unqualified test fixtures as connected; route tests specify the set explicitly."""
+    reachable = ({location["id"] for location in locations}
+                 if reachable_location_codes is None else reachable_location_codes)
+    return evaluate_options(person, locations, reachable_location_codes=reachable)
+
+
+def build_packet(request_id, simulation_time, person, locations, evidence, current_evidence=None):
+    return freeze_packet(
+        request_id, simulation_time, person, locations, evidence,
+        reachable_location_codes={location["id"] for location in locations},
+        current_evidence=current_evidence,
+    )
 
 
 def guest(needs=None):
     return PersonState(
         id="guest-1", name="Sam", role="guest", age=34, gender="nonbinary",
         party_code="party-a", conditions={"wet": True}, location_id="room-a",
+        known_location_codes=["room-a", "lounge"],
         needs=needs or {"hunger": 0.15, "thirst": 0.1, "fatigue": 0.1,
                         "recreation": 0.7, "danger": 0.05},
         traits={"composure": 0.7, "risk_tolerance": 0.5, "social_preference": 0.5},
@@ -133,6 +150,19 @@ class PersonalUnderstandingTests(SimpleTestCase):
 
 
 class DriveDrivenOptionsTests(SimpleTestCase):
+    def test_recreation_activity_has_a_distinct_broad_intention(self):
+        options = build_options(guest(), hotel_locations())
+        reading = next(option for option in options if option.activity_code == "read")
+
+        self.assertEqual(reading.intention_code, "recreation")
+        self.assertNotEqual(reading.intention_code, reading.activity_code)
+
+    def test_packet_explains_only_the_intentions_used_by_its_options(self):
+        packet = build_packet("request-1", 64_800, guest(), hotel_locations(), [])
+
+        self.assertEqual(set(packet.intention_definitions), {"recreation"})
+        self.assertEqual(packet.intention_definitions["recreation"].pressure.value, "recreation")
+
     def test_built_packet_carries_the_canonical_codex_terms(self):
         person = guest(needs={"hunger": 0.15, "thirst": 0.1, "fatigue": 0.6,
                               "recreation": 0.7, "danger": 0.05})
@@ -164,7 +194,8 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         self.assertNotIn("staff-room", targets)
 
     def test_staff_can_access_guest_room_even_when_it_is_party_assigned(self):
-        person = guest().model_copy(update={"id": "staff-1", "role": "staff", "party_code": None})
+        person = guest().model_copy(update={"id": "staff-1", "role": "staff", "party_code": None,
+                                            "known_location_codes": ["room-a", "room-b", "lounge", "staff-room"]})
 
         options = build_options(person, hotel_locations())
 
@@ -172,6 +203,27 @@ class DriveDrivenOptionsTests(SimpleTestCase):
                                              for option in options})
         self.assertIn(("read", "staff-room"), {(option.activity_code, option.target_location_id)
                                                  for option in options})
+
+    def test_an_unknown_location_is_not_an_eligible_opportunity(self):
+        person = guest().model_copy(update={"known_location_codes": ["room-a"]})
+
+        options = build_options(person, hotel_locations())
+
+        self.assertNotIn("lounge", {option.target_location_id for option in options})
+
+    def test_known_location_still_requires_separate_role_access(self):
+        person = guest().model_copy(update={
+            "known_location_codes": ["room-a", "lounge", "staff-room"],
+        })
+
+        options = build_options(person, hotel_locations())
+
+        self.assertNotIn("staff-room", {option.target_location_id for option in options})
+
+    def test_known_accessible_location_still_requires_a_current_route(self):
+        options = build_options(guest(), hotel_locations(), reachable_location_codes=["room-a"])
+
+        self.assertNotIn("lounge", {option.target_location_id for option in options})
 
     def test_rest_is_offered_at_the_fatigue_threshold_not_below_it(self):
         locations = hotel_locations()
@@ -191,6 +243,7 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         ]
         low_danger = guest(needs={"hunger": 0.0, "thirst": 0.0, "fatigue": 0.0,
                                   "recreation": 0.0, "danger": 0.199})
+        low_danger = low_danger.model_copy(update={"known_location_codes": ["room-a", "lounge", "lobby"]})
         at_threshold = low_danger.model_copy(update={"needs": {**low_danger.needs, "danger": 0.2}})
 
         self.assertNotIn("shelter", {option.activity_code for option in build_options(low_danger, locations)})
@@ -226,6 +279,12 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         with self.assertRaises(ValidationError):
             PersonState(id="guest-2", name="Taylor", role="guest", age=25, gender="female",
                         location_id="room", needs={"hunger": 1.2}, traits={})
+
+    def test_intention_code_must_be_declared_in_the_codex(self):
+        with self.assertRaises(ValidationError):
+            DecisionOption(id="read", kind="read", activity_code="read", intention_code="unwind",
+                           setting="private", reason="recreation pressure", label="Read",
+                           estimated_duration_seconds=1_200)
 
     def test_person_trait_names_must_be_declared_in_the_codex(self):
         with self.assertRaises(ValidationError):

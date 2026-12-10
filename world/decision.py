@@ -8,7 +8,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from pydantic import ValidationError
 
-from world.codex import ACTIVITY_DEFINITIONS, ChoiceAnswer, DecisionPacket
+from world.codex import ChoiceAnswer, DecisionPacket
 
 
 ROUTES = {
@@ -52,14 +52,12 @@ class ScriptedProvider:
         pressure_values = packet.person.needs
         pressure_order = sorted(pressure_values.items(), key=lambda item: (-item[1], item[0]))
         rank = {name: index for index, (name, _) in enumerate(pressure_order)}
-        activity_to_pressure = {
-            activity.value: definition.pressure.value
-            for activity, definition in ACTIVITY_DEFINITIONS.items()
-        }
         selected = max(
             packet.options,
-            key=lambda item: (pressure_values.get(activity_to_pressure.get(item.activity_code, ""), 0),
-                              -rank.get(activity_to_pressure.get(item.activity_code, ""), 100), item.id),
+            key=lambda item: (
+                pressure_values.get(packet.intention_definitions[item.intention_code].pressure.value, 0),
+                -rank.get(packet.intention_definitions[item.intention_code].pressure.value, 100), item.id,
+            ),
         )
         evidence = {"provider": self.name, "model": "stable-pressure-policy", "attempts": 0,
                     "selected_option": selected.id}
@@ -88,7 +86,9 @@ class JevProvider:
         criteria = {}
         for option in packet.options:
             setting = packet.setting_definitions.get(option.setting)
-            description = [option.label, f"Eligible because: {option.reason}"]
+            intention = packet.intention_definitions[option.intention_code]
+            description = [f"Purpose: {intention.label}. {intention.meaning}", option.label,
+                           f"Eligible because: {option.reason}"]
             if setting is not None:
                 description.append(f"Setting: {setting.meaning}")
             description.append(
@@ -100,7 +100,7 @@ class JevProvider:
             "state": packet.model_dump(mode="json", exclude={"options"}),
             "questions": {packet.request_id: {
                 "type": "choice",
-                "instructions": "Given this person's stated needs, knowledge, situation and current options, which action do they choose now? Choose only an option ID.",
+                "instructions": "Given this person's stated needs, knowledge, situation and current options, which paired purpose and first activity do they choose now? Choose only an option ID. The engine has already checked that each pair is feasible.",
                 "criteria": criteria,
             }},
         }

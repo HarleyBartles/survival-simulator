@@ -1,6 +1,6 @@
 # Plan 05a: Pressure progression and activity rates
 
-> **Execution:** Inline on `codex/v2-pressure-progression`; prepare this plan before implementation. The Stage 5 lifecycle/failure work remains a later JIT plan.
+> **Execution:** Completed inline on `codex/v2-pressure-progression`. PR #54 merged the implementation into `codex/version-2-simpy` at `97a8436cebb462122de51b5b0879a47e73a7b83d`. Stage 5b replaces the old broad lifecycle scope with grounded intention/activity choice; shared failure/recovery mechanics are planned separately in Stage 5c.
 
 ## Goal
 
@@ -73,8 +73,8 @@ Make normalized needs advance consistently as simulation time passes, regardless
 - [x] Run focused tests, the full backend suite, migration checks, Django checks, frontend lint/build if packet/API output changes, and `git diff --check`.
 - [x] Run seeded bootstrap cases and a 100-person calm scripted run through pressure thresholds; inspect same-time events, eligible decision counts, activity rates and rate effects around completion.
 - [x] Compare equal elapsed time under different boundary partitions and confirm the independent regression test passes within its stated tolerance.
-- [x] Update the feature map and roadmap with only the verified Stage 5a behavior; leave Stage 5b lifecycle/failure work pending.
-- [ ] Obtain a fresh independent exact-head review, address findings, merge only with clean review and green available checks, then fast-forward `codex/version-2-simpy`.
+- [x] Update the feature map and roadmap with only verified Stage 5a behavior; leave intention/activity selection (5b) and lifecycle/failure work (5c) pending.
+- [x] Obtain a fresh independent exact-head review, address findings, merge only with clean review and green available checks, then fast-forward `codex/version-2-simpy`. Fresh review was clean after migration line-ending normalization; PR #54 merged at `97a8436`, and the v2 integration checkout was fast-forwarded.
 
 ## Research
 

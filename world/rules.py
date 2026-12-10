@@ -3,9 +3,9 @@
 import json
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
-                         CONTRACT_VERSION, PRESSURE_DEFINITIONS, SETTING_DEFINITIONS,
-                         TRAIT_DEFINITIONS, ActivityName, DecisionOption, SettingName,
-                         DecisionPacket, PersonState)
+                         CONTRACT_VERSION, INTENTION_DEFINITIONS, INTENTION_FOR_PRESSURE,
+                         PRESSURE_DEFINITIONS, SETTING_DEFINITIONS, TRAIT_DEFINITIONS,
+                         ActivityName, DecisionOption, SettingName, DecisionPacket, PersonState)
 from world.knowledge import (CLAIM_POLICIES, ClaimPredicate, ClaimResolution,
                              EvidenceCitation, EvidenceRecord,
                              KnownEvidence, KnownUnderstanding, UnderstandingStatus)
@@ -90,7 +90,7 @@ def _value(item, key):
     return getattr(item, key) if hasattr(item, key) else item[key]
 
 
-def build_options(person: PersonState, locations: list[dict]) -> list[DecisionOption]:
+def build_options(person: PersonState, locations: list[dict], *, reachable_location_codes) -> list[DecisionOption]:
     """Match pressures to catalogued activities in accessible, reachable spaces."""
     options = []
     for location in sorted(locations, key=lambda item: item["id"]):
@@ -109,6 +109,10 @@ def build_options(person: PersonState, locations: list[dict]) -> list[DecisionOp
                 declared_activities.append((activity_code, activity_name))
             except ValueError as error:
                 raise ValueError(f"Location {location['id']} offers undeclared activity {activity_code!r}") from error
+        if location["id"] not in person.known_location_codes:
+            continue
+        if location["id"] not in reachable_location_codes:
+            continue
         if person.role not in location.get("access_roles", ["guest", "staff"]):
             continue
         if (person.role == "guest" and location.get("party_code")
@@ -117,6 +121,10 @@ def build_options(person: PersonState, locations: list[dict]) -> list[DecisionOp
         for activity_code, activity_name in declared_activities:
             definition = ACTIVITY_DEFINITIONS[activity_name]
             pressure_name = definition.pressure
+            intention_name = INTENTION_FOR_PRESSURE.get(pressure_name)
+            if intention_name is None:
+                raise ValueError(f"No intention is declared for pressure {pressure_name.value!r}")
+            intention = INTENTION_DEFINITIONS[intention_name]
             threshold = PRESSURE_DEFINITIONS[pressure_name].offers_at
             pressure = person.needs.get(pressure_name)
             if pressure is None or not threshold <= pressure <= 1:
@@ -138,17 +146,21 @@ def build_options(person: PersonState, locations: list[dict]) -> list[DecisionOp
                 kind=option_kind,
                 target_location_id=target,
                 activity_code=activity_name.value,
+                intention_code=intention_name,
                 setting=setting,
                 reason=(f"{pressure_name.value} pressure is {pressure:.2f}, meeting threshold {threshold:.2f}; "
-                        f"{activity_name.value} is offered in the {setting} setting"),
+                        f"{activity_name.value} is offered in the {setting} setting at {location['name']}, "
+                        f"which this person knows and can reach and access; it pursues "
+                        f"{intention.label.lower()}"),
                 label=label,
                 estimated_duration_seconds=definition.duration_seconds,
             ))
     return options
 
 
-def build_packet(request_id, simulation_time, person, locations, evidence, current_evidence=None):
-    options = build_options(person, locations)
+def build_packet(request_id, simulation_time, person, locations, evidence, *,
+                 reachable_location_codes, current_evidence=None):
+    options = build_options(person, locations, reachable_location_codes=reachable_location_codes)
     if not options:
         raise ValueError("a person without an eligible opportunity has no decision packet")
     return DecisionPacket(
@@ -161,6 +173,8 @@ def build_packet(request_id, simulation_time, person, locations, evidence, curre
         pressure_definitions=PRESSURE_DEFINITIONS,
         trait_definitions=TRAIT_DEFINITIONS,
         condition_definitions=CONDITION_DEFINITIONS,
+        intention_definitions={option.intention_code: INTENTION_DEFINITIONS[option.intention_code]
+                               for option in options},
         activity_definitions={ActivityName(option.activity_code): ACTIVITY_DEFINITIONS[ActivityName(option.activity_code)]
                               for option in options},
         setting_definitions={SettingName(option.setting): SETTING_DEFINITIONS[SettingName(option.setting)]

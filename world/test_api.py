@@ -229,6 +229,7 @@ class HotelRunApiTests(TestCase):
         self.assertIn("source-attributed", codex["terms"]["evidence"])
         self.assertIn("Observed, reported, experienced, or generated", codex["terms"]["evidence_kind"])
         self.assertEqual(codex["activities"]["rest"]["duration_seconds"], 1200)
+        self.assertEqual(codex["intentions"]["recreation"]["label"], "Find recreation")
         self.assertEqual(codex["settings"]["private"]["privacy"], 0.95)
 
     def test_100_person_floor_plan_fits_people_and_connects_spaces_at_doors(self):
@@ -369,7 +370,7 @@ class HotelRunApiTests(TestCase):
     def test_new_run_starts_at_six_pm_with_frozen_person_specific_choices(self):
         created = self.client.post(
             reverse("run-list"),
-            data=json.dumps({"provider": "scripted"}),
+            data=json.dumps({"provider": "scripted", "seed": 61308}),
             content_type="application/json",
         )
 
@@ -383,6 +384,20 @@ class HotelRunApiTests(TestCase):
         self.assertTrue(all(request["packet"]["options"] for request in detail["pending_decisions"]))
         self.assertEqual(len({request["packet"]["person"]["id"] for request in detail["pending_decisions"]}),
                          len(detail["pending_decisions"]))
+        guest_packet = next(request["packet"] for request in detail["pending_decisions"]
+                            if request["packet"]["person"]["role"] == "guest")
+        self.assertIn("lounge", guest_packet["person"]["known_location_codes"])
+        self.assertTrue(any(code.startswith("room-")
+                            for code in guest_packet["person"]["known_location_codes"]))
+        self.assertNotIn("staff-room", guest_packet["person"]["known_location_codes"])
+        self.assertNotIn("reachable_location_codes", guest_packet["person"])
+        self.assertNotIn("staff-room", {
+            option["target_location_id"] for option in guest_packet["options"]
+        })
+        staff_packet = next(request["packet"] for request in detail["pending_decisions"]
+                            if request["packet"]["person"]["role"] == "staff")
+        self.assertIn("lounge", staff_packet["person"]["known_location_codes"])
+        self.assertIn("staff-room", staff_packet["person"]["known_location_codes"])
 
     def test_scripted_answers_apply_once_and_advance_with_simpy_time(self):
         created = self.client.post(
@@ -394,6 +409,15 @@ class HotelRunApiTests(TestCase):
                                     content_type="application/json")
         self.assertEqual(resolved.status_code, 200)
         self.assertGreater(resolved.json()["activities_started"], 0)
+        detail = self.client.get(reverse("run-detail", args=[run_id])).json()
+        self.assertTrue(any(person["intention_label"] for person in detail["people"]))
+        codex = self.client.get(reverse("codex")).json()
+        self.assertTrue(all(person["intention"] is None or person["intention"] in codex["intentions"]
+                            for person in detail["people"]))
+        decision_event = next(event for event in detail["events"] if event["kind"] == "decision_applied")
+        self.assertIn("prior_intention", decision_event["payload"])
+        self.assertIn(decision_event["payload"]["intention"], codex["intentions"])
+        self.assertIn(decision_event["payload"]["activity_code"], codex["activities"])
 
         advanced = self.client.post(reverse("run-advance", args=[run_id]), content_type="application/json")
         self.assertEqual(advanced.status_code, 200)

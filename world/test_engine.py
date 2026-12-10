@@ -28,10 +28,31 @@ def shared_resource_snapshot():
 
 
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_completion_clears_supported_intention_and_records_the_reason(self):
+        state = {
+            "simulation_time": 0,
+            "people": [{"id": "p1", "location_id": "room", "intention": "recreation",
+                        "needs": {"hunger": 0.0, "thirst": 0.0, "fatigue": 0.0, "recreation": 0.55}}],
+            "locations": [{"id": "room", "activities": ["read"], "capacities": {"read": 1}}],
+            "connections": [],
+            "activities": [{"id": 1, "person_id": "p1", "activity_code": "read",
+                            "target_location_id": "room", "route": [], "route_index": 0,
+                            "stage": "service", "status": "running", "remaining_seconds": 1_200,
+                            "duration_seconds": 1_200, "created_sequence": 1}],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertIsNone(result["people"][0]["intention"])
+        completion = next(event for event in result["events"] if event["kind"] == "intention_completed")
+        self.assertEqual(completion["activity_id"], 1)
+        self.assertEqual(completion["intention"], "recreation")
+        self.assertLess(completion["pressure_value"], completion["threshold"])
+
     def test_rest_applies_its_ongoing_rate_through_the_completion_boundary(self):
         state = {
             "simulation_time": 0,
-            "people": [{"id": "p1", "location_id": "room", "needs": {
+            "people": [{"id": "p1", "location_id": "room", "intention": "rest", "needs": {
                 "hunger": 0, "thirst": 0, "fatigue": 0.8, "recreation": 0}}],
             "locations": [{"id": "room", "activities": ["rest"], "capacities": {"rest": 1}}],
             "connections": [],
@@ -46,6 +67,7 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertEqual(result["simulation_time"], 1_200)
         self.assertEqual(result["activities"][0]["status"], "complete")
         self.assertAlmostEqual(result["people"][0]["needs"]["fatigue"], 0.465, places=9)
+        self.assertEqual(result["people"][0]["intention"], "rest")
 
     def test_waiting_for_rest_resource_does_not_receive_rest_recovery(self):
         state = shared_resource_snapshot()
@@ -86,7 +108,7 @@ class ReconstructedSimPyTests(SimpleTestCase):
     def test_interrupted_rest_accrues_rate_until_interruption_without_completion_effect(self):
         state = {
             "simulation_time": 0,
-            "people": [{"id": "p1", "location_id": "room", "needs": {
+            "people": [{"id": "p1", "location_id": "room", "intention": "rest", "needs": {
                 "hunger": 0, "thirst": 0, "fatigue": 0.8, "recreation": 0}}],
             "locations": [{"id": "room", "activities": ["rest"], "capacities": {"rest": 1}}],
             "connections": [],
@@ -102,6 +124,7 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertEqual(result["simulation_time"], 600)
         self.assertEqual(result["activities"][0]["status"], "interrupted")
         self.assertAlmostEqual(result["people"][0]["needs"]["fatigue"], 0.7825, places=9)
+        self.assertEqual(result["people"][0].get("intention"), "rest")
 
     def test_rest_does_not_reduce_fatigue_while_travelling(self):
         state = {

@@ -4,7 +4,9 @@ from copy import deepcopy
 from django.test import TestCase
 from django.urls import reverse
 
-from world.bootstrap import simulate_bootstrap_day
+from world.bootstrap import BootstrapOpportunityName, simulate_bootstrap_day
+from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
+                         ActivityName, IntentionName)
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import BOOTSTRAP_RULESET_ID
 
@@ -16,26 +18,34 @@ def bootstrap_fixture():
     profiles = [
         {"code": "guest-1", "name": "Alex Example", "role": "guest", "party_code": "party-1",
          "age": 37, "gender": "nonbinary", "room_code": "room-1", "traits": traits.copy(),
+         "known_location_codes": ["room-1", "corridor-f1", "lobby", "restaurant", "lounge"],
          "bootstrap_public_locations": public},
         {"code": "staff-1", "name": "Taylor Example", "role": "staff", "party_code": "",
          "age": 42, "gender": "female", "job_title": "Security Officer", "post_code": "security-post",
+         "known_location_codes": ["security-post", "corridor-f1", "lobby", "restaurant", "lounge"],
          "traits": traits.copy(), "bootstrap_public_locations": public},
     ]
     locations = [
         {"code": "room-1", "name": "Room 1", "activities": ["rest", "watch_tv", "read"],
          "capacities": {"rest": 2, "watch_tv": 2, "read": 2}, "access_roles": ["guest", "staff"],
+         "known_to_roles": ["staff"],
          "party_code": "party-1", "setting": "private"},
         {"code": "corridor-f1", "name": "Floor 1 corridor", "activities": [], "capacities": {},
-         "access_roles": ["guest", "staff"], "party_code": "", "setting": "quiet_public"},
+         "access_roles": ["guest", "staff"], "known_to_roles": ["guest", "staff"],
+         "party_code": "", "setting": "quiet_public"},
         {"code": "lobby", "name": "Lobby", "activities": ["read"], "capacities": {"read": 2},
-         "access_roles": ["guest", "staff"], "party_code": "", "setting": "quiet_public"},
+         "access_roles": ["guest", "staff"], "known_to_roles": ["guest", "staff"],
+         "party_code": "", "setting": "quiet_public"},
         {"code": "restaurant", "name": "Restaurant", "activities": ["eat"], "capacities": {"eat": 2},
-         "access_roles": ["guest", "staff"], "party_code": "", "setting": "dining"},
+         "access_roles": ["guest", "staff"], "known_to_roles": ["guest", "staff"],
+         "party_code": "", "setting": "dining"},
         {"code": "lounge", "name": "Lounge", "activities": ["drink", "watch_tv", "play_games", "read"],
          "capacities": {"drink": 2, "watch_tv": 2, "play_games": 2, "read": 2},
-         "access_roles": ["guest", "staff"], "party_code": "", "setting": "communal"},
+         "access_roles": ["guest", "staff"], "known_to_roles": ["guest", "staff"],
+         "party_code": "", "setting": "communal"},
         {"code": "security-post", "name": "Security post", "activities": [], "capacities": {},
-         "access_roles": ["staff"], "party_code": "", "setting": "staff_only"},
+         "access_roles": ["staff"], "known_to_roles": ["staff"],
+         "party_code": "", "setting": "staff_only"},
     ]
     pairs = [("room-1", "corridor-f1", 25), ("corridor-f1", "lobby", 30),
              ("lobby", "restaurant", 35), ("lobby", "lounge", 35),
@@ -87,6 +97,8 @@ class HotelBootstrapKnowledgeTests(TestCase):
         renamed = simulate_bootstrap_day(renamed_profiles, locations, connections, seed=713)
 
         self.assertEqual(baseline["events"], renamed["events"])
+        self.assertTrue(any(event["kind"] == "bootstrap_choice_made"
+                            and event["payload"].get("eligible_pairs") for event in baseline["events"]))
         for code, original in baseline["people"].items():
             original = original.copy()
             changed = renamed["people"][code].copy()
@@ -117,6 +129,30 @@ class HotelBootstrapKnowledgeTests(TestCase):
         self.assertIn("guest_checkin_completed", kinds)
         self.assertTrue(any(event.simulation_time < 0 for event in events))
 
+        choices = [event for event in events if event.kind == "bootstrap_choice_made"]
+        self.assertTrue(choices)
+        for event in choices:
+            payload = event.payload
+            if "selected_bootstrap_opportunity" in payload:
+                opportunity = payload["selected_bootstrap_opportunity"]
+                self.assertEqual(payload["selected"], BootstrapOpportunityName.DAY_OUTING.value)
+                self.assertNotIn("activity_code", payload)
+                if opportunity["intention_code"] is not None:
+                    self.assertEqual(opportunity["intention_code"], IntentionName.RECREATION.value)
+                    self.assertGreaterEqual(opportunity["recreation_pressure"],
+                                            opportunity["recreation_threshold"])
+                else:
+                    self.assertLess(opportunity["recreation_pressure"], opportunity["recreation_threshold"])
+                continue
+            selected = next(item for item in payload["eligible_pairs"] if item["id"] == payload["selected"])
+            self.assertEqual(payload["intention_code"], selected["intention_code"])
+            self.assertEqual(payload["activity_code"], selected["activity_code"])
+            self.assertTrue(payload["eligible_pairs"])
+            activity = ActivityName(selected["activity_code"])
+            intention = IntentionName(selected["intention_code"])
+            self.assertEqual(INTENTION_DEFINITIONS[intention].pressure,
+                             ACTIVITY_DEFINITIONS[activity].pressure)
+
         guests = list(run.people.filter(role="guest").select_related("location"))
         self.assertGreater(len({person.location.code for person in guests}), 3)
         self.assertTrue(any(event.payload.get("nights_before_day_one", 0) > 1
@@ -124,6 +160,11 @@ class HotelBootstrapKnowledgeTests(TestCase):
         for event in events:
             if event.causal_event_sequence is not None:
                 self.assertLess(event.causal_event_sequence, event.sequence)
+        for person in run.people.all():
+            if person.intention:
+                intention = INTENTION_DEFINITIONS[IntentionName(person.intention)]
+                pressure = getattr(person, PRESSURE_DEFINITIONS[intention.pressure].model_field)
+                self.assertGreaterEqual(pressure, PRESSURE_DEFINITIONS[intention.pressure].offers_at)
 
     def test_rain_exposure_causes_wetness_and_everyone_is_at_hotel_at_start(self):
         for seed in (19, 83, 61308):
@@ -155,7 +196,8 @@ class HotelBootstrapKnowledgeTests(TestCase):
 
         def state(run):
             people = list(run.people.order_by("code").values_list(
-                "code", "location__code", "conditions", "hunger", "thirst", "fatigue", "recreation"))
+                "code", "location__code", "conditions", "hunger", "thirst", "fatigue", "recreation",
+                "intention"))
             events = list(run.events.order_by("sequence").values_list(
                 "simulation_time", "kind", "actors", "causal_event_sequence", "payload"))
             return people, events
