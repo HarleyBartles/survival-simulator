@@ -6,7 +6,7 @@ V2 audit baseline: `codex/version-2-simpy` at `89b6b1fb95ec6561742164a9cec314026
 V2 current evidence baseline: `codex/version-2-simpy` at `053126c14edf8e0d99c3252974b3a6ec3389d839` (PRs #44-#50 merged)\
 V2 prototype source: `Z:/_agent-scratch/survival-simulator/simpy-prototype`, imported and reviewed on PR #44
 
-This audit separates active v1 code, code retained only in older versioned modules, accepted decisions, design-only proposals, measured results and run-specific observations. A passing unit test or accepted ADR does not by itself establish an end-to-end capability. V1 is retained in Git history. The v2 source import was merged through PR #44; subsequent v2 slices through #47 establish only the behavior stated in their plans and evidence.
+This audit separates active v1 code, code retained only in older versioned modules, accepted decisions, design-only proposals, measured results and run-specific observations. A passing unit test or accepted ADR does not by itself establish an end-to-end capability. V1 is retained in Git history. The v2 source import was merged through PR #44. The initial audit covered the v2 branch through PR #47; current evidence through PR #50 is summarized separately below and remains limited to the behavior stated in each plan and evidence.
 
 See the [feature map](feature-map.md) for a disposition by capability and the [v2 roadmap](roadmap.md) for the proposed sequence. Neither this inventory nor the roadmap is a claim that future work is implemented or authorized for execution.
 
