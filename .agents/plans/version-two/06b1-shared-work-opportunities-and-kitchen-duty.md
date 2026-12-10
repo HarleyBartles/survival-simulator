@@ -1,6 +1,10 @@
 # Stage 6b.1: Shared work opportunities and kitchen duty
 
-Status: implementation complete on `codex/v2-shared-work-opportunities`, pending exact-head review; refreshed against v2 merge `07d7bf02bce326ba56d09dcb85f3902ca88199d6` (PR #59).
+Status: complete, merged in PR #60 at `407ece63ad0f133557828b044fd3dd03b5f36595`.
+
+Implementation base: v2 merge `07d7bf02bce326ba56d09dcb85f3902ca88199d6` (PR #59).
+
+Visual verification limit: the browser was not inspected at small and 100-person populations. API projections and frontend lint/build were verified; the merge does not claim browser-level verification.
 
 Roadmap: [Version-two roadmap](../../../docs/v2/roadmap.md), Stage 6b.1
 
@@ -104,11 +108,10 @@ The engine is deliberately the only mechanics authority. Keep SimPy's `Environme
 
 - [x] Project due task, owner, response status and scheduled review in run/person inspection without exposing unrelated workers' private data.
 - [x] Show accepted task and latest outcome in activity/event history with causal links to its decision and occurrence.
-- [ ] Verify the browser surface at a small and 100-person population when practical; do not add decorative rendering before truthful state is visible.
 
 ### Task 5: Validate, update records and close out
 
 - [x] Run focused tests, migration check/application in the disposable test database, Django checks, backend suite, frontend lint/build and diff checks; verify one new negative test can fail for its intended reason, then restore and pass.
-- [ ] Update the feature map and roadmap with exact behavior and evidence; mark 6b.1 complete only after implementation and review. Keep 6b.2 and 6c pending.
+- [x] Update the feature map and roadmap with exact behavior and evidence; mark 6b.1 complete only after implementation and review. Keep 6b.2 and 6c pending.
 - [x] Update applicable repository guidance if implementation exposed a new reusable invariant; retain ADR-0010/0015 as the architecture record unless their accepted decision needs amendment.
-- [ ] Publish PR into `codex/version-2-simpy`, obtain a fresh green exact-head subagent review, merge, then fast-forward this checkout.
+- [x] Publish PR #60 into `codex/version-2-simpy`, obtain a fresh green exact-head subagent review, merge, then fast-forward the integration checkout to `407ece6`.

@@ -1,7 +1,7 @@
 # Plan 05c: Reusable activity lifecycle and outcomes
 
-Status: In progress on `codex/v2-activity-lifecycle-outcomes`
-Base: v2 merge `29a1e30` (PR #55)
+Status: complete, merged in PR #56 at `f6eefa3` after a fresh exact-head review.
+Implementation base: v2 merge `29a1e30` (PR #55)
 Roadmap: [Version-two roadmap](../../../docs/v2/roadmap.md), Stage 5c
 Governing constraints: [Simulation invariants](../../../docs/v2/simulation-invariants.md), especially 1, 6-8, 10-13, 15-16
 
@@ -85,7 +85,7 @@ SimPy 4.1.2 documents `Process.interrupt()` and requires callers to cancel pendi
 - [x] Run targeted tests with witnessed RED/GREEN checks, full `world` suite, migrations and Django checks, `git diff --check`, and frontend lint/build.
 - [x] Exercise travel, a contended shared resource, completion, interruption and failure across focused SimPy fixtures and fixed-seed Django service tests. Inspect event order, causal links, affected decisions and remaining work. This is bounded mechanics evidence, not behavior calibration.
 - [x] Refresh feature map and roadmap from exact code/test evidence. Keep staff duties, request queues, degradation and production outbreak interruption sources pending until their own slice.
-- [ ] Obtain a fresh independent exact-head review, resolve findings, confirm required checks green, merge into `codex/version-2-simpy`, and fast-forward the integration checkout.
+- [x] Obtain a fresh independent exact-head review, resolve findings, confirm required checks green, merge into `codex/version-2-simpy`, and fast-forward the integration checkout.
 
 ## Review focus
 

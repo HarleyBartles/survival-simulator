@@ -4,7 +4,9 @@
 
 **Goal:** Close the bounded seeded-bootstrap gate with direct evidence that profile variation does not leak into person-level bootstrap randomness, generated outcomes are seed-reproducible, and storm exposure produces the persisted condition it claims to cause.
 
-**Current base:** `codex/version-2-simpy@45cfe451c26d8be764521ad306aa7432071961f2` (PR #49 merged). Refresh if the target branch advances before execution.
+**Status:** Complete, merged in PR #50 at `053126c` after fresh review.
+
+**Implementation base:** `codex/version-2-simpy@45cfe451c26d8be764521ad306aa7432071961f2` (PR #49 merged).
 
 **Spec:** [Simulation invariants](../../docs/v2/simulation-invariants.md), [feature map](../../docs/v2/feature-map.md), [roadmap stage 3](../../docs/v2/roadmap.md), and [codex and personal-knowledge design](../../docs/v2/codex-and-personal-knowledge-design.md).
 
@@ -66,8 +68,8 @@
 
 - [x] Update the feature map from source and test evidence, state that stage 2c.2 is complete in PR #49, and keep 2c.3 explicitly pending encounter evidence.
 - [x] Run the acceptance validation and inspect the final diff.
-- [ ] Commit and push, create a PR into `codex/version-2-simpy`, request a fresh independent review of its exact head, merge only after green review and available checks, then fast-forward the v2 checkout.
-- [ ] Refresh stage 4 against the merged topology and bootstrap code before writing its implementation plan.
+- [x] Commit and push, create PR #50 into `codex/version-2-simpy`, obtain a fresh review of its exact head, merge after green review and checks, then fast-forward the v2 checkout to `053126c`.
+- [x] Refresh stage 4 against the merged topology and bootstrap code before writing its implementation plan; see [Plan 04](04-hotel-topology-movement-inspection.md).
 
 ## Research grounding
 
