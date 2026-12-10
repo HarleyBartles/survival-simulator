@@ -1,7 +1,11 @@
 from copy import deepcopy
 
+from unittest.mock import patch
+
+import simpy
 from django.test import SimpleTestCase
 
+from world.codex import ActivityFailureReason
 from world.engine import advance_to_next_boundary
 
 
@@ -28,6 +32,116 @@ def shared_resource_snapshot():
 
 
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_missing_activity_offering_fails_at_current_time_without_success_effect(self):
+        state = {
+            "simulation_time": 300,
+            "people": [{"id": "p1", "location_id": "restaurant", "needs": {
+                "hunger": 0.8, "thirst": 0.0, "fatigue": 0.0, "recreation": 0.0}}],
+            "locations": [{"id": "restaurant", "activities": [], "capacities": {"eat": 1}}],
+            "connections": [],
+            "activities": [{"id": 1, "person_id": "p1", "activity_code": "eat",
+                            "target_location_id": "restaurant", "route": [], "route_index": 0,
+                            "stage": "service", "status": "running", "remaining_seconds": 600,
+                            "duration_seconds": 600, "created_sequence": 1}],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 300)
+        self.assertEqual(result["activities"][0]["status"], "failed")
+        self.assertEqual(result["people"][0]["needs"]["hunger"], 0.8)
+        self.assertEqual(result["events"], [{
+            "kind": "activity_failed", "time": 300, "person_id": "p1", "activity_id": 1,
+            "activity_code": "eat", "location_id": "restaurant",
+            "reason_code": ActivityFailureReason.OFFERING_UNAVAILABLE.value,
+        }])
+
+    def test_activity_fails_at_destination_after_recorded_travel_when_offering_is_unavailable(self):
+        state = {
+            "simulation_time": 300,
+            "people": [{"id": "p1", "location_id": "room", "needs": {
+                "hunger": 0.8, "thirst": 0.0, "fatigue": 0.0, "recreation": 0.0}}],
+            "locations": [{"id": "room", "activities": [], "capacities": {}},
+                          {"id": "restaurant", "activities": [], "capacities": {"eat": 1}}],
+            "connections": [],
+            "activities": [{"id": 1, "person_id": "p1", "activity_code": "eat",
+                            "target_location_id": "restaurant", "route": [{"to": "restaurant", "seconds": 5}],
+                            "route_index": 0, "stage": "travel", "status": "running",
+                            "remaining_seconds": 5, "duration_seconds": 600, "created_sequence": 1}],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 305)
+        self.assertEqual(result["people"][0]["location_id"], "restaurant")
+        self.assertEqual(result["activities"][0]["status"], "failed")
+        self.assertEqual([event["kind"] for event in result["events"]], [
+            "person_arrived", "activity_failed",
+        ])
+        self.assertEqual(result["events"][1]["time"], 305)
+        self.assertGreater(result["people"][0]["needs"]["hunger"], 0.8)
+
+    def test_interruption_while_waiting_for_resource_preserves_service_and_queue_order(self):
+        state = shared_resource_snapshot()
+        state["people"].append({
+            "id": "p3", "location_id": "lounge",
+            "needs": {"hunger": 0.8, "thirst": 0.0, "fatigue": 0.0, "recreation": 0.0},
+        })
+        state["activities"].append({
+            "id": 3, "person_id": "p3", "activity_code": "eat", "target_location_id": "lounge",
+            "route": [], "route_index": 0, "stage": "service", "status": "waiting_resource",
+            "remaining_seconds": 10, "duration_seconds": 10, "created_sequence": 3,
+        })
+        state["interruptions"] = [{"time": 5, "sequence": 1, "person_id": "p2", "reason": "urgent_need"}]
+
+        observed_resources = []
+
+        class ObservedResource(simpy.Resource):
+            def __init__(self, env, capacity=1):
+                super().__init__(env, capacity)
+                observed_resources.append(self)
+
+        with patch("world.engine.simpy.Resource", ObservedResource):
+            interrupted = advance_to_next_boundary(state)
+        activities = {item["id"]: item for item in interrupted["activities"]}
+        self.assertEqual(interrupted["simulation_time"], 5)
+        self.assertEqual(activities[2]["status"], "interrupted")
+        self.assertEqual(activities[2]["remaining_seconds"], 10)
+        self.assertEqual(len(observed_resources), 1)
+        self.assertEqual(observed_resources[0].count, 1)
+        self.assertEqual(len(observed_resources[0].queue), 1)
+
+        released = advance_to_next_boundary(interrupted)
+        activities = {item["id"]: item for item in released["activities"]}
+        self.assertEqual(released["simulation_time"], 10)
+        self.assertEqual(activities[3]["status"], "running")
+        self.assertEqual(activities[3]["remaining_seconds"], 10)
+
+    def test_interruption_during_travel_preserves_origin_and_active_leg_time(self):
+        state = {
+            "simulation_time": 100,
+            "people": [{"id": "p1", "location_id": "room", "needs": {
+                "hunger": 0.1, "thirst": 0.1, "fatigue": 0.1, "recreation": 0.1}}],
+            "locations": [{"id": "room", "activities": [], "capacities": {}},
+                          {"id": "corridor", "activities": [], "capacities": {}},
+                          {"id": "lounge", "activities": ["read"], "capacities": {"read": 1}}],
+            "connections": [],
+            "activities": [{"id": 1, "person_id": "p1", "activity_code": "read",
+                            "target_location_id": "lounge",
+                            "route": [{"to": "corridor", "seconds": 10},
+                                      {"to": "lounge", "seconds": 20}],
+                            "route_index": 0, "stage": "travel", "status": "running",
+                            "remaining_seconds": 10, "duration_seconds": 1_200, "created_sequence": 1}],
+            "interruptions": [{"time": 105, "sequence": 1, "person_id": "p1", "reason": "urgent_need"}],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 105)
+        self.assertEqual(result["people"][0]["location_id"], "room")
+        self.assertEqual(result["activities"][0]["status"], "interrupted")
+        self.assertEqual(result["activities"][0]["remaining_seconds"], 5)
+
     def test_completion_clears_supported_intention_and_records_the_reason(self):
         state = {
             "simulation_time": 0,
@@ -162,7 +276,7 @@ class ReconstructedSimPyTests(SimpleTestCase):
                                    "remaining_seconds": seconds, "duration_seconds": seconds,
                                    "created_sequence": index + 1})
             return {"simulation_time": 0, "people": people,
-                    "locations": [{"id": "room", "activities": [], "capacities": {}}],
+                    "locations": [{"id": "room", "activities": ["read"], "capacities": {"read": 100}}],
                     "connections": [], "activities": activities}
 
         one_boundary = advance_to_next_boundary(snapshot_with_completion_times([3_600]))

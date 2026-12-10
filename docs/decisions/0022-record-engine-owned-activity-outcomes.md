@@ -1,7 +1,7 @@
 # ADR-0022: Record engine-owned activity outcomes and recovery
 
 - Status: Accepted
-- Date: 2026-12-10
+- Date: 2026-12-09
 - Supersedes: None
 - Amends: [ADR-0018](0018-typed-codex-catalog.md), [ADR-0021](0021-choose-intention-and-first-activity-together.md)
 

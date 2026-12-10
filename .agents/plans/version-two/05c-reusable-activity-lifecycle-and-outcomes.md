@@ -5,6 +5,11 @@ Base: v2 merge `29a1e30` (PR #55)
 Roadmap: [Version-two roadmap](../../../docs/v2/roadmap.md), Stage 5c  
 Governing constraints: [Simulation invariants](../../../docs/v2/simulation-invariants.md), especially 1, 6-8, 10-13, 15-16
 
+## Rulings
+
+- Ruling: interruption-source persistence is deferred; this slice tests the engine's existing explicit interruption input and the durable boundary commit path separately. The current hotel has no production mechanic that schedules an interruption, and adding an unused interruption API would expand the slice without a caller. The cost if wrong is a follow-up adapter when Stage 6/7 introduces the first real interruption source.
+- Ruling: use focused SimPy phase fixtures plus fixed-seed Django service tests as the bounded mechanics evaluation, rather than one combined end-to-end run. The engine reconstructs its SimPy environment at every durable boundary, so fixtures expose phase ordering and resource ownership more directly while service tests prove persistence and decision wakeup.
+
 ## Purpose
 
 Make the current shared activity path reliable across travel, shared-resource waiting, service, completion and interruption. A person's chosen activity must either complete under its declared mechanics or leave a durable, understandable outcome that lets the person make a grounded next choice. Keep this a shared lifecycle for guest and future staff activities, not a housekeeping/cooking script.
@@ -55,31 +60,31 @@ SimPy 4.1.2 documents `Process.interrupt()` and requires callers to cancel pendi
 
 ### Task 1: Define the shared lifecycle contract
 
-- [ ] Inspect all activity status, stage, due-time, outcome and event consumers in backend, API and UI; record any conflict with the scope as a ruling in this plan.
-- [ ] Add typed outcome and reason values only for concrete semantics exercised here, centralizing strings used across engine, persistence and tests.
-- [ ] Add a discriminating test for a service offering that becomes unavailable between selection and execution: current behavior must fail that test by crashing or implying success; expected behavior is a terminal failure event with no effect and a decision wakeup.
-- [ ] Implement and persist the smallest schema change needed for the failure status/reason; ensure open-activity queries do not keep terminal work active.
-- [ ] Run focused codex, rule and model/service tests; verify migration state and inspect the serialized packet/event shape.
+- [x] Inspect all activity status, stage, due-time, outcome and event consumers in backend, API and UI; record any conflict with the scope as a ruling in this plan.
+- [x] Add typed status, stage, event and failure-reason values for the exercised lifecycle, centralizing shared vocabulary.
+- [x] Add a discriminating test for an offering that becomes unavailable before service: the original engine continued and reported success at time 900; expected behavior is a failure event at the time and place observed, with no completion effect.
+- [x] Implement and persist the failure status; existing event payload stores the reason and open-activity queries exclude terminal work.
+- [x] Run focused engine and model/service tests; migration state is current and API/event payload remains inspectable.
 
 ### Task 2: Correct phase-aware interruption and recovery
 
-- [ ] Add focused failing tests for interruption during travel, resource wait and service, including exact remaining seconds and unchanged destination/effects.
-- [ ] Implement phase-specific remaining-work calculation and resource request cancel/release behavior; retain SimPy ordering and FIFO semantics.
-- [ ] Verify the interrupted person's new boundary is caused by the outcome and that a subsequent choice can proceed without silently retrying the identical failed action.
-- [ ] Demonstrate the queued-resource negative test fails when request cancellation or full remaining service preservation is removed, then restore and pass it.
+- [x] Add focused checks for interruption during travel, resource wait and service, including exact remaining seconds and unchanged destination/effects.
+- [x] Implement phase-specific remaining-work calculation and resource request cancel/release behavior; retain SimPy ordering and FIFO semantics.
+- [x] Verify the interrupted person's durable outcome opens a decision for that owner, preserving the causal decision and remaining activity work.
+- [x] Demonstrate the queued-resource test fails both when remaining service preservation is removed (`0 != 10`) and when cancellation is removed (resource queue length `2 != 1`), then restore and pass both.
 
 ### Task 3: Persist causal outcomes atomically and expose them
 
-- [ ] Map completed/interrupted/failed engine outcomes to durable activity state and `WorldEvent` payloads with activity ID, stable outcome/reason, source activity and original causal decision.
-- [ ] Add a transaction-level test that forces downstream decision freezing to fail and proves activity state, logical time, events and boundary all roll back together.
-- [ ] Add API/UI coverage only for any outcome/reason that is not already inspectable. Show terminal result truthfully without displaying predictions as facts.
-- [ ] Confirm exactly one affected-person decision per boundary and that people not causally affected receive none.
+- [x] Map completed/interrupted/failed engine outcomes to durable activity state and `WorldEvent` payloads with activity ID, stable outcome/reason, source activity and original causal decision.
+- [x] Add a transaction-level test that forces downstream decision freezing to fail and proves failed activity state, logical time, events and boundary all roll back together.
+- [x] Keep activity outcomes and reason in the existing API payload; show `reason_code` on the current causal-history timeline without inventing a prediction.
+- [x] Confirm exactly one affected-person decision per outcome boundary and that unaffected people receive none.
 
 ### Task 4: Validate and close Stage 5c
 
-- [ ] Run targeted tests with witnessed RED/GREEN checks, full `world` suite, migrations and Django checks, `git diff --check`, and frontend checks if API/UI changes.
-- [ ] Exercise a small, fixed-seed scenario through travel, a contended shared resource, completion and an injected interruption/failure; inspect event order, causal links, affected decisions and remaining work. Keep this as bounded mechanics evidence, not behavior calibration.
-- [ ] Refresh feature map and roadmap from exact code/test evidence. Keep staff duties, request queues, degradation and outbreak interruption sources pending until their own slice.
+- [x] Run targeted tests with witnessed RED/GREEN checks, full `world` suite, migrations and Django checks, `git diff --check`, and frontend lint/build.
+- [x] Exercise travel, a contended shared resource, completion, interruption and failure across focused SimPy fixtures and fixed-seed Django service tests. Inspect event order, causal links, affected decisions and remaining work. This is bounded mechanics evidence, not behavior calibration.
+- [x] Refresh feature map and roadmap from exact code/test evidence. Keep staff duties, request queues, degradation and production outbreak interruption sources pending until their own slice.
 - [ ] Obtain a fresh independent exact-head review, resolve findings, confirm required checks green, merge into `codex/version-2-simpy`, and fast-forward the integration checkout.
 
 ## Review focus

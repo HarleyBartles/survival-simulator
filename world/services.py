@@ -10,8 +10,8 @@ from django.db.models.functions import DenseRank, RowNumber
 from django.utils import timezone
 from pydantic import ValidationError
 
-from world.codex import (INTENTION_DEFINITIONS, DecisionPacket, NEED_MODEL_FIELDS,
-                         PersonState)
+from world.codex import (INTENTION_DEFINITIONS, ActivityEventName, ActivityStageName,
+                         DecisionPacket, NEED_MODEL_FIELDS, PersonState)
 from world.decision import DecisionError, provider_for
 from world.engine import advance_to_next_boundary
 from world.knowledge import ClaimPredicate, EvidenceRecord, EvidenceSubjectKind
@@ -363,7 +363,7 @@ def _apply_boundary(boundary_id):
                 route = route_between(graph, person.location.code, target.code)
                 if route is None:
                     raise DecisionError("infeasible_choice", "The frozen target is no longer reachable")
-                stage = "travel" if route else "service"
+                stage = ActivityStageName.TRAVEL.value if route else ActivityStageName.SERVICE.value
                 remaining = route[0]["seconds"] if route else selected.estimated_duration_seconds
                 Activity.objects.create(
                     run=run, person=person, kind="pursue_activity", activity_code=selected.activity_code,
@@ -467,6 +467,8 @@ def advance_run(run):
             elif item["status"] == Activity.Status.INTERRUPTED:
                 activity.interrupted_at = result["simulation_time"]
                 activity.open_token = None
+            elif item["status"] == Activity.Status.FAILED:
+                activity.open_token = None
         Activity.objects.bulk_update(
             activities.values(),
             ["status", "stage", "route_index", "remaining_seconds", "due_at",
@@ -478,8 +480,9 @@ def advance_run(run):
         event_rows = []
         for item in result["events"]:
             person = people_by_code.get(item.get("person_id"))
-            if item["kind"] in ("activity_completed", "activity_interrupted", "pressure_threshold_reached",
-                                 "intention_completed"):
+            if item["kind"] in (ActivityEventName.COMPLETED.value, ActivityEventName.INTERRUPTED.value,
+                                 ActivityEventName.FAILED.value,
+                                 "pressure_threshold_reached", "intention_completed"):
                 affected.add(person.code)
             activity = activities.get(item.get("activity_id"))
             location = locations_by_code.get(item.get("location_id"))
@@ -550,7 +553,7 @@ def serialize_run(run):
                                   "route_index": person.open_activities[0].route_index,
                                   "current_leg": (person.open_activities[0].route[
                                       person.open_activities[0].route_index]
-                                      if person.open_activities[0].stage == "travel"
+                                      if person.open_activities[0].stage == ActivityStageName.TRAVEL.value
                                       and person.open_activities[0].route_index < len(
                                           person.open_activities[0].route) else None),
                                   "started_at": person.open_activities[0].started_at,

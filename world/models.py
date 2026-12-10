@@ -1,7 +1,7 @@
 from django.db import models
 from django.db.models import Q
 
-from world.codex import SettingName
+from world.codex import ActivityStageName, ActivityStatusName, SettingName
 from world.knowledge import EVIDENCE_KIND_CHOICES, EVIDENCE_SUBJECT_KIND_CHOICES
 from world.pressures import PRESSURE_DECIMAL_PLACES
 from world.scenario_contract import BOOTSTRAP_RULESET_ID
@@ -103,12 +103,13 @@ class Person(models.Model):
 
 class Activity(models.Model):
     class Status(models.TextChoices):
-        QUEUED = "queued", "Queued"
-        RUNNING = "running", "Running"
-        WAITING_RESOURCE = "waiting_resource", "Waiting for resource"
-        COMPLETE = "complete", "Complete"
-        INTERRUPTED = "interrupted", "Interrupted"
-        CANCELLED = "cancelled", "Cancelled"
+        QUEUED = ActivityStatusName.QUEUED.value, "Queued"
+        RUNNING = ActivityStatusName.RUNNING.value, "Running"
+        WAITING_RESOURCE = ActivityStatusName.WAITING_RESOURCE.value, "Waiting for resource"
+        COMPLETE = ActivityStatusName.COMPLETE.value, "Complete"
+        INTERRUPTED = ActivityStatusName.INTERRUPTED.value, "Interrupted"
+        FAILED = ActivityStatusName.FAILED.value, "Failed"
+        CANCELLED = ActivityStatusName.CANCELLED.value, "Cancelled"
 
     run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="activities")
     person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name="activities")
@@ -119,7 +120,7 @@ class Activity(models.Model):
     target = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="activities_to")
     route = models.JSONField(default=list)
     route_index = models.PositiveSmallIntegerField(default=0)
-    stage = models.CharField(max_length=24, default="travel")
+    stage = models.CharField(max_length=24, default=ActivityStageName.TRAVEL.value)
     created_sequence = models.PositiveIntegerField()
     started_at = models.PositiveBigIntegerField()
     due_at = models.PositiveBigIntegerField()
