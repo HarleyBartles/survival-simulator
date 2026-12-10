@@ -1,6 +1,6 @@
 # Stage 6d.4: Early longitudinal performance baseline
 
-Status: Implementation and bounded measurements complete on `b4c10d3e6865def6e9acd4213abb0d05dc93c0d2`, based on `codex/version-2-simpy@389dfe9` after PR #68. This is a diagnostic, not an architecture migration. Exact-head reviews and merge are the remaining closeout gates.
+Status: Complete in PR #69, merged to `codex/version-2-simpy` at `0b1ec5343f3e3133e003bad654973ed08658028c`. Implementation and bounded measurements ran at `b4c10d3e6865def6e9acd4213abb0d05dc93c0d2`, based on `codex/version-2-simpy@389dfe9` after PR #68. This is a diagnostic, not an architecture migration.
 
 ## Outcome
 
@@ -74,7 +74,7 @@ Record each successful decision outcome once by stable decision ID, even if the 
 - [x] Update the performance row in `docs/v2/feature-map.md` with the actual baseline, its scope and limitations, and links to the roadmap/JIT plan.
 - [x] Clear only the profiler-created disposable runs through `clear_simulation_runs` if needed and only when no unrelated user runs exist; never run blanket cleanup without checking current run inventory. Verify health/schema and leave no profiler run presented as a production run.
 - [x] Run focused profiler checks, Django/migration checks as relevant, and frontend checks only if UI changed. Keep manual long-running or live-provider profiling outside the regular test path. The exact-head profiler was exercised with bounded short and long runs; `manage.py check`, `makemigrations --check --dry-run`, health/schema and empty-run inventory all pass. No UI changed.
-- [x] Obtain fresh exact-head independent code and plan reviews. Resolve findings, merge only after green review and required checks, and fast-forward the v2 checkout. Fresh Luna review of `50677ad2f84fcfe0a1e0fd72d0fceac72a1f74a7` was green with no blockers; final closeout-record update will receive a second exact-head check before merge.
+- [x] Obtain fresh exact-head independent code and plan reviews. Resolve findings, merge only after green review and required checks, and fast-forward the v2 checkout. Fresh Luna review of final PR head `0131ecb4a65141c6ac59ab749c240ba5841e5617` was green with no blockers. PR #69 merged to the v2 branch at `0b1ec5343f3e3133e003bad654973ed08658028c`.
 
 ## Measured findings (exact head `b4c10d3`)
 
