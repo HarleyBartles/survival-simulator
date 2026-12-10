@@ -65,15 +65,16 @@ Status: Plan PR #71 merged at `6dd2d93`; execution branch starts from that v2 he
 
 **Files:**
 - Modify: `world/bootstrap.py`
+- Modify: `world/codex.py`
 - Modify: `world/scenario_contract.py`
 - Modify: `world/scenario.py`
 - Test: `world/test_bootstrap.py`
 
-- [ ] Make the no-Jev staff bootstrap use the assigned schedule and a per-schedule arrival/meal window. Day staff arrive at the hotel by 04:00, eat in the staff room from 04:00-05:00, and reach their post by 06:00. Overnight staff arrive by 17:00, eat in the staff room from 17:00-18:00, and reach their post by 18:00; the 16:00 storm can make these arrivals wet. These are bootstrap-only pre-shift meals, separate from guest breakfast/lunch windows and future live meal service.
-- [ ] Use deterministic per-person random streams and pressure-aware, seeded meal/skip choices; preserve the fixed storm at 16:00, required 18:00 hotel occupancy and seeded variation in meals, arrival, wetness and history.
-- [ ] Ensure day staff work/post activity is recorded during their generated 06:00-18:00 day and the 18:00 live state has day staff off shift and the overnight roster on shift, while everyone is inside the hotel. Bootstrap activity and shift events must be ordered at the boundary and link each pre-shift meal to its choice and outcome.
-- [ ] Bump the bootstrap ruleset identity once at its source if the persisted bootstrap contract changed. Do not duplicate version strings in tests, API code or documentation.
-- [ ] Prove same seed produces the same staff schedules and bootstrap timeline, distinct seeds vary personal meal/arrival/history choices, and all tested populations reach 18:00 with every person inside. Include boundary cases at 05:59:59, 06:00, 17:59:59 and 18:00.
+- [x] Make the no-Jev staff bootstrap use the assigned schedule and a per-schedule arrival/meal window. Day staff arrive at the hotel by 04:00, eat in the staff room from 04:00-05:00, and reach their post by 06:00. Overnight staff arrive by 17:00, eat in the staff room from 17:00-18:00, and reach their post by 18:00; the 16:00 storm can make these arrivals wet. These are bootstrap-only pre-shift meals, separate from guest breakfast/lunch windows and future live meal service.
+- [x] Use deterministic per-person random streams and pressure-aware, seeded meal/skip choices; preserve the fixed storm at 16:00, required 18:00 hotel occupancy and seeded variation in meals, arrival, wetness and history.
+- [x] Ensure day staff work/post activity is recorded during their generated 06:00-18:00 day and the 18:00 live state has day staff off shift and the overnight roster on shift, while everyone is inside the hotel. Bootstrap activity and shift events must be ordered at the boundary and link each pre-shift meal to its choice and outcome.
+- [x] Bump the bootstrap ruleset identity once at its source if the persisted bootstrap contract changed. Do not duplicate version strings in tests, API code or documentation.
+- [x] Prove same seed produces the same staff schedules and bootstrap timeline, distinct seeds vary personal meal/arrival/history choices, and all tested populations reach 18:00 with every person inside. Include boundary cases at 05:59:59, 06:00, 17:59:59 and 18:00.
 
 ## Task 3: Schedule live shift and break boundaries
 

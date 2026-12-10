@@ -1,17 +1,17 @@
 import json
-import random
 from copy import deepcopy
 
 from django.test import TestCase
 from django.urls import reverse
 
-from world.bootstrap import (EVENT, BootstrapOpportunityName, _pre_shift_meal_schedule,
-                             simulate_bootstrap_day)
+from world.bootstrap import (EVENT, BootstrapChoiceBasisName, BootstrapMealWindowName,
+                             BootstrapOpportunityName, simulate_bootstrap_day)
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
-                         ActivityName, IntentionName, PressureName)
+                         ActivityName, IntentionName, PressureName, StaffScheduleName,
+                         STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS)
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, BOOTSTRAP_START, BREAKFAST_WINDOW, LIVE_START,
-                                     LUNCH_WINDOW, STAFF_SHIFT_ARRIVAL_WINDOW, STORM_START)
+                                     LUNCH_WINDOW, STORM_START)
 from world.pressures import integrate_pressure
 
 
@@ -25,11 +25,19 @@ def bootstrap_fixture():
          "known_location_codes": ["room-1", "corridor-f1", "lobby", "restaurant", "lounge"],
          "bootstrap_public_locations": public},
         {"code": "staff-manager", "name": "Casey Example", "role": "staff", "party_code": "",
-         "age": 52, "gender": "male", "job_code": "hotel_manager", "post_code": "security-post",
+         "age": 52, "gender": "male", "job_code": "hotel_manager", "schedule_code": "day_manager",
+         "post_code": "security-post",
          "known_location_codes": ["security-post", "corridor-f1", "lobby", "restaurant", "lounge", "staff-room"],
          "traits": traits.copy(), "bootstrap_public_locations": public},
         {"code": "staff-1", "name": "Taylor Example", "role": "staff", "party_code": "",
-         "age": 42, "gender": "female", "job_code": "security_officer", "post_code": "security-post",
+         "age": 42, "gender": "female", "job_code": "security_officer",
+         "schedule_code": "day_security", "post_code": "security-post",
+         "supervisor_code": "staff-manager",
+         "known_location_codes": ["security-post", "corridor-f1", "lobby", "restaurant", "lounge", "staff-room"],
+         "traits": traits.copy(), "bootstrap_public_locations": public},
+        {"code": "staff-2", "name": "Morgan Example", "role": "staff", "party_code": "",
+         "age": 39, "gender": "nonbinary", "job_code": "security_officer",
+         "schedule_code": "overnight_security", "post_code": "lobby",
          "supervisor_code": "staff-manager",
          "known_location_codes": ["security-post", "corridor-f1", "lobby", "restaurant", "lounge", "staff-room"],
          "traits": traits.copy(), "bootstrap_public_locations": public},
@@ -75,6 +83,55 @@ def bootstrap_fixture():
 
 
 class HotelBootstrapKnowledgeTests(TestCase):
+    def test_staff_bootstrap_timing_uses_each_assigned_shift(self):
+        profiles, locations, connections = bootstrap_fixture()
+        result = simulate_bootstrap_day(profiles, locations, connections, seed=713)
+
+        for profile in (item for item in profiles if item["role"] == "staff"):
+            with self.subTest(person=profile["code"]):
+                schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(profile["schedule_code"])]
+                shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
+                events = [event for event in result["events"] if profile["code"] in event["actors"]]
+                hotel_arrival = next(event for event in events if event["kind"] == EVENT["STAFF_HOTEL_ARRIVAL"])
+                meal = next(event for event in events
+                            if event["kind"] == EVENT["ACTIVITY_COMPLETED"]
+                            and event["payload"].get("activity_code") == ActivityName.EAT.value)
+                post_arrival = next(event for event in events if event["kind"] == EVENT["STAFF_ARRIVED"])
+                shift_start = next(event for event in events if event["kind"] == EVENT["STAFF_SHIFT_STARTED"])
+
+                self.assertLessEqual(hotel_arrival["time"], shift.bootstrap_hotel_arrival_window[1])
+                self.assertGreaterEqual(hotel_arrival["time"], shift.bootstrap_hotel_arrival_window[0])
+                self.assertGreaterEqual(meal["payload"]["meal_time"], shift.bootstrap_meal_window[0])
+                self.assertLessEqual(meal["time"], shift.bootstrap_meal_window[1])
+                self.assertLessEqual(post_arrival["time"], shift.start_seconds)
+                self.assertEqual(shift_start["time"], shift.start_seconds)
+                self.assertIsNotNone(post_arrival["causal_key"])
+                self.assertEqual(shift_start["causal_key"], post_arrival["key"])
+                self.assertEqual(result["people"][profile["code"]]["location_code"], profile["post_code"])
+                shift_transition_times = [event["time"] for event in events
+                                          if event["kind"] in {EVENT["STAFF_SHIFT_STARTED"],
+                                                                EVENT["STAFF_SHIFT_ENDED"]}]
+                self.assertNotIn(shift.start_seconds - 1, shift_transition_times)
+                if shift.start_seconds == LIVE_START:
+                    self.assertNotIn(LIVE_START - 1, shift_transition_times)
+                if shift.end_seconds == LIVE_START:
+                    shift_end = next(event for event in events
+                                     if event["kind"] == EVENT["STAFF_SHIFT_ENDED"])
+                    self.assertEqual(shift_end["time"], LIVE_START)
+                    self.assertEqual(shift_end["causal_key"], shift_start["key"])
+
+        handoff = [event["kind"] for event in result["events"] if event["time"] == LIVE_START
+                   and event["kind"] in {EVENT["STAFF_SHIFT_ENDED"], EVENT["STAFF_SHIFT_STARTED"]}]
+        expected_handoff = (
+            [EVENT["STAFF_SHIFT_ENDED"] for profile in profiles if profile["role"] == "staff"
+             and STAFF_SHIFT_DEFINITIONS[STAFF_SCHEDULE_DEFINITIONS[
+                 StaffScheduleName(profile["schedule_code"])].shift].end_seconds == LIVE_START]
+            + [EVENT["STAFF_SHIFT_STARTED"] for profile in profiles if profile["role"] == "staff"
+               and STAFF_SHIFT_DEFINITIONS[STAFF_SCHEDULE_DEFINITIONS[
+                   StaffScheduleName(profile["schedule_code"])].shift].start_seconds == LIVE_START]
+        )
+        self.assertEqual(handoff, expected_handoff)
+
     def test_hotel_water_is_offered_only_at_declared_tap_locations(self):
         run = create_storm_hotel_run(person_count=12, seed=61_308)
 
@@ -112,32 +169,40 @@ class HotelBootstrapKnowledgeTests(TestCase):
             self.assertEqual(event["location"], "restaurant")
             self.assertTrue(event["payload"].get("meal_window"))
 
-    def test_each_staff_member_eats_after_waking_before_shift(self):
+    def test_each_staff_member_makes_a_need_grounded_pre_shift_meal_choice(self):
         profiles, locations, connections = bootstrap_fixture()
         result = simulate_bootstrap_day(profiles, locations, connections, seed=713)
 
         for profile in (item for item in profiles if item["role"] == "staff"):
             with self.subTest(person=profile["code"]):
+                choice = next(event for event in result["events"]
+                              if event["kind"] == EVENT["CHOICE"]
+                              and profile["code"] in event["actors"]
+                              and event["payload"].get("basis") == BootstrapChoiceBasisName.PRE_SHIFT_HUNGER.value)
                 meals = [event for event in result["events"]
                          if event["kind"] == "bootstrap_activity_completed"
                          and event["payload"].get("activity_code") == "eat"
                          and profile["code"] in event["actors"]]
-                wake = next(event for event in result["events"]
-                            if event["kind"] == "person_woke_for_day"
-                            and profile["code"] in event["actors"])
-                shift = next(event for event in result["events"]
-                             if event["kind"] == "staff_arrived_for_shift"
-                             and profile["code"] in event["actors"])
-
-                self.assertEqual(len(meals), 1)
-                self.assertLess(wake["time"], meals[0]["time"])
-                self.assertLess(meals[0]["time"], shift["time"])
-                self.assertEqual(meals[0]["location"], "staff-room")
-                self.assertTrue(meals[0]["payload"].get("meal_window"))
-                self.assertTrue(any(start <= meals[0]["payload"]["meal_time"]
-                                    and meals[0]["payload"]["meal_time"] +
-                                    ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds <= end
-                                    for start, end in (BREAKFAST_WINDOW, LUNCH_WINDOW)))
+                skipped = [event for event in result["events"]
+                           if event["kind"] == EVENT["ACTIVITY_SKIPPED"]
+                           and profile["code"] in event["actors"]
+                           and event["payload"].get("reason") == "seeded_hunger_choice_skipped_pre_shift_meal"]
+                if choice["payload"]["selected"] == BootstrapOpportunityName.PRE_SHIFT_MEAL.value:
+                    self.assertEqual(len(meals), 1)
+                    self.assertFalse(skipped)
+                    meal = meals[0]
+                    self.assertEqual(meal["location"], "staff-room")
+                    self.assertEqual(meal["payload"]["meal_window"], BootstrapMealWindowName.PRE_SHIFT.value)
+                    schedule = STAFF_SCHEDULE_DEFINITIONS[
+                        StaffScheduleName(profile["schedule_code"])]
+                    shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
+                    self.assertGreaterEqual(meal["payload"]["meal_time"], shift.bootstrap_meal_window[0])
+                    self.assertLessEqual(meal["time"], shift.bootstrap_meal_window[1])
+                    self.assertGreaterEqual(choice["payload"]["hunger_pressure"],
+                                            choice["payload"]["hunger_threshold"])
+                else:
+                    self.assertFalse(meals)
+                    self.assertEqual(len(skipped), 1)
 
         shift_hydration = [event for event in result["events"]
                            if event["kind"] == "bootstrap_activity_completed"
@@ -197,26 +262,45 @@ class HotelBootstrapKnowledgeTests(TestCase):
         self.assertLessEqual(meal["time"] + ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds,
                              shift["time"])
 
-    def test_staff_shift_edge_moves_only_when_meal_needs_the_time(self):
-        duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds
-        early_wake = 6 * 3_600 + 30 * 60
-        requested_arrival = STAFF_SHIFT_ARRIVAL_WINDOW[0]
-        breakfast, meal_at, arrival = _pre_shift_meal_schedule(
-            random.Random(4), early_wake, requested_arrival, post_travel_seconds=90)
+    def test_pre_shift_meal_choice_replays_for_a_seed_and_varies_across_seeds(self):
+        profiles, locations, connections = bootstrap_fixture()
 
-        self.assertEqual(breakfast, "breakfast")
-        self.assertEqual(arrival, requested_arrival)
-        self.assertGreaterEqual(meal_at, max(BREAKFAST_WINDOW[0], early_wake))
-        self.assertLessEqual(meal_at + duration + 90, arrival)
+        def choices(seed):
+            result = simulate_bootstrap_day(profiles, locations, connections, seed=seed)
+            return [(event["actors"][0], event["payload"]["selected"])
+                    for event in result["events"]
+                    if event["kind"] == EVENT["CHOICE"]
+                    and event["payload"].get("basis") == BootstrapChoiceBasisName.PRE_SHIFT_HUNGER.value]
 
-        late_wake = BREAKFAST_WINDOW[1] - 60
-        lunch, meal_at, arrival = _pre_shift_meal_schedule(
-            random.Random(4), late_wake, BREAKFAST_WINDOW[1] + 60, post_travel_seconds=90)
+        first = choices(713)
+        self.assertEqual(first, choices(713))
+        variants = [choices(seed) for seed in range(713, 725)]
+        outcomes = {choice for outcome in variants for _, choice in outcome}
+        self.assertEqual(outcomes, {BootstrapOpportunityName.PRE_SHIFT_MEAL.value,
+                                    BootstrapOpportunityName.SKIP_OFFSITE_MEAL.value})
+        signatures = []
+        for seed in range(713, 725):
+            result = simulate_bootstrap_day(profiles, locations, connections, seed=seed)
+            signatures.append(tuple((event["actors"][0], event["time"])
+                                    for event in result["events"]
+                                    if event["kind"] == EVENT["STAFF_HOTEL_ARRIVAL"]))
+        self.assertGreater(len(set(signatures)), 1)
 
-        self.assertEqual(lunch, "lunch")
-        self.assertGreater(arrival, BREAKFAST_WINDOW[1] + 60)
-        self.assertLessEqual(meal_at + duration + 90, arrival)
-        self.assertLessEqual(arrival, STAFF_SHIFT_ARRIVAL_WINDOW[1])
+    def test_overnight_staff_can_become_wet_while_commuting_after_storm_start(self):
+        profiles, locations, connections = bootstrap_fixture()
+        overnight = next(profile for profile in profiles if profile.get("schedule_code") == "overnight_security")
+        results = [simulate_bootstrap_day(profiles, locations, connections, seed=seed)
+                   for seed in range(713, 721)]
+
+        self.assertTrue(any(result["people"][overnight["code"]]["conditions"]["wet"]
+                            for result in results))
+        for result in results:
+            person = result["people"][overnight["code"]]
+            self.assertEqual(person["location_code"], "lobby")
+            exposed = any(event["kind"] == EVENT["WEATHER_EXPOSURE"]
+                          and overnight["code"] in event["actors"]
+                          for event in result["events"])
+            self.assertEqual(person["conditions"]["wet"], exposed)
 
     def test_meal_and_water_records_drive_handoff_pressures(self):
         profiles, locations, connections = bootstrap_fixture()
@@ -241,7 +325,7 @@ class HotelBootstrapKnowledgeTests(TestCase):
                     reference_key = ("last_meal_reference" if activity_code == "eat"
                                      else "last_water_reference")
                     self.assertIn(event["payload"][reference_key], event_keys)
-                    self.assertLess(event["payload"]["needs_before"][need_name], 1.0)
+                    self.assertLessEqual(event["payload"]["needs_before"][need_name], 1.0)
                     self.assertAlmostEqual(event["payload"]["needs_after"][need_name],
                                            max(0.0, event["payload"]["needs_before"][need_name] + effect))
                     final_value = result["people"][person_code]["needs"][need_name]
@@ -493,6 +577,7 @@ class HotelBootstrapKnowledgeTests(TestCase):
             exposure_causes = [event_kinds[event.causal_event_sequence] for event in exposure_events]
             self.assertTrue(all(cause in {
                 "guest_checkin_scheduled", "guest_day_outing_started", "guest_travel_to_hotel_started",
+                "staff_shift_scheduled", "staff_commute_started",
             } for cause in exposure_causes), exposure_causes)
             for person in run.people.select_related("location"):
                 if person.conditions.get("wet", False):

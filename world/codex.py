@@ -292,11 +292,18 @@ class StaffShiftDefinition(TypedModel):
     meaning: str
     start_seconds: StrictInt = Field(ge=0, lt=SECONDS_PER_DAY)
     end_seconds: StrictInt = Field(ge=0, lt=SECONDS_PER_DAY)
+    bootstrap_hotel_arrival_window: tuple[StrictInt, StrictInt]
+    bootstrap_meal_window: tuple[StrictInt, StrictInt]
 
     @model_validator(mode="after")
     def nonzero_shift(self):
         if self.start_seconds == self.end_seconds:
             raise ValueError("staff shift must have a nonzero duration")
+        for name, window in (("arrival", self.bootstrap_hotel_arrival_window),
+                             ("meal", self.bootstrap_meal_window)):
+            if (len(window) != 2 or window[0] < 0 or window[0] >= window[1]
+                    or window[1] > SECONDS_PER_DAY):
+                raise ValueError(f"staff bootstrap {name} window must have positive duration")
         return self
 
 
@@ -557,11 +564,15 @@ STAFF_SHIFT_DEFINITIONS = {
     StaffShiftName.DAY: StaffShiftDefinition(label="Day shift",
                                              meaning="Scheduled on-duty coverage from 06:00 to 18:00.",
                                              start_seconds=6 * 60 * 60,
-                                             end_seconds=18 * 60 * 60),
+                                             end_seconds=18 * 60 * 60,
+                                             bootstrap_hotel_arrival_window=(3 * 60 * 60, 4 * 60 * 60),
+                                             bootstrap_meal_window=(4 * 60 * 60, 5 * 60 * 60)),
     StaffShiftName.OVERNIGHT: StaffShiftDefinition(label="Overnight shift",
                                                    meaning="Scheduled on-duty coverage from 18:00 to 06:00.",
                                                    start_seconds=18 * 60 * 60,
-                                                   end_seconds=6 * 60 * 60),
+                                                   end_seconds=6 * 60 * 60,
+                                                   bootstrap_hotel_arrival_window=(16 * 60 * 60, 17 * 60 * 60),
+                                                   bootstrap_meal_window=(17 * 60 * 60, 18 * 60 * 60)),
 }
 STAFF_SCHEDULE_DEFINITIONS = {
     StaffScheduleName.DAY_MANAGER: StaffScheduleDefinition(

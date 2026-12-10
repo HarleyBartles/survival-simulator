@@ -11,14 +11,14 @@ import simpy
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityName,
                          SETTING_DEFINITIONS, IntentionName, PersonState, PressureName, SettingName,
-                         StaffJobName, StaffProfile, StaffSupervisor, STAFF_JOB_DEFINITIONS)
+                         StaffJobName, StaffProfile, StaffScheduleName, StaffSupervisor,
+                         STAFF_JOB_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.rules import build_options
-from world.scenario_contract import (BOOTSTRAP_START, LIVE_START, MEAL_WINDOWS,
-                                     STAFF_SHIFT_ARRIVAL_WINDOW, STORM_START)
+from world.scenario_contract import BOOTSTRAP_START, LIVE_START, MEAL_WINDOWS, SECONDS_PER_DAY, STORM_START
 
 
-DAY_SECONDS = 24 * 60 * 60
+DAY_SECONDS = SECONDS_PER_DAY
 OUTSIDE = "offsite"
 SLEEP_RECOVERY_PER_HOUR = 0.072
 
@@ -28,6 +28,14 @@ class BootstrapOpportunityName(StrEnum):
     PRE_SHIFT_MEAL = "pre_shift_meal"
     OFFSITE_MEAL = "offsite_meal"
     SKIP_OFFSITE_MEAL = "skip_offsite_meal"
+
+
+class BootstrapMealWindowName(StrEnum):
+    PRE_SHIFT = "pre_shift"
+
+
+class BootstrapChoiceBasisName(StrEnum):
+    PRE_SHIFT_HUNGER = "seeded_pre_shift_hunger_choice"
 
 EVENT = {
     "STAY_STARTED": "guest_stay_started",
@@ -45,9 +53,12 @@ EVENT = {
     "HOTEL_ARRIVAL": "guest_arrived_at_hotel",
     "CHECKIN_COMPLETED": "guest_checkin_completed",
     "STAFF_COMMUTE_STARTED": "staff_commute_started",
+    "STAFF_SHIFT_SCHEDULED": "staff_shift_scheduled",
     "STAFF_HOTEL_ARRIVAL": "staff_arrived_at_hotel",
     "WEATHER_EXPOSURE": "person_exposed_to_storm_rain",
     "STAFF_ARRIVED": "staff_arrived_for_shift",
+    "STAFF_SHIFT_STARTED": "staff_shift_started",
+    "STAFF_SHIFT_ENDED": "staff_shift_ended",
     "WOKE": "person_woke_for_day",
     "MOVED": "person_moved_during_bootstrap",
 }
@@ -97,29 +108,6 @@ def _route(graph, origin, destination):
         result.append({"to": current, "seconds": seconds})
         current = parent
     return list(reversed(result))
-
-
-def _pre_shift_meal_schedule(rng, wake_at, requested_arrival, post_travel_seconds,
-                             hotel_arrival_at=None):
-    """Fit one seeded staff meal into the latest feasible window before shift."""
-    duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds
-    latest_shift_arrival = STAFF_SHIFT_ARRIVAL_WINDOW[1]
-    earliest_meal_at = wake_at if hotel_arrival_at is None else max(wake_at, hotel_arrival_at)
-    for meal_window, (window_start, window_end) in reversed(MEAL_WINDOWS):
-        earliest = max(window_start, earliest_meal_at)
-        latest = min(window_end - duration,
-                     requested_arrival - post_travel_seconds - duration)
-        if earliest <= latest:
-            return meal_window, rng.randint(earliest, latest), requested_arrival
-    for meal_window, (window_start, window_end) in reversed(MEAL_WINDOWS):
-        earliest = max(window_start, earliest_meal_at)
-        latest = window_end - duration
-        if (earliest <= latest
-                and earliest + duration + post_travel_seconds <= latest_shift_arrival):
-            meal_at = rng.randint(earliest, latest)
-            arrival = max(requested_arrival, meal_at + duration + post_travel_seconds)
-            return meal_window, meal_at, arrival
-    raise ValueError("no feasible staff meal window before the latest shift arrival")
 
 
 def _initial_history(profile, rng, stay_days, events):
@@ -236,6 +224,12 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             outside_cause[profile["code"]] = emit(
                 BOOTSTRAP_START, EVENT["CHECKIN_SCHEDULED"], [profile["code"]], None,
                 payload={"reason": "booked_to_arrive_on_day_one"})
+        elif profile["role"] == "staff":
+            outside_cause[profile["code"]] = emit(
+                BOOTSTRAP_START, EVENT["STAFF_SHIFT_SCHEDULED"], [profile["code"]], None,
+                payload={"schedule_code": profile["schedule_code"],
+                         "shift_code": STAFF_SCHEDULE_DEFINITIONS[
+                             StaffScheduleName(profile["schedule_code"])].shift.value})
 
     def accrue(code, at, ongoing_effects_per_hour=None):
         profile = people[code]
@@ -527,10 +521,10 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
         return next((name for name, (start, end) in MEAL_WINDOWS
                      if start <= service_start and service_end <= end), None)
 
-    def sleep_until_waking(profile):
+    def sleep_until_waking(profile, wake_at=None):
         code = profile["code"]
         rng = rngs[code]
-        wake_at = rng.randint(6 * 3_600, 9 * 3_600)
+        wake_at = rng.randint(6 * 3_600, 9 * 3_600) if wake_at is None else wake_at
         sleep_seconds = max(0, wake_at - env.now)
         if sleep_seconds:
             yield env.timeout(sleep_seconds)
@@ -768,28 +762,52 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
     def staff_process(profile):
         code = profile["code"]
         rng = rngs[code]
-        _, wake_key = yield from sleep_until_waking(profile)
-        arrival = rng.randint(*STAFF_SHIFT_ARRIVAL_WINDOW)
+        schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(profile["schedule_code"])]
+        shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
+        hotel_arrival_target = rng.randint(*shift.bootstrap_hotel_arrival_window)
         meal_location = "staff-room"
         hotel_entry_route = _route(graph, "lobby", meal_location)
         if hotel_entry_route is None:
             raise RuntimeError(f"lobby cannot reach staff meal location for {code}")
-        hotel_entry_seconds = sum(segment["seconds"] for segment in hotel_entry_route)
         commute_seconds = rng.randint(15 * 60, 60 * 60)
-        hotel_arrival_at = env.now + commute_seconds + hotel_entry_seconds
         post_route = _route(graph, meal_location, profile["post_code"])
         if post_route is None:
             raise RuntimeError(f"staff meal location cannot reach post for {code}")
         post_travel_seconds = sum(segment["seconds"] for segment in post_route)
-        meal_window, meal_at, arrival = _pre_shift_meal_schedule(
-            rng, env.now, arrival, post_travel_seconds, hotel_arrival_at=hotel_arrival_at)
+        meal_start, meal_end = shift.bootstrap_meal_window
         meal_duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds
+        latest_meal_start = min(meal_end - meal_duration,
+                                shift.start_seconds - post_travel_seconds - meal_duration)
+        earliest_meal_start = max(hotel_arrival_target + sum(segment["seconds"] for segment in hotel_entry_route),
+                                  meal_start)
+        if earliest_meal_start > latest_meal_start:
+            raise ValueError(f"no feasible pre-shift meal window for {code}")
+        meal_at = rng.randint(earliest_meal_start, latest_meal_start)
+        commute_seconds = rng.randint(15 * 60, 60 * 60)
+        commute_start = hotel_arrival_target - commute_seconds
+        wake_at = commute_start - rng.randint(30 * 60, 90 * 60)
+        if wake_at < BOOTSTRAP_START:
+            raise ValueError(f"staff bootstrap wake time precedes day one for {code}")
+        _, wake_key = yield from sleep_until_waking(profile, wake_at)
+        if env.now < commute_start:
+            yield env.timeout(commute_start - env.now)
+            accrue(code, env.now, {"fatigue": -SLEEP_RECOVERY_PER_HOUR})
 
         commute_key = emit(
             env.now, EVENT["STAFF_COMMUTE_STARTED"], [code], None, causal_key=wake_key,
             payload={"from": OUTSIDE, "to": "lobby", "travel_seconds": commute_seconds,
-                     "planned_hotel_arrival": int(env.now + commute_seconds)})
-        yield env.timeout(commute_seconds)
+                     "planned_hotel_arrival": int(hotel_arrival_target)})
+        outside_cause[code] = commute_key
+        travel_end = env.now + commute_seconds
+        if not storm_event.triggered:
+            result = yield env.any_of([env.timeout(commute_seconds), storm_event])
+            if storm_event in result:
+                expose_to_rain(code, commute_key)
+                remaining = max(0, travel_end - env.now)
+                if remaining:
+                    yield env.timeout(remaining)
+        else:
+            yield env.timeout(commute_seconds)
         accrue(code, env.now)
         profile["location_code"] = "lobby"
         hotel_arrival_key = emit(
@@ -798,60 +816,112 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
         moved = yield from move_to(profile, meal_location, hotel_arrival_key)
         if not moved:
             raise RuntimeError(f"staff meal location is unreachable for {code}")
-        if env.now < meal_at:
-            yield env.timeout(meal_at - env.now)
-            accrue(code, env.now)
+        meal_pressure = profile["needs"][PressureName.HUNGER.value]
+        meal_threshold = PRESSURE_DEFINITIONS[PressureName.HUNGER].offers_at
+        meal_weight = max(0.02, meal_pressure)
+        skip_weight = max(0.02, 1 - meal_pressure)
+        have_meal = rng.random() * (meal_weight + skip_weight) < meal_weight
+        meal_options = [
+            {"id": BootstrapOpportunityName.PRE_SHIFT_MEAL.value,
+             "weight": round(meal_weight, 4),
+             "eligible": meal_pressure >= meal_threshold},
+            {"id": BootstrapOpportunityName.SKIP_OFFSITE_MEAL.value,
+             "weight": round(skip_weight, 4),
+             "eligible": True},
+        ]
+        have_meal = have_meal and meal_pressure >= meal_threshold
         meal_choice_key = emit(
             env.now, EVENT["CHOICE"], [code], meal_location, causal_key=hotel_arrival_key,
-            payload={"offered": [{"id": BootstrapOpportunityName.PRE_SHIFT_MEAL.value,
-                                   "weight": 1.0}],
-                     "eligible_pairs": [{"id": BootstrapOpportunityName.PRE_SHIFT_MEAL.value,
-                                         "activity_code": ActivityName.EAT.value,
-                                         "intention_code": IntentionName.OBTAIN_FOOD.value,
-                                         "meal_window": meal_window}],
-                     "selected": BootstrapOpportunityName.PRE_SHIFT_MEAL.value,
-                     "intention_code": IntentionName.OBTAIN_FOOD.value,
-                     "activity_code": ActivityName.EAT.value,
-                     "meal_window": meal_window,
-                     "meal_time": int(meal_at),
-                     "planned_shift_arrival": int(arrival),
-                     "basis": "seeded_pre_shift_meal_window"})
+            payload={"offered": [{"id": item["id"], "weight": item["weight"]}
+                                 for item in meal_options if item["eligible"]],
+                     "eligible_pairs": [
+                         {"id": BootstrapOpportunityName.PRE_SHIFT_MEAL.value,
+                          "activity_code": ActivityName.EAT.value,
+                          "intention_code": IntentionName.OBTAIN_FOOD.value,
+                          "meal_window": BootstrapMealWindowName.PRE_SHIFT.value}
+                         for item in meal_options if item["eligible"]
+                         and item["id"] == BootstrapOpportunityName.PRE_SHIFT_MEAL.value
+                     ] + [{"id": BootstrapOpportunityName.SKIP_OFFSITE_MEAL.value,
+                           "activity_code": None, "intention_code": None}
+                          for item in meal_options if item["eligible"]
+                          and item["id"] == BootstrapOpportunityName.SKIP_OFFSITE_MEAL.value],
+                     "selected": (BootstrapOpportunityName.PRE_SHIFT_MEAL.value if have_meal
+                                  else BootstrapOpportunityName.SKIP_OFFSITE_MEAL.value),
+                     "intention_code": IntentionName.OBTAIN_FOOD.value if have_meal else None,
+                     "activity_code": ActivityName.EAT.value if have_meal else None,
+                     "meal_window": BootstrapMealWindowName.PRE_SHIFT.value if have_meal else None,
+                     "meal_time": int(meal_at) if have_meal else None,
+                     "hunger_pressure": round(meal_pressure, 4),
+                     "hunger_threshold": meal_threshold,
+                     "planned_shift_arrival": int(shift.start_seconds),
+                     "basis": BootstrapChoiceBasisName.PRE_SHIFT_HUNGER.value})
+        pre_shift_ready_key = meal_choice_key
+        if have_meal and env.now < meal_at:
+            yield env.timeout(meal_at - env.now)
+            accrue(code, env.now)
+        if not have_meal:
+            emit(env.now, EVENT["ACTIVITY_SKIPPED"], [code], meal_location,
+                 causal_key=meal_choice_key,
+                 payload={"activity_code": ActivityName.EAT.value,
+                          "reason": "seeded_hunger_choice_skipped_pre_shift_meal",
+                          "hunger_pressure": round(meal_pressure, 4),
+                          "hunger_threshold": meal_threshold})
+            pre_shift_ready_key = meal_choice_key
+        else:
+            profile["intention"] = IntentionName.OBTAIN_FOOD.value
+            profile["intention_cause_key"] = meal_choice_key
         meal_start_key = emit(
             env.now, EVENT["ACTIVITY_STARTED"], [code], meal_location, causal_key=meal_choice_key,
             payload={"activity_code": ActivityName.EAT.value,
-                     "meal_window": meal_window,
+                     "meal_window": BootstrapMealWindowName.PRE_SHIFT.value,
                      "meal_time": int(env.now),
                      "last_meal_reference": profile.get("_last_meal_reference"),
-                     "duration_seconds": meal_duration})
-        yield env.timeout(meal_duration)
-        accrue(code, env.now)
-        hunger_before = profile["needs"][PressureName.HUNGER.value]
-        hunger_effect = _EFFECTS[ActivityName.EAT.value][PressureName.HUNGER.value]
-        profile["needs"][PressureName.HUNGER.value] = clamp_pressure(hunger_before + hunger_effect)
-        meal_completion_key = emit(
-            env.now, EVENT["ACTIVITY_COMPLETED"], [code], meal_location, causal_key=meal_start_key,
-            payload={"activity_code": ActivityName.EAT.value, "meal_window": meal_window,
-                     "meal_time": int(env.now - meal_duration),
-                     "needs_before": {PressureName.HUNGER.value: hunger_before},
-                     "needs_after": profile["needs"].copy(),
-                     "last_meal_reference": profile.get("_last_meal_reference")})
-        profile["_last_meal_reference"] = meal_completion_key
-        pre_shift_ready_key = meal_completion_key
-
-        water_completion_key = yield from local_hydration(
-            profile, meal_completion_key, "seeded_local_need_choice")
-        if water_completion_key is not None:
-            pre_shift_ready_key = water_completion_key
+                     "duration_seconds": meal_duration}) if have_meal else None
+        if have_meal:
+            yield env.timeout(meal_duration)
+            accrue(code, env.now)
+            hunger_before = profile["needs"][PressureName.HUNGER.value]
+            hunger_effect = _EFFECTS[ActivityName.EAT.value][PressureName.HUNGER.value]
+            profile["needs"][PressureName.HUNGER.value] = clamp_pressure(hunger_before + hunger_effect)
+            meal_completion_key = emit(
+                env.now, EVENT["ACTIVITY_COMPLETED"], [code], meal_location, causal_key=meal_start_key,
+                payload={"activity_code": ActivityName.EAT.value,
+                         "meal_window": BootstrapMealWindowName.PRE_SHIFT.value,
+                         "meal_time": int(env.now - meal_duration),
+                         "needs_before": {PressureName.HUNGER.value: hunger_before},
+                         "needs_after": profile["needs"].copy(),
+                         "last_meal_reference": profile.get("_last_meal_reference")})
+            profile["_last_meal_reference"] = meal_completion_key
+            pre_shift_ready_key = meal_completion_key
+            if profile["needs"][PressureName.HUNGER.value] < meal_threshold:
+                emit(env.now, EVENT["INTENTION_COMPLETED"], [code], meal_location,
+                     causal_key=meal_completion_key,
+                     payload={"intention_code": profile["intention"],
+                              "pressure": PressureName.HUNGER.value,
+                              "pressure_value": profile["needs"][PressureName.HUNGER.value],
+                              "threshold": meal_threshold})
+                profile["intention"] = None
+                profile["intention_cause_key"] = None
 
         if profile["location_code"] != profile["post_code"]:
             yield from move_to(profile, profile["post_code"], pre_shift_ready_key)
-        if env.now < arrival:
-            yield env.timeout(arrival - env.now)
-            accrue(code, env.now)
         profile["location_code"] = profile["post_code"]
-        shift_event = emit(env.now, EVENT["STAFF_ARRIVED"], [code], profile["post_code"],
-                           causal_key=pre_shift_ready_key,
-                           payload={"job_code": profile["job_code"], "shift_arrival": int(env.now)})
+        post_ready_key = emit(env.now, EVENT["STAFF_ARRIVED"], [code], profile["post_code"],
+                              causal_key=pre_shift_ready_key,
+                              payload={"job_code": profile["job_code"],
+                                       "schedule_code": profile["schedule_code"],
+                                       "post_arrival": int(env.now),
+                                       "shift_start": shift.start_seconds})
+        profile["_bootstrap_post_ready_key"] = post_ready_key
+        if env.now < shift.start_seconds:
+            yield env.timeout(shift.start_seconds - env.now)
+            accrue(code, env.now)
+        shift_start_key = emit(env.now, EVENT["STAFF_SHIFT_STARTED"], [code], profile["post_code"],
+                               causal_key=post_ready_key,
+                               payload={"schedule_code": profile["schedule_code"],
+                                        "shift_start": shift.start_seconds})
+        profile["_bootstrap_shift_start_key"] = shift_start_key
+        shift_event = shift_start_key
         while env.now < STORM_START:
             water_completion_key = yield from local_hydration(
                 profile, shift_event, "local_hydration_while_on_shift")
@@ -879,8 +949,21 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
         else:
             env.process(staff_process(profile))
     env.run(until=LIVE_START)
+    shift_end_transitions = []
+    shift_start_transitions = []
     for code, profile in people.items():
         accrue(code, LIVE_START)
+        if profile["role"] == "staff":
+            schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(profile["schedule_code"])]
+            shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
+            if shift.start_seconds == LIVE_START:
+                shift_start_transitions.append((code, profile["post_code"], profile["schedule_code"],
+                                                profile.get("_bootstrap_post_ready_key")))
+            if shift.end_seconds == LIVE_START:
+                shift_end_transitions.append((code, profile["post_code"], profile["schedule_code"],
+                                              profile.get("_bootstrap_shift_start_key")))
+            profile.pop("_bootstrap_post_ready_key", None)
+            profile.pop("_bootstrap_shift_start_key", None)
         if profile["location_code"] == OUTSIDE:
             raise RuntimeError(f"bootstrap left {code} outside the hotel at 18:00")
         intention_code = profile.get("intention")
@@ -901,6 +984,14 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
         profile.pop("_last_meal_reference", None)
         profile.pop("_last_water_reference", None)
         profile.pop("bootstrap_public_locations", None)
+    for code, post_code, schedule_code, causal_key in sorted(shift_end_transitions):
+        emit(LIVE_START, EVENT["STAFF_SHIFT_ENDED"], [code], post_code,
+             causal_key=causal_key,
+             payload={"schedule_code": schedule_code, "shift_end": LIVE_START})
+    for code, post_code, schedule_code, causal_key in sorted(shift_start_transitions):
+        emit(LIVE_START, EVENT["STAFF_SHIFT_STARTED"], [code], post_code,
+             causal_key=causal_key,
+             payload={"schedule_code": schedule_code, "shift_start": LIVE_START})
     events.sort(key=lambda item: (item["time"], item["key"]))
     return {"people": people, "events": events, "simulation_time": LIVE_START,
             "storm_started_at": STORM_START}

@@ -53,6 +53,8 @@ class StaffScheduleCatalogTests(SimpleTestCase):
             StaffShiftDefinition(
                 label="Invalid shift", meaning="Test fixture",
                 start_seconds=6 * 3_600, end_seconds=6 * 3_600,
+                bootstrap_hotel_arrival_window=(3 * 3_600, 4 * 3_600),
+                bootstrap_meal_window=(4 * 3_600, 5 * 3_600),
             )
 
         with self.assertRaisesRegex(ValidationError, "one hour"):
