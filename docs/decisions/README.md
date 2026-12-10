@@ -33,6 +33,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0023](0023-persist-scoped-room-visit-requests.md) | Persist scoped room-visit requests and private responses | Accepted |
 | [0024](0024-shared-spatial-geometry-for-simulation-and-display.md) | Derive spatial simulation and display from shared geometry | Accepted |
 | [0025](0025-recurring-staff-shift-schedules.md) | Represent recurring staff shifts as typed schedules | Accepted |
+| [0026](0026-local-system-one-with-hosted-jev-fallback.md) | Use local System One first with hosted Jev fallback | Accepted |
 
 ## Writing and changing decisions
 

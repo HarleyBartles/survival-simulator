@@ -12,7 +12,8 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          ActivityName,
                          SETTING_DEFINITIONS, IntentionName, PersonState, PressureName, SettingName,
                          StaffJobName, StaffProfile, StaffScheduleEventName, StaffScheduleName, StaffSupervisor,
-                         STAFF_JOB_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS)
+                         STAFF_JOB_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
+                         staff_duty_context)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.rules import build_options
 from world.scenario_contract import BOOTSTRAP_START, LIVE_START, MEAL_WINDOWS, SECONDS_PER_DAY, STORM_START
@@ -281,8 +282,13 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                 supervisor = StaffSupervisor(id=supervisor_profile["code"],
                                              name=supervisor_profile["name"],
                                              job_code=supervisor_job_code)
+            schedule_code = StaffScheduleName(profile["schedule_code"])
+            schedule, duty_state, remaining_shift_seconds = staff_duty_context(schedule_code, int(env.now))
             staff_profile = StaffProfile(job_code=job_code, title=job.title,
-                                         department=job.department, reports_to=supervisor)
+                                         department=job.department, reports_to=supervisor,
+                                         schedule_code=schedule_code, shift_code=schedule.shift,
+                                         duty_state=duty_state,
+                                         remaining_shift_seconds=remaining_shift_seconds)
         state = PersonState(
             id=profile["code"], name=profile["name"], role=profile["role"],
             staff_profile=staff_profile, party_code=profile.get("party_code") or None,
@@ -291,7 +297,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             known_location_codes=profile.get("known_location_codes", []),
             needs=profile["needs"], traits=profile["traits"],
         )
-        return build_options(state, reachable,
+        return build_options(state, reachable, simulation_time=int(env.now),
                              reachable_location_codes={item["id"] for item in reachable})
 
     def choose_option(profile, options, *, extra=None):

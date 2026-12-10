@@ -93,17 +93,19 @@ Status: Plan PR #71 merged at `6dd2d93`; execution branch starts from that v2 he
 
 **Files:**
 - Modify: `world/codex.py`
+- Modify: `world/bootstrap.py`
+- Modify: `world/engine.py`
 - Modify: `world/rules.py`
 - Modify: `world/decision.py`
 - Modify: `world/services.py`
 - Modify: `world/scenario.py`
 - Test: `world/test_rules.py`, `world/test_decision.py`, `world/test_staff_offers.py`, `world/test_services.py`
 
-- [ ] Add the owner's shift and current break-window status to the typed staff profile using canonical meanings (`on_shift`, `off_shift`, and `break_available`); include only that owner's schedule in Jev packets.
-- [ ] Suppress new staff-task claim/resume and supervisor-offer choices unless the worker is on shift and shortest feasible travel time to the task plus declared service duration is no greater than remaining shift time. Apply this to task discovery, supervisor recipient choices, accept/resume and frozen/stale-choice application. Record a rejected stale choice as an explicit conflict without changing ownership. Existing work is allowed to finish beyond shift end.
-- [ ] Gate on-shift staff-room leisure/rest choices behind an open break window and the existing pressure/knowledge/access/reachability checks. Keep staff water availability at its existing plausible tap locations and do not add eating to the restaurant or staff room in this slice.
-- [ ] If a staff member is actively working at break opening, do not interrupt or wake them for the break; if work completes during the window, allow the ordinary completion decision to include currently feasible break activities. Off-shift people may still pursue normal staff-area needs.
-- [ ] Add exact packet and application tests for high pressure during a break, low pressure during a break, no pressure at break open, off-shift duties, a task that cannot finish because travel plus service exceeds remaining shift time, a stale task choice after shift end, and private coworker schedule exclusion. Verify choices are from the frozen option list.
+- [x] Derive `on_shift`, `off_shift`, `break_available` and remaining shift time through one typed codex function shared by bootstrap, engine and live packet construction; include only the decision owner's schedule in Jev packets and keep coworker schedule details private. Bump the centralized Jev contract version because the packet shape changes.
+- [x] Suppress new staff-task claim/resume and supervisor-offer choices unless the worker is on shift and shortest feasible travel time to the task plus remaining declared service duration is no greater than remaining shift time. Apply this to task discovery, supervisor recipient choices, offer acceptance and frozen/stale-choice application. Record a rejected stale choice as an explicit conflict without changing ownership. Existing work is allowed to finish beyond shift end.
+- [x] Gate on-shift staff-room leisure/rest choices behind an open break window and the existing pressure/knowledge/access/reachability checks. Keep staff water availability at its existing plausible tap locations and do not add eating to the restaurant or staff room in this slice.
+- [x] If a staff member is actively working at break opening, do not interrupt or wake them for the break; if work completes during the window, allow the ordinary completion decision to include currently feasible break activities. Off-shift people may still pursue normal staff-area needs.
+- [x] Add exact packet and application tests for high pressure during a break, low pressure during a break, no pressure at break open, off-shift duties, a task that cannot finish because travel plus service exceeds remaining shift time, a stale task choice after shift end, and private coworker schedule exclusion. Verify choices are from the frozen option list.
 
 ## Task 5: Show staff schedule in inspection and validate the full slice
 

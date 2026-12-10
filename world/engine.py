@@ -10,7 +10,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          RoomVisitEventName, StaffTaskOfferExpiryOutcomeName,
                          StaffScheduleEventName, StaffScheduleName, StaffWorkName,
                          StaffWorkStatusName, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
-                         STAFF_WORK_DEFINITIONS)
+                         STAFF_WORK_DEFINITIONS, staff_duty_context, StaffDutyStateName)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.scenario_contract import SECONDS_PER_DAY
 
@@ -64,12 +64,8 @@ def _staff_is_on_shift(person, simulation_time):
     schedule_code = person.get("staff_schedule_code")
     if person.get("role") != "staff" or not schedule_code:
         return False
-    schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(schedule_code)]
-    shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
-    clock_time = simulation_time % SECONDS_PER_DAY
-    if shift.start_seconds < shift.end_seconds:
-        return shift.start_seconds <= clock_time < shift.end_seconds
-    return clock_time >= shift.start_seconds or clock_time < shift.end_seconds
+    _, duty_state, _ = staff_duty_context(schedule_code, simulation_time)
+    return duty_state != StaffDutyStateName.OFF_SHIFT
 
 
 def advance_to_next_boundary(snapshot):

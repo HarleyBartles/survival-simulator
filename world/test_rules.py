@@ -5,6 +5,7 @@ from world.codex import (ActivityName, DecisionOption, PersonState, RoomVisitAcc
                          RoomVisitAccessOption, RoomVisitResponseActionName,
                          RoomVisitResponseOption, StaffJobName, StaffScheduleDefinition,
                          StaffScheduleName, StaffShiftDefinition, StaffShiftName,
+                         StaffDutyStateName, staff_duty_context, staff_work_fits_shift,
                          StaffWorkName, StaffWorkOption, STAFF_SCHEDULE_DEFINITIONS,
                          STAFF_SHIFT_DEFINITIONS)
 from world.knowledge import EvidenceRecord
@@ -64,6 +65,76 @@ class StaffScheduleCatalogTests(SimpleTestCase):
                 break_start_seconds=10 * 3_600,
                 break_end_seconds=10 * 3_600 + 30 * 60,
             )
+
+    def test_duty_state_and_remaining_time_follow_day_and_overnight_clock(self):
+        day_schedule, day_state, day_remaining = staff_duty_context(
+            StaffScheduleName.DAY_COOK_EARLY, 17 * 3_600 + 30 * 60,
+        )
+        night_schedule, night_state, night_remaining = staff_duty_context(
+            StaffScheduleName.OVERNIGHT_RECEPTIONIST, 30 * 60,
+        )
+
+        self.assertEqual(day_schedule.shift, StaffShiftName.DAY)
+        self.assertEqual((day_state, day_remaining), (StaffDutyStateName.ON_SHIFT, 1_800))
+        self.assertEqual(night_schedule.shift, StaffShiftName.OVERNIGHT)
+        self.assertEqual((night_state, night_remaining), (StaffDutyStateName.BREAK_AVAILABLE, 19_800))
+
+    def test_new_work_must_finish_by_shift_end_including_shortest_travel(self):
+        schedule = StaffScheduleName.DAY_COOK_EARLY
+        boundary = 17 * 3_600 + 30 * 60
+
+        self.assertTrue(staff_work_fits_shift(schedule, boundary, 0, 1_800))
+        self.assertFalse(staff_work_fits_shift(schedule, boundary, 1, 1_800))
+        self.assertFalse(staff_work_fits_shift(schedule, 18 * 3_600, 0, 1))
+
+
+class StaffBreakOptionEligibilityTests(SimpleTestCase):
+    def _cook(self, duty_state, fatigue=0.8, recreation=0.8):
+        return PersonState(
+            id="staff-cook-1", name="Casey Cook", role="staff", age=30, gender="female",
+            location_id="staff-room", known_location_codes=["staff-room", "kitchen"],
+            needs={"hunger": 0, "thirst": 0, "fatigue": fatigue,
+                   "recreation": recreation, "danger": 0},
+            traits={"composure": 0.5, "risk_tolerance": 0.5, "social_preference": 0.5},
+            staff_profile={"job_code": "cook", "title": "Cook", "department": "kitchen",
+                           "reports_to": {"id": "head-chef", "name": "Chef", "job_code": "head_chef"},
+                           "schedule_code": "day_cook_early", "shift_code": "day",
+                           "duty_state": duty_state, "remaining_shift_seconds": 3_600},
+        )
+
+    def _staff_room(self):
+        return [{"id": "staff-room", "name": "Staff room", "activities": ["rest", "read", "watch_tv"],
+                 "access_roles": ["staff"], "setting": "staff_only"}]
+
+    def test_on_shift_staff_room_leisure_is_suppressed_until_break_opens(self):
+        options = build_options(self._cook(StaffDutyStateName.ON_SHIFT), self._staff_room())
+
+        self.assertFalse(any(isinstance(option, DecisionOption) for option in options))
+
+    def test_break_only_exposes_pressure_backed_staff_room_activities(self):
+        high = build_options(self._cook(StaffDutyStateName.BREAK_AVAILABLE), self._staff_room())
+        low = build_options(self._cook(StaffDutyStateName.BREAK_AVAILABLE, fatigue=0.1, recreation=0.1),
+                            self._staff_room())
+        off_shift = build_options(self._cook(StaffDutyStateName.OFF_SHIFT), self._staff_room())
+
+        self.assertTrue({option.activity_code for option in high if isinstance(option, DecisionOption)}
+                        .issuperset({"rest", "read", "watch_tv"}))
+        self.assertFalse(any(isinstance(option, DecisionOption) for option in low))
+        self.assertTrue(any(isinstance(option, DecisionOption) and option.activity_code == "rest"
+                            for option in off_shift))
+
+    def test_task_options_are_removed_when_route_and_service_do_not_fit_shift(self):
+        person = self._cook(StaffDutyStateName.ON_SHIFT, fatigue=0.1, recreation=0.1)
+        task = {"code": "kitchen_preparation:001", "template_code": "kitchen_preparation",
+                "status": "available", "target_location_id": "kitchen", "owner_person_id": None,
+                "travel_seconds": 1, "service_seconds": 1_800}
+        locations = [*self._staff_room(), {"id": "kitchen", "name": "Kitchen", "activities": [],
+                                          "access_roles": ["staff"], "setting": "staff_only"}]
+
+        options = evaluate_options(person, locations, reachable_location_codes={"staff-room", "kitchen"},
+                                   simulation_time=17 * 3_600 + 30 * 60, staff_tasks=[task])
+
+        self.assertFalse(any(isinstance(option, StaffWorkOption) for option in options))
 
 
 def guest(needs=None):

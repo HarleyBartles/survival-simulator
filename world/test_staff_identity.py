@@ -126,6 +126,10 @@ class StaffIdentityTests(TestCase):
             "department": "kitchen",
             "reports_to": {"id": "staff-head-chef", "name": cook.supervisor.name,
                            "job_code": "head_chef"},
+            "schedule_code": "day_cook_early",
+            "shift_code": "day",
+            "duty_state": "off_shift",
+            "remaining_shift_seconds": 0,
         })
         self.assertEqual(_person_state(manager).staff_profile.reports_to, None)
         self.assertIsNone(_person_state(guest).staff_profile)

@@ -10,7 +10,7 @@ from world.knowledge import KnownEvidence, KnownUnderstanding
 from world.scenario_contract import LIVE_START, SECONDS_PER_DAY
 
 
-CONTRACT_VERSION = 15
+CONTRACT_VERSION = 16
 CONTRACT_ID = "hotel-person-decision"
 
 
@@ -117,6 +117,12 @@ class StaffShiftName(StrEnum):
     OVERNIGHT = "overnight"
 
 
+class StaffDutyStateName(StrEnum):
+    ON_SHIFT = "on_shift"
+    OFF_SHIFT = "off_shift"
+    BREAK_AVAILABLE = "break_available"
+
+
 class StaffScheduleName(StrEnum):
     DAY_MANAGER = "day_manager"
     DAY_RECEPTIONIST = "day_receptionist"
@@ -180,6 +186,9 @@ class StaffTaskOfferConflictName(StrEnum):
     RECIPIENT_ALREADY_OWNS_WORK = "recipient_already_owns_work"
     RECIPIENT_BUSY = "recipient_busy"
     TASK_UNREACHABLE = "task_unreachable"
+    STAFF_OFF_SHIFT = "staff_off_shift"
+    OFFERER_OFF_SHIFT = "offerer_off_shift"
+    INSUFFICIENT_SHIFT_TIME = "insufficient_shift_time"
 
 
 class StaffTaskOfferExpiryOutcomeName(StrEnum):
@@ -271,6 +280,7 @@ class ActivityDefinition(TypedModel):
     ongoing_effects_per_hour: dict[PressureName, SignedPressureEffect] = Field(default_factory=dict)
     eligible_contexts: list[ActivityContextEligibility] = Field(min_length=1)
     local_only: StrictBool = False
+    requires_staff_break_in_staff_space: StrictBool = False
     verb: str
     local_label: str
     remote_label: str
@@ -370,12 +380,24 @@ class StaffProfile(TypedModel):
     title: str
     department: DepartmentName
     reports_to: StaffSupervisor | None
+    schedule_code: StaffScheduleName | None = None
+    shift_code: StaffShiftName | None = None
+    duty_state: StaffDutyStateName | None = None
+    remaining_shift_seconds: StrictInt | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def catalog_values_match_job(self):
         definition = STAFF_JOB_DEFINITIONS[self.job_code]
         if self.title != definition.title or self.department != definition.department:
             raise ValueError("staff title and department must match the canonical job catalog")
+        schedule_fields = (self.schedule_code, self.shift_code, self.duty_state,
+                           self.remaining_shift_seconds)
+        if any(value is not None for value in schedule_fields) and any(value is None for value in schedule_fields):
+            raise ValueError("staff schedule context must include schedule, shift, duty state and remaining time")
+        if self.schedule_code is not None:
+            schedule = STAFF_SCHEDULE_DEFINITIONS[self.schedule_code]
+            if schedule.job_code != self.job_code or schedule.shift != self.shift_code:
+                raise ValueError("staff schedule context must match the catalogued job and shift")
         return self
 
 
@@ -430,6 +452,9 @@ CODEX = {
     "observation": "A fact a person directly perceived; being nearby is not proof they noticed it.",
     "report": "A sourced claim received from another person; it is not direct observation.",
     "staff_profile": "A staff member's own catalogued job and department plus their one direct supervisor; it grants no access, trust, hidden knowledge, task acceptance, or information about other workers' live state.",
+    "staff_schedule": "This person's own canonical shift assignment, current duty state and remaining scheduled shift time; it exposes no coworker's roster or current state.",
+    "staff_duty_state": "Off shift means the scheduled shift is not active; on shift means work time is active; break available means the person's scheduled voluntary break window is open. A break is never forced.",
+    "staff_break_activity": "A fatigue or recreation activity in a staff-only setting that an on-shift employee may choose only while their break window is open; this does not interrupt active work.",
     "job_code": "The stable identifier for a role in the canonical staff job catalog; its display title and department are derived from that catalog.",
     "department": "The organizational area assigned by the canonical staff job catalog; it does not imply additional authority or room access.",
     "reports_to": "The named direct supervisor this staff member knows; it does not include coworkers or subordinate state.",
@@ -483,6 +508,7 @@ ACTIVITY_DEFINITIONS = {
     ActivityName.REST: ActivityDefinition(pressure=PressureName.FATIGUE, duration_seconds=1_200,
                                           effect={PressureName.FATIGUE: -0.3},
                                           ongoing_effects_per_hour={PressureName.FATIGUE: -0.14}, verb="Rest",
+                                          requires_staff_break_in_staff_space=True,
                                           eligible_contexts=[
                                               ActivityContextEligibility(role="guest", settings=[SettingName.PRIVATE]),
                                               ActivityContextEligibility(role="staff", settings=[SettingName.STAFF_ONLY]),
@@ -490,6 +516,7 @@ ACTIVITY_DEFINITIONS = {
                                           local_label="Rest here", remote_label="Rest at {location}"),
     ActivityName.WATCH_TV: ActivityDefinition(pressure=PressureName.RECREATION, duration_seconds=1_800,
                                               effect={PressureName.RECREATION: -0.3}, verb="Watch TV",
+                                              requires_staff_break_in_staff_space=True,
                                               eligible_contexts=[
                                                   ActivityContextEligibility(role="guest", settings=[
                                                       SettingName.PRIVATE, SettingName.COMMUNAL]),
@@ -499,6 +526,7 @@ ACTIVITY_DEFINITIONS = {
                                               local_label="Watch TV here", remote_label="Watch TV at {location}"),
     ActivityName.READ: ActivityDefinition(pressure=PressureName.RECREATION, duration_seconds=1_200,
                                           effect={PressureName.RECREATION: -0.2}, verb="Read",
+                                          requires_staff_break_in_staff_space=True,
                                           eligible_contexts=[
                                               ActivityContextEligibility(role="guest", settings=[
                                                   SettingName.PRIVATE, SettingName.COMMUNAL,
@@ -616,6 +644,34 @@ STAFF_SCHEDULE_DEFINITIONS = {
         shift=StaffShiftName.OVERNIGHT, job_code=StaffJobName.COOK,
         break_start_seconds=21 * 60 * 60, break_end_seconds=22 * 60 * 60),
 }
+
+
+def staff_duty_context(schedule_code: StaffScheduleName | str, simulation_time: int):
+    """Resolve one staff member's shift and break state from the canonical rota."""
+    schedule_name = StaffScheduleName(schedule_code)
+    schedule = STAFF_SCHEDULE_DEFINITIONS[schedule_name]
+    shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
+    clock_time = simulation_time % SECONDS_PER_DAY
+    if shift.start_seconds < shift.end_seconds:
+        on_shift = shift.start_seconds <= clock_time < shift.end_seconds
+        remaining = shift.end_seconds - clock_time if on_shift else 0
+    else:
+        on_shift = clock_time >= shift.start_seconds or clock_time < shift.end_seconds
+        remaining = ((SECONDS_PER_DAY - clock_time) + shift.end_seconds
+                     if clock_time >= shift.start_seconds else shift.end_seconds - clock_time) if on_shift else 0
+    on_break = (on_shift and schedule.break_start_seconds <= clock_time < schedule.break_end_seconds)
+    duty_state = (StaffDutyStateName.BREAK_AVAILABLE if on_break else
+                  StaffDutyStateName.ON_SHIFT if on_shift else StaffDutyStateName.OFF_SHIFT)
+    return schedule, duty_state, remaining
+
+
+def staff_work_fits_shift(schedule_code: StaffScheduleName | str, simulation_time: int,
+                          travel_seconds: int, service_seconds: int):
+    """Whether a new task can be reached and completed before this shift ends."""
+    _, duty_state, remaining = staff_duty_context(schedule_code, simulation_time)
+    return (duty_state != StaffDutyStateName.OFF_SHIFT
+            and travel_seconds >= 0 and service_seconds > 0
+            and travel_seconds + service_seconds <= remaining)
 
 STAFF_WORK_DEFINITIONS = {
     StaffWorkName.KITCHEN_PREPARATION: StaffWorkDefinition(
