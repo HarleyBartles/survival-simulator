@@ -111,7 +111,7 @@ Prove that the shared staff-work lifecycle can run housekeeping without a separa
 - [x] Arrange the ground-floor lounge, restaurant, kitchen, staff room and reception as adjacent physical spaces that match the approved staff/service topology; verify doors, non-overlap and capacity in the 100-person map projection.
 - [x] Expose the active visit/request and latest typed outcome through person/run API projections and the React inspection surface without leaking other guests' private responses.
 - [x] After clearing the incompatible contract-version run, create and select fresh 100-person Run 8 at 18:00; confirm its floor map, people, initial decisions and work queue load from the current schema.
-- [ ] Inspect a representative persisted room-visit sequence in the browser (allowed, refused or no-answer) and compare displayed locations/outcomes with recorded run state. The available run is paused at 18:15, before housekeeping tasks become due, so this remains unverified without advancing or replacing it.
+- [ ] Inspect a representative persisted room-visit sequence in the browser (allowed, refused or no-answer) and compare displayed locations/outcomes with recorded run state. Run 8 is paused at Day 1 18:02 after its initial scripted decisions; reaching the next-day housekeeping window through live playback remains unverified.
 - [x] Run focused behavior suites, migration checks, Django checks, the complete backend suite, frontend lint/build and `git diff --check`.
 - [ ] Refresh the feature map, roadmap, ADR if needed, and this plan from evidence; obtain a fresh exact-head independent review and merge only after green review and available checks.
 
