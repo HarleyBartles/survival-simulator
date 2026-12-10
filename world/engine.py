@@ -7,7 +7,8 @@ import simpy
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityEventName, ActivityFailureReason, ActivityStageName,
                          ActivityStatusName, PressureName, StaffWorkEventName,
-                         RoomVisitEventName, StaffWorkName, StaffWorkStatusName, STAFF_WORK_DEFINITIONS)
+                         RoomVisitEventName, StaffTaskOfferExpiryOutcomeName,
+                         StaffWorkName, StaffWorkStatusName, STAFF_WORK_DEFINITIONS)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 
 
@@ -237,6 +238,9 @@ def advance_to_next_boundary(snapshot):
         elif (task["status"] == StaffWorkStatusName.AVAILABLE.value
               and task["owner_person_id"] is None and task["expires_at"] > now):
             task_deadlines.append(task["expires_at"])
+        elif (task["status"] == StaffWorkStatusName.OFFERED.value
+              and task.get("offer_expires_at") is not None and task["offer_expires_at"] > now):
+            task_deadlines.append(task["offer_expires_at"])
         if task["status"] == StaffWorkStatusName.PAUSED.value and task.get("review_at", None) is not None:
             if task["review_at"] > now:
                 task_deadlines.append(task["review_at"])
@@ -268,6 +272,30 @@ def advance_to_next_boundary(snapshot):
     for person in state["people"]:
         for need, rate in interval_rates[person["id"]].items():
             person["needs"][need] = integrate_pressure(person["needs"].get(need, 0), rate, elapsed)
+
+    for task in sorted(state.get("staff_tasks", []), key=lambda item: (item["available_at"], item["id"])):
+        if (task["status"] == StaffWorkStatusName.OFFERED.value
+                and task.get("offer_expires_at") == next_time):
+            offerer_id = task.get("offered_by_person_id")
+            recipient_id = task.get("offered_to_person_id")
+            task_expired = task["expires_at"] <= next_time
+            task["status"] = (StaffWorkStatusName.EXPIRED.value if task_expired
+                              else StaffWorkStatusName.AVAILABLE.value)
+            task["offered_by_person_id"] = None
+            task["offered_to_person_id"] = None
+            task["offer_expires_at"] = None
+            state["events"].append({
+                "kind": StaffWorkEventName.OFFER_EXPIRED.value, "time": next_time,
+                "person_id": recipient_id,
+                "actor_ids": sorted(person_id for person_id in (offerer_id, recipient_id) if person_id),
+                "task_id": task["id"], "task_code": task["template_code"],
+                "offered_by_person_id": offerer_id, "offered_to_person_id": recipient_id,
+                "outcome": (StaffTaskOfferExpiryOutcomeName.TASK_EXPIRED.value if task_expired
+                            else StaffTaskOfferExpiryOutcomeName.RETURNED_TO_AVAILABLE.value),
+                "causal_event_sequence": task.get("causal_event_sequence"),
+                "offer_decision_id": task.get("offer_decision_id"),
+                "location_id": task["target_location_id"],
+            })
 
     for task in sorted(state.get("staff_tasks", []), key=lambda item: (item["available_at"], item["id"])):
         if (task["status"] == StaffWorkStatusName.AVAILABLE.value and task["owner_person_id"] is None

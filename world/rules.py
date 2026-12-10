@@ -199,7 +199,8 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                   and task.get("offered_to_person_id") == person.id
                   and task.get("offer_expires_at") is not None
                   and task["offer_expires_at"] > 0):
-                actions = [StaffTaskOfferActionName.ACCEPT, StaffTaskOfferActionName.DECLINE]
+                actions = ([StaffTaskOfferActionName.DECLINE] if owns_paused_task else
+                           [StaffTaskOfferActionName.ACCEPT, StaffTaskOfferActionName.DECLINE])
             for action in actions:
                 if isinstance(action, StaffTaskOfferActionName):
                     task_options.append(StaffTaskOfferOption(

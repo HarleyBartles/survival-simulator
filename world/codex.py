@@ -146,6 +146,21 @@ class StaffTaskOfferActionName(StrEnum):
     DECLINE = "decline"
 
 
+class StaffTaskOfferConflictName(StrEnum):
+    TASK_UNAVAILABLE = "task_unavailable"
+    RECIPIENT_NOT_DIRECT_REPORT = "recipient_not_direct_report"
+    RECIPIENT_JOB_INELIGIBLE = "recipient_job_ineligible"
+    OFFER_NOT_PENDING = "offer_not_pending"
+    RECIPIENT_ALREADY_OWNS_WORK = "recipient_already_owns_work"
+    RECIPIENT_BUSY = "recipient_busy"
+    TASK_UNREACHABLE = "task_unreachable"
+
+
+class StaffTaskOfferExpiryOutcomeName(StrEnum):
+    RETURNED_TO_AVAILABLE = "returned_to_available"
+    TASK_EXPIRED = "task_expired"
+
+
 class RoomVisitResponseActionName(StrEnum):
     ALLOW = "allow"
     REFUSE = "refuse"
@@ -344,6 +359,8 @@ CODEX = {
     "staff_task_status": "Scheduled, available, offered, claimed, paused, complete, failed, or expired; claimed and paused tasks have exactly one owner; offered tasks have one recipient and no owner.",
     "staff_task_offer": "A time-bounded supervisor offer for an existing due task; it reserves the task but does not transfer ownership until the recipient accepts.",
     "staff_task_offer_action": "Offer reserves due eligible work for one direct report; accept claims it; decline releases the reservation without claiming it.",
+    "staff_task_offer_conflict_reason": "A stable cause explaining why a frozen offer or response could not change the task.",
+    "staff_task_offer_expiry_outcome": "An expired offer either returns its task to the available pool or expires it at the task deadline.",
     "direct_report": "A direct report's stable identity and catalogued job eligibility; it includes no live location, activity, needs, health, or private knowledge.",
     "facility": "A place feature that makes one or more typed activities possible.",
     "setting": "A codex-defined description of privacy and social opportunity at a location.",
@@ -645,6 +662,8 @@ class StaffTaskOfferOption(TypedModel):
     task_status: StaffWorkStatusName
     owner_person_id: str | None = None
     target_person_id: str
+    offered_by_person_id: str | None = None
+    offer_expires_at: int | None = Field(default=None, ge=0, strict=True)
     reason: str
     label: str
     estimated_duration_seconds: int = Field(ge=0)
@@ -761,14 +780,20 @@ class DecisionPacket(TypedModel):
                     if (option.task_status != StaffWorkStatusName.AVAILABLE
                             or option.owner_person_id is not None or direct_report is None
                             or direct_report.job_code not in definition.eligible_jobs
-                            or direct_report.id == self.person.id):
+                            or direct_report.id == self.person.id
+                            or option.offered_by_person_id is not None
+                            or option.offer_expires_at is not None):
                         raise ValueError("offers require unowned available work and an eligible direct report")
                 elif option.action in (StaffTaskOfferActionName.ACCEPT,
                                        StaffTaskOfferActionName.DECLINE):
                     if (option.task_status != StaffWorkStatusName.OFFERED
                             or option.owner_person_id is not None
                             or option.target_person_id != self.person.id
-                            or self.person.staff_profile.job_code not in definition.eligible_jobs):
+                            or self.person.staff_profile.job_code not in definition.eligible_jobs
+                            or self.person.staff_profile.reports_to is None
+                            or option.offered_by_person_id != self.person.staff_profile.reports_to.id
+                            or option.offer_expires_at is None
+                            or option.offer_expires_at <= self.simulation_time):
                         raise ValueError("offer responses are only valid for this person's pending offer")
                 else:
                     raise ValueError("unsupported task offer action")

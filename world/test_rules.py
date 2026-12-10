@@ -252,6 +252,34 @@ class DriveDrivenOptionsTests(SimpleTestCase):
                          {"kitchen-preparation:day-1"})
         self.assertFalse(any(isinstance(option, StaffWorkOption) for option in options))
 
+    def test_recipient_with_paused_owned_work_can_decline_but_not_accept_another_task(self):
+        cook = PersonState(
+            id="cook-1", name="Morgan Cook", role="staff", age=31, gender="male",
+            location_id="kitchen", known_location_codes=["kitchen"],
+            needs={"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0},
+            traits={"composure": 0.6, "risk_tolerance": 0.5, "social_preference": 0.4},
+            staff_profile={"job_code": "cook", "title": "Cook", "department": "kitchen",
+                           "reports_to": {"id": "head-chef", "name": "Taylor Chef",
+                                           "job_code": "head_chef"}},
+        )
+        kitchen = {"id": "kitchen", "name": "Kitchen", "activities": [],
+                   "access_roles": ["staff"], "setting": "staff_only"}
+        tasks = [
+            {"code": "kitchen-preparation:offered", "template_code": "kitchen_preparation",
+             "status": "offered", "target_location_id": "kitchen", "owner_person_id": None,
+             "offered_to_person_id": "cook-1", "offered_by_person_id": "head-chef",
+             "offer_expires_at": 66_000},
+            {"code": "kitchen-preparation:paused", "template_code": "kitchen_preparation",
+             "status": "paused", "target_location_id": "kitchen", "owner_person_id": "cook-1"},
+        ]
+
+        options = evaluate_options(cook, [kitchen], reachable_location_codes={"kitchen"}, staff_tasks=tasks)
+        offer_actions = {option.action.value for option in options
+                         if option.kind == "staff_task_offer"
+                         and option.task_id == "kitchen-preparation:offered"}
+
+        self.assertEqual(offer_actions, {"decline"})
+
     def test_thirsty_person_gets_local_water_option(self):
         person = guest({"hunger": 0.1, "thirst": 0.4, "fatigue": 0.1,
                         "recreation": 0.1, "danger": 0.0})

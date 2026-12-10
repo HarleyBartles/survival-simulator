@@ -86,9 +86,9 @@
 ### Task 4: Apply offer transitions atomically and schedule expiry
 
 **Files:**
+- Modify: `world/rules.py`
 - Modify: `world/services.py`
 - Modify: `world/engine.py`
-- Modify: `world/views.py`
 - Test: `world/test_staff_offers.py`
 - Test: `world/test_engine.py`
 - Test: `world/test_api.py`
