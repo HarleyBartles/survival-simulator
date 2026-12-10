@@ -8,13 +8,16 @@ from django.db import transaction
 from faker import Faker
 
 from world.bootstrap import EVENT as BOOTSTRAP_EVENT, simulate_bootstrap_day
-from world.codex import (ActivityName, StaffJobName, StaffWorkEventName, StaffWorkName,
+from world.codex import (ActivityName, StaffDutyStateName, StaffJobName, StaffScheduleName, StaffShiftName,
+                         STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
+                         StaffWorkEventName, StaffWorkName,
                          STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS, StaffWorkStatusName,
-                         StaffWorkTargetScopeName)
+                         StaffWorkTargetScopeName, staff_duty_context)
 from world.models import Connection, Evidence, Location, Person, Run, StaffTask, WorldEvent
 from world.map_layout import doorway_between, grid_capacity
 from world.knowledge import EvidenceKind
-from world.scenario_contract import BOOTSTRAP_RULESET_ID, LIVE_START, STORM_START
+from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START, STAFF_SERVICE_COVERAGE_WINDOWS,
+                                    STORM_START, STORM_START_EVENT_KEY)
 
 
 START_TIME = LIVE_START
@@ -27,23 +30,35 @@ MAX_PERSON_COUNT = 100
 class StaffRosterMember:
     code: str
     job_code: StaffJobName
+    schedule_code: StaffScheduleName
     gender: str
     post_code: str
     supervisor_code: str | None
 
 
 STAFF_ROSTER = (
-    StaffRosterMember("staff-manager", StaffJobName.HOTEL_MANAGER, "male", "manager-office", None),
-    StaffRosterMember("staff-reception", StaffJobName.RECEPTIONIST, "female", "reception", "staff-manager"),
-    StaffRosterMember("staff-reception-2", StaffJobName.RECEPTIONIST, "male", "reception", "staff-manager"),
-    StaffRosterMember("staff-housekeeping", StaffJobName.HOUSEKEEPER, "male", "corridor-f0", "staff-manager"),
-    StaffRosterMember("staff-security-1", StaffJobName.SECURITY_OFFICER, "male", "security-post", "staff-manager"),
-    StaffRosterMember("staff-security-2", StaffJobName.SECURITY_OFFICER, "female", "lobby", "staff-manager"),
-    StaffRosterMember("staff-head-chef", StaffJobName.HEAD_CHEF, "female", "kitchen", "staff-manager"),
-    StaffRosterMember("staff-cook-1", StaffJobName.COOK, "male", "kitchen", "staff-head-chef"),
-    StaffRosterMember("staff-cook-2", StaffJobName.COOK, "female", "kitchen", "staff-head-chef"),
-    StaffRosterMember("staff-cook-3", StaffJobName.COOK, "male", "kitchen", "staff-head-chef"),
-    StaffRosterMember("staff-cook-4", StaffJobName.COOK, "female", "kitchen", "staff-head-chef"),
+    StaffRosterMember("staff-manager", StaffJobName.HOTEL_MANAGER,
+                      StaffScheduleName.DAY_MANAGER, "male", "manager-office", None),
+    StaffRosterMember("staff-reception", StaffJobName.RECEPTIONIST,
+                      StaffScheduleName.DAY_RECEPTIONIST, "female", "reception", "staff-manager"),
+    StaffRosterMember("staff-reception-2", StaffJobName.RECEPTIONIST,
+                      StaffScheduleName.OVERNIGHT_RECEPTIONIST, "male", "reception", "staff-manager"),
+    StaffRosterMember("staff-housekeeping", StaffJobName.HOUSEKEEPER,
+                      StaffScheduleName.DAY_HOUSEKEEPER, "male", "corridor-f0", "staff-manager"),
+    StaffRosterMember("staff-security-1", StaffJobName.SECURITY_OFFICER,
+                      StaffScheduleName.DAY_SECURITY, "male", "security-post", "staff-manager"),
+    StaffRosterMember("staff-security-2", StaffJobName.SECURITY_OFFICER,
+                      StaffScheduleName.OVERNIGHT_SECURITY, "female", "lobby", "staff-manager"),
+    StaffRosterMember("staff-head-chef", StaffJobName.HEAD_CHEF,
+                      StaffScheduleName.DAY_HEAD_CHEF, "female", "kitchen", "staff-manager"),
+    StaffRosterMember("staff-cook-1", StaffJobName.COOK,
+                      StaffScheduleName.DAY_COOK_EARLY, "male", "kitchen", "staff-head-chef"),
+    StaffRosterMember("staff-cook-2", StaffJobName.COOK,
+                      StaffScheduleName.DAY_COOK_LATE, "female", "kitchen", "staff-head-chef"),
+    StaffRosterMember("staff-cook-3", StaffJobName.COOK,
+                      StaffScheduleName.OVERNIGHT_COOK_EARLY, "male", "kitchen", "staff-head-chef"),
+    StaffRosterMember("staff-cook-4", StaffJobName.COOK,
+                      StaffScheduleName.OVERNIGHT_COOK_LATE, "female", "kitchen", "staff-head-chef"),
 )
 STAFF_COUNT = len(STAFF_ROSTER)
 MINIMUM_PERSON_COUNT = STAFF_COUNT + 1
@@ -55,6 +70,18 @@ def validate_staff_roster(roster=STAFF_ROSTER):
         raise ValueError("staff roster person codes must be unique")
     if any(member.job_code not in STAFF_JOB_DEFINITIONS for member in roster):
         raise ValueError("staff roster contains an unknown job code")
+    if any(member.schedule_code not in STAFF_SCHEDULE_DEFINITIONS for member in roster):
+        raise ValueError("staff roster contains an unknown schedule code")
+    if len({member.schedule_code for member in roster}) != len(roster):
+        raise ValueError("each staff member must have a person-specific schedule code")
+    for member in roster:
+        if STAFF_SCHEDULE_DEFINITIONS[member.schedule_code].job_code != member.job_code:
+            raise ValueError(f"staff schedule does not match the job for {member.code}")
+    shift_counts = {shift: sum(STAFF_SCHEDULE_DEFINITIONS[member.schedule_code].shift == shift
+                               for member in roster)
+                    for shift in StaffShiftName}
+    if shift_counts != {StaffShiftName.DAY: 7, StaffShiftName.OVERNIGHT: 4}:
+        raise ValueError("staff roster must cover seven day and four overnight schedules")
     managers = [member for member in roster if member.job_code == StaffJobName.HOTEL_MANAGER]
     if len(managers) != 1 or managers[0].supervisor_code is not None:
         raise ValueError("staff roster must have one unsupervised hotel manager")
@@ -84,10 +111,33 @@ def validate_staff_roster(roster=STAFF_ROSTER):
                                else StaffJobName.HOTEL_MANAGER)
         if supervisor.job_code != expected_supervisor:
             raise ValueError(f"invalid direct supervisor for {member.code}")
+    for _, (window_start, window_end) in STAFF_SERVICE_COVERAGE_WINDOWS:
+        on_shift_cooks = []
+        for member in roster:
+            definition = STAFF_SCHEDULE_DEFINITIONS[member.schedule_code]
+            if member.job_code != StaffJobName.COOK:
+                continue
+            shift = STAFF_SHIFT_DEFINITIONS[definition.shift]
+            shift_covers_window = (shift.start_seconds < shift.end_seconds
+                                   and shift.start_seconds <= window_start
+                                   and shift.end_seconds >= window_end)
+            shift_covers_window |= (shift.start_seconds > shift.end_seconds
+                                    and (window_start >= shift.start_seconds
+                                         or window_end <= shift.end_seconds))
+            break_overlaps_window = (definition.break_start_seconds < window_end
+                                     and definition.break_end_seconds > window_start)
+            if shift_covers_window and not break_overlaps_window:
+                on_shift_cooks.append(member)
+        if not on_shift_cooks:
+            raise ValueError("staff schedules leave a meal-service window without an available cook")
     return roster
 
 
 def _event(run, spec, sequence_by_key, locations):
+    payload = dict(spec["payload"])
+    presence_cause_key = payload.pop("presence_cause_key", None)
+    if presence_cause_key is not None:
+        payload["presence_cause_event_sequence"] = sequence_by_key[presence_cause_key]
     return WorldEvent(
         run=run,
         sequence=sequence_by_key[spec["key"]],
@@ -96,7 +146,7 @@ def _event(run, spec, sequence_by_key, locations):
         actors=spec["actors"],
         location=locations.get(spec.get("location")),
         causal_event_sequence=sequence_by_key.get(spec.get("causal_key")),
-        payload=spec["payload"],
+        payload=payload,
     )
 
 
@@ -254,7 +304,8 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
         traits = {trait: round(rng.uniform(0.1, 0.95), 3)
                   for trait in ("composure", "risk_tolerance", "patience", "social_preference")}
         profiles.append({"code": member.code, "party_code": "", "name": name, "role": Person.Role.STAFF,
-                         "job_code": member.job_code.value, "supervisor_code": member.supervisor_code,
+                         "job_code": member.job_code.value, "schedule_code": member.schedule_code.value,
+                         "supervisor_code": member.supervisor_code,
                          "age": rng.randint(24, 62), "gender": member.gender,
                          "post_code": member.post_code, "traits": traits,
                          "known_location_codes": sorted(
@@ -285,6 +336,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
         people_by_code[profile["code"]] = Person.objects.create(
             run=run, code=profile["code"], party_code=profile["party_code"], name=profile["name"],
             role=profile["role"], job_code=profile["job_code"], supervisor=supervisor, age=profile["age"],
+            staff_schedule_code=profile.get("schedule_code"),
             gender=profile["gender"], location=locations[state["location_code"]],
             known_location_codes=profile["known_location_codes"],
             conditions=state["conditions"], hunger=state["needs"]["hunger"],
@@ -293,12 +345,11 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
             traits=profile["traits"], intention=state.get("intention") or "",
         )
 
-    event_specs = [{"key": "storm-start", "time": STORM_TIME, "priority": 0,
-                    "kind": "storm_shelter_started", "actors": [], "location": None,
-                    "payload": {"all_offsite_people_must_return_by": "18:00:00"}}]
+    event_specs = []
     evidence_specs = []
     for generated in bootstrap["events"]:
-        spec = {**generated, "priority": 2}
+        priority = 0 if generated["key"] == STORM_START_EVENT_KEY else 2
+        spec = {**generated, "priority": priority}
         event_specs.append(spec)
         if generated["actors"] and generated["kind"] in {
                 BOOTSTRAP_EVENT["STAY_STARTED"], BOOTSTRAP_EVENT["PRIOR_ROUTINE"],
@@ -306,6 +357,10 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
                 BOOTSTRAP_EVENT["INTENTION_COMPLETED"], BOOTSTRAP_EVENT["INTENTION_UNSUPPORTED"],
                 BOOTSTRAP_EVENT["OUTING_STARTED"], BOOTSTRAP_EVENT["OUTING_RETURNED"],
                 BOOTSTRAP_EVENT["HOTEL_ARRIVAL"], BOOTSTRAP_EVENT["CHECKIN_COMPLETED"],
+                BOOTSTRAP_EVENT["STAFF_SHIFT_SCHEDULED"], BOOTSTRAP_EVENT["STAFF_SHIFT_IN_PROGRESS"],
+                BOOTSTRAP_EVENT["STAFF_SHIFT_STARTED"], BOOTSTRAP_EVENT["STAFF_SHIFT_ENDED"],
+                BOOTSTRAP_EVENT["STAFF_COMMUTE_STARTED"],
+                BOOTSTRAP_EVENT["STAFF_HOTEL_ARRIVAL"], BOOTSTRAP_EVENT["STAFF_OFFSITE_ARRIVAL"],
                 BOOTSTRAP_EVENT["WEATHER_EXPOSURE"],
                 BOOTSTRAP_EVENT["WOKE"]}:
             actor = generated["actors"][0]
@@ -350,9 +405,18 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
                                    "available_at": available_at, "expires_at": expires_at,
                                    "event_key": event_key})
                 if event_key:
+                    active_workers = [person for person in eligible_people
+                                      if staff_duty_context(person.staff_schedule_code, available_at)[1]
+                                      != StaffDutyStateName.OFF_SHIFT]
+                    active_worker_codes = {person.code for person in active_workers}
+                    active_supervisor_codes = {
+                        person.supervisor.code for person in active_workers if person.supervisor_id
+                        and staff_duty_context(person.supervisor.staff_schedule_code, available_at)[1]
+                        != StaffDutyStateName.OFF_SHIFT
+                    }
                     event_specs.append({"key": event_key, "time": available_at, "priority": 8,
                                         "kind": StaffWorkEventName.AVAILABLE.value,
-                                        "actors": [person.code for person in eligible_people],
+                                        "actors": sorted(active_worker_codes | active_supervisor_codes),
                                         "location": target_code,
                                         "payload": {"task_id": task_code, "task_code": template_code.value,
                                                     "available_at": available_at}})
@@ -365,12 +429,16 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
                            "subject_code": "road", "predicate": "status", "value": "closed",
                            "kind": EvidenceKind.REPORTED.value, "source": "weather_service_update",
                            "learned_at": STORM_TIME, "effective_at": STORM_TIME})
+    staff_arrival_times = {
+        event["actors"][0]: event["time"] for event in bootstrap["events"]
+        if event["kind"] == BOOTSTRAP_EVENT["STAFF_HOTEL_ARRIVAL"]
+    }
     briefing_key = "manager-staff-road-briefing"
-    briefing_time = STORM_TIME + 300
-    event_specs.append({"key": briefing_key, "time": briefing_time, "priority": 0,
+    briefing_time = max(STORM_TIME + 300, max(staff_arrival_times.values()))
+    event_specs.append({"key": briefing_key, "time": briefing_time, "priority": 3,
                         "kind": "manager_shared_road_closure_internally",
                         "actors": [manager.code, *(person.code for person in staff)],
-                        "location": "manager-office", "causal_key": road_report_key,
+                        "location": None, "causal_key": road_report_key,
                         "payload": {"road_status": "closed", "recipients": [person.code for person in staff]}})
     for person in staff:
         evidence_specs.append({"event_key": briefing_key, "owner": person, "subject_kind": "world",

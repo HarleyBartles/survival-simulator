@@ -139,6 +139,57 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(people[cook.code]["staff_task"]["id"], task.code)
         self.assertIsNone(people["staff-cook-2"]["staff_task"])
 
+    def test_operator_schedule_projection_tracks_shift_boundaries_without_leaking_rota_to_guest_packet(self):
+        run = create_run(person_count=12, seed=20261244, provider="scripted")
+        day_receptionist = run.people.get(code="staff-reception")
+        night_receptionist = run.people.get(code="staff-reception-2")
+        guest_packet = run.boundaries.order_by("sequence").first().decisions.get(
+            person__code="guest-001",
+        ).packet
+        self.assertIsNone(guest_packet["person"]["staff_profile"])
+        self.assertNotIn("staff_schedule", guest_packet)
+
+        expected = (
+            (21_599, "off_shift", "day", False, 36_000),
+            (21_600, "on_shift", "day", False, 36_000),
+            (64_799, "on_shift", "day", False, 122_400),
+            (64_800, "off_shift", "day", False, 122_400),
+        )
+        for simulation_time, duty_state, shift_code, break_available, next_break_start in expected:
+            run.simulation_time = simulation_time
+            run.save(update_fields=["simulation_time"])
+            projected = self.client.get(reverse("run-detail", args=[run.pk])).json()
+            person = next(item for item in projected["people"] if item["id"] == day_receptionist.code)
+            schedule = person["staff_schedule"]
+            self.assertEqual(schedule["duty_state"], duty_state, f"at {simulation_time}")
+            self.assertEqual(schedule["shift_code"], shift_code)
+            self.assertEqual(schedule["break_available"], break_available)
+            self.assertEqual(schedule["next_break_start"], next_break_start)
+            self.assertEqual(schedule["next_break_end"], next_break_start + 3_600)
+
+        run.simulation_time = 10 * 3_600
+        run.save(update_fields=["simulation_time"])
+        break_detail = self.client.get(reverse("person-detail", args=[run.pk, day_receptionist.code])).json()
+        self.assertTrue(break_detail["staff_schedule"]["break_available"])
+        self.assertEqual(break_detail["staff_schedule"]["next_break_start"], 10 * 3_600)
+        self.assertEqual(break_detail["staff_schedule"]["next_break_end"], 11 * 3_600)
+
+        for simulation_time, duty_state, remaining in (
+            (21_599, "on_shift", 1), (21_600, "off_shift", 0),
+            (64_799, "off_shift", 0), (64_800, "on_shift", 43_200),
+        ):
+            run.simulation_time = simulation_time
+            run.save(update_fields=["simulation_time"])
+            night = self.client.get(
+                reverse("person-detail", args=[run.pk, night_receptionist.code]),
+            ).json()["staff_schedule"]
+            self.assertEqual(night["duty_state"], duty_state, f"at {simulation_time}")
+            self.assertEqual(night["shift_code"], "overnight")
+            self.assertEqual(night["remaining_shift_seconds"], remaining)
+            if simulation_time == 21_599:
+                self.assertEqual(night["next_break_start"], 86_400)
+                self.assertEqual(night["next_break_end"], 90_000)
+
     def test_staff_offer_projection_is_visible_to_operators_and_only_its_recipient(self):
         run = create_run(person_count=20, seed=20261243, provider="scripted")
         head_chef = run.people.get(job_code="head_chef")
@@ -395,22 +446,23 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(created.status_code, 201)
         run = Run.objects.get(pk=created.json()["id"])
         people = list(run.people.order_by("id")[:2])
+        as_of = run.simulation_time + 100
         for person in people:
             for ordinal in range(31):
                 Evidence.objects.create(
                     run=run, owner=person, subject_kind="event", subject_code=f"event-{ordinal}",
                     predicate="occurred", value={"ordinal": ordinal}, kind=EvidenceKind.EXPERIENCED.value,
                     source=f"source-{person.code}-{ordinal:02}",
-                    learned_at=run.simulation_time - 30 + ordinal, effective_at=run.simulation_time - 30 + ordinal,
+                    learned_at=as_of - 31 + ordinal, effective_at=as_of - 31 + ordinal,
                 )
             Evidence.objects.create(
                 run=run, owner=person, subject_kind="world", subject_code="road", predicate="status",
                 value="open", kind=EvidenceKind.REPORTED.value, source=f"future-{person.code}",
-                learned_at=run.simulation_time + 1, effective_at=run.simulation_time,
+                learned_at=as_of + 1, effective_at=as_of,
             )
 
         with self.assertNumQueries(1):
-            evidence_by_person = _knowledge_for_people(run, people, run.simulation_time)
+            evidence_by_person = _knowledge_for_people(run, people, as_of)
 
         self.assertEqual(set(evidence_by_person), {person.code for person in people})
         for person in people:

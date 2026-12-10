@@ -8,8 +8,11 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          ActivityEventName, ActivityFailureReason, ActivityStageName,
                          ActivityStatusName, PressureName, StaffWorkEventName,
                          RoomVisitEventName, StaffTaskOfferExpiryOutcomeName,
-                         StaffWorkName, StaffWorkStatusName, STAFF_WORK_DEFINITIONS)
+                         StaffScheduleEventName, StaffScheduleName, StaffWorkName,
+                         StaffWorkStatusName, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
+                         STAFF_WORK_DEFINITIONS, staff_duty_context, StaffDutyStateName)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
+from world.scenario_contract import SECONDS_PER_DAY
 
 
 NEED_RATES_PER_HOUR = {
@@ -32,6 +35,37 @@ NEED_THRESHOLDS = {
 
 def _resource_key(activity):
     return f"{activity['target_location_id']}:{activity['activity_code']}"
+
+
+def _staff_schedule_transitions(people, now):
+    day_start = now - (now % SECONDS_PER_DAY)
+    transitions = []
+    for person in people:
+        if person.get("role") != "staff" or not person.get("staff_schedule_code"):
+            continue
+        schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(person["staff_schedule_code"])]
+        shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
+        daily_transitions = (
+            (shift.end_seconds, StaffScheduleEventName.SHIFT_ENDED),
+            (schedule.break_end_seconds, StaffScheduleEventName.BREAK_CLOSED),
+            (shift.start_seconds, StaffScheduleEventName.SHIFT_STARTED),
+            (schedule.break_start_seconds, StaffScheduleEventName.BREAK_OPENED),
+        )
+        for clock_time, event_name in daily_transitions:
+            due_at = day_start + clock_time
+            if due_at <= now:
+                due_at += SECONDS_PER_DAY
+            transitions.append((due_at, person["id"], event_name.value,
+                                person["staff_schedule_code"]))
+    return transitions
+
+
+def _staff_is_on_shift(person, simulation_time):
+    schedule_code = person.get("staff_schedule_code")
+    if person.get("role") != "staff" or not schedule_code:
+        return False
+    _, duty_state, _ = staff_duty_context(schedule_code, simulation_time)
+    return duty_state != StaffDutyStateName.OFF_SHIFT
 
 
 def advance_to_next_boundary(snapshot):
@@ -281,6 +315,9 @@ def advance_to_next_boundary(snapshot):
                        if request["status"] == "pending" and request["deadline_at"] >= now]
     earliest_visit_time = min((item[0] for item in visit_deadlines), default=float("inf"))
     next_time = min(physical_next_time, earliest_threshold, earliest_task_time, earliest_visit_time)
+    staff_transitions = _staff_schedule_transitions(state["people"], now)
+    earliest_staff_transition = min((item[0] for item in staff_transitions), default=float("inf"))
+    next_time = min(next_time, earliest_staff_transition)
     if next_time == float("inf"):
         state["no_future_work"] = True
         return state
@@ -291,6 +328,29 @@ def advance_to_next_boundary(snapshot):
     for person in state["people"]:
         for need, rate in interval_rates[person["id"]].items():
             person["needs"][need] = integrate_pressure(person["needs"].get(need, 0), rate, elapsed)
+
+    for activity in completed_activities:
+        person = people[activity["person_id"]]
+        if activity.get("staff_task_id") is not None:
+            continue
+        for need, effect in ACTIVITY_EFFECTS.get(activity["activity_code"], {}).items():
+            person["needs"][need] = clamp_pressure(person["needs"].get(need, 0) + effect)
+        intention_code = person.get("intention")
+        if intention_code:
+            definition = INTENTION_DEFINITIONS.get(intention_code)
+            if definition is None:
+                raise ValueError(f"Person {person['id']} has undeclared intention {intention_code!r}")
+            pressure = definition.pressure.value
+            threshold = PRESSURE_DEFINITIONS[definition.pressure].offers_at
+            if person["needs"].get(pressure, 0) < threshold:
+                person["intention"] = None
+                state["events"].append({
+                    "kind": "intention_completed", "time": next_time,
+                    "person_id": person["id"], "activity_id": activity["id"],
+                    "intention": intention_code, "pressure": pressure,
+                    "pressure_value": person["needs"].get(pressure, 0),
+                    "threshold": threshold,
+                })
 
     for task in sorted(state.get("staff_tasks", []), key=lambda item: (item["available_at"], item["id"])):
         if (task["status"] == StaffWorkStatusName.OFFERED.value
@@ -324,19 +384,6 @@ def advance_to_next_boundary(snapshot):
                                     "task_id": task["id"], "task_code": task["template_code"],
                                     "location_id": task["target_location_id"]})
     for task in sorted(state.get("staff_tasks", []), key=lambda item: (item["available_at"], item["id"])):
-        if task["status"] == StaffWorkStatusName.SCHEDULED.value and task["available_at"] == next_time:
-            task["status"] = StaffWorkStatusName.AVAILABLE.value
-            definition = STAFF_WORK_DEFINITIONS[StaffWorkName(task["template_code"])]
-            eligible = [person["id"] for person in state["people"]
-                        if person.get("role") == "staff" and person.get("job_code") in
-                        {job.value for job in definition.eligible_jobs}]
-            supervisors = [person["supervisor_id"] for person in state["people"]
-                           if person["id"] in eligible and person.get("supervisor_id")]
-            state["events"].append({"kind": StaffWorkEventName.AVAILABLE.value, "time": next_time,
-                                    "task_id": task["id"], "task_code": task["template_code"],
-                                    "actor_ids": sorted(set(eligible) | set(supervisors)),
-                                    "location_id": task["target_location_id"]})
-    for task in sorted(state.get("staff_tasks", []), key=lambda item: (item["available_at"], item["id"])):
         if task["status"] == StaffWorkStatusName.PAUSED.value and task.get("review_at") == next_time:
             task["review_at"] = None
             state["events"].append({"kind": StaffWorkEventName.REVIEW_DUE.value, "time": next_time,
@@ -358,8 +405,10 @@ def advance_to_next_boundary(snapshot):
 
     due_thresholds = sorted(item for item in threshold_deadlines if item[0] == next_time)
     for _, person_id, pressure in due_thresholds:
-        state["events"].append({"kind": "pressure_threshold_reached", "time": next_time,
-                                "person_id": person_id, "pressure": pressure})
+        threshold = NEED_THRESHOLDS[pressure]
+        if people[person_id]["needs"].get(pressure, 0) >= threshold:
+            state["events"].append({"kind": "pressure_threshold_reached", "time": next_time,
+                                    "person_id": person_id, "pressure": pressure})
     for deadline, request in sorted(visit_deadlines, key=lambda item: (item[0], item[1]["id"])):
         if deadline == next_time:
             state["events"].append({
@@ -370,28 +419,33 @@ def advance_to_next_boundary(snapshot):
                 "causal_event_sequence": request["causal_event_sequence"],
             })
 
-    for activity in completed_activities:
-        person = people[activity["person_id"]]
-        if activity.get("staff_task_id") is not None:
-            continue
-        for need, effect in ACTIVITY_EFFECTS.get(activity["activity_code"], {}).items():
-            person["needs"][need] = clamp_pressure(person["needs"].get(need, 0) + effect)
-        intention_code = person.get("intention")
-        if intention_code:
-            definition = INTENTION_DEFINITIONS.get(intention_code)
-            if definition is None:
-                raise ValueError(f"Person {person['id']} has undeclared intention {intention_code!r}")
-            pressure = definition.pressure.value
-            threshold = PRESSURE_DEFINITIONS[definition.pressure].offers_at
-            if person["needs"].get(pressure, 0) < threshold:
-                person["intention"] = None
-                state["events"].append({
-                    "kind": "intention_completed", "time": next_time,
-                    "person_id": person["id"], "activity_id": activity["id"],
-                    "intention": intention_code, "pressure": pressure,
-                    "pressure_value": person["needs"].get(pressure, 0),
-                    "threshold": threshold,
-                })
+    due_staff_transitions = [item for item in staff_transitions if item[0] == next_time]
+    transition_phase = {
+        StaffScheduleEventName.SHIFT_ENDED.value: 0,
+        StaffScheduleEventName.BREAK_CLOSED.value: 0,
+        StaffScheduleEventName.SHIFT_STARTED.value: 1,
+        StaffScheduleEventName.BREAK_OPENED.value: 1,
+    }
+    for due_at, person_id, event_name, schedule_code in sorted(
+            due_staff_transitions, key=lambda item: (transition_phase[item[2]], item[1])):
+        state["events"].append({"kind": event_name, "time": next_time, "person_id": person_id,
+                                "schedule_code": schedule_code})
+
+    for task in sorted(state.get("staff_tasks", []), key=lambda item: (item["available_at"], item["id"])):
+        if task["status"] == StaffWorkStatusName.SCHEDULED.value and task["available_at"] == next_time:
+            task["status"] = StaffWorkStatusName.AVAILABLE.value
+            definition = STAFF_WORK_DEFINITIONS[StaffWorkName(task["template_code"])]
+            eligible = [person["id"] for person in state["people"]
+                        if _staff_is_on_shift(person, next_time)
+                        and person.get("job_code") in {job.value for job in definition.eligible_jobs}]
+            supervisors = [person["supervisor_id"] for person in state["people"]
+                           if person["id"] in eligible and person.get("supervisor_id") in people
+                           and _staff_is_on_shift(people[person["supervisor_id"]], next_time)]
+            state["events"].append({"kind": StaffWorkEventName.AVAILABLE.value, "time": next_time,
+                                    "task_id": task["id"], "task_code": task["template_code"],
+                                    "actor_ids": sorted(set(eligible) | set(supervisors)),
+                                    "location_id": task["target_location_id"]})
+
     for activity in active:
         if activity["status"] == ActivityStatusName.RUNNING.value:
             activity["remaining_seconds"] = max(0, activity.get("_stage_due_at", next_time) - next_time)

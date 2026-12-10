@@ -1,16 +1,17 @@
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.db.models import Max
 from django.test import TestCase
 from django.utils import timezone
 
 from world.codex import (ActivityFailureReason, ActivityKindName, ActivityStageName, ChoiceAnswer,
-                         DecisionPacket,
+                         DecisionOption, DecisionPacket, StaffDutyStateName,
                          RoomVisitAccessActionName, RoomVisitAccessOption, RoomVisitEventName,
                          RoomVisitResponseActionName, RoomVisitResponseOption,
-                         StaffWorkActionName, StaffWorkName,
-                         StaffWorkEventName, StaffWorkOption, STAFF_WORK_DEFINITIONS)
+                         StaffWorkActionName, StaffWorkName, StaffTaskOfferConflictName,
+                         StaffScheduleEventName, StaffWorkEventName, StaffWorkOption,
+                         STAFF_WORK_DEFINITIONS)
 from world.decision import DecisionError
 from world.engine import advance_to_next_boundary
 from world.knowledge import EvidenceKind
@@ -22,10 +23,174 @@ from world.services import (_apply_boundary, _snapshot, advance_run, create_run,
                              route_between, serialize_person, _adjacency,
                              _validate_staff_task_scope)
 from world.scenario import create_storm_hotel_run
-from world.scenario_contract import LIVE_START, ROOM_VISIT_RESPONSE_WINDOW_SECONDS
+from world.scenario_contract import LIVE_START, ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY
 
 
 class BoundaryRecoveryTests(TestCase):
+    def test_snapshot_carries_each_persisted_staff_schedule_into_the_simpy_working_state(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261270, provider="scripted")
+
+        snapshot_people = {person["id"]: person for person in _snapshot(run)["people"]}
+        staff = run.people.filter(role=Person.Role.STAFF)
+
+        for person in staff:
+            with self.subTest(person=person.code):
+                self.assertEqual(snapshot_people[person.code]["staff_schedule_code"],
+                                 person.staff_schedule_code)
+
+    def test_same_time_shift_and_pressure_events_queue_one_decision_for_the_person(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261271, provider="scripted")
+        staff = run.people.get(code="staff-cook-3")
+        run.simulation_time = 18 * 3_600 - 1
+        run.save(update_fields=["simulation_time"])
+        task = run.staff_tasks.filter(template_code=StaffWorkName.KITCHEN_PREPARATION.value).first()
+        task.status = StaffTask.Status.SCHEDULED
+        task.available_at = 18 * 3_600
+        task.expires_at = 22 * 3_600
+        task.save(update_fields=["status", "available_at", "expires_at"])
+        result = _snapshot(run)
+        result["simulation_time"] = 18 * 3_600
+        next(item for item in result["staff_tasks"] if item["id"] == task.code)["status"] = \
+            StaffTask.Status.AVAILABLE
+        result["events"] = [
+            {"kind": StaffScheduleEventName.SHIFT_STARTED.value,
+             "time": result["simulation_time"], "person_id": staff.code,
+             "schedule_code": staff.staff_schedule_code},
+            {"kind": "pressure_threshold_reached", "time": result["simulation_time"],
+             "person_id": staff.code, "pressure": "hunger"},
+            {"kind": StaffWorkEventName.AVAILABLE.value,
+             "time": result["simulation_time"], "task_id": task.code,
+             "task_code": task.template_code, "actor_ids": [staff.code],
+             "location_id": task.target.code},
+        ]
+        boundary = Mock()
+        boundary.decisions.count.return_value = 0
+
+        with patch("world.services.advance_to_next_boundary", return_value=result), \
+                patch("world.services.freeze_decisions", return_value=boundary) as freeze:
+            advance_run(run)
+
+        freeze.assert_called_once()
+        args, kwargs = freeze.call_args
+        self.assertEqual(args, (run,))
+        self.assertEqual(kwargs["person_codes"], {staff.code})
+        self.assertNotIn(staff.code, kwargs["break_only_person_codes"])
+
+    def test_break_window_opening_is_recorded_without_waking_an_unpressured_employee(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261272, provider="scripted")
+        staff = run.people.get(code="staff-reception")
+        run.simulation_time = SECONDS_PER_DAY + 10 * 3_600 - 1
+        run.save(update_fields=["simulation_time"])
+        Person.objects.filter(run=run).update(
+            hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
+        )
+        staff.location = run.locations.get(code="lounge")
+        staff.save(update_fields=["location"])
+        activity = Activity.objects.create(
+            run=run, person=staff, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code="read", status=Activity.Status.RUNNING,
+            origin=staff.location, target=staff.location, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=1,
+            started_at=run.simulation_time - 600, due_at=run.simulation_time + 600,
+            duration_seconds=1_200, remaining_seconds=600, open_token=staff.code,
+        )
+
+        advance_run(run)
+
+        activity.refresh_from_db()
+        self.assertEqual(activity.status, Activity.Status.RUNNING)
+        self.assertEqual(activity.remaining_seconds, 599)
+        self.assertFalse(run.boundaries.filter(decisions__person=staff).exists())
+
+    def test_free_unpressured_staff_are_not_given_a_break_decision(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261277, provider="scripted")
+        staff = run.people.get(code="staff-reception")
+        run.simulation_time = SECONDS_PER_DAY + 10 * 3_600 - 1
+        run.save(update_fields=["simulation_time"])
+        Person.objects.filter(run=run).update(
+            hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
+        )
+
+        advance_run(run)
+
+        self.assertFalse(run.boundaries.filter(decisions__person=staff).exists())
+
+    def test_break_opening_does_not_wake_unpressured_staff_for_existing_work(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261278, provider="scripted")
+        staff = run.people.get(code="staff-cook-1")
+        run.simulation_time = SECONDS_PER_DAY + 10 * 3_600 - 1
+        run.save(update_fields=["simulation_time"])
+        Person.objects.filter(run=run).update(
+            hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
+        )
+        kitchen = run.locations.get(code="kitchen")
+        staff.location = kitchen
+        staff.save(update_fields=["location"])
+
+        advance_run(run)
+
+        self.assertFalse(run.boundaries.filter(decisions__person=staff).exists())
+
+    def test_break_window_opening_wakes_free_staff_with_a_grounded_pressure(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261274, provider="scripted")
+        staff = run.people.get(code="staff-reception")
+        run.simulation_time = SECONDS_PER_DAY + 10 * 3_600 - 1
+        run.save(update_fields=["simulation_time"])
+        Person.objects.filter(run=run).update(
+            hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
+        )
+        staff.location = run.locations.get(code="staff-room")
+        staff.fatigue = 0.8
+        staff.save(update_fields=["location", "fatigue"])
+
+        result = advance_run(run)
+
+        self.assertEqual(result["simulation_time"], SECONDS_PER_DAY + 10 * 3_600)
+        boundary = run.boundaries.order_by("-sequence").first()
+        self.assertIsNotNone(boundary, "a pressure-backed break option should freeze a decision")
+        request = boundary.decisions.get(person=staff)
+        packet = DecisionPacket.model_validate(request.packet)
+        self.assertTrue(any(isinstance(option, DecisionOption)
+                            and option.id == "rest:staff-room" for option in packet.options))
+
+    def test_work_completion_during_break_offers_pressure_backed_staff_room_choices(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261273, provider="scripted")
+        run.simulation_time = SECONDS_PER_DAY + 10 * 3_600 + 30 * 60 - 1
+        run.save(update_fields=["simulation_time"])
+        Person.objects.filter(run=run).update(
+            hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
+        )
+        staff = run.people.get(code="staff-cook-1")
+        staff.fatigue = 0.8
+        staff.recreation = 0.8
+        staff.save(update_fields=["fatigue", "recreation"])
+        task = run.staff_tasks.filter(template_code=StaffWorkName.KITCHEN_PREPARATION.value).first()
+        task.status = StaffTask.Status.CLAIMED
+        task.owner = staff
+        task.save(update_fields=["status", "owner"])
+        kitchen = run.locations.get(code="kitchen")
+        staff.location = kitchen
+        staff.save(update_fields=["location"])
+        Activity.objects.create(
+            run=run, person=staff, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.KITCHEN_PREPARATION.value, status=Activity.Status.RUNNING,
+            origin=kitchen, target=kitchen, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=1,
+            started_at=run.simulation_time - 1, due_at=run.simulation_time + 1,
+            duration_seconds=1_800, remaining_seconds=1, open_token=staff.code, staff_task=task,
+        )
+
+        advance_run(run)
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.COMPLETE)
+        boundary = run.boundaries.order_by("-sequence").first()
+        request = boundary.decisions.get(person=staff)
+        packet = DecisionPacket.model_validate(request.packet)
+        self.assertEqual(packet.person.staff_profile.duty_state, StaffDutyStateName.BREAK_AVAILABLE)
+        self.assertTrue(any(isinstance(option, DecisionOption) and option.activity_code == "rest"
+                            and option.target_location_id == "staff-room" for option in packet.options))
+
     def test_resource_holder_and_queue_order_survive_database_snapshot_and_boundary_commit(self):
         run = create_run(person_count=20, seed=20261230, provider="scripted")
         resolve_decisions(run, provider_name="scripted")
@@ -301,8 +466,8 @@ class StaffWorkOpportunityTests(TestCase):
         self.assertTrue(future_tasks)
         packets = {request.person.code: DecisionPacket.model_validate(request.packet)
                    for request in boundary.decisions.select_related("person")}
-        cook_packet = packets["staff-cook-1"]
-        self.assertNotIn("staff-cook-2", cook_packet.model_dump_json())
+        cook_packet = packets["staff-cook-3"]
+        self.assertNotIn("staff-cook-4", cook_packet.model_dump_json())
         self.assertTrue(any(isinstance(option, StaffWorkOption)
                             and option.action == StaffWorkActionName.ACCEPT
                             for option in cook_packet.options))
@@ -852,8 +1017,12 @@ class StaffWorkOpportunityTests(TestCase):
 
     def test_paused_owner_cannot_claim_another_task_even_from_a_stale_packet(self):
         run = create_storm_hotel_run(person_count=12, seed=20261226, provider="scripted")
+        run.simulation_time = 18 * 3_600 - 1
+        run.save(update_fields=["simulation_time"])
         person = run.people.get(code="staff-cook-1")
         available = run.staff_tasks.get(status=StaffTask.Status.AVAILABLE)
+        available.available_at = run.simulation_time
+        available.save(update_fields=["available_at"])
         paused = StaffTask.objects.create(
             run=run, code="kitchen-preparation:paused-test", template_code=available.template_code,
             status=StaffTask.Status.PAUSED, target=available.target,
@@ -866,8 +1035,11 @@ class StaffWorkOpportunityTests(TestCase):
         self.assertFalse(any(isinstance(option, StaffWorkOption)
                              and option.action == StaffWorkActionName.ACCEPT
                              for option in packet.options))
+        self.assertFalse(any(isinstance(option, StaffWorkOption)
+                             and option.action == StaffWorkActionName.RESUME
+                             for option in packet.options))
         self.assertTrue(any(isinstance(option, StaffWorkOption)
-                            and option.action == StaffWorkActionName.RESUME
+                            and option.action == StaffWorkActionName.RELEASE
                             for option in packet.options))
 
         raw_packet = packet.model_dump(mode="json")
@@ -883,6 +1055,9 @@ class StaffWorkOpportunityTests(TestCase):
         request.status = DecisionRequest.Status.ANSWERED
         request.save(update_fields=["packet", "answer", "status"])
 
+        run.simulation_time = 18 * 3_600
+        run.save(update_fields=["simulation_time"])
+
         _apply_boundary(boundary.pk)
 
         available.refresh_from_db()
@@ -891,8 +1066,50 @@ class StaffWorkOpportunityTests(TestCase):
         self.assertIsNone(available.owner_id)
         self.assertEqual(paused.status, StaffTask.Status.PAUSED)
         self.assertEqual(paused.owner_id, person.pk)
-        self.assertTrue(available.responses.filter(person=person).exists())
+        self.assertFalse(available.responses.filter(person=person).exists())
         self.assertEqual(run.events.filter(kind=StaffWorkEventName.CLAIM_CONFLICT.value).count(), 1)
+        conflict = run.events.get(kind=StaffWorkEventName.CLAIM_CONFLICT.value)
+        self.assertEqual(conflict.payload["conflict_reason"],
+                         StaffTaskOfferConflictName.RECIPIENT_ALREADY_OWNS_WORK.value)
+
+    def test_frozen_task_acceptance_cannot_claim_work_after_shift_end(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261271, provider="scripted")
+        run.simulation_time = 18 * 3_600 - 1
+        run.save(update_fields=["simulation_time"])
+        person = run.people.get(code="staff-cook-1")
+        person.hunger = 0.9
+        person.save(update_fields=["hunger"])
+        task = run.staff_tasks.get(status=StaffTask.Status.AVAILABLE)
+        task.available_at = run.simulation_time
+        task.save(update_fields=["available_at"])
+        boundary = freeze_decisions(run, person_codes=[person.code])
+        request = boundary.decisions.get(person=person)
+        packet = request.packet
+        packet["staff_work_definitions"][task.template_code] = \
+            STAFF_WORK_DEFINITIONS[StaffWorkName(task.template_code)].model_dump(mode="json")
+        stale_accept = StaffWorkOption(
+            id=f"task:{task.code}:accept", kind="task", action=StaffWorkActionName.ACCEPT,
+            task_id=task.code, task_code=StaffWorkName(task.template_code),
+            task_status=StaffTask.Status.AVAILABLE, owner_person_id=None,
+            reason="This frozen task choice was valid before the shift ended.",
+            label="Accept the task", estimated_duration_seconds=1_800,
+        )
+        packet["options"].append(stale_accept.model_dump(mode="json"))
+        request.packet = packet
+        request.answer = {"option_id": stale_accept.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["packet", "answer", "status"])
+        run.simulation_time = 18 * 3_600
+        run.save(update_fields=["simulation_time"])
+
+        _apply_boundary(boundary.pk)
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.AVAILABLE)
+        self.assertIsNone(task.owner_id)
+        self.assertFalse(task.activities.exists())
+        conflict = run.events.get(kind=StaffWorkEventName.CLAIM_CONFLICT.value)
+        self.assertEqual(conflict.payload["conflict_reason"], StaffTaskOfferConflictName.STAFF_OFF_SHIFT.value)
 
     def test_deferred_task_response_is_included_in_engine_state_with_its_cause(self):
         run = create_run(person_count=12, seed=20261222, provider="scripted")
@@ -913,7 +1130,7 @@ class StaffWorkOpportunityTests(TestCase):
     def test_paused_task_choice_resumes_the_same_activity_and_work_remaining(self):
         run = create_run(person_count=12, seed=20261223, provider="scripted")
         first_boundary = run.boundaries.get(sequence=1)
-        self._answer_boundary(first_boundary, {"staff-cook-1"})
+        self._answer_boundary(first_boundary, {"staff-cook-3"})
         _apply_boundary(first_boundary.pk)
         task = run.staff_tasks.get(status=StaffTask.Status.CLAIMED)
         activity = task.activities.get(status=Activity.Status.RUNNING)
@@ -940,15 +1157,15 @@ class StaffWorkOpportunityTests(TestCase):
         task.refresh_from_db()
         activity.refresh_from_db()
         self.assertEqual(task.status, StaffTask.Status.CLAIMED)
-        self.assertEqual(task.owner.code, "staff-cook-1")
+        self.assertEqual(task.owner.code, "staff-cook-3")
         self.assertEqual(task.activities.count(), 1)
         self.assertEqual(activity.status, Activity.Status.RUNNING)
         self.assertEqual(activity.remaining_seconds, 1_200)
-        self.assertEqual(activity.open_token, "staff-cook-1")
+        self.assertEqual(activity.open_token, "staff-cook-3")
 
     def test_releasing_paused_work_respects_personal_review_times_before_reoffering(self):
         run = create_storm_hotel_run(person_count=12, seed=20261225, provider="scripted")
-        other_cooks = list(run.people.filter(code__in=["staff-cook-2", "staff-cook-3", "staff-cook-4"])
+        other_cooks = list(run.people.filter(code__in=["staff-cook-1", "staff-cook-2", "staff-cook-4"])
                            .select_related("location").order_by("code"))
         Activity.objects.bulk_create([
             Activity(run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
@@ -959,8 +1176,8 @@ class StaffWorkOpportunityTests(TestCase):
                      duration_seconds=600, remaining_seconds=600, open_token=person.code)
             for index, person in enumerate(other_cooks, start=1)
         ])
-        first_boundary = freeze_decisions(run, person_codes=["staff-cook-1"])
-        self._answer_boundary(first_boundary, {"staff-cook-1"})
+        first_boundary = freeze_decisions(run, person_codes=["staff-cook-3"])
+        self._answer_boundary(first_boundary, {"staff-cook-3"})
         _apply_boundary(first_boundary.pk)
         task = run.staff_tasks.get(status=StaffTask.Status.CLAIMED)
         owner = task.owner
@@ -995,7 +1212,7 @@ class StaffWorkOpportunityTests(TestCase):
         release_event = run.events.get(kind=StaffWorkEventName.RELEASED.value)
         self.assertEqual(task.causal_event_id, release_event.pk)
         self.assertEqual(release_event.causal_event_sequence, prior_availability_sequence)
-        self.assertTrue(set(person.code for person in other_cooks).issubset(release_event.actors))
+        self.assertEqual(set(release_event.actors), {"staff-cook-3", "staff-cook-4"})
         self.assertEqual(task.responses.get(person=owner).deferred_until,
                          run.simulation_time + 3_600)
         reoffer = run.boundaries.order_by("-sequence").first()
@@ -1005,7 +1222,7 @@ class StaffWorkOpportunityTests(TestCase):
             self.assertFalse(any(isinstance(option, StaffWorkOption)
                                  and option.action == StaffWorkActionName.ACCEPT
                                  for option in cook_packets[owner.code].options))
-        for cook in other_cooks:
+        for cook in (run.people.get(code="staff-cook-4"),):
             decision = reoffer.decisions.get(person=cook)
             self.assertIn(release_event.sequence, decision.causal_event_sequences)
             self.assertTrue(any(isinstance(option, StaffWorkOption)
@@ -1015,20 +1232,20 @@ class StaffWorkOpportunityTests(TestCase):
     def test_simultaneous_acceptance_has_one_owner_and_reopens_the_losing_choice(self):
         run = create_run(person_count=12, seed=20261218, provider="scripted")
         boundary = run.boundaries.get(sequence=1)
-        self._answer_boundary(boundary, {"staff-cook-1", "staff-cook-2"})
+        self._answer_boundary(boundary, {"staff-cook-3", "staff-cook-4"})
 
         _apply_boundary(boundary.pk)
 
         task = StaffTask.objects.get(run=run, status=StaffTask.Status.CLAIMED)
-        self.assertEqual(task.owner.code, "staff-cook-1")
+        self.assertEqual(task.owner.code, "staff-cook-3")
         self.assertEqual(task.activities.filter(status=Activity.Status.RUNNING).count(), 1)
         self.assertEqual(run.events.filter(kind=StaffWorkEventName.CLAIM_CONFLICT.value).count(), 1)
         conflict = run.events.get(kind=StaffWorkEventName.CLAIM_CONFLICT.value)
-        self.assertEqual(conflict.actors, ["staff-cook-2"])
+        self.assertEqual(conflict.actors, ["staff-cook-4"])
 
         latest = run.boundaries.order_by("-sequence").first()
         if latest.sequence > boundary.sequence:
-            retry = latest.decisions.get(person__code="staff-cook-2")
+            retry = latest.decisions.get(person__code="staff-cook-4")
             retry_packet = DecisionPacket.model_validate(retry.packet)
             self.assertFalse(any(isinstance(option, StaffWorkOption)
                                 and option.action == StaffWorkActionName.ACCEPT
@@ -1037,7 +1254,7 @@ class StaffWorkOpportunityTests(TestCase):
     def test_timed_kitchen_work_completes_once_and_records_its_decision_cause(self):
         run = create_run(person_count=12, seed=20261219, provider="scripted")
         boundary = run.boundaries.get(sequence=1)
-        self._answer_boundary(boundary, {"staff-cook-1"})
+        self._answer_boundary(boundary, {"staff-cook-3"})
         _apply_boundary(boundary.pk)
 
         task = StaffTask.objects.get(run=run, status=StaffTask.Status.CLAIMED)
@@ -1053,7 +1270,7 @@ class StaffWorkOpportunityTests(TestCase):
         self.assertEqual(task.status, StaffTask.Status.COMPLETE)
         self.assertIsNone(task.owner_id)
         self.assertEqual(activity.status, Activity.Status.COMPLETE)
-        self.assertEqual(completion.actors, ["staff-cook-1"])
+        self.assertEqual(completion.actors, ["staff-cook-3"])
         self.assertEqual(completion.causal_decision_id, activity.causal_decision_id)
         self.assertEqual(completion.payload["task_id"], task.code)
         self.assertIn("does not create meal inventory", completion.payload["outcome"])

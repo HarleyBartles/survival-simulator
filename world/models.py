@@ -3,7 +3,7 @@ from django.db.models import F, Q
 
 from world.codex import (ActivityKindName, ActivityStageName, ActivityStatusName, SettingName,
                          RoomVisitResponseStatusName, RoomVisitStatusName,
-                         StaffJobName, StaffWorkName, StaffWorkStatusName,
+                         StaffJobName, StaffScheduleName, StaffWorkName, StaffWorkStatusName,
                          STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS)
 from world.knowledge import EVIDENCE_KIND_CHOICES, EVIDENCE_SUBJECT_KIND_CHOICES
 from world.pressures import PRESSURE_DECIMAL_PLACES
@@ -77,6 +77,11 @@ class Person(models.Model):
     job_code = models.CharField(max_length=32, null=True, blank=True,
                                 choices=[(job.value, STAFF_JOB_DEFINITIONS[job].title)
                                          for job in StaffJobName])
+    staff_schedule_code = models.CharField(
+        max_length=32, null=True, blank=True,
+        choices=[(schedule.value, schedule.value.replace("_", " ").title())
+                 for schedule in StaffScheduleName],
+    )
     supervisor = models.ForeignKey("self", on_delete=models.PROTECT, null=True, blank=True,
                                    related_name="direct_reports")
     age = models.PositiveSmallIntegerField()
@@ -110,6 +115,14 @@ class Person(models.Model):
                         supervisor__isnull=False)
                 ),
                 name="person_role_staff_identity",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(role="guest", staff_schedule_code__isnull=True)
+                    | Q(role="staff", staff_schedule_code__isnull=False,
+                        staff_schedule_code__in=[schedule.value for schedule in StaffScheduleName])
+                ),
+                name="person_role_staff_schedule",
             ),
             *[
                 models.CheckConstraint(condition=Q(**{f"{field}__gte": 0, f"{field}__lte": 1}),

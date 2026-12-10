@@ -10,9 +10,10 @@ from django.db.models.functions import DenseRank, RowNumber
 from django.utils import timezone
 from pydantic import ValidationError
 
-from world.codex import (INTENTION_DEFINITIONS, ActivityEventName, ActivityKindName, ActivityStageName,
+from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, ActivityEventName,
+                         ActivityKindName, ActivityStageName, ActivityName,
                          DecisionEventName,
-                         DecisionPacket, NEED_MODEL_FIELDS, PersonState, StaffJobName,
+                         DecisionOption, DecisionPacket, NEED_MODEL_FIELDS, PersonState, SettingName, StaffJobName,
                          StaffProfile, StaffSupervisor, STAFF_JOB_DEFINITIONS,
                          RoomVisitAccessActionName, RoomVisitAccessOption, RoomVisitEventName,
                          RoomVisitResponseActionName,
@@ -20,7 +21,10 @@ from world.codex import (INTENTION_DEFINITIONS, ActivityEventName, ActivityKindN
                          StaffTaskOfferActionName, StaffTaskOfferConflictName,
                          StaffTaskOfferExpiryOutcomeName, StaffTaskOfferOption,
                          StaffWorkActionName, StaffWorkEventName, StaffWorkName,
-                         StaffWorkStatusName, STAFF_WORK_DEFINITIONS, StaffWorkOption)
+                         StaffScheduleEventName, StaffWorkStatusName, STAFF_WORK_DEFINITIONS,
+                         StaffWorkOption, StaffDutyStateName, StaffScheduleName,
+                         STAFF_SHIFT_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS,
+                         staff_duty_context, staff_work_fits_shift)
 from world.decision import DecisionError, provider_for
 from world.engine import advance_to_next_boundary
 from world.knowledge import ClaimPredicate, EvidenceKind, EvidenceRecord, EvidenceSubjectKind
@@ -31,7 +35,7 @@ from world.models import (Activity, Boundary, Connection, DecisionRequest, Evide
 from world.pressures import pressure_decimal
 from world.rules import build_options, build_packet, project_understanding
 from world.scenario import create_storm_hotel_run
-from world.scenario_contract import ROOM_VISIT_RESPONSE_WINDOW_SECONDS
+from world.scenario_contract import LIVE_START, ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY
 
 
 OPEN_ACTIVITY_STATUSES = (Activity.Status.QUEUED, Activity.Status.RUNNING, Activity.Status.WAITING_RESOURCE,
@@ -48,15 +52,16 @@ DECISION_CLAIM_LEASE = timedelta(minutes=2)
 
 
 def clock_label(simulation_time):
-    _, seconds = divmod(simulation_time, 86_400)
+    _, seconds = divmod(simulation_time, SECONDS_PER_DAY)
     hour, seconds = divmod(seconds, 3_600)
     minute, second = divmod(seconds, 60)
     return f"{hour:02}:{minute:02}:{second:02}"
 
 
-def _person_state(person, activity=None):
+def _person_state(person, activity=None, simulation_time=LIVE_START):
     return PersonState(
-        id=person.code, name=person.name, role=person.role, staff_profile=_staff_profile(person),
+        id=person.code, name=person.name, role=person.role,
+        staff_profile=_staff_profile(person, simulation_time),
         party_code=person.party_code or None, age=person.age, gender=person.gender,
         conditions=person.conditions,
         location_id=person.location.code,
@@ -67,7 +72,7 @@ def _person_state(person, activity=None):
     )
 
 
-def _staff_profile(person):
+def _staff_profile(person, simulation_time=LIVE_START):
     if person.role != Person.Role.STAFF:
         return None
     job_code = StaffJobName(person.job_code)
@@ -89,15 +94,45 @@ def _staff_profile(person):
             raise ValueError("staff member cannot report to themself")
         supervisor = StaffSupervisor(id=person.supervisor.code, name=person.supervisor.name,
                                      job_code=supervisor_job)
-    return StaffProfile(job_code=job_code, title=job.title, department=job.department,
-                        reports_to=supervisor)
+    profile = StaffProfile(job_code=job_code, title=job.title, department=job.department,
+                           reports_to=supervisor)
+    if simulation_time is None:
+        return profile
+    schedule_code = StaffScheduleName(person.staff_schedule_code)
+    schedule, duty_state, remaining_shift_seconds = staff_duty_context(schedule_code, simulation_time)
+    return profile.model_copy(update={"schedule_code": schedule_code, "shift_code": schedule.shift,
+                                      "duty_state": duty_state,
+                                      "remaining_shift_seconds": remaining_shift_seconds})
 
 
 def _staff_profile_payload(person):
-    profile = _staff_profile(person)
+    profile = _staff_profile(person, simulation_time=None)
     if profile is None:
         return None
     return profile.model_dump(mode="json")
+
+
+def _staff_schedule_projection(person, simulation_time):
+    """Operator-only current rota state and the next scheduled break window."""
+    if person.role != Person.Role.STAFF:
+        return None
+    schedule_code = StaffScheduleName(person.staff_schedule_code)
+    schedule, duty_state, remaining_shift_seconds = staff_duty_context(schedule_code, simulation_time)
+    shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
+    day_start = simulation_time - simulation_time % SECONDS_PER_DAY
+    clock_time = simulation_time % SECONDS_PER_DAY
+    break_is_open = schedule.break_start_seconds <= clock_time < schedule.break_end_seconds
+    break_day_start = (day_start if break_is_open or clock_time < schedule.break_start_seconds
+                       else day_start + SECONDS_PER_DAY)
+    return {
+        "shift_code": schedule.shift.value,
+        "shift_label": shift.label,
+        "duty_state": duty_state.value,
+        "remaining_shift_seconds": remaining_shift_seconds,
+        "break_available": break_is_open,
+        "next_break_start": break_day_start + schedule.break_start_seconds,
+        "next_break_end": break_day_start + schedule.break_end_seconds,
+    }
 
 
 def _knowledge(person, as_of):
@@ -353,7 +388,7 @@ def create_room_visit_request(*, run, requester, task, activity, requested_at, a
 
 
 @transaction.atomic
-def freeze_decisions(run, person_codes=None):
+def freeze_decisions(run, person_codes=None, break_only_person_codes=()):
     run = Run.objects.select_for_update().get(pk=run.pk)
     current = Boundary.objects.filter(run=run).order_by("-sequence").first()
     if current and current.status != Boundary.Status.APPLIED:
@@ -374,9 +409,13 @@ def freeze_decisions(run, person_codes=None):
                  .order_by("available_at", "code"))
     reports_by_supervisor = {}
     for report in run.people.filter(role=Person.Role.STAFF, supervisor__isnull=False).order_by(
-            "supervisor_id", "code").values("supervisor_id", "code", "name", "job_code"):
+            "supervisor_id", "code").values("supervisor_id", "code", "name", "job_code",
+            "staff_schedule_code", "location__code",
+                                               "known_location_codes"):
         reports_by_supervisor.setdefault(report["supervisor_id"], []).append({
             "id": report["code"], "name": report["name"], "job_code": report["job_code"],
+            "schedule_code": report["staff_schedule_code"], "location_id": report["location__code"],
+            "known_location_codes": report["known_location_codes"],
         })
     open_responses = set(StaffTaskResponse.objects.filter(
         task__in=[task for task in tasks if task.status == StaffTask.Status.AVAILABLE],
@@ -410,7 +449,7 @@ def freeze_decisions(run, person_codes=None):
     for person in people_query:
         visible_locations = _reachable_locations(person, locations, graph)
         reachable_codes = {location.code for location in visible_locations}
-        state = _person_state(person)
+        state = _person_state(person, simulation_time=run.simulation_time)
         person_room_visits = room_responses_by_person.get(person.pk, [])
         person_room_access = room_access_by_person.get(person.pk, [])
         access_task_codes = {visit["task_id"] for visit in person_room_access}
@@ -430,6 +469,14 @@ def freeze_decisions(run, person_codes=None):
                 owner_id = None
             else:
                 continue
+            route = route_between(graph, person.location.code, task.target.code)
+            travel_seconds = sum(leg["seconds"] for leg in route) if route is not None else -1
+            definition = STAFF_WORK_DEFINITIONS[StaffWorkName(task.template_code)]
+            service_seconds = definition.duration_seconds
+            if task.status == StaffTask.Status.PAUSED and task.owner_id == person.pk:
+                paused_activity = task.activities.filter(status=Activity.Status.INTERRUPTED).order_by("-id").first()
+                if paused_activity is not None and paused_activity.stage == ActivityStageName.SERVICE.value:
+                    service_seconds = paused_activity.remaining_seconds
             person_tasks.append({
                 "code": task.code, "template_code": task.template_code,
                 "status": task.status, "target_location_id": task.target.code,
@@ -438,12 +485,48 @@ def freeze_decisions(run, person_codes=None):
                 "offered_by_person_id": task.offered_by.code if task.offered_by_id else None,
                 "offered_to_person_id": task.offered_to.code if task.offered_to_id else None,
                 "offer_expires_at": task.offer_expires_at,
+                "travel_seconds": travel_seconds,
+                "service_seconds": service_seconds,
             })
-        if not build_options(state, [_location_state(location) for location in visible_locations],
-                             reachable_location_codes=reachable_codes, staff_tasks=person_tasks,
-                             direct_reports=direct_reports,
-                             room_visit_requests=person_room_visits,
-                             room_visit_access=person_room_access):
+        direct_reports = []
+        for report in reports_by_supervisor.get(person.pk, []):
+            eligible_task_codes = []
+            report_estimates = {}
+            for task in person_tasks:
+                if task["status"] != StaffTask.Status.AVAILABLE.value:
+                    continue
+                task_code = StaffWorkName(task["template_code"])
+                definition = STAFF_WORK_DEFINITIONS[task_code]
+                target = next((location for location in locations
+                               if location.code == task["target_location_id"]), None)
+                if (target is None or StaffJobName(report["job_code"]) not in definition.eligible_jobs
+                        or target.code not in report["known_location_codes"]
+                        or Person.Role.STAFF not in (target.access_roles or [Person.Role.GUEST, Person.Role.STAFF])):
+                    continue
+                route = route_between(graph, report["location_id"], target.code)
+                if route is None:
+                    continue
+                travel_seconds = sum(leg["seconds"] for leg in route)
+                if not staff_work_fits_shift(report["schedule_code"], run.simulation_time,
+                                             travel_seconds, definition.duration_seconds):
+                    continue
+                eligible_task_codes.append(task["code"])
+                report_estimates[task["code"]] = definition.duration_seconds
+            direct_reports.append({**report, "eligible_task_codes": eligible_task_codes,
+                                   "report_estimates": report_estimates})
+        options = build_options(state, [_location_state(location) for location in visible_locations],
+                                reachable_location_codes=reachable_codes,
+                                simulation_time=run.simulation_time, staff_tasks=person_tasks,
+                                direct_reports=direct_reports,
+                                room_visit_requests=person_room_visits,
+                                room_visit_access=person_room_access)
+        if not options:
+            continue
+        if person.code in break_only_person_codes and not any(
+                isinstance(option, DecisionOption)
+                and option.setting == SettingName.STAFF_ONLY.value
+                and ACTIVITY_DEFINITIONS[ActivityName(option.activity_code)].requires_staff_break_in_staff_space
+                for option in options):
             continue
         request_id = str(uuid.uuid4())
         candidate_contexts.append((person, state, visible_locations, reachable_codes, person_tasks,
@@ -502,6 +585,7 @@ def _snapshot(run):
     return {
         "simulation_time": run.simulation_time,
         "people": [{"id": person.code, "role": person.role, "job_code": person.job_code,
+                    "staff_schedule_code": person.staff_schedule_code,
                     "supervisor_id": person.supervisor.code if person.supervisor_id else None,
                     "location_id": person.location.code,
                     "intention": person.intention or None,
@@ -563,6 +647,27 @@ def _validate_staff_task_scope(run, person, task):
         raise DecisionError("cross_run_task", "Staff work must remain within one run and hotel")
 
 
+def _staff_task_shift_conflict(person, simulation_time, route, service_seconds):
+    if person.role != Person.Role.STAFF or not person.staff_schedule_code:
+        raise DecisionError("missing_staff_schedule", "Staff work requires a persisted shift assignment")
+    schedule_code = StaffScheduleName(person.staff_schedule_code)
+    _, duty_state, _ = staff_duty_context(schedule_code, simulation_time)
+    if duty_state == StaffDutyStateName.OFF_SHIFT:
+        return StaffTaskOfferConflictName.STAFF_OFF_SHIFT
+    travel_seconds = sum(leg["seconds"] for leg in route)
+    if not staff_work_fits_shift(schedule_code, simulation_time, travel_seconds, service_seconds):
+        return StaffTaskOfferConflictName.INSUFFICIENT_SHIFT_TIME
+    return None
+
+
+def _paused_task_service_seconds(task, definition):
+    activity = task.activities.filter(status=Activity.Status.INTERRUPTED).order_by("-id").first()
+    if activity is None:
+        return definition.duration_seconds
+    return (activity.remaining_seconds if activity.stage == ActivityStageName.SERVICE.value
+            else definition.duration_seconds)
+
+
 def _record_staff_task_offer_conflict(run, task, person, request, sequence, selected, reason, actors):
     return WorldEvent.objects.create(
         run=run, sequence=sequence, simulation_time=run.simulation_time,
@@ -575,9 +680,12 @@ def _record_staff_task_offer_conflict(run, task, person, request, sequence, sele
 
 
 def _eligible_staff_codes(run, definition):
-    return list(run.people.filter(
+    candidates = run.people.filter(
         role=Person.Role.STAFF, job_code__in=[job.value for job in definition.eligible_jobs],
-    ).order_by("code").values_list("code", flat=True))
+    ).order_by("code").values_list("code", "staff_schedule_code")
+    return [code for code, schedule_code in candidates
+            if schedule_code and staff_duty_context(schedule_code, run.simulation_time)[1]
+            != StaffDutyStateName.OFF_SHIFT]
 
 
 def _claim_decision(decision_id):
@@ -703,10 +811,24 @@ def _apply_boundary(boundary_id):
                         conflict = StaffTaskOfferConflictName.RECIPIENT_NOT_DIRECT_REPORT
                     elif recipient.job_code not in {job.value for job in definition.eligible_jobs}:
                         conflict = StaffTaskOfferConflictName.RECIPIENT_JOB_INELIGIBLE
+                    elif (person.staff_schedule_code and
+                          staff_duty_context(person.staff_schedule_code, run.simulation_time)[1]
+                          == StaffDutyStateName.OFF_SHIFT):
+                        conflict = StaffTaskOfferConflictName.OFFERER_OFF_SHIFT
                     elif (selected.task_code != task_code
                           or task.status != StaffTask.Status.AVAILABLE or task.owner_id is not None
                           or task.available_at > run.simulation_time or task.expires_at <= run.simulation_time):
                         conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
+                    elif recipient is not None:
+                        recipient_route = route_between(graph, recipient.location.code, task.target.code)
+                        if (recipient_route is None or task.target.code not in recipient.known_location_codes
+                                or Person.Role.STAFF not in (task.target.access_roles or
+                                                             [Person.Role.GUEST, Person.Role.STAFF])):
+                            conflict = StaffTaskOfferConflictName.TASK_UNREACHABLE
+                        else:
+                            conflict = _staff_task_shift_conflict(
+                                recipient, run.simulation_time, recipient_route, definition.duration_seconds,
+                            )
                     offer_expires_at = min(run.simulation_time + definition.review_interval_seconds,
                                            task.expires_at)
                     if conflict is None and offer_expires_at <= run.simulation_time:
@@ -784,6 +906,10 @@ def _apply_boundary(boundary_id):
                         elif (route is None or task.target.code not in person.known_location_codes
                               or person.role not in task.target.access_roles):
                             conflict = StaffTaskOfferConflictName.TASK_UNREACHABLE
+                        else:
+                            conflict = _staff_task_shift_conflict(
+                                person, run.simulation_time, route, definition.duration_seconds,
+                            )
                     if conflict is not None:
                         _record_staff_task_offer_conflict(
                             run, task, person, request, next_event_sequence, selected, conflict, actors,
@@ -1000,24 +1126,32 @@ def _apply_boundary(boundary_id):
                 if selected.action == StaffWorkActionName.ACCEPT:
                     already_owns_task = StaffTask.objects.filter(
                         owner_id=person.pk).exclude(pk=task.pk).exists()
-                    if (task.status != StaffTask.Status.AVAILABLE or task.owner_id is not None
-                            or already_owns_task):
-                        review_at = min(run.simulation_time + definition.review_interval_seconds,
-                                        task.expires_at)
-                        StaffTaskResponse.objects.update_or_create(
-                            task=task, person=person,
-                            defaults={"deferred_until": review_at, "causal_decision": request},
+                    conflict = None
+                    route = route_between(graph, person.location.code, task.target.code)
+                    if task.status != StaffTask.Status.AVAILABLE or task.owner_id is not None:
+                        conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
+                    elif already_owns_task:
+                        conflict = StaffTaskOfferConflictName.RECIPIENT_ALREADY_OWNS_WORK
+                    elif (route is None or task.target.code not in person.known_location_codes
+                          or Person.Role.STAFF not in (task.target.access_roles or
+                                                       [Person.Role.GUEST, Person.Role.STAFF])):
+                        conflict = StaffTaskOfferConflictName.TASK_UNREACHABLE
+                    else:
+                        conflict = _staff_task_shift_conflict(
+                            person, run.simulation_time, route, definition.duration_seconds,
                         )
+                    if conflict is not None:
+                        option_payload.update({"task_id": task.code, "task_code": task.template_code,
+                                               "task_action": selected.action.value,
+                                               "conflict_reason": conflict.value})
                         event_kind = StaffWorkEventName.CLAIM_CONFLICT.value
+                        retry_person_codes.add(person.code)
                     else:
                         task.status = StaffTask.Status.CLAIMED
                         task.owner = person
                         task.causal_decision = request
                         task.save(update_fields=["status", "owner", "causal_decision"])
                         target = task.target
-                        route = route_between(graph, person.location.code, target.code)
-                        if route is None:
-                            raise DecisionError("infeasible_choice", "The task location is no longer reachable")
                         stage = (ActivityStageName.TRAVEL.value if route else
                                  ActivityStageName.ACCESS_CHECK.value
                                  if task.template_code == StaffWorkName.GUEST_ROOM_CLEANING.value
@@ -1041,17 +1175,30 @@ def _apply_boundary(boundary_id):
                     activity = task.activities.filter(status=Activity.Status.INTERRUPTED).order_by("-id").first()
                     if activity is None:
                         raise DecisionError("missing_task_activity", "The paused task has no interrupted activity to resume")
-                    activity.status = Activity.Status.RUNNING
-                    activity.open_token = person.code
-                    activity.interrupted_at = None
-                    activity.due_at = run.simulation_time + activity.remaining_seconds
-                    activity.save(update_fields=["status", "open_token", "interrupted_at", "due_at"])
-                    task.status = StaffTask.Status.CLAIMED
-                    task.review_at = None
-                    task.review_decision = None
-                    task.save(update_fields=["status", "review_at", "review_decision"])
-                    created += 1
-                    event_kind = StaffWorkEventName.RESUMED.value
+                    route = route_between(graph, person.location.code, task.target.code)
+                    conflict = (StaffTaskOfferConflictName.TASK_UNREACHABLE if route is None else
+                                _staff_task_shift_conflict(
+                                    person, run.simulation_time, route,
+                                    _paused_task_service_seconds(task, definition),
+                                ))
+                    if conflict is not None:
+                        option_payload.update({"task_id": task.code, "task_code": task.template_code,
+                                               "task_action": selected.action.value,
+                                               "conflict_reason": conflict.value})
+                        event_kind = StaffWorkEventName.CLAIM_CONFLICT.value
+                        retry_person_codes.add(person.code)
+                    else:
+                        activity.status = Activity.Status.RUNNING
+                        activity.open_token = person.code
+                        activity.interrupted_at = None
+                        activity.due_at = run.simulation_time + activity.remaining_seconds
+                        activity.save(update_fields=["status", "open_token", "interrupted_at", "due_at"])
+                        task.status = StaffTask.Status.CLAIMED
+                        task.review_at = None
+                        task.review_decision = None
+                        task.save(update_fields=["status", "review_at", "review_decision"])
+                        created += 1
+                        event_kind = StaffWorkEventName.RESUMED.value
                 elif selected.action == StaffWorkActionName.RELEASE:
                     if task.status != StaffTask.Status.PAUSED or task.owner_id != person.pk:
                         raise DecisionError("stale_task", "The paused task is no longer owned by this person")
@@ -1302,6 +1449,8 @@ def advance_run(run):
 
         next_event_sequence = (current_run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
         affected = set()
+        break_opened = set()
+        independently_affected = set()
         event_rows = []
         available_event_sequences = {}
         task_causal_event_sequences = {}
@@ -1315,9 +1464,18 @@ def advance_run(run):
                                   RoomVisitEventName.DEADLINE_REACHED.value):
                 if person is not None:
                     affected.add(person.code)
+                    independently_affected.add(person.code)
+            if (item["kind"] in (StaffScheduleEventName.SHIFT_STARTED.value,
+                                  StaffScheduleEventName.SHIFT_ENDED.value)
+                    and person is not None):
+                affected.add(person.code)
+                independently_affected.add(person.code)
+            elif item["kind"] == StaffScheduleEventName.BREAK_OPENED.value and person is not None:
+                break_opened.add(person.code)
             if item["kind"] in (StaffWorkEventName.AVAILABLE.value,
                                  StaffWorkEventName.OFFER_EXPIRED.value):
                 affected.update(item.get("actor_ids", []))
+                independently_affected.update(item.get("actor_ids", []))
             task = tasks.get(item.get("task_id"))
             if (item["kind"] == StaffWorkEventName.OFFER_EXPIRED.value
                     and item.get("outcome") == StaffTaskOfferExpiryOutcomeName.RETURNED_TO_AVAILABLE.value
@@ -1335,7 +1493,9 @@ def advance_run(run):
                                       "causal_decision_id": (item.get("causal_decision_id")
                                                              or item.get("offer_decision_id"))},
                         )
-                affected.update(_eligible_staff_codes(current_run, definition))
+                eligible_codes = _eligible_staff_codes(current_run, definition)
+                affected.update(eligible_codes)
+                independently_affected.update(eligible_codes)
             activity = activities.get(item.get("activity_id"))
             location = locations_by_code.get(item.get("location_id"))
             actor_codes = item.get("actor_ids") or ([person.code] if person else [])
@@ -1387,7 +1547,9 @@ def advance_run(run):
                     arrival_event=arrival_events[str(activity.pk)],
                 )
                 if visit is not None:
-                    affected.update(visit.responses.values_list("person__code", flat=True))
+                    response_codes = set(visit.responses.values_list("person__code", flat=True))
+                    affected.update(response_codes)
+                    independently_affected.update(response_codes)
             elif item["kind"] == RoomVisitEventName.DEADLINE_REACHED.value:
                 visit = RoomVisitRequest.objects.select_for_update().select_related(
                     "requester", "task", "activity",
@@ -1407,6 +1569,7 @@ def advance_run(run):
                 visit.task.save(update_fields=["status"])
                 tasks[visit.task.code].status = StaffTask.Status.PAUSED
                 affected.add(visit.requester.code)
+                independently_affected.add(visit.requester.code)
         if available_event_sequences or task_causal_event_sequences:
             task_causal_event_sequences.update(available_event_sequences)
             new_events = {event.sequence: event for event in current_run.events.filter(
@@ -1417,7 +1580,10 @@ def advance_run(run):
                                       ["status", "owner", "review_at", "review_decision",
                                        "completed_at", "causal_event", "offered_by", "offered_to",
                                        "offer_expires_at"])
-        new_boundary = freeze_decisions(current_run, person_codes=affected)
+        break_only = break_opened - independently_affected
+        affected.update(break_opened)
+        new_boundary = freeze_decisions(current_run, person_codes=affected,
+                                        break_only_person_codes=break_only)
         if not result["events"] and not new_boundary:
             current_run.status = Run.Status.COMPLETE
             current_run.save(update_fields=["status"])
@@ -1519,10 +1685,11 @@ def serialize_run(run):
         "id": run.pk, "scenario": run.scenario, "status": run.status,
         "simulation_time": run.simulation_time, "clock": clock_label(run.simulation_time),
         "seed": run.seed, "bootstrap_ruleset": run.bootstrap_ruleset,
-        "day": run.simulation_time // 86_400 + 1,
+        "day": run.simulation_time // SECONDS_PER_DAY + 1,
         "revision": run.revision, "provider": run.provider,
         "people": [{"id": person.code, "name": person.name, "role": person.role,
                     "staff_profile": _staff_profile_payload(person), "party_code": person.party_code,
+                    "staff_schedule": _staff_schedule_projection(person, run.simulation_time),
                     "age": person.age, "gender": person.gender, "conditions": person.conditions,
                     "location_id": person.location.code, "location_name": person.location.name,
                     "floor": person.location.floor,
@@ -1606,6 +1773,7 @@ def serialize_person(run, code):
     room_visit_history.sort(key=lambda item: (item["requested_at"], item["id"]))
     return {"id": person.code, "name": person.name, "role": person.role,
             "staff_profile": _staff_profile_payload(person),
+            "staff_schedule": _staff_schedule_projection(person, run.simulation_time),
             "party_code": person.party_code, "age": person.age, "gender": person.gender,
             "conditions": person.conditions, "location": person.location.name,
             "room_visits": room_visit_history,

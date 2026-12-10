@@ -211,6 +211,10 @@ function PersonPanel({ person, detail, onClose }) {
   const party = person.party_code ? person.party_code.replace('party-', 'Party ') : null
   const activity = person.activity
   const roomVisit = person.room_visit
+  const staffSchedule = person.staff_schedule
+  const dutyStateLabel = {
+    on_shift: 'On shift', off_shift: 'Off shift', break_available: 'Break window open',
+  }[staffSchedule?.duty_state]
 
   return <section className="panel person-panel">
     <div className="panel-heading">
@@ -225,6 +229,12 @@ function PersonPanel({ person, detail, onClose }) {
       {person.conditions?.wet && <span className="wet-tag">Wet from the storm</span>}
       <span>{person.location_name}</span>
     </div>
+    {staffSchedule && <div className="staff-schedule-card">
+      <div className="eyebrow">{staffSchedule.shift_label} · {dutyStateLabel}</div>
+      <span>{staffSchedule.break_available ? 'Break window open until' : 'Next break window'} · {formatClock(staffSchedule.break_available
+        ? staffSchedule.next_break_end : staffSchedule.next_break_start)}
+        {!staffSchedule.break_available && ` to ${formatClock(staffSchedule.next_break_end)}`}</span>
+    </div>}
     <h3>Pressure</h3>
     <div className="pressure-grid">
       {Object.entries(person.needs).filter(([name]) => name !== 'danger').map(([name, value]) =>

@@ -5,12 +5,14 @@ import json
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          CONTRACT_VERSION, INTENTION_DEFINITIONS, INTENTION_FOR_PRESSURE,
                          PRESSURE_DEFINITIONS, SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS,
+                         LIVE_START,
                          TRAIT_DEFINITIONS, ActivityName, DecisionOption, SettingName,
                          DecisionPacket, PersonState, RoomVisitAccessActionName,
                          RoomVisitAccessOption, StaffJobName, StaffWorkActionName,
                           RoomVisitResponseActionName, RoomVisitResponseOption, StaffWorkName,
                           StaffTaskOfferActionName, StaffTaskOfferOption, StaffWorkOption,
-                          StaffWorkStatusName)
+                          StaffWorkStatusName, SettingName, StaffDutyStateName,
+                          staff_work_fits_shift)
 from world.knowledge import (CLAIM_POLICIES, ClaimPredicate, ClaimResolution,
                              EvidenceCitation, EvidenceRecord,
                              KnownEvidence, KnownUnderstanding, UnderstandingStatus)
@@ -96,7 +98,8 @@ def _value(item, key):
 
 
 def build_options(person: PersonState, locations: list[dict], *, reachable_location_codes,
-                  staff_tasks=None, direct_reports=None, room_visit_requests=None, room_visit_access=None
+                  simulation_time=LIVE_START, staff_tasks=None, direct_reports=None,
+                  room_visit_requests=None, room_visit_access=None
                   ) -> list[DecisionOption | StaffWorkOption | StaffTaskOfferOption |
                             RoomVisitResponseOption | RoomVisitAccessOption]:
     """Match pressures to catalogued activities in accessible, reachable spaces."""
@@ -128,6 +131,11 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             continue
         for activity_code, activity_name in declared_activities:
             definition = ACTIVITY_DEFINITIONS[activity_name]
+            if (person.role == "staff" and person.staff_profile is not None
+                    and definition.requires_staff_break_in_staff_space
+                    and setting_name == SettingName.STAFF_ONLY
+                    and person.staff_profile.duty_state == StaffDutyStateName.ON_SHIFT):
+                continue
             if not any(eligibility.role == person.role and setting_name in eligibility.settings
                        for eligibility in definition.eligible_contexts):
                 continue
@@ -189,17 +197,26 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             status = StaffWorkStatusName(task["status"])
             owner_id = task.get("owner_person_id")
             actions = []
-            if status == StaffWorkStatusName.AVAILABLE and owner_id is None and not owns_paused_task:
+            task_service_seconds = task.get("service_seconds", definition.duration_seconds)
+            task_travel_seconds = task.get("travel_seconds", 0)
+            can_fit_shift = (
+                person.staff_profile.schedule_code is None
+                or staff_work_fits_shift(person.staff_profile.schedule_code, simulation_time,
+                                         task_travel_seconds, task_service_seconds)
+            )
+            if (status == StaffWorkStatusName.AVAILABLE and owner_id is None and not owns_paused_task
+                    and can_fit_shift):
                 actions = [StaffWorkActionName.ACCEPT]
             elif status == StaffWorkStatusName.PAUSED and owner_id == person.id:
-                actions = [StaffWorkActionName.RESUME, StaffWorkActionName.RELEASE]
+                actions = ([StaffWorkActionName.RESUME] if can_fit_shift else [])
+                actions.append(StaffWorkActionName.RELEASE)
                 if not options:
                     actions.append(StaffWorkActionName.DEFER)
             elif (status == StaffWorkStatusName.OFFERED
                   and task.get("offered_to_person_id") == person.id
                   and task.get("offer_expires_at") is not None
                   and task["offer_expires_at"] > 0):
-                actions = ([StaffTaskOfferActionName.DECLINE] if owns_paused_task else
+                actions = ([StaffTaskOfferActionName.DECLINE] if owns_paused_task or not can_fit_shift else
                            [StaffTaskOfferActionName.ACCEPT, StaffTaskOfferActionName.DECLINE])
             for action in actions:
                 if isinstance(action, StaffTaskOfferActionName):
@@ -216,7 +233,7 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                                 f"{target_location_name}; the offer expires at simulated second "
                                 f"{task['offer_expires_at']}."),
                         label=f"{action.value.title()}: {definition.meaning} at {target_location_name}",
-                        estimated_duration_seconds=definition.duration_seconds,
+                        estimated_duration_seconds=task_travel_seconds + task_service_seconds,
                     ))
                     continue
                 task_options.append(StaffWorkOption(
@@ -229,7 +246,7 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                            StaffWorkActionName.RESUME: f"Resume: {definition.meaning}",
                            StaffWorkActionName.RELEASE: f"Release: {definition.meaning}",
                            StaffWorkActionName.DEFER: f"Defer: {definition.meaning}"}[action],
-                    estimated_duration_seconds=definition.duration_seconds,
+                    estimated_duration_seconds=task_travel_seconds + task_service_seconds,
                 ))
         reports = sorted(direct_reports or [], key=lambda item: _value(item, "id"))
         for task in sorted(staff_tasks or [], key=lambda item: item["code"]):
@@ -238,10 +255,14 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                 continue
             task_code = StaffWorkName(task["template_code"])
             definition = STAFF_WORK_DEFINITIONS[task_code]
+            if person.staff_profile.duty_state == StaffDutyStateName.OFF_SHIFT:
+                continue
             for report in reports:
                 report_id = _value(report, "id")
                 report_job = StaffJobName(_value(report, "job_code"))
-                if report_job not in definition.eligible_jobs or report_id == person.id:
+                if (report_job not in definition.eligible_jobs or report_id == person.id
+                        or ("eligible_task_codes" in report
+                            and task["code"] not in report["eligible_task_codes"])):
                     continue
                 target_location_name = task["target_location_name"]
                 task_options.append(StaffTaskOfferOption(
@@ -254,7 +275,8 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                     reason=(f"{definition.meaning} This task is available at {target_location_name} and "
                             f"{_value(report, 'name')} is a direct report whose job is eligible for this work."),
                     label=f"Offer {definition.meaning} at {target_location_name} to {_value(report, 'name')}",
-                    estimated_duration_seconds=definition.duration_seconds,
+                    estimated_duration_seconds=report.get("report_estimates", {}).get(
+                        task["code"], definition.duration_seconds),
                 ))
     options.extend(task_options)
     if person.role == "guest":
@@ -295,6 +317,7 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  reachable_location_codes, current_evidence=None, staff_tasks=None,
                  direct_reports=None, room_visit_requests=None, room_visit_access=None):
     options = build_options(person, locations, reachable_location_codes=reachable_location_codes,
+                            simulation_time=simulation_time,
                             staff_tasks=staff_tasks, direct_reports=direct_reports,
                             room_visit_requests=room_visit_requests,
                             room_visit_access=room_visit_access)
@@ -304,7 +327,8 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
         option.target_person_id for option in options
         if isinstance(option, StaffTaskOfferOption) and option.action == StaffTaskOfferActionName.OFFER
     }
-    offered_reports = [report for report in (direct_reports or [])
+    offered_reports = [{"id": _value(report, "id"), "name": _value(report, "name"),
+                        "job_code": _value(report, "job_code")} for report in (direct_reports or [])
                        if _value(report, "id") in offered_report_ids]
     return DecisionPacket(
         request_id=request_id,

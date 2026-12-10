@@ -54,6 +54,11 @@ class StaffTaskOfferConstraintTests(TestCase):
 class StaffTaskOfferPacketTests(TestCase):
     def setUp(self):
         self.run = create_storm_hotel_run(person_count=20, seed=20261211, provider="scripted")
+        self.run.simulation_time = 17 * 3_600
+        self.run.save(update_fields=["simulation_time"])
+        self.run.staff_tasks.filter(status=StaffTask.Status.AVAILABLE).update(
+            available_at=self.run.simulation_time,
+        )
         Person.objects.filter(run=self.run).update(
             hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
         )
@@ -65,16 +70,48 @@ class StaffTaskOfferPacketTests(TestCase):
         self.assertEqual(packet["direct_reports"], [
             {"id": f"staff-cook-{index}", "name": self.run.people.get(code=f"staff-cook-{index}").name,
              "job_code": "cook"}
-            for index in range(1, 5)
+            for index in range(1, 3)
         ])
         offers = [option for option in packet["options"] if option["kind"] == "staff_task_offer"]
-        self.assertEqual(len(offers), 4)
+        self.assertEqual(len(offers), 2)
         self.assertEqual({option["target_person_id"] for option in offers},
-                         {f"staff-cook-{index}" for index in range(1, 5)})
+                         {f"staff-cook-{index}" for index in range(1, 3)})
+        self.assertEqual(packet["person"]["staff_profile"]["schedule_code"], "day_head_chef")
+        self.assertEqual(packet["person"]["staff_profile"]["duty_state"], "on_shift")
+        self.assertEqual(packet["person"]["staff_profile"]["remaining_shift_seconds"], 3_600)
         self.assertEqual(set(packet["direct_reports"][0]), {"id", "name", "job_code"})
         self.assertNotIn("location", packet["direct_reports"][0])
         self.assertNotIn("needs", packet["direct_reports"][0])
         self.assertNotIn("conditions", packet["direct_reports"][0])
+
+    def test_supervisor_offer_duration_does_not_expose_report_route_length(self):
+        runs = [create_storm_hotel_run(person_count=20, seed=20261276, provider="scripted")
+                for _ in range(2)]
+        packets = []
+        for index, run in enumerate(runs):
+            run.simulation_time = 17 * 3_600
+            run.save(update_fields=["simulation_time"])
+            run.staff_tasks.filter(status=StaffTask.Status.AVAILABLE).update(
+                available_at=run.simulation_time,
+            )
+            Person.objects.filter(run=run).update(
+                hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
+            )
+            if index == 1:
+                cook = run.people.get(code="staff-cook-1")
+                cook.location = run.locations.get(code="staff-room")
+                cook.save(update_fields=["location"])
+            boundary = freeze_decisions(run, person_codes=["staff-head-chef"])
+            packets.append(boundary.decisions.get(person__code="staff-head-chef").packet)
+
+        offers = [[option for option in packet["options"]
+                   if option["kind"] == "staff_task_offer"
+                   and option["target_person_id"] == "staff-cook-1"] for packet in packets]
+
+        self.assertEqual(len(offers[0]), 1)
+        self.assertEqual(len(offers[1]), 1)
+        self.assertEqual(offers[0][0]["estimated_duration_seconds"],
+                         offers[1][0]["estimated_duration_seconds"])
 
     def test_manager_with_no_due_task_keeps_personal_choices_without_task_offers(self):
         manager = self.run.people.get(code="staff-manager")
@@ -90,6 +127,8 @@ class StaffTaskOfferPacketTests(TestCase):
 
     def test_manager_packet_only_names_reports_eligible_for_offered_room_tasks(self):
         run = create_storm_hotel_run(person_count=100, seed=20261219, provider="scripted")
+        run.simulation_time = 17 * 3_600
+        run.save(update_fields=["simulation_time"])
         manager = run.people.get(code="staff-manager")
         manager.hunger = 0.9
         manager.save(update_fields=["hunger"])
@@ -290,6 +329,48 @@ class StaffTaskOfferPacketTests(TestCase):
         self.assertEqual(task.activities.count(), 1)
         self.assertEqual(self.run.events.filter(kind=StaffWorkEventName.OFFER_ACCEPTED.value).count(), 1)
 
+    def test_offer_acceptance_frozen_before_shift_end_conflicts_after_shift_ends(self):
+        self.run.simulation_time = 18 * 3_600 - 1
+        self.run.save(update_fields=["simulation_time"])
+        chef = self.run.people.get(code="staff-head-chef")
+        cook = self.run.people.get(code="staff-cook-1")
+        task = self.run.staff_tasks.get(code="kitchen_preparation:001")
+        event = WorldEvent.objects.create(
+            run=self.run, sequence=self.run.events.order_by("-sequence").first().sequence + 1,
+            simulation_time=self.run.simulation_time, kind=StaffWorkEventName.OFFER_CREATED.value,
+            actors=[chef.code, cook.code], location=task.target,
+            payload={"task_id": task.code, "target_person_id": cook.code},
+        )
+        task.status = StaffTask.Status.OFFERED
+        task.offered_by = chef
+        task.offered_to = cook
+        task.offer_expires_at = 18 * 3_600 + 900
+        task.causal_event = event
+        task.save(update_fields=["status", "offered_by", "offered_to", "offer_expires_at", "causal_event"])
+        boundary = freeze_decisions(self.run, person_codes=[cook.code])
+        decision = boundary.decisions.get(person=cook)
+        frozen_packet = decision.packet
+        decline = next(option for option in frozen_packet["options"]
+                       if option["kind"] == "staff_task_offer"
+                       and option["action"] == StaffTaskOfferActionName.DECLINE.value)
+        accept = {**decline, "id": decline["id"].replace(":decline", ":accept"),
+                  "action": StaffTaskOfferActionName.ACCEPT.value, "label": "Accept the task"}
+        frozen_packet["options"].append(accept)
+        decision.packet = frozen_packet
+        decision.save(update_fields=["packet"])
+        self._answer(decision, accept)
+        self.run.simulation_time = 18 * 3_600
+        self.run.save(update_fields=["simulation_time"])
+
+        _apply_boundary(boundary.pk)
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.OFFERED)
+        self.assertIsNone(task.owner_id)
+        conflict = self.run.events.get(kind=StaffWorkEventName.CLAIM_CONFLICT.value)
+        self.assertEqual(conflict.payload["conflict_reason"],
+                         StaffTaskOfferConflictName.STAFF_OFF_SHIFT.value)
+
     def test_recipient_decline_releases_task_and_cools_down_both_participants(self):
         chef = self.run.people.get(code="staff-head-chef")
         cook = self.run.people.get(code="staff-cook-1")
@@ -333,7 +414,7 @@ class StaffTaskOfferPacketTests(TestCase):
             causal_event_sequence=decline_event.sequence,
         )
         self.assertEqual(set(reopened_event.actors),
-                         {"staff-cook-2", "staff-cook-3", "staff-cook-4"})
+                         {"staff-cook-2"})
         next_boundary = self.run.boundaries.order_by("-sequence").first()
         for code in reopened_event.actors:
             request = next_boundary.decisions.get(person__code=code)
@@ -433,7 +514,7 @@ class StaffTaskOfferPacketTests(TestCase):
 
         task.refresh_from_db()
         expiry_event = self.run.events.get(kind=StaffWorkEventName.OFFER_EXPIRED.value)
-        self.assertEqual(result["simulation_time"], 64_830)
+        self.assertEqual(result["simulation_time"], self.run.simulation_time + 30)
         self.assertEqual(task.status, StaffTask.Status.AVAILABLE)
         self.assertIsNone(task.offered_by_id)
         self.assertIsNone(task.offered_to_id)
@@ -451,12 +532,12 @@ class StaffTaskOfferPacketTests(TestCase):
             causal_event_sequence=expiry_event.sequence,
         )
         self.assertEqual(set(reopened_event.actors),
-                         {"staff-cook-2", "staff-cook-3", "staff-cook-4"})
+                         {"staff-cook-2"})
         self.assertEqual(reopened_event.causal_decision_id, offer_decision.pk)
         self.assertEqual(task.causal_event_id, reopened_event.pk)
         next_boundary = self.run.boundaries.order_by("-sequence").first()
         decision_people = set(next_boundary.decisions.values_list("person__code", flat=True))
-        self.assertTrue({"staff-cook-2", "staff-cook-3", "staff-cook-4"}.issubset(decision_people))
+        self.assertIn("staff-cook-2", decision_people)
         self.assertTrue({chef.code, cook.code}.isdisjoint(decision_people))
         for code in reopened_event.actors:
             request = next_boundary.decisions.get(person__code=code)
