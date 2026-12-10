@@ -24,6 +24,7 @@ from django.db.models import TextField
 
 from world.decision import DecisionError, JevProvider
 from world.models import Boundary, DecisionRequest, Run, WorldEvent
+from world.scenario import MAX_PERSON_COUNT, MINIMUM_PERSON_COUNT
 
 
 SCRIPTED_WALL_CAP_SECONDS = 5_400
@@ -242,8 +243,10 @@ class Command(BaseCommand):
         sim_limit = options["max_simulation_seconds"]
         wall_limit = options["wall_seconds"]
         choice_limit = options["max_choice_requests"]
-        if not 1 <= person_count <= 100:
-            raise CommandError("person count must be between 1 and 100")
+        if not MINIMUM_PERSON_COUNT <= person_count <= MAX_PERSON_COUNT:
+            raise CommandError(
+                f"person count must be between {MINIMUM_PERSON_COUNT} and {MAX_PERSON_COUNT}"
+            )
         if not 0 <= seed < 2**31:
             raise CommandError("seed must be between 0 and 2147483647")
         if sim_limit <= 0 or wall_limit <= 0:
@@ -312,6 +315,7 @@ class Command(BaseCommand):
         provider_attempts = []
         last_history_window = None
         last_history = None
+        previous_elapsed_wall = 0.0
 
         while time.monotonic() < deadline:
             pending = detail.get("pending_decisions", [])
@@ -424,8 +428,11 @@ class Command(BaseCommand):
                 "post_request_observation_seconds": observation_seconds,
             }
             elapsed_wall = time.monotonic() - started
+            harness_wall_delta = elapsed_wall - previous_elapsed_wall
+            previous_elapsed_wall = elapsed_wall
             record["elapsed_simulation_seconds"] = elapsed_simulation
             record["elapsed_wall_seconds"] = elapsed_wall
+            record["harness_wall_delta_seconds"] = harness_wall_delta
             record["window"] = current_window
             rows.append(record)
             sample = window_samples.setdefault(record["window"], {
@@ -436,8 +443,10 @@ class Command(BaseCommand):
                 "provider_attempt_seconds": [], "history": last_history, "memory": memory,
                 "request_metrics": [],
                 "diagnostic_seconds": 0.0,
+                "harness_wall_seconds": 0.0,
             })
             sample["wall_seconds"] += pulse_wall_seconds
+            sample["harness_wall_seconds"] += harness_wall_delta
             sample["api_calls"] += len(pulse_requests)
             sample["engine_seconds"] += action_metrics.get("engine_seconds", 0.0)
             sample["sql_seconds"] += pulse_sql_seconds
@@ -491,6 +500,11 @@ class Command(BaseCommand):
             "final_simulation_time": detail.get("simulation_time"),
             "final_status": detail.get("status"),
             "trace_sql": options["trace_sql"],
+            "window_axis": "elapsed simulated time since run creation; world clock begins at 18:00",
+            "harness_wall_scope": (
+                "monotonic command elapsed time; includes bootstrap, API calls and profiling work, "
+                "but not TCP, Vite, browser rendering or the React polling interval"
+            ),
             "sql_capture_note": "connection.execute_wrapper timing adds observer overhead"
             if options["trace_sql"] else "SQL statements were not individually timed",
             "memory_metric": _memory_reading()["metric"],
@@ -550,15 +564,19 @@ class Command(BaseCommand):
             gaps = sample["simulation_gaps"]
             positive = sum(gap for gap in gaps if gap > 0)
             summaries[name] = {
-                "wall_seconds_in_window": round(sample["wall_seconds"], 3),
+                "api_request_seconds_in_window": round(sample["wall_seconds"], 3),
+                "harness_elapsed_wall_seconds_in_window": round(sample["harness_wall_seconds"], 3),
                 "boundaries": sample["boundaries"], "decisions": sample["decisions"],
                 "api_actions": sample["api_calls"], "engine_seconds": round(sample["engine_seconds"], 3),
                 "sql_seconds": round(sample["sql_seconds"], 3),
-                "wall_seconds_per_simulated_minute": round(
+                "api_request_seconds_per_simulated_minute": round(
                     sample["wall_seconds"] / (sample["simulation_seconds_advanced"] / 60), 3
                 ) if sample["simulation_seconds_advanced"] else None,
+                "harness_elapsed_wall_seconds_per_simulated_minute": round(
+                    sample["harness_wall_seconds"] / (sample["simulation_seconds_advanced"] / 60), 3
+                ) if sample["simulation_seconds_advanced"] else None,
                 "sql_queries": sample["sql_queries"], "sql_writes": sample["sql_writes"],
-                "same_time_pulses": sum(gap == 0 for gap in gaps),
+                "zero_time_api_pulses": sum(gap == 0 for gap in gaps),
                 "same_time_simulation_boundaries": sample["same_time_boundaries"],
                 "one_second_gaps": sum(gap == 1 for gap in gaps),
                 "minimum_positive_gap_seconds": min((gap for gap in gaps if gap > 0), default=None),

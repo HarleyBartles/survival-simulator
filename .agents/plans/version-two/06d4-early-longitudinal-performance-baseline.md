@@ -10,7 +10,7 @@ Produce a reproducible, bounded comparison of scripted 100-person simulation wor
 
 - `world.services.advance_run` reloads a run, builds a database-backed SimPy snapshot, advances to the next boundary, and transactionally persists changed people, activities and events. It then freezes person-specific decisions at meaningful boundaries.
 - `resolve_decisions` processes decisions sequentially. `JevProvider` can make up to three transport attempts per choice and runs outside the state-application transaction. Provider wait is not logical simulation time.
-- The React playback loop calls resolve/advance and then refreshes run detail and the run list. A Django test client can measure these endpoint/query costs and response sizes, but does not include TCP, Vite, browser rendering or animation.
+- The React playback loop calls resolve/advance and then refreshes run detail and the run list. The Django test-client harness measures those endpoint/query costs, response sizes and its own monotonic elapsed rate, but does not include TCP, Vite, browser rendering, animation or the UI's 450/650 ms polling delay. Report harness elapsed and API request time separately; neither is a browser playback rate.
 - The database stores relational live state plus boundaries, decisions, evidence, activities, staff tasks, room visits and world events. It does not store full-world JSON snapshots at each boundary. Measure actual table rows and serialized payload bytes instead of describing this as snapshot growth.
 - No per-boundary wall, engine, provider, query, memory or storage telemetry currently exists. Keep measurement opt-in and outside normal application requests. Do not add per-run schema fields or a permanent metrics service for this diagnostic.
 
@@ -20,7 +20,7 @@ Implement an opt-in Django management command in `world/management/commands/prof
 
 Capture separate monotonic durations for:
 
-- The overall resolve, advance, run-detail and run-list HTTP calls, including status and response bytes.
+- The overall resolve, advance, run-detail and run-list HTTP calls, including status and response bytes. Report API request seconds per simulated minute separately from harness elapsed seconds per simulated minute, which includes bootstrap and measurement work but not UI polling or browser/network time.
 - `advance_to_next_boundary` engine execution and the enclosing advance service/request. Treat the difference as persistence and serialization only when instrumentation supports that attribution; otherwise label it residual request time.
 - Each `connection.execute_wrapper` database statement duration, statement count, and aggregate SQL time per request/window. Record normalized statement fingerprints and operation types, never parameters, credentials, packet contents or raw Jev request/response data. Make detailed SQL capture optional because wrapper overhead itself can distort small statements.
 - Each Jev transport attempt, total choice duration, retry count, provider error category and returned token usage when present. Do not log secrets or full provider payloads. Scripted mode records choice counts and zero provider wait distinctly.
