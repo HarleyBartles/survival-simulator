@@ -5,7 +5,13 @@ async function api(path, options = {}) {
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options,
   })
-  const value = await response.json()
+  const body = await response.text()
+  let value
+  try {
+    value = body ? JSON.parse(body) : {}
+  } catch {
+    value = { message: `The server returned an unreadable response (${response.status}).` }
+  }
   if (!response.ok) throw new Error(value.message || value.error || `Request failed (${response.status})`)
   return value
 }
@@ -204,6 +210,7 @@ function PersonPanel({ person, detail, onClose }) {
 
   const party = person.party_code ? person.party_code.replace('party-', 'Party ') : null
   const activity = person.activity
+  const roomVisit = person.room_visit
 
   return <section className="panel person-panel">
     <div className="panel-heading">
@@ -244,6 +251,14 @@ function PersonPanel({ person, detail, onClose }) {
         <span>{activity.stage === 'travel' ? `At ${person.location_name} · planned for ${activity.target}` : activity.target}</span>
         <span>{activity.remaining_seconds}s left in this step</span>
       </div>}
+      {roomVisit && <div className="work-task-card room-visit-card">
+        <div className="eyebrow">{roomVisit.role === 'requester' ? 'Housekeeping room visit' : 'Housekeeping request'}</div>
+        <strong>{roomVisit.role === 'requester' ? roomVisit.room : `At ${roomVisit.room}`}</strong>
+        <span>{roomVisit.role === 'requester'
+          ? `${roomVisit.status.replaceAll('_', ' ')} · deadline ${formatClock(roomVisit.deadline_at)}`
+          : `${roomVisit.response.replaceAll('_', ' ')} · from ${roomVisit.requester_name}`}</span>
+        {roomVisit.latest_outcome && <span>Latest outcome: {roomVisit.latest_outcome.outcome.replaceAll('_', ' ')}</span>}
+      </div>}
     </div>
     <div className="detail-scroll">
       <h3>Current understanding</h3>
@@ -282,6 +297,17 @@ function PersonPanel({ person, detail, onClose }) {
           <div className="fact-source">Started {item.started_at}s · caused by decision {item.causal_decision_id || '—'}</div>
         </article>)}
       </div>}
+      {detail?.room_visits?.length > 0 && <>
+        <h3>Housekeeping visits</h3>
+        <div className="fact-list">{[...detail.room_visits].reverse().map((visit, index) =>
+          <article className="fact-card" key={`${visit.id}-${visit.role}-${index}`}>
+            <div className="fact-main"><strong>{visit.room} · {visit.status.replaceAll('_', ' ')}</strong>
+              <span>{visit.role === 'occupant' ? visit.response.replaceAll('_', ' ') : 'Requester'}</span></div>
+            <div className="fact-source">Requested {formatSimulationTime(visit.requested_at)}
+              {visit.latest_outcome && ` · ${visit.latest_outcome.outcome.replaceAll('_', ' ')} at ${formatSimulationTime(visit.latest_outcome.time)}`}
+            </div>
+          </article>)}</div>
+      </>}
     </div>
   </section>
 }
@@ -316,6 +342,13 @@ export default function App() {
     if (selectedId && !value.people.some((person) => person.id === selectedId)) setSelectedId(null)
     await refreshRuns()
   }, [floor, refreshRuns, selectedId])
+
+  const selectRun = async (id) => {
+    if (!id) return
+    setError('')
+    try { await loadRun(id) }
+    catch (reason) { setError(reason.message) }
+  }
 
   useEffect(() => { refreshRuns().catch((reason) => setError(reason.message)) }, [refreshRuns])
   useEffect(() => {
@@ -401,7 +434,7 @@ export default function App() {
       </a>
       <div className="run-picker">
         <label htmlFor="run-select">RUN</label>
-        <select id="run-select" value={run?.id || ''} onChange={(event) => event.target.value && loadRun(event.target.value)}>
+        <select id="run-select" value={run?.id || ''} onChange={(event) => selectRun(event.target.value)}>
           <option value="">Choose a run</option>
           {runs.map((item) => <option value={item.id} key={item.id}>Run {item.id} · {item.clock} · {item.status}</option>)}
         </select>

@@ -1,21 +1,100 @@
 import json
+from unittest.mock import patch
 
 from django.db.models.deletion import RestrictedError
 from django.test import TestCase
 from django.urls import reverse
 
-from world.codex import CONTRACT_ID, CONTRACT_VERSION
+from world.codex import (ActivityKindName, ActivityStageName, CONTRACT_ID, CONTRACT_VERSION,
+                         RoomVisitEventName, StaffWorkName)
 from world.map_layout import SELECTED_MARKER_RADIUS, grid_capacity, marker_grid_for
-from world.models import Activity, Evidence, Person, Run, StaffTask, WorldEvent
+from world.models import (Activity, Evidence, Person, RoomVisitRequest, RoomVisitResponse, Run,
+                          StaffTask, WorldEvent)
 from world.knowledge import EvidenceKind
 from world.services import (_current_evidence_for_people, _knowledge_for_people,
-                            create_run, record_corrective_evidence, route_between)
+                            create_room_visit_request, create_run, record_corrective_evidence,
+                            route_between)
+from world.scenario import create_storm_hotel_run
+from world.scenario_contract import ROOM_VISIT_RESPONSE_WINDOW_SECONDS
 
 
 MINIMUM_MARKER_CLEARANCE = 2
 
 
 class HotelRunApiTests(TestCase):
+    def test_room_visit_projection_exposes_only_each_participants_own_response(self):
+        run = create_storm_hotel_run(person_count=20, seed=20261242, provider="scripted")
+        housekeeper = run.people.get(job_code="housekeeper")
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        task = run.staff_tasks.filter(
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+        ).order_by("code").first()
+        other_room = run.locations.exclude(pk=task.target_id).filter(code__startswith="room-").first()
+        for guest in guests[2:]:
+            guest.location = other_room
+        guests[0].location = task.target
+        guests[1].location = task.target
+        Person.objects.bulk_update(guests, ["location"])
+        task.status = StaffTask.Status.CLAIMED
+        task.owner = housekeeper
+        task.save(update_fields=["status", "owner"])
+        activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=task.template_code, status=Activity.Status.WAITING_ACCESS,
+            origin=housekeeper.location, target=task.target, route=[], route_index=0,
+            stage=ActivityStageName.ACCESS_CHECK.value, created_sequence=1,
+            started_at=run.simulation_time, due_at=run.simulation_time + ROOM_VISIT_RESPONSE_WINDOW_SECONDS,
+            duration_seconds=600, remaining_seconds=600, open_token=housekeeper.code,
+            staff_task=task,
+        )
+        arrival = WorldEvent.objects.create(
+            run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
+            simulation_time=run.simulation_time,
+            kind=RoomVisitEventName.ARRIVED.value, actors=[housekeeper.code], location=task.target,
+            payload={"activity_id": str(activity.pk), "task_id": task.code},
+        )
+        visit = create_room_visit_request(
+            run=run, requester=housekeeper, task=task, activity=activity,
+            requested_at=run.simulation_time, arrival_event=arrival,
+        )
+        allowed = visit.responses.get(person=guests[0])
+        allowed.status = RoomVisitResponse.Status.ALLOWED
+        allowed.responded_at = run.simulation_time
+        allowed.save(update_fields=["status", "responded_at"])
+
+        run_detail = self.client.get(reverse("run-detail", args=[run.pk])).json()
+        people = {person["id"]: person for person in run_detail["people"]}
+        visitor_view = people[housekeeper.code]["room_visit"]
+        first_guest_view = people[guests[0].code]["room_visit"]
+        second_guest_view = people[guests[1].code]["room_visit"]
+
+        self.assertEqual(visitor_view["role"], "requester")
+        self.assertEqual(visitor_view["status"], RoomVisitRequest.Status.PENDING)
+        self.assertNotIn("responses", visitor_view)
+        self.assertNotIn(guests[0].name, str(visitor_view))
+        self.assertEqual(first_guest_view["role"], "occupant")
+        self.assertEqual(first_guest_view["response"], RoomVisitResponse.Status.ALLOWED)
+        self.assertNotIn(guests[1].name, str(first_guest_view))
+        self.assertEqual(second_guest_view["response"], RoomVisitResponse.Status.PENDING)
+        self.assertNotIn(guests[0].name, str(second_guest_view))
+        self.assertIsNone(people[guests[2].code]["room_visit"])
+
+        first_person_detail = self.client.get(
+            reverse("person-detail", args=[run.pk, guests[0].code]),
+        ).json()
+        self.assertEqual(len(first_person_detail["room_visits"]), 1)
+        self.assertEqual(first_person_detail["room_visits"][0]["response"],
+                         RoomVisitResponse.Status.ALLOWED)
+        self.assertNotIn(guests[1].name, str(first_person_detail["room_visits"]))
+
+    @patch("world.middleware.pending_migrations", return_value=["world.0024_example"])
+    def test_api_reports_pending_schema_migrations_before_serving_run_data(self, _pending_migrations):
+        response = self.client.get(reverse("run-list"))
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["error"], "schema_migrations_pending")
+        self.assertIn("python manage.py migrate", response.json()["message"])
+
     def test_run_projection_shows_work_schedule_and_only_owners_task_in_person_detail(self):
         run = create_run(person_count=12, seed=20261224, provider="scripted")
         task = run.staff_tasks.get(status=StaffTask.Status.AVAILABLE)
@@ -322,6 +401,12 @@ class HotelRunApiTests(TestCase):
                     self.assertGreaterEqual(distance_squared, minimum_spacing_squared, location["id"])
         kitchen = locations["kitchen"]
         self.assertEqual(kitchen["access_roles"], ["staff"])
+        self.assertLess(locations["lounge"]["x"], locations["restaurant"]["x"])
+        for origin, destination in (("restaurant", "kitchen"), ("kitchen", "staff-room"),
+                                    ("staff-room", "reception"), ("reception", "lobby")):
+            edge = next(item for item in run["connections"]
+                        if item["origin"] == origin and item["destination"] == destination)
+            self.assertIsNotNone(edge["door"], f"{origin} to {destination} must meet at a door")
         self.assertTrue(any(edge["origin"] == "staff-room" and edge["destination"] == "kitchen"
                             for edge in run["connections"]))
         graph = {}
@@ -377,6 +462,18 @@ class HotelRunApiTests(TestCase):
                 self.assertTrue(edge["destination"].startswith("stairs-f"))
                 self.assertEqual(from_space["map_geometry"], to_space["map_geometry"])
         self.assertGreaterEqual(grid_capacity(locations["corridor-f0"]["map_geometry"]), 100)
+
+        ground_floor = [item for item in locations.values() if item["floor"] == 0]
+        for index, first in enumerate(ground_floor):
+            first_box = first["map_geometry"]
+            for second in ground_floor[index + 1:]:
+                second_box = second["map_geometry"]
+                overlap_x = min(first_box["x"] + first_box["width"],
+                                second_box["x"] + second_box["width"]) - max(first_box["x"], second_box["x"])
+                overlap_y = min(first_box["y"] + first_box["height"],
+                                second_box["y"] + second_box["height"]) - max(first_box["y"], second_box["y"])
+                self.assertFalse(overlap_x > 0 and overlap_y > 0,
+                                 f"{first['id']} overlaps {second['id']}")
 
     def test_run_detail_exposes_the_saved_travel_route_without_moving_the_person(self):
         run = create_run(person_count=12, seed=20261209, provider="scripted")

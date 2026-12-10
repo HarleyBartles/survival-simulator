@@ -1,6 +1,6 @@
 # Stage 6b.2: Housekeeping visits and room access
 
-Status: in progress on `codex/v2-housekeeping-room-visits`.
+Status: implementation and automated verification complete on `codex/v2-housekeeping-room-visits`; final browser inspection and independent review remain.
 
 JIT baseline: `codex/version-2-simpy@ccb34db` (PR #62 merged). The reviewed scope and defaults below were refreshed against that source before implementation.
 
@@ -10,7 +10,7 @@ Feature map: [V2 simulation feature map](../../../docs/v2/feature-map.md), house
 
 Governing constraints: [V2 simulation invariants](../../../docs/v2/simulation-invariants.md), especially 1-8 and 10-16
 
-Accepted decisions: [ADR-0010](../../../docs/decisions/0010-shared-staff-tasks-and-housekeeping-entry.md) and [ADR-0015](../../../docs/decisions/0015-explicit-staff-reporting-and-role-work.md)
+Accepted decisions: [ADR-0010](../../../docs/decisions/0010-shared-staff-tasks-and-housekeeping-entry.md), [ADR-0015](../../../docs/decisions/0015-explicit-staff-reporting-and-role-work.md), and [ADR-0023](../../../docs/decisions/0023-persist-scoped-room-visit-requests.md)
 
 ## Goal
 
@@ -84,31 +84,33 @@ Prove that the shared staff-work lifecycle can run housekeeping without a separa
 
 ### Task 1: Generate typed per-room work
 
-- [ ] Add typed work target scope for a fixed hotel location and the generated set of guest rooms; resolve it in scenario task generation without checking the current staff role in a behavior loop.
-- [ ] Generate one deterministic cleaning occurrence per guest room for the first morning round; keep it distinct from the existing daily kitchen occurrences.
-- [ ] Verify housekeeper-only eligibility, known/reachable/access-allowed target filtering, option-count bounds, mixed need/task choices and same-seed task schedule.
-- [ ] Write tests first and demonstrate a target-scope/privacy negative fails for the intended reason before implementing.
+- [x] Add typed work target scope for a fixed hotel location and the generated set of guest rooms; resolve it in scenario task generation without checking the current staff role in a behavior loop.
+- [x] Generate one deterministic cleaning occurrence per guest room for the first morning round; keep it distinct from the existing daily kitchen occurrences.
+- [x] Verify housekeeper-only eligibility, known/reachable/access-allowed target filtering, option-count bounds, mixed need/task choices and same-seed task schedule.
+- [x] Write tests first and demonstrate a target-scope negative fails for the intended reason before implementing.
 
 ### Task 2: Persist visits and person-specific responses
 
-- [ ] Add a typed durable room-visit request linked to its task/activity, target, request time, deadline, recipients, status and decision cause; add model constraints for same-run and single-active-request invariants where enforceable.
-- [ ] Generate private response choices for each guest physically present when the knock occurs; interrupt ordinary in-room activities so each occupant can answer, refuse or ignore.
-- [ ] Keep guest packets limited to the request message and the owner's own state; keep the housekeeper's packet free of hidden occupancy and other guests' responses.
-- [ ] Add migration, frozen-boundary, privacy, multiple-occupant and interruption tests, including demonstrated red/green behavior.
+- [x] Add a typed durable room-visit request linked to its task/activity, target, request time, deadline, recipients, status and decision cause; add model constraints for same-run and single-active-request invariants where enforceable.
+- [x] Generate private response choices for each guest physically present when the knock occurs; interrupt ordinary in-room activities so each occupant can answer, refuse or ignore.
+- [x] Keep guest packets limited to the request message and the owner's own state; keep the housekeeper's packet free of hidden occupancy and other guests' responses.
+- [x] Add migration, frozen-boundary, privacy, multiple-occupant and interruption tests, including demonstrated red/green behavior.
 
 ### Task 3: Resolve access, timeouts and cleaning outcomes
 
-- [ ] Persist the response deadline and reconstruct SimPy timeouts/response conditions from database state; process exact-deadline answer and timeout deterministically.
-- [ ] Allow entry only after all present guests consent or after the housekeeper explicitly chooses the work key following no answer; an observed refusal blocks access.
-- [ ] Resolve physical occupancy only at entry. If work-key entry reveals a silent occupant, record the observation and do not clean without explicit consent.
-- [ ] Run cleaning as timed shared staff work. Record completed, refused, skipped or no-answer outcomes with causal links; defer unchanged visits so they cannot immediately repeat for the same worker.
-- [ ] Test empty, allowed, refused, ignored-empty, ignored-occupied, multi-occupant, restart/reconstruction and same-time boundary cases. Demonstrate a negative access test fails for the intended reason.
+- [x] Persist the response deadline and reconstruct SimPy timeouts/response conditions from database state; process exact-deadline answer and timeout deterministically.
+- [x] Allow entry only after all present guests consent or after the housekeeper explicitly chooses the work key following no answer; an observed refusal blocks access.
+- [x] Resolve physical occupancy only at entry. If work-key entry reveals a silent occupant, record the observation and do not clean without explicit consent.
+- [x] Run cleaning as timed shared staff work. Record completed, refused, skipped or no-answer outcomes with causal links; defer unchanged visits so they cannot immediately repeat for the same worker.
+- [x] Test empty, allowed, refused, ignored-empty, ignored-occupied, multi-occupant, reconstructed deadline and same-time boundary cases. Demonstrate a negative access test fails for the intended reason.
 
 ### Task 4: Inspect, validate and close
 
-- [ ] Expose the active visit/request and latest typed outcome through person/run API projections and the React inspection surface without leaking other guests' private responses.
+- [x] Refuse API access while database migrations are pending, surface run-load errors in the picker, and add a prompted command for authorized incompatible-run cleanup; verify using a freshly migrated database and a newly created selectable run.
+- [x] Arrange the ground-floor lounge, restaurant, kitchen, staff room and reception as adjacent physical spaces that match the approved staff/service topology; verify doors, non-overlap and capacity in the 100-person map projection.
+- [x] Expose the active visit/request and latest typed outcome through person/run API projections and the React inspection surface without leaking other guests' private responses.
 - [ ] Inspect representative small and 100-person runs in the browser when practical; verify dots reflect recorded locations and routes only.
-- [ ] Run focused behavior suites, migration checks, Django checks, the complete backend suite, frontend lint/build and `git diff --check`.
+- [x] Run focused behavior suites, migration checks, Django checks, the complete backend suite, frontend lint/build and `git diff --check`.
 - [ ] Refresh the feature map, roadmap, ADR if needed, and this plan from evidence; obtain a fresh exact-head independent review and merge only after green review and available checks.
 
 ## Recommended defaults for the first implementation

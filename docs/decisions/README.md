@@ -17,7 +17,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0007](0007-sourced-family-sightings-and-temporary-care.md) | Record sourced family sightings and temporary care | Accepted |
 | [0008](0008-purposeful-leisure-after-downtime.md) | Offer purposeful leisure after downtime | Accepted |
 | [0009](0009-separate-room-knowledge-and-entry-permission.md) | Separate room knowledge from entry permission | Accepted, amended by 0010 |
-| [0010](0010-shared-staff-tasks-and-housekeeping-entry.md) | Shared staff tasks and housekeeping entry | Accepted |
+| [0010](0010-shared-staff-tasks-and-housekeeping-entry.md) | Shared staff tasks and housekeeping entry | Accepted, amended by 0023 |
 | [0011](0011-location-offerings-as-data.md) | Define place activities as scenario data | Accepted |
 | [0012](0012-record-observed-co-presence-as-causal-events.md) | Record visible co-presence as person-specific event observations | Accepted |
 | [0013](0013-use-exclusively-owned-run-state.md) | Use exclusively owned mutable state within a simulation run | Accepted |
@@ -30,6 +30,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0020](0020-person-specific-current-understanding.md) | Derive person-specific current understanding from explicit evidence | Accepted |
 | [0021](0021-choose-intention-and-first-activity-together.md) | Choose an intention and first activity together | Accepted |
 | [0022](0022-record-engine-owned-activity-outcomes.md) | Record engine-owned activity outcomes and recovery | Accepted |
+| [0023](0023-persist-scoped-room-visit-requests.md) | Persist scoped room-visit requests and private responses | Accepted |
 
 ## Writing and changing decisions
 

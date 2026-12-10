@@ -7,7 +7,7 @@ import simpy
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityEventName, ActivityFailureReason, ActivityStageName,
                          ActivityStatusName, PressureName, StaffWorkEventName,
-                         StaffWorkName, StaffWorkStatusName, STAFF_WORK_DEFINITIONS)
+                         RoomVisitEventName, StaffWorkName, StaffWorkStatusName, STAFF_WORK_DEFINITIONS)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 
 
@@ -45,6 +45,7 @@ def advance_to_next_boundary(snapshot):
     people = {person["id"]: person for person in state["people"]}
     locations = {location["id"]: location for location in state["locations"]}
     work_tasks = {task["id"]: task for task in state.get("staff_tasks", [])}
+    room_visits = state.get("room_visit_requests", [])
     state["events"] = []
     resources = {}
     for location in state["locations"]:
@@ -88,7 +89,23 @@ def advance_to_next_boundary(snapshot):
                 if activity["route_index"] < len(route):
                     activity["remaining_seconds"] = route[activity["route_index"]]["seconds"]
                 else:
-                    activity["stage"] = ActivityStageName.SERVICE.value
+                    activity["stage"] = (ActivityStageName.ACCESS_CHECK.value
+                                          if (staff_task
+                                              and staff_task["template_code"]
+                                              == StaffWorkName.GUEST_ROOM_CLEANING.value
+                                              and target.get("party_code"))
+                                          else ActivityStageName.SERVICE.value)
+
+            if (staff_task and staff_task["template_code"] == StaffWorkName.GUEST_ROOM_CLEANING.value
+                    and activity["stage"] == ActivityStageName.ACCESS_CHECK.value):
+                activity["status"] = ActivityStatusName.WAITING_ACCESS.value
+                activity["remaining_seconds"] = activity["duration_seconds"]
+                state["events"].append({
+                    "kind": RoomVisitEventName.ARRIVED.value, "time": env.now,
+                    "person_id": person["id"], "activity_id": activity["id"],
+                    "task_id": staff_task["id"], "location_id": activity["target_location_id"],
+                })
+                return
 
             if not staff_task and activity["activity_code"] not in target.get("activities", []):
                 activity["status"] = ActivityStatusName.FAILED.value
@@ -179,6 +196,16 @@ def advance_to_next_boundary(snapshot):
     while env.peek() == now:
         env.step()
 
+    if any(event["kind"] == RoomVisitEventName.ARRIVED.value and event["time"] == now
+           for event in state["events"]):
+        for activity in active:
+            if activity["status"] == ActivityStatusName.RUNNING.value:
+                activity["remaining_seconds"] = max(0, activity.get("_stage_due_at", now) - now)
+            activity.pop("_stage_started_at", None)
+            activity.pop("_stage_due_at", None)
+        state.pop("interruptions", None)
+        return state
+
     if any(event["kind"] == ActivityEventName.FAILED.value and event["time"] == now
            for event in state["events"]):
         for activity in active:
@@ -227,7 +254,10 @@ def advance_to_next_boundary(snapshot):
                 threshold_deadlines.append((now + deadline, person["id"], need))
     earliest_threshold = min((item[0] for item in threshold_deadlines), default=float("inf"))
     earliest_task_time = min(task_deadlines, default=float("inf"))
-    next_time = min(physical_next_time, earliest_threshold, earliest_task_time)
+    visit_deadlines = [(request["deadline_at"], request) for request in room_visits
+                       if request["status"] == "pending" and request["deadline_at"] >= now]
+    earliest_visit_time = min((item[0] for item in visit_deadlines), default=float("inf"))
+    next_time = min(physical_next_time, earliest_threshold, earliest_task_time, earliest_visit_time)
     if next_time == float("inf"):
         state["no_future_work"] = True
         return state
@@ -280,6 +310,15 @@ def advance_to_next_boundary(snapshot):
     for _, person_id, pressure in due_thresholds:
         state["events"].append({"kind": "pressure_threshold_reached", "time": next_time,
                                 "person_id": person_id, "pressure": pressure})
+    for deadline, request in sorted(visit_deadlines, key=lambda item: (item[0], item[1]["id"])):
+        if deadline == next_time:
+            state["events"].append({
+                "kind": RoomVisitEventName.DEADLINE_REACHED.value, "time": next_time,
+                "person_id": request["requester_id"], "activity_id": request["activity_id"],
+                "task_id": request["task_id"], "request_id": request["id"],
+                "location_id": request["target_location_id"],
+                "causal_event_sequence": request["causal_event_sequence"],
+            })
 
     for activity in completed_activities:
         person = people[activity["person_id"]]
