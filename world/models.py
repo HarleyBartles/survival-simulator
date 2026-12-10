@@ -1,8 +1,9 @@
 from django.db import models
 from django.db.models import Q
 
-from world.codex import (ActivityStageName, ActivityStatusName, SettingName,
-                         StaffJobName, STAFF_JOB_DEFINITIONS)
+from world.codex import (ActivityKindName, ActivityStageName, ActivityStatusName, SettingName,
+                         StaffJobName, StaffWorkName, StaffWorkStatusName,
+                         STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS)
 from world.knowledge import EVIDENCE_KIND_CHOICES, EVIDENCE_SUBJECT_KIND_CHOICES
 from world.pressures import PRESSURE_DECIMAL_PLACES
 from world.scenario_contract import BOOTSTRAP_RULESET_ID
@@ -129,7 +130,8 @@ class Activity(models.Model):
 
     run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="activities")
     person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name="activities")
-    kind = models.CharField(max_length=40)
+    kind = models.CharField(max_length=40,
+                            choices=[(item.value, item.value) for item in ActivityKindName])
     activity_code = models.CharField(max_length=40, blank=True)
     status = models.CharField(max_length=24, choices=Status.choices, default=Status.QUEUED)
     origin = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="activities_from")
@@ -147,6 +149,8 @@ class Activity(models.Model):
     open_token = models.CharField(max_length=80, null=True, blank=True)
     causal_decision = models.ForeignKey("DecisionRequest", on_delete=models.SET_NULL,
                                         null=True, blank=True, related_name="activities")
+    staff_task = models.ForeignKey("StaffTask", on_delete=models.PROTECT, null=True, blank=True,
+                                   related_name="activities")
 
     class Meta:
         constraints = [
@@ -156,6 +160,64 @@ class Activity(models.Model):
             models.Index(fields=["run", "status", "due_at"]),
             models.Index(fields=["run", "person", "created_sequence"]),
         ]
+
+
+class StaffTask(models.Model):
+    class Status(models.TextChoices):
+        SCHEDULED = StaffWorkStatusName.SCHEDULED.value, "Scheduled"
+        AVAILABLE = StaffWorkStatusName.AVAILABLE.value, "Available"
+        CLAIMED = StaffWorkStatusName.CLAIMED.value, "Claimed"
+        PAUSED = StaffWorkStatusName.PAUSED.value, "Paused"
+        COMPLETE = StaffWorkStatusName.COMPLETE.value, "Complete"
+        FAILED = StaffWorkStatusName.FAILED.value, "Failed"
+        EXPIRED = StaffWorkStatusName.EXPIRED.value, "Expired"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="staff_tasks")
+    code = models.CharField(max_length=100)
+    template_code = models.CharField(max_length=40,
+                                     choices=[(item.value, item.value) for item in StaffWorkName])
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.SCHEDULED)
+    target = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="staff_tasks")
+    available_at = models.PositiveBigIntegerField()
+    expires_at = models.PositiveBigIntegerField()
+    owner = models.OneToOneField(Person, on_delete=models.PROTECT, null=True, blank=True,
+                                 related_name="owned_staff_task")
+    causal_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT, null=True, blank=True,
+                                     related_name="staff_tasks")
+    causal_decision = models.ForeignKey("DecisionRequest", on_delete=models.SET_NULL,
+                                        null=True, blank=True, related_name="claimed_staff_tasks")
+    completed_at = models.PositiveBigIntegerField(null=True, blank=True)
+    review_at = models.PositiveBigIntegerField(null=True, blank=True)
+    review_decision = models.ForeignKey("DecisionRequest", on_delete=models.SET_NULL,
+                                        null=True, blank=True, related_name="reviewed_staff_tasks")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_staff_task_code"),
+            models.CheckConstraint(
+                condition=(Q(status__in=[StaffWorkStatusName.CLAIMED.value,
+                                         StaffWorkStatusName.PAUSED.value], owner__isnull=False)
+                           | Q(status__in=[StaffWorkStatusName.SCHEDULED.value,
+                                          StaffWorkStatusName.AVAILABLE.value,
+                                          StaffWorkStatusName.COMPLETE.value,
+                                          StaffWorkStatusName.FAILED.value,
+                                          StaffWorkStatusName.EXPIRED.value], owner__isnull=True)),
+                name="staff_task_owner_matches_status",
+            ),
+        ]
+        indexes = [models.Index(fields=["run", "status", "available_at"])]
+
+
+class StaffTaskResponse(models.Model):
+    task = models.ForeignKey(StaffTask, on_delete=models.CASCADE, related_name="responses")
+    person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name="staff_task_responses")
+    deferred_until = models.PositiveBigIntegerField()
+    causal_decision = models.ForeignKey("DecisionRequest", on_delete=models.SET_NULL,
+                                        null=True, blank=True, related_name="deferred_staff_tasks")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["task", "person"], name="one_staff_task_response")]
+        indexes = [models.Index(fields=["person", "deferred_until"])]
 
 
 class Boundary(models.Model):

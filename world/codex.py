@@ -7,9 +7,10 @@ from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictInt, field
                       model_validator)
 
 from world.knowledge import KnownEvidence, KnownUnderstanding
+from world.scenario_contract import LIVE_START
 
 
-CONTRACT_VERSION = 10
+CONTRACT_VERSION = 11
 CONTRACT_ID = "hotel-person-decision"
 
 
@@ -41,6 +42,11 @@ class ActivityStatusName(StrEnum):
     CANCELLED = "cancelled"
 
 
+class ActivityKindName(StrEnum):
+    PERSONAL_ACTIVITY = "pursue_activity"
+    STAFF_WORK = "staff_task"
+
+
 class ActivityStageName(StrEnum):
     TRAVEL = "travel"
     SERVICE = "service"
@@ -54,6 +60,10 @@ class ActivityEventName(StrEnum):
     COMPLETED = "activity_completed"
     INTERRUPTED = "activity_interrupted"
     FAILED = "activity_failed"
+
+
+class DecisionEventName(StrEnum):
+    APPLIED = "decision_applied"
 
 
 class SettingName(StrEnum):
@@ -100,6 +110,41 @@ class StaffJobName(StrEnum):
     COOK = "cook"
 
 
+class StaffWorkName(StrEnum):
+    KITCHEN_PREPARATION = "kitchen_preparation"
+
+
+class StaffWorkStatusName(StrEnum):
+    SCHEDULED = "scheduled"
+    AVAILABLE = "available"
+    CLAIMED = "claimed"
+    PAUSED = "paused"
+    COMPLETE = "complete"
+    FAILED = "failed"
+    EXPIRED = "expired"
+
+
+class StaffWorkActionName(StrEnum):
+    ACCEPT = "accept"
+    RESUME = "resume"
+    RELEASE = "release"
+    DEFER = "defer"
+
+
+class StaffWorkEventName(StrEnum):
+    AVAILABLE = "staff_task_available"
+    ACCEPTED = "staff_task_accepted"
+    DEFERRED = "staff_task_deferred"
+    PAUSED = "staff_task_paused"
+    RESUMED = "staff_task_resumed"
+    RELEASED = "staff_task_released"
+    COMPLETED = "staff_task_completed"
+    FAILED = "staff_task_failed"
+    CLAIM_CONFLICT = "staff_task_claim_conflict"
+    REVIEW_DUE = "staff_task_review_due"
+    EXPIRED = "staff_task_expired"
+
+
 class TypedModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -143,6 +188,18 @@ class TraitDefinition(TypedModel):
 class StaffJobDefinition(TypedModel):
     title: str
     department: DepartmentName
+
+
+class StaffWorkDefinition(TypedModel):
+    meaning: str
+    eligible_jobs: tuple[StaffJobName, ...]
+    location_code: str
+    duration_seconds: int = Field(gt=0, strict=True)
+    review_interval_seconds: int = Field(gt=0, strict=True)
+    first_available_at: int = Field(default=LIVE_START, ge=0, strict=True)
+    recurrence_interval_seconds: int = Field(gt=0, strict=True)
+    occurrence_count: int = Field(gt=0, strict=True)
+    completion_outcome: str
 
 
 class StaffSupervisor(TypedModel):
@@ -199,6 +256,11 @@ CODEX = {
     "reachable_location": "A location connected by a currently available hotel route from the person's current position.",
     "option": "A specific opportunity eligible for this person now and offered to Jev.",
     "activity": "Timed engine work that carries out a selected option and can be interrupted.",
+    "activity_kind": "Personal pressure-backed activity or accepted staff work; each is timed through the shared lifecycle.",
+    "staff_work_definition": "A typed recurring work pattern describing eligible jobs, location, timing, duration, review interval, and completion meaning.",
+    "staff_task": "One scheduled occurrence of staff work with current availability, optional single owner, status, expiry, and causal source.",
+    "staff_task_action": "Accept claims an available task; resume restarts its paused activity; release clears its owner; defer retains ownership until a declared review time.",
+    "staff_task_status": "Scheduled, available, claimed, paused, complete, failed, or expired; claimed and paused tasks have exactly one owner.",
     "facility": "A place feature that makes one or more typed activities possible.",
     "setting": "A codex-defined description of privacy and social opportunity at a location.",
     "outcome": "The recorded result of resolving an activity or event.",
@@ -296,6 +358,15 @@ STAFF_JOB_DEFINITIONS = {
     StaffJobName.SECURITY_OFFICER: StaffJobDefinition(title="Security Officer", department=DepartmentName.SECURITY),
     StaffJobName.HEAD_CHEF: StaffJobDefinition(title="Head Chef", department=DepartmentName.KITCHEN),
     StaffJobName.COOK: StaffJobDefinition(title="Cook", department=DepartmentName.KITCHEN),
+}
+
+STAFF_WORK_DEFINITIONS = {
+    StaffWorkName.KITCHEN_PREPARATION: StaffWorkDefinition(
+        meaning="Prepare the scheduled kitchen meal as timed staff work.",
+        eligible_jobs=(StaffJobName.COOK,), location_code="kitchen", duration_seconds=1_800,
+        review_interval_seconds=3_600, recurrence_interval_seconds=86_400, occurrence_count=7,
+        completion_outcome="Kitchen preparation work completed; this does not create meal inventory.",
+    ),
 }
 INTENTION_DEFINITIONS = {
     IntentionName.OBTAIN_FOOD: IntentionDefinition(
@@ -413,6 +484,19 @@ class DecisionOption(TypedModel):
         return value
 
 
+class StaffWorkOption(TypedModel):
+    id: str
+    kind: Literal["task"]
+    action: StaffWorkActionName
+    task_id: str
+    task_code: StaffWorkName
+    task_status: StaffWorkStatusName
+    owner_person_id: str | None = None
+    reason: str
+    label: str
+    estimated_duration_seconds: int = Field(ge=0)
+
+
 class DecisionPacket(TypedModel):
     request_id: str
     contract_id: str
@@ -428,11 +512,29 @@ class DecisionPacket(TypedModel):
     setting_definitions: dict[SettingName, SettingDefinition] = Field(default_factory=dict)
     known_evidence: list[KnownEvidence] = Field(max_length=30)
     known_understanding: list[KnownUnderstanding] = Field(default_factory=list, max_length=30)
-    options: list[DecisionOption] = Field(min_length=1, max_length=255)
+    staff_work_definitions: dict[StaffWorkName, StaffWorkDefinition] = Field(default_factory=dict)
+    options: list[DecisionOption | StaffWorkOption] = Field(min_length=1, max_length=255)
 
     @model_validator(mode="after")
     def intention_activity_pairs_are_supported(self):
         for option in self.options:
+            if isinstance(option, StaffWorkOption):
+                definition = self.staff_work_definitions.get(option.task_code)
+                if definition is None:
+                    raise ValueError(f"Task option {option.id!r} has no declared work definition")
+                if self.person.role != "staff" or self.person.staff_profile.job_code not in definition.eligible_jobs:
+                    raise ValueError(f"Task option {option.id!r} is not eligible for this person's job")
+                if option.action == StaffWorkActionName.ACCEPT:
+                    if option.task_status != StaffWorkStatusName.AVAILABLE or option.owner_person_id is not None:
+                        raise ValueError("only unowned available work can be accepted")
+                elif option.action in (StaffWorkActionName.RESUME, StaffWorkActionName.RELEASE,
+                                       StaffWorkActionName.DEFER):
+                    if (option.task_status != StaffWorkStatusName.PAUSED
+                            or option.owner_person_id != self.person.id):
+                        raise ValueError("paused work actions are only valid for the owning person")
+                else:
+                    raise ValueError("unsupported staff work action")
+                continue
             intention = self.intention_definitions.get(option.intention_code)
             if intention is None:
                 raise ValueError(f"Option {option.id!r} has no declared intention definition")

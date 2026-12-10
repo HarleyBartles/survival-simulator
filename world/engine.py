@@ -6,7 +6,8 @@ import simpy
 
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityEventName, ActivityFailureReason, ActivityStageName,
-                         ActivityStatusName, PressureName)
+                         ActivityStatusName, PressureName, StaffWorkEventName,
+                         StaffWorkName, StaffWorkStatusName, STAFF_WORK_DEFINITIONS)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 
 
@@ -43,6 +44,7 @@ def advance_to_next_boundary(snapshot):
     env = simpy.Environment(initial_time=now)
     people = {person["id"]: person for person in state["people"]}
     locations = {location["id"]: location for location in state["locations"]}
+    work_tasks = {task["id"]: task for task in state.get("staff_tasks", [])}
     state["events"] = []
     resources = {}
     for location in state["locations"]:
@@ -59,6 +61,9 @@ def advance_to_next_boundary(snapshot):
     def work(activity):
         person = people[activity["person_id"]]
         target = locations.get(activity["target_location_id"])
+        staff_task = work_tasks.get(activity.get("staff_task_id"))
+        work_definition = (STAFF_WORK_DEFINITIONS[StaffWorkName(staff_task["template_code"])]
+                           if staff_task else None)
         if target is None:
             raise ValueError(
                 f"Activity {activity['id']} refers to missing target {activity['target_location_id']!r}"
@@ -85,7 +90,7 @@ def advance_to_next_boundary(snapshot):
                 else:
                     activity["stage"] = ActivityStageName.SERVICE.value
 
-            if activity["activity_code"] not in target.get("activities", []):
+            if not staff_task and activity["activity_code"] not in target.get("activities", []):
                 activity["status"] = ActivityStatusName.FAILED.value
                 activity["remaining_seconds"] = 0
                 state["events"].append({
@@ -96,7 +101,7 @@ def advance_to_next_boundary(snapshot):
                 })
                 return
 
-            resource = resources.get(_resource_key(activity))
+            resource = None if staff_task else resources.get(_resource_key(activity))
             if resource is not None:
                 request = resource.request()
                 if not request.triggered:
@@ -114,10 +119,23 @@ def advance_to_next_boundary(snapshot):
             activity["completed_at"] = env.now
             person["location_id"] = activity["target_location_id"]
             completed_activities.append(activity)
-            state["events"].append({"kind": ActivityEventName.COMPLETED.value, "time": env.now,
-                                    "person_id": person["id"], "activity_id": activity["id"],
-                                    "activity_code": activity["activity_code"],
-                                    "location_id": activity["target_location_id"]})
+            if staff_task:
+                staff_task["status"] = StaffWorkStatusName.COMPLETE.value
+                staff_task["owner_person_id"] = None
+                staff_task["completed_at"] = env.now
+                staff_task["review_at"] = None
+                staff_task["review_decision_id"] = None
+                state["events"].append({"kind": StaffWorkEventName.COMPLETED.value, "time": env.now,
+                                        "person_id": person["id"], "activity_id": activity["id"],
+                                        "task_id": staff_task["id"],
+                                        "task_code": staff_task["template_code"],
+                                        "outcome": work_definition.completion_outcome,
+                                        "location_id": activity["target_location_id"]})
+            else:
+                state["events"].append({"kind": ActivityEventName.COMPLETED.value, "time": env.now,
+                                        "person_id": person["id"], "activity_id": activity["id"],
+                                        "activity_code": activity["activity_code"],
+                                        "location_id": activity["target_location_id"]})
         except simpy.Interrupt as interrupted:
             if activity["status"] == ActivityStatusName.WAITING_RESOURCE.value:
                 activity["remaining_seconds"] = activity["duration_seconds"]
@@ -126,9 +144,20 @@ def advance_to_next_boundary(snapshot):
                 activity["remaining_seconds"] = max(0, due_at - env.now)
             activity["status"] = ActivityStatusName.INTERRUPTED.value
             activity["interrupted_at"] = env.now
+            if staff_task:
+                staff_task["status"] = StaffWorkStatusName.PAUSED.value
+                staff_task["review_at"] = None
+                staff_task["review_decision_id"] = None
             state["events"].append({"kind": ActivityEventName.INTERRUPTED.value, "time": env.now,
                                     "person_id": person["id"], "activity_id": activity["id"],
                                     "reason": str(interrupted.cause)})
+            if staff_task:
+                state["events"].append({"kind": StaffWorkEventName.PAUSED.value, "time": env.now,
+                                        "person_id": person["id"], "activity_id": activity["id"],
+                                        "task_id": staff_task["id"],
+                                        "task_code": staff_task["template_code"],
+                                        "reason": str(interrupted.cause),
+                                        "location_id": person["location_id"]})
         finally:
             if request is not None:
                 if request.triggered:
@@ -174,6 +203,19 @@ def advance_to_next_boundary(snapshot):
         }
 
     physical_next_time = env.peek()
+    task_deadlines = []
+    for task in state.get("staff_tasks", []):
+        if task["status"] == StaffWorkStatusName.SCHEDULED.value and task["available_at"] > now:
+            task_deadlines.append(task["available_at"])
+        elif (task["status"] == StaffWorkStatusName.AVAILABLE.value
+              and task["owner_person_id"] is None and task["expires_at"] > now):
+            task_deadlines.append(task["expires_at"])
+        if task["status"] == StaffWorkStatusName.PAUSED.value and task.get("review_at", None) is not None:
+            if task["review_at"] > now:
+                task_deadlines.append(task["review_at"])
+        if task["status"] == StaffWorkStatusName.AVAILABLE.value:
+            task_deadlines.extend(response["deferred_until"] for response in task.get("responses", [])
+                                  if response["deferred_until"] > now)
     threshold_deadlines = []
     for person in state["people"]:
         for need, threshold in NEED_THRESHOLDS.items():
@@ -184,7 +226,8 @@ def advance_to_next_boundary(snapshot):
             if deadline is not None:
                 threshold_deadlines.append((now + deadline, person["id"], need))
     earliest_threshold = min((item[0] for item in threshold_deadlines), default=float("inf"))
-    next_time = min(physical_next_time, earliest_threshold)
+    earliest_task_time = min(task_deadlines, default=float("inf"))
+    next_time = min(physical_next_time, earliest_threshold, earliest_task_time)
     if next_time == float("inf"):
         state["no_future_work"] = True
         return state
@@ -196,6 +239,43 @@ def advance_to_next_boundary(snapshot):
         for need, rate in interval_rates[person["id"]].items():
             person["needs"][need] = integrate_pressure(person["needs"].get(need, 0), rate, elapsed)
 
+    for task in sorted(state.get("staff_tasks", []), key=lambda item: (item["available_at"], item["id"])):
+        if (task["status"] == StaffWorkStatusName.AVAILABLE.value and task["owner_person_id"] is None
+                and task["expires_at"] == next_time):
+            task["status"] = StaffWorkStatusName.EXPIRED.value
+            state["events"].append({"kind": StaffWorkEventName.EXPIRED.value, "time": next_time,
+                                    "task_id": task["id"], "task_code": task["template_code"],
+                                    "location_id": task["target_location_id"]})
+    for task in sorted(state.get("staff_tasks", []), key=lambda item: (item["available_at"], item["id"])):
+        if task["status"] == StaffWorkStatusName.SCHEDULED.value and task["available_at"] == next_time:
+            task["status"] = StaffWorkStatusName.AVAILABLE.value
+            definition = STAFF_WORK_DEFINITIONS[StaffWorkName(task["template_code"])]
+            eligible = [person["id"] for person in state["people"]
+                        if person.get("role") == "staff" and person.get("job_code") in
+                        {job.value for job in definition.eligible_jobs}]
+            state["events"].append({"kind": StaffWorkEventName.AVAILABLE.value, "time": next_time,
+                                    "task_id": task["id"], "task_code": task["template_code"],
+                                    "actor_ids": eligible, "location_id": task["target_location_id"]})
+    for task in sorted(state.get("staff_tasks", []), key=lambda item: (item["available_at"], item["id"])):
+        if task["status"] == StaffWorkStatusName.PAUSED.value and task.get("review_at") == next_time:
+            task["review_at"] = None
+            state["events"].append({"kind": StaffWorkEventName.REVIEW_DUE.value, "time": next_time,
+                                    "person_id": task["owner_person_id"], "task_id": task["id"],
+                                    "task_code": task["template_code"],
+                                    "causal_decision_id": task.get("review_decision_id"),
+                                    "location_id": task["target_location_id"]})
+            task["review_decision_id"] = None
+    for task in sorted(state.get("staff_tasks", []), key=lambda item: (item["available_at"], item["id"])):
+        if task["status"] != StaffWorkStatusName.AVAILABLE.value:
+            continue
+        for response in task.get("responses", []):
+            if response["deferred_until"] == next_time:
+                state["events"].append({"kind": StaffWorkEventName.REVIEW_DUE.value, "time": next_time,
+                                        "person_id": response["person_id"], "task_id": task["id"],
+                                        "task_code": task["template_code"],
+                                        "causal_decision_id": response.get("causal_decision_id"),
+                                        "location_id": task["target_location_id"]})
+
     due_thresholds = sorted(item for item in threshold_deadlines if item[0] == next_time)
     for _, person_id, pressure in due_thresholds:
         state["events"].append({"kind": "pressure_threshold_reached", "time": next_time,
@@ -203,6 +283,8 @@ def advance_to_next_boundary(snapshot):
 
     for activity in completed_activities:
         person = people[activity["person_id"]]
+        if activity.get("staff_task_id") is not None:
+            continue
         for need, effect in ACTIVITY_EFFECTS.get(activity["activity_code"], {}).items():
             person["needs"][need] = clamp_pressure(person["needs"].get(need, 0) + effect)
         intention_code = person.get("intention")

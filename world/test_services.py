@@ -2,9 +2,13 @@ from unittest.mock import patch
 
 from django.test import TestCase
 
-from world.codex import ActivityFailureReason
-from world.models import Activity, Boundary, Connection, Person, WorldEvent
-from world.services import _snapshot, advance_run, create_run, freeze_decisions, resolve_decisions
+from world.codex import (ActivityFailureReason, ActivityKindName, ActivityStageName, DecisionPacket,
+                         StaffWorkActionName,
+                         StaffWorkEventName, StaffWorkOption)
+from world.decision import DecisionError
+from world.models import Activity, Boundary, Connection, DecisionRequest, Person, StaffTask, WorldEvent
+from world.services import (_apply_boundary, _snapshot, advance_run, create_run,
+                             freeze_decisions, resolve_decisions, _validate_staff_task_scope)
 from world.scenario import create_storm_hotel_run
 
 
@@ -37,6 +41,215 @@ class BoundaryRecoveryTests(TestCase):
         self.assertIsNone(activity.open_token)
         self.assertEqual(event.causal_decision_id, prior_decision_id)
         self.assertEqual(list(boundary.decisions.values_list("person_id", flat=True)), [person.id])
+
+
+class StaffWorkOpportunityTests(TestCase):
+    def _answer_boundary(self, boundary, task_people=()):
+        task_people = set(task_people)
+        for request in boundary.decisions.select_related("person").order_by("person_id"):
+            packet = DecisionPacket.model_validate(request.packet)
+            task_option = next((option for option in packet.options
+                                if isinstance(option, StaffWorkOption)
+                                and option.action == StaffWorkActionName.ACCEPT), None)
+            if request.person.code in task_people:
+                self.assertIsNotNone(task_option)
+                selected = task_option
+            else:
+                selected = packet.options[0]
+            request.answer = {"option_id": selected.id}
+            request.status = DecisionRequest.Status.ANSWERED
+            request.save(update_fields=["answer", "status"])
+
+    def test_due_work_is_only_offered_to_eligible_cooks_and_has_a_stable_schedule(self):
+        run = create_run(person_count=12, seed=20261217, provider="scripted")
+        boundary = run.boundaries.get(sequence=1)
+        initial_task = run.staff_tasks.get(status=StaffTask.Status.AVAILABLE)
+        future_tasks = list(run.staff_tasks.filter(status=StaffTask.Status.SCHEDULED).order_by("available_at"))
+
+        self.assertEqual(run.staff_tasks.count(), 7)
+        self.assertEqual(initial_task.available_at, run.simulation_time)
+        self.assertTrue(future_tasks)
+        packets = {request.person.code: DecisionPacket.model_validate(request.packet)
+                   for request in boundary.decisions.select_related("person")}
+        cook_packet = packets["staff-cook-1"]
+        self.assertNotIn("staff-cook-2", cook_packet.model_dump_json())
+        self.assertTrue(any(isinstance(option, StaffWorkOption)
+                            and option.action == StaffWorkActionName.ACCEPT
+                            for option in cook_packet.options))
+        for code, typed in packets.items():
+            if code.startswith("staff-") and not code.startswith("staff-cook-"):
+                self.assertFalse(any(isinstance(option, StaffWorkOption) for option in typed.options))
+
+        replay = create_run(person_count=12, seed=20261217, provider="scripted")
+        self.assertEqual(list(run.staff_tasks.values_list("code", "available_at", "expires_at")),
+                         list(replay.staff_tasks.values_list("code", "available_at", "expires_at")))
+
+    def test_staff_task_rejects_a_person_from_another_run(self):
+        run = create_run(person_count=12, seed=20261220, provider="scripted")
+        other_run = create_run(person_count=12, seed=20261221, provider="scripted")
+        task = run.staff_tasks.get(status=StaffTask.Status.AVAILABLE)
+        person = other_run.people.get(code="staff-cook-1")
+
+        with self.assertRaisesRegex(DecisionError, "must remain within one run and hotel"):
+            _validate_staff_task_scope(run, person, task)
+
+    def test_deferred_task_response_is_included_in_engine_state_with_its_cause(self):
+        run = create_run(person_count=12, seed=20261222, provider="scripted")
+        task = run.staff_tasks.get(status=StaffTask.Status.AVAILABLE)
+        person = run.people.get(code="staff-cook-1")
+        decision = person.decisions.first()
+        response = task.responses.create(
+            person=person, deferred_until=run.simulation_time + 3_600, causal_decision=decision,
+        )
+
+        task_state = next(item for item in _snapshot(run)["staff_tasks"] if item["id"] == task.code)
+
+        self.assertEqual(task_state["responses"], [{
+            "person_id": person.code, "deferred_until": response.deferred_until,
+            "causal_decision_id": decision.pk,
+        }])
+
+    def test_paused_task_choice_resumes_the_same_activity_and_work_remaining(self):
+        run = create_run(person_count=12, seed=20261223, provider="scripted")
+        first_boundary = run.boundaries.get(sequence=1)
+        self._answer_boundary(first_boundary, {"staff-cook-1"})
+        _apply_boundary(first_boundary.pk)
+        task = run.staff_tasks.get(status=StaffTask.Status.CLAIMED)
+        activity = task.activities.get(status=Activity.Status.RUNNING)
+        activity.status = Activity.Status.INTERRUPTED
+        activity.remaining_seconds = 1_200
+        activity.interrupted_at = run.simulation_time + 600
+        activity.open_token = None
+        activity.save(update_fields=["status", "remaining_seconds", "interrupted_at", "open_token"])
+        task.status = StaffTask.Status.PAUSED
+        task.save(update_fields=["status"])
+
+        boundary = freeze_decisions(run, person_codes=[task.owner.code])
+        request = boundary.decisions.get(person=task.owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        resume = next(option for option in packet.options
+                      if isinstance(option, StaffWorkOption)
+                      and option.action == StaffWorkActionName.RESUME)
+        request.answer = {"option_id": resume.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(task.owner.code, "staff-cook-1")
+        self.assertEqual(task.activities.count(), 1)
+        self.assertEqual(activity.status, Activity.Status.RUNNING)
+        self.assertEqual(activity.remaining_seconds, 1_200)
+        self.assertEqual(activity.open_token, "staff-cook-1")
+
+    def test_releasing_paused_work_respects_personal_review_times_before_reoffering(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261225, provider="scripted")
+        other_cooks = list(run.people.filter(code__in=["staff-cook-2", "staff-cook-3", "staff-cook-4"])
+                           .select_related("location").order_by("code"))
+        Activity.objects.bulk_create([
+            Activity(run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+                     activity_code="read", status=Activity.Status.RUNNING,
+                     origin=person.location, target=person.location, route=[], route_index=0,
+                     stage=ActivityStageName.SERVICE.value, created_sequence=index,
+                     started_at=run.simulation_time, due_at=run.simulation_time + 600,
+                     duration_seconds=600, remaining_seconds=600, open_token=person.code)
+            for index, person in enumerate(other_cooks, start=1)
+        ])
+        first_boundary = freeze_decisions(run, person_codes=["staff-cook-1"])
+        self._answer_boundary(first_boundary, {"staff-cook-1"})
+        _apply_boundary(first_boundary.pk)
+        task = run.staff_tasks.get(status=StaffTask.Status.CLAIMED)
+        owner = task.owner
+        activity = task.activities.get(status=Activity.Status.RUNNING)
+        activity.status = Activity.Status.INTERRUPTED
+        activity.remaining_seconds = 1_200
+        activity.interrupted_at = run.simulation_time + 600
+        activity.open_token = None
+        activity.save(update_fields=["status", "remaining_seconds", "interrupted_at", "open_token"])
+        task.status = StaffTask.Status.PAUSED
+        task.save(update_fields=["status"])
+        Activity.objects.filter(run=run, person__in=other_cooks).update(
+            status=Activity.Status.CANCELLED, open_token=None,
+        )
+
+        boundary = freeze_decisions(run, person_codes=[owner.code])
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        release = next(option for option in packet.options
+                       if isinstance(option, StaffWorkOption)
+                       and option.action == StaffWorkActionName.RELEASE)
+        request.answer = {"option_id": release.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.AVAILABLE)
+        self.assertIsNone(task.owner_id)
+        self.assertEqual(task.responses.get(person=owner).deferred_until,
+                         run.simulation_time + 3_600)
+        reoffer = run.boundaries.order_by("-sequence").first()
+        cook_packets = {item.person.code: DecisionPacket.model_validate(item.packet)
+                        for item in reoffer.decisions.select_related("person")}
+        if owner.code in cook_packets:
+            self.assertFalse(any(isinstance(option, StaffWorkOption)
+                                 and option.action == StaffWorkActionName.ACCEPT
+                                 for option in cook_packets[owner.code].options))
+        for cook in other_cooks:
+            self.assertTrue(any(isinstance(option, StaffWorkOption)
+                                and option.action == StaffWorkActionName.ACCEPT
+                                for option in cook_packets[cook.code].options))
+
+    def test_simultaneous_acceptance_has_one_owner_and_reopens_the_losing_choice(self):
+        run = create_run(person_count=12, seed=20261218, provider="scripted")
+        boundary = run.boundaries.get(sequence=1)
+        self._answer_boundary(boundary, {"staff-cook-1", "staff-cook-2"})
+
+        _apply_boundary(boundary.pk)
+
+        task = StaffTask.objects.get(run=run, status=StaffTask.Status.CLAIMED)
+        self.assertEqual(task.owner.code, "staff-cook-1")
+        self.assertEqual(task.activities.filter(status=Activity.Status.RUNNING).count(), 1)
+        self.assertEqual(run.events.filter(kind=StaffWorkEventName.CLAIM_CONFLICT.value).count(), 1)
+        conflict = run.events.get(kind=StaffWorkEventName.CLAIM_CONFLICT.value)
+        self.assertEqual(conflict.actors, ["staff-cook-2"])
+
+        latest = run.boundaries.order_by("-sequence").first()
+        if latest.sequence > boundary.sequence:
+            retry = latest.decisions.get(person__code="staff-cook-2")
+            retry_packet = DecisionPacket.model_validate(retry.packet)
+            self.assertFalse(any(isinstance(option, StaffWorkOption)
+                                and option.action == StaffWorkActionName.ACCEPT
+                                for option in retry_packet.options))
+
+    def test_timed_kitchen_work_completes_once_and_records_its_decision_cause(self):
+        run = create_run(person_count=12, seed=20261219, provider="scripted")
+        boundary = run.boundaries.get(sequence=1)
+        self._answer_boundary(boundary, {"staff-cook-1"})
+        _apply_boundary(boundary.pk)
+
+        task = StaffTask.objects.get(run=run, status=StaffTask.Status.CLAIMED)
+        activity = task.activities.get(status=Activity.Status.RUNNING)
+        Activity.objects.exclude(pk=activity.pk).update(status=Activity.Status.CANCELLED, open_token=None)
+        Person.objects.filter(run=run).update(hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0)
+
+        advance_run(run)
+
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        completion = WorldEvent.objects.get(run=run, kind=StaffWorkEventName.COMPLETED.value)
+        self.assertEqual(task.status, StaffTask.Status.COMPLETE)
+        self.assertIsNone(task.owner_id)
+        self.assertEqual(activity.status, Activity.Status.COMPLETE)
+        self.assertEqual(completion.actors, ["staff-cook-1"])
+        self.assertEqual(completion.causal_decision_id, activity.causal_decision_id)
+        self.assertEqual(completion.payload["task_id"], task.code)
+        self.assertIn("does not create meal inventory", completion.payload["outcome"])
+        self.assertEqual(WorldEvent.objects.filter(run=run, kind=StaffWorkEventName.COMPLETED.value).count(), 1)
 
     def test_failed_activity_is_persisted_and_reopens_only_its_owner_for_choice(self):
         run = create_run(person_count=12, seed=20261213, provider="scripted")

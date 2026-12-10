@@ -10,15 +10,18 @@ from django.db.models.functions import DenseRank, RowNumber
 from django.utils import timezone
 from pydantic import ValidationError
 
-from world.codex import (INTENTION_DEFINITIONS, ActivityEventName, ActivityStageName,
+from world.codex import (INTENTION_DEFINITIONS, ActivityEventName, ActivityKindName, ActivityStageName,
+                         DecisionEventName,
                          DecisionPacket, NEED_MODEL_FIELDS, PersonState, StaffJobName,
-                         StaffProfile, StaffSupervisor, STAFF_JOB_DEFINITIONS)
+                         StaffProfile, StaffSupervisor, STAFF_JOB_DEFINITIONS,
+                         StaffWorkActionName, StaffWorkEventName, StaffWorkName,
+                         StaffWorkStatusName, STAFF_WORK_DEFINITIONS, StaffWorkOption)
 from world.decision import DecisionError, provider_for
 from world.engine import advance_to_next_boundary
 from world.knowledge import ClaimPredicate, EvidenceRecord, EvidenceSubjectKind
 from world.map_layout import marker_grid_for
 from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence,
-                          Location, Person, Run, WorldEvent)
+                          Location, Person, Run, StaffTask, StaffTaskResponse, WorldEvent)
 from world.pressures import pressure_decimal
 from world.rules import build_options, build_packet, project_understanding
 from world.scenario import create_storm_hotel_run
@@ -250,30 +253,50 @@ def freeze_decisions(run, person_codes=None):
     if person_codes is not None:
         people_query = people_query.filter(code__in=person_codes)
     candidate_contexts = []
+    tasks = list(run.staff_tasks.filter(status__in=(StaffTask.Status.AVAILABLE, StaffTask.Status.PAUSED))
+                 .select_related("target", "owner").order_by("available_at", "code"))
+    open_responses = set(StaffTaskResponse.objects.filter(
+        task__in=[task for task in tasks if task.status == StaffTask.Status.AVAILABLE],
+        deferred_until__gt=run.simulation_time,
+    ).values_list("task_id", "person_id"))
     for person in people_query:
         visible_locations = _reachable_locations(person, locations, graph)
         reachable_codes = {location.code for location in visible_locations}
         state = _person_state(person)
+        person_tasks = []
+        for task in tasks:
+            if task.status == StaffTask.Status.AVAILABLE:
+                if (task.pk, person.pk) in open_responses:
+                    continue
+                owner_id = None
+            elif task.owner_id == person.pk:
+                owner_id = person.code
+            else:
+                continue
+            person_tasks.append({"code": task.code, "template_code": task.template_code,
+                                 "status": task.status, "target_location_id": task.target.code,
+                                 "owner_person_id": owner_id})
         if not build_options(state, [_location_state(location) for location in visible_locations],
-                             reachable_location_codes=reachable_codes):
+                             reachable_location_codes=reachable_codes, staff_tasks=person_tasks):
             continue
         request_id = str(uuid.uuid4())
-        candidate_contexts.append((person, state, visible_locations, reachable_codes, request_id))
+        candidate_contexts.append((person, state, visible_locations, reachable_codes, person_tasks, request_id))
     if not candidate_contexts:
         return None
 
     knowledge_by_person = _knowledge_for_people(
-        run, [person for person, _, _, _, _ in candidate_contexts], run.simulation_time,
+        run, [person for person, _, _, _, _, _ in candidate_contexts], run.simulation_time,
     )
     understanding_evidence_by_person = _current_evidence_for_people(
-        run, [person for person, _, _, _, _ in candidate_contexts], run.simulation_time,
+        run, [person for person, _, _, _, _, _ in candidate_contexts], run.simulation_time,
     )
     candidates = [(person, build_packet(
         request_id, run.simulation_time, state,
         [_location_state(location) for location in visible_locations], knowledge_by_person[person.code],
         reachable_location_codes=reachable_codes,
         current_evidence=understanding_evidence_by_person[person.code],
-    )) for person, state, visible_locations, reachable_codes, request_id in candidate_contexts]
+        staff_tasks=person_tasks,
+    )) for person, state, visible_locations, reachable_codes, person_tasks, request_id in candidate_contexts]
 
     sequence = (current.sequence + 1) if current else 1
     boundary = Boundary.objects.create(run=run, sequence=sequence,
@@ -296,9 +319,19 @@ def _snapshot(run):
     people = list(run.people.select_related("location").order_by("id"))
     active = list(run.activities.filter(status__in=OPEN_ACTIVITY_STATUSES)
                   .select_related("person", "target").order_by("created_sequence", "id"))
+    task_responses = {}
+    for response in StaffTaskResponse.objects.filter(
+            task__run=run, deferred_until__gt=run.simulation_time).select_related("person").order_by(
+                "task_id", "person_id"):
+        task_responses.setdefault(response.task_id, []).append({
+            "person_id": response.person.code,
+            "deferred_until": response.deferred_until,
+            "causal_decision_id": response.causal_decision_id,
+        })
     return {
         "simulation_time": run.simulation_time,
-        "people": [{"id": person.code, "location_id": person.location.code,
+        "people": [{"id": person.code, "role": person.role, "job_code": person.job_code,
+                    "location_id": person.location.code,
                     "intention": person.intention or None,
                     "needs": {pressure: float(getattr(person, field))
                               for field, pressure in NEED_MODEL_FIELDS.items()}} for person in people],
@@ -308,6 +341,7 @@ def _snapshot(run):
                         for edge in run.connections.select_related("origin", "destination").order_by("id")],
         "activities": [{"id": item.id, "person_id": item.person.code,
                         "activity_code": item.activity_code, "target_location_id": item.target.code,
+                        "staff_task_id": item.staff_task.code if item.staff_task_id else None,
                         "route": item.route, "route_index": item.route_index,
                         "stage": item.stage, "status": item.status,
                         "remaining_seconds": item.remaining_seconds,
@@ -315,7 +349,32 @@ def _snapshot(run):
                         "created_sequence": item.created_sequence,
                         "started_at": item.started_at, "due_at": item.due_at}
                        for item in active],
+        "staff_tasks": [{"id": item.code, "template_code": item.template_code,
+                         "status": item.status, "target_location_id": item.target.code,
+                         "available_at": item.available_at, "expires_at": item.expires_at,
+                         "owner_person_id": item.owner.code if item.owner_id else None,
+                         "causal_event_sequence": item.causal_event.sequence if item.causal_event_id else None,
+                         "causal_decision_id": item.causal_decision_id,
+                         "completed_at": item.completed_at, "review_at": item.review_at,
+                         "review_decision_id": item.review_decision_id,
+                         "responses": task_responses.get(item.pk, [])}
+                        for item in run.staff_tasks.filter(status__in=(StaffTask.Status.SCHEDULED,
+                                                                      StaffTask.Status.AVAILABLE,
+                                                                      StaffTask.Status.CLAIMED,
+                                                                      StaffTask.Status.PAUSED))
+                        .select_related("target", "owner", "causal_event").order_by("available_at", "code")],
     }
+
+
+def _validate_staff_task_scope(run, person, task):
+    if person.run_id != run.pk or task.run_id != run.pk or task.target.run_id != run.pk:
+        raise DecisionError("cross_run_task", "Staff work must remain within one run and hotel")
+
+
+def _eligible_staff_codes(run, definition):
+    return list(run.people.filter(
+        role=Person.Role.STAFF, job_code__in=[job.value for job in definition.eligible_jobs],
+    ).order_by("code").values_list("code", flat=True))
 
 
 def _claim_decision(decision_id):
@@ -383,6 +442,7 @@ def _apply_boundary(boundary_id):
         next_activity_sequence = (run.activities.aggregate(value=Max("created_sequence"))["value"] or 0) + 1
         next_event_sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
         created = 0
+        retry_person_codes = set()
         for request in decisions:
             packet = DecisionPacket.model_validate(request.packet)
             selected = next((option for option in packet.options if option.id == request.answer["option_id"]), None)
@@ -390,37 +450,143 @@ def _apply_boundary(boundary_id):
                 raise DecisionError("invalid_answer", "Stored answer no longer matches frozen options")
             person = request.person
             previous_intention = person.intention or None
-            person.intention = selected.intention_code.value
-            person.save(update_fields=["intention"])
-            if selected.kind != "continue":
-                target_code = selected.target_location_id or person.location.code
-                target = Location.objects.get(run=run, code=target_code)
-                route = route_between(graph, person.location.code, target.code)
-                if route is None:
-                    raise DecisionError("infeasible_choice", "The frozen target is no longer reachable")
-                stage = ActivityStageName.TRAVEL.value if route else ActivityStageName.SERVICE.value
-                remaining = route[0]["seconds"] if route else selected.estimated_duration_seconds
-                Activity.objects.create(
-                    run=run, person=person, kind="pursue_activity", activity_code=selected.activity_code,
-                    status=Activity.Status.RUNNING, origin=person.location, target=target,
-                    route=route, route_index=0, stage=stage, created_sequence=next_activity_sequence,
-                    started_at=run.simulation_time, due_at=run.simulation_time + remaining,
-                    duration_seconds=selected.estimated_duration_seconds, remaining_seconds=remaining,
-                    open_token=person.code, causal_decision=request,
+            option_payload = {"option_id": selected.id, "label": selected.label,
+                              "prior_intention": previous_intention, "reason": selected.reason}
+            event_kind = DecisionEventName.APPLIED.value
+            if isinstance(selected, StaffWorkOption):
+                task = StaffTask.objects.select_for_update().select_related("target", "owner").get(
+                    run=run, code=selected.task_id)
+                _validate_staff_task_scope(run, person, task)
+                definition = STAFF_WORK_DEFINITIONS[selected.task_code]
+                if selected.action == StaffWorkActionName.ACCEPT:
+                    if task.status != StaffTask.Status.AVAILABLE or task.owner_id is not None:
+                        review_at = min(run.simulation_time + definition.review_interval_seconds,
+                                        task.expires_at)
+                        StaffTaskResponse.objects.update_or_create(
+                            task=task, person=person,
+                            defaults={"deferred_until": review_at, "causal_decision": request},
+                        )
+                        event_kind = StaffWorkEventName.CLAIM_CONFLICT.value
+                    else:
+                        task.status = StaffTask.Status.CLAIMED
+                        task.owner = person
+                        task.causal_decision = request
+                        task.save(update_fields=["status", "owner", "causal_decision"])
+                        target = task.target
+                        route = route_between(graph, person.location.code, target.code)
+                        if route is None:
+                            raise DecisionError("infeasible_choice", "The task location is no longer reachable")
+                        stage = ActivityStageName.TRAVEL.value if route else ActivityStageName.SERVICE.value
+                        remaining = route[0]["seconds"] if route else definition.duration_seconds
+                        Activity.objects.create(
+                            run=run, person=person, kind=ActivityKindName.STAFF_WORK.value,
+                            activity_code=task.template_code,
+                            staff_task=task, status=Activity.Status.RUNNING, origin=person.location, target=target,
+                            route=route, route_index=0, stage=stage, created_sequence=next_activity_sequence,
+                            started_at=run.simulation_time, due_at=run.simulation_time + remaining,
+                            duration_seconds=definition.duration_seconds, remaining_seconds=remaining,
+                            open_token=person.code, causal_decision=request,
+                        )
+                        next_activity_sequence += 1
+                        created += 1
+                        event_kind = StaffWorkEventName.ACCEPTED.value
+                elif selected.action == StaffWorkActionName.RESUME:
+                    if task.status != StaffTask.Status.PAUSED or task.owner_id != person.pk:
+                        raise DecisionError("stale_task", "The paused task is no longer owned by this person")
+                    activity = task.activities.filter(status=Activity.Status.INTERRUPTED).order_by("-id").first()
+                    if activity is None:
+                        raise DecisionError("missing_task_activity", "The paused task has no interrupted activity to resume")
+                    activity.status = Activity.Status.RUNNING
+                    activity.open_token = person.code
+                    activity.interrupted_at = None
+                    activity.due_at = run.simulation_time + activity.remaining_seconds
+                    activity.save(update_fields=["status", "open_token", "interrupted_at", "due_at"])
+                    task.status = StaffTask.Status.CLAIMED
+                    task.review_at = None
+                    task.review_decision = None
+                    task.save(update_fields=["status", "review_at", "review_decision"])
+                    created += 1
+                    event_kind = StaffWorkEventName.RESUMED.value
+                elif selected.action == StaffWorkActionName.RELEASE:
+                    if task.status != StaffTask.Status.PAUSED or task.owner_id != person.pk:
+                        raise DecisionError("stale_task", "The paused task is no longer owned by this person")
+                    task.status = (StaffTask.Status.EXPIRED if task.expires_at <= run.simulation_time
+                                   else StaffTask.Status.AVAILABLE)
+                    task.owner = None
+                    task.review_at = None
+                    task.review_decision = None
+                    task.save(update_fields=["status", "owner", "review_at", "review_decision"])
+                    review_at = min(run.simulation_time + definition.review_interval_seconds,
+                                    task.expires_at)
+                    StaffTaskResponse.objects.update_or_create(
+                        task=task, person=person,
+                        defaults={"deferred_until": review_at, "causal_decision": request},
+                    )
+                    retry_person_codes.update(_eligible_staff_codes(run, definition))
+                    event_kind = StaffWorkEventName.RELEASED.value
+                elif selected.action == StaffWorkActionName.DEFER:
+                    if task.status != StaffTask.Status.PAUSED or task.owner_id != person.pk:
+                        raise DecisionError("stale_task", "The paused task is no longer owned by this person")
+                    task.review_at = run.simulation_time + definition.review_interval_seconds
+                    task.review_decision = request
+                    task.save(update_fields=["review_at", "review_decision"])
+                    event_kind = StaffWorkEventName.DEFERRED.value
+                option_payload.update({"task_id": task.code, "task_code": task.template_code,
+                                       "task_action": selected.action.value,
+                                       "task_status": task.status})
+                WorldEvent.objects.create(
+                    run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
+                    kind=event_kind, actors=[person.code], location=task.target,
+                    causal_decision=request, payload=option_payload.copy(),
                 )
-                next_activity_sequence += 1
-                created += 1
-            WorldEvent.objects.create(
-                run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                kind="decision_applied", actors=[person.code], location=person.location,
-                causal_decision=request,
-                payload={"option_id": selected.id, "label": selected.label,
-                         "prior_intention": previous_intention,
-                         "intention": person.intention,
-                         "activity_code": selected.activity_code,
-                         "reason": selected.reason},
-            )
-            next_event_sequence += 1
+                next_event_sequence += 1
+            else:
+                person.intention = selected.intention_code.value
+                person.save(update_fields=["intention"])
+                for task_option in (option for option in packet.options
+                                    if isinstance(option, StaffWorkOption)
+                                    and option.action == StaffWorkActionName.ACCEPT):
+                    if task_option.task_id != getattr(selected, "task_id", None):
+                        task = StaffTask.objects.select_related("target").get(
+                            run=run, code=task_option.task_id)
+                        _validate_staff_task_scope(run, person, task)
+                        definition = STAFF_WORK_DEFINITIONS[task_option.task_code]
+                        review_at = min(run.simulation_time + definition.review_interval_seconds,
+                                        task.expires_at)
+                        StaffTaskResponse.objects.update_or_create(
+                            task=task, person=person,
+                            defaults={"deferred_until": review_at, "causal_decision": request},
+                        )
+                if selected.kind != "continue":
+                    target_code = selected.target_location_id or person.location.code
+                    target = Location.objects.get(run=run, code=target_code)
+                    route = route_between(graph, person.location.code, target.code)
+                    if route is None:
+                        raise DecisionError("infeasible_choice", "The frozen target is no longer reachable")
+                    stage = ActivityStageName.TRAVEL.value if route else ActivityStageName.SERVICE.value
+                    remaining = route[0]["seconds"] if route else selected.estimated_duration_seconds
+                    Activity.objects.create(
+                        run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+                        activity_code=selected.activity_code,
+                        status=Activity.Status.RUNNING, origin=person.location, target=target,
+                        route=route, route_index=0, stage=stage, created_sequence=next_activity_sequence,
+                        started_at=run.simulation_time, due_at=run.simulation_time + remaining,
+                        duration_seconds=selected.estimated_duration_seconds, remaining_seconds=remaining,
+                        open_token=person.code, causal_decision=request,
+                    )
+                    next_activity_sequence += 1
+                    created += 1
+                option_payload.update({"intention": person.intention,
+                                       "activity_code": selected.activity_code})
+            if event_kind == DecisionEventName.APPLIED.value:
+                WorldEvent.objects.create(
+                    run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
+                    kind=DecisionEventName.APPLIED.value, actors=[person.code], location=person.location,
+                    causal_decision=request, payload=option_payload,
+                )
+                next_event_sequence += 1
+            elif event_kind == StaffWorkEventName.CLAIM_CONFLICT.value:
+                retry_person_codes.add(person.code)
             request.status = DecisionRequest.Status.APPLIED
             request.save(update_fields=["status"])
         boundary.status = Boundary.Status.APPLIED
@@ -428,6 +594,8 @@ def _apply_boundary(boundary_id):
         run.revision += 1
         run.status = Run.Status.RUNNING
         run.save(update_fields=["revision", "status"])
+        if retry_person_codes:
+            freeze_decisions(run, person_codes=retry_person_codes)
         return created
 
 
@@ -510,26 +678,53 @@ def advance_run(run):
              "completed_at", "interrupted_at", "open_token"],
         )
 
+        snapshot_tasks = {item["id"]: item for item in result.get("staff_tasks", [])}
+        tasks = {item.code: item for item in current_run.staff_tasks.filter(code__in=snapshot_tasks)}
+        for task_code, item in snapshot_tasks.items():
+            task = tasks[task_code]
+            task.status = item["status"]
+            task.owner = people_by_code.get(item.get("owner_person_id"))
+            task.review_at = item.get("review_at")
+            task.review_decision_id = item.get("review_decision_id")
+            task.completed_at = item.get("completed_at")
+
         next_event_sequence = (current_run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
         affected = set()
         event_rows = []
+        available_event_sequences = {}
         for item in result["events"]:
             person = people_by_code.get(item.get("person_id"))
             if item["kind"] in (ActivityEventName.COMPLETED.value, ActivityEventName.INTERRUPTED.value,
                                  ActivityEventName.FAILED.value,
-                                 "pressure_threshold_reached", "intention_completed"):
-                affected.add(person.code)
+                                 "pressure_threshold_reached", "intention_completed",
+                                 StaffWorkEventName.COMPLETED.value, StaffWorkEventName.REVIEW_DUE.value):
+                if person is not None:
+                    affected.add(person.code)
+            if item["kind"] == StaffWorkEventName.AVAILABLE.value:
+                affected.update(item.get("actor_ids", []))
             activity = activities.get(item.get("activity_id"))
             location = locations_by_code.get(item.get("location_id"))
+            actor_codes = item.get("actor_ids") or ([person.code] if person else [])
             event_rows.append(WorldEvent(
                 run=current_run, sequence=next_event_sequence, simulation_time=item["time"], kind=item["kind"],
-                actors=[person.code] if person else [], location=location,
-                causal_decision=activity.causal_decision if activity else None,
+                actors=actor_codes, location=location,
+                causal_decision_id=(item.get("causal_decision_id")
+                                    or (activity.causal_decision_id if activity else None)),
                 payload={key: value for key, value in item.items()
-                         if key not in ("kind", "time", "person_id", "location_id")},
+                         if key not in ("kind", "time", "person_id", "actor_ids", "location_id")},
             ))
+            if item["kind"] == StaffWorkEventName.AVAILABLE.value:
+                available_event_sequences[item["task_id"]] = next_event_sequence
             next_event_sequence += 1
         WorldEvent.objects.bulk_create(event_rows)
+        if available_event_sequences:
+            new_events = {event.sequence: event for event in current_run.events.filter(
+                sequence__in=available_event_sequences.values())}
+            for task_code, event_sequence in available_event_sequences.items():
+                tasks[task_code].causal_event = new_events[event_sequence]
+        StaffTask.objects.bulk_update(list(tasks.values()),
+                                      ["status", "owner", "review_at", "review_decision",
+                                       "completed_at", "causal_event"])
         current_run.save(update_fields=["simulation_time", "revision"])
         new_boundary = freeze_decisions(current_run, person_codes=affected)
         if not result["events"] and not new_boundary:
@@ -549,6 +744,12 @@ def serialize_run(run):
     for person in people:
         occupants_by_location[person.location.code] = occupants_by_location.get(person.location.code, 0) + 1
     locations = list(run.locations.order_by("floor", "y", "x"))
+    staff_tasks = list(run.staff_tasks.filter(status__in=(StaffTask.Status.SCHEDULED,
+                                                          StaffTask.Status.AVAILABLE,
+                                                          StaffTask.Status.CLAIMED,
+                                                          StaffTask.Status.PAUSED))
+                       .select_related("target", "owner").order_by("available_at", "code"))
+    owned_tasks = {task.owner_id: task for task in staff_tasks if task.owner_id}
     latest_boundary = run.boundaries.order_by("-sequence").first()
     pending = []
     if latest_boundary and latest_boundary.status != Boundary.Status.APPLIED:
@@ -577,8 +778,12 @@ def serialize_run(run):
                     "traits": person.traits, "intention": person.intention or None,
                     "intention_label": (INTENTION_DEFINITIONS[person.intention].label
                                         if person.intention else None),
+                    "staff_task": (_staff_task_payload(owned_tasks[person.pk])
+                                   if person.pk in owned_tasks else None),
                     "activity": ({"kind": person.open_activities[0].kind,
                                   "activity_code": person.open_activities[0].activity_code,
+                                  "staff_task_id": (person.open_activities[0].staff_task.code
+                                                    if person.open_activities[0].staff_task_id else None),
                                   "status": person.open_activities[0].status,
                                   "stage": person.open_activities[0].stage,
                                   "origin_id": person.open_activities[0].origin.code,
@@ -595,6 +800,7 @@ def serialize_run(run):
                                   "due_at": person.open_activities[0].due_at,
                                   "remaining_seconds": person.open_activities[0].remaining_seconds}
                                  if person.open_activities else None)} for person in people],
+        "staff_tasks": [_staff_task_payload(task) for task in staff_tasks],
         "locations": [_location_state(location) | {"name": location.name,
                                                      "map_geometry": location.map_geometry,
                                                      "occupant_capacity": location.occupant_capacity,
@@ -621,12 +827,17 @@ def serialize_person(run, code):
         return None
     evidence = _knowledge(person, run.simulation_time)
     understanding_evidence = _current_evidence_for_people(run, [person], run.simulation_time)[person.code]
+    try:
+        owned_task = _staff_task_payload(person.owned_staff_task)
+    except StaffTask.DoesNotExist:
+        owned_task = None
     return {"id": person.code, "name": person.name, "role": person.role,
             "staff_profile": _staff_profile_payload(person),
             "party_code": person.party_code, "age": person.age, "gender": person.gender,
             "conditions": person.conditions, "location": person.location.name,
             "intention": person.intention or None,
             "intention_label": (INTENTION_DEFINITIONS[person.intention].label if person.intention else None),
+            "staff_task": owned_task,
             "needs": {pressure: float(getattr(person, field))
                       for field, pressure in NEED_MODEL_FIELDS.items()}, "traits": person.traits,
             "known_evidence": [item.model_dump(mode="json") for item in evidence],
@@ -643,3 +854,13 @@ def serialize_person(run, code):
                            for item in person.activities.select_related("causal_decision").order_by("created_sequence")],
             "events": [{"sequence": event.sequence, "time": event.simulation_time, "kind": event.kind,
                         "payload": event.payload} for event in run.events.filter(actors__contains=[person.code]).order_by("sequence")]}
+
+
+def _staff_task_payload(task):
+    definition = STAFF_WORK_DEFINITIONS[StaffWorkName(task.template_code)]
+    return {"id": task.code, "template_code": task.template_code, "meaning": definition.meaning,
+            "status": task.status, "target_id": task.target.code, "target": task.target.name,
+            "available_at": task.available_at, "expires_at": task.expires_at,
+            "owner_id": task.owner.code if task.owner_id else None,
+            "owner_name": task.owner.name if task.owner_id else None,
+            "review_at": task.review_at, "completed_at": task.completed_at}

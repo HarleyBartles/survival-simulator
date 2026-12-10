@@ -4,8 +4,10 @@ import json
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          CONTRACT_VERSION, INTENTION_DEFINITIONS, INTENTION_FOR_PRESSURE,
-                         PRESSURE_DEFINITIONS, SETTING_DEFINITIONS, TRAIT_DEFINITIONS,
-                         ActivityName, DecisionOption, SettingName, DecisionPacket, PersonState)
+                         PRESSURE_DEFINITIONS, SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS,
+                         TRAIT_DEFINITIONS, ActivityName, DecisionOption, SettingName,
+                         DecisionPacket, PersonState, StaffWorkActionName,
+                         StaffWorkName, StaffWorkOption, StaffWorkStatusName)
 from world.knowledge import (CLAIM_POLICIES, ClaimPredicate, ClaimResolution,
                              EvidenceCitation, EvidenceRecord,
                              KnownEvidence, KnownUnderstanding, UnderstandingStatus)
@@ -90,7 +92,8 @@ def _value(item, key):
     return getattr(item, key) if hasattr(item, key) else item[key]
 
 
-def build_options(person: PersonState, locations: list[dict], *, reachable_location_codes) -> list[DecisionOption]:
+def build_options(person: PersonState, locations: list[dict], *, reachable_location_codes,
+                  staff_tasks=None) -> list[DecisionOption | StaffWorkOption]:
     """Match pressures to catalogued activities in accessible, reachable spaces."""
     options = []
     for location in sorted(locations, key=lambda item: item["id"]):
@@ -155,12 +158,49 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                 label=label,
                 estimated_duration_seconds=definition.duration_seconds,
             ))
+    task_options = []
+    if person.role == "staff" and person.staff_profile is not None:
+        locations_by_code = {location["id"]: location for location in locations}
+        for task in sorted(staff_tasks or [], key=lambda item: item["code"]):
+            task_code = StaffWorkName(task["template_code"])
+            definition = STAFF_WORK_DEFINITIONS[task_code]
+            if person.staff_profile.job_code not in definition.eligible_jobs:
+                continue
+            target = locations_by_code.get(task["target_location_id"])
+            if (target is None or task["target_location_id"] not in reachable_location_codes
+                    or task["target_location_id"] not in person.known_location_codes
+                    or person.role not in target.get("access_roles", ["guest", "staff"])):
+                continue
+            status = StaffWorkStatusName(task["status"])
+            owner_id = task.get("owner_person_id")
+            actions = []
+            if status == StaffWorkStatusName.AVAILABLE and owner_id is None:
+                actions = [StaffWorkActionName.ACCEPT]
+            elif status == StaffWorkStatusName.PAUSED and owner_id == person.id:
+                actions = [StaffWorkActionName.RESUME, StaffWorkActionName.RELEASE]
+                if not options:
+                    actions.append(StaffWorkActionName.DEFER)
+            for action in actions:
+                task_options.append(StaffWorkOption(
+                    id=f"task:{task['code']}:{action.value}", kind="task", action=action,
+                    task_id=task["code"], task_code=task_code, task_status=status,
+                    owner_person_id=owner_id,
+                    reason=(f"{definition.meaning} This task is {status.value}, targets the "
+                            f"{task['target_location_id']}, and is eligible for the {task_code.value} job group."),
+                    label={StaffWorkActionName.ACCEPT: f"Accept: {definition.meaning}",
+                           StaffWorkActionName.RESUME: f"Resume: {definition.meaning}",
+                           StaffWorkActionName.RELEASE: f"Release: {definition.meaning}",
+                           StaffWorkActionName.DEFER: f"Defer: {definition.meaning}"}[action],
+                    estimated_duration_seconds=definition.duration_seconds,
+                ))
+    options.extend(task_options)
     return options
 
 
 def build_packet(request_id, simulation_time, person, locations, evidence, *,
-                 reachable_location_codes, current_evidence=None):
-    options = build_options(person, locations, reachable_location_codes=reachable_location_codes)
+                 reachable_location_codes, current_evidence=None, staff_tasks=None):
+    options = build_options(person, locations, reachable_location_codes=reachable_location_codes,
+                            staff_tasks=staff_tasks)
     if not options:
         raise ValueError("a person without an eligible opportunity has no decision packet")
     return DecisionPacket(
@@ -174,11 +214,13 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
         trait_definitions=TRAIT_DEFINITIONS,
         condition_definitions=CONDITION_DEFINITIONS,
         intention_definitions={option.intention_code: INTENTION_DEFINITIONS[option.intention_code]
-                               for option in options},
+                               for option in options if isinstance(option, DecisionOption)},
         activity_definitions={ActivityName(option.activity_code): ACTIVITY_DEFINITIONS[ActivityName(option.activity_code)]
-                              for option in options},
+                              for option in options if isinstance(option, DecisionOption)},
         setting_definitions={SettingName(option.setting): SETTING_DEFINITIONS[SettingName(option.setting)]
-                             for option in options},
+                             for option in options if isinstance(option, DecisionOption)},
+        staff_work_definitions={option.task_code: STAFF_WORK_DEFINITIONS[option.task_code]
+                                for option in options if isinstance(option, StaffWorkOption)},
         known_evidence=project_knowledge(person.id, evidence, as_of=simulation_time),
         known_understanding=project_understanding(
             person.id, evidence if current_evidence is None else current_evidence, as_of=simulation_time),

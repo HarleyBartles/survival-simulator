@@ -14,6 +14,16 @@ function displayPressure(value) {
   return `${Math.round(value * 100)}%`
 }
 
+function formatClock(value) {
+  const total = Math.max(0, Math.floor(value || 0))
+  const day = Math.floor(total / 86400) + 1
+  const withinDay = total % 86400
+  const hour = Math.floor(withinDay / 3600)
+  const minute = Math.floor((withinDay % 3600) / 60)
+  const second = withinDay % 60
+  return `Day ${day} · ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:${String(second).padStart(2, '0')}`
+}
+
 function formatSimulationTime(value) {
   const day = Math.floor(value / 86400) + 1
   const secondsIntoDay = ((value % 86400) + 86400) % 86400
@@ -223,8 +233,14 @@ function PersonPanel({ person, detail, onClose }) {
     <div className="intent-card">
       <div className="eyebrow">Current intention</div>
       <strong>{person.intention_label || 'None'}</strong>
+      {person.staff_task && <div className="work-task-card">
+        <div className="eyebrow">Owned staff task</div>
+        <strong>{person.staff_task.meaning}</strong>
+        <span>{person.staff_task.status} · {person.staff_task.target}</span>
+        {person.staff_task.review_at && <span>Review at {formatClock(person.staff_task.review_at)}</span>}
+      </div>}
       {activity && <div className="activity-line">
-        <span className={`activity-state ${activity.stage}`}>{activity.stage === 'travel' ? 'Moving' : activity.status}</span>
+        <span className={`activity-state ${activity.stage}`}>{activity.kind === 'staff_task' ? 'Staff work' : activity.stage === 'travel' ? 'Moving' : activity.status}</span>
         <span>{activity.stage === 'travel' ? `At ${person.location_name} · planned for ${activity.target}` : activity.target}</span>
         <span>{activity.remaining_seconds}s left in this step</span>
       </div>}
@@ -474,6 +490,16 @@ export default function App() {
                   <span className="person-row-need">{Math.round(Math.max(...Object.values(person.needs)) * 100)}%</span>
                 </button>)}
               </div>
+            </section>
+            <section className="panel tasks-panel">
+              <div className="section-head"><div><div className="eyebrow">WORK QUEUE</div><h2>Staff tasks</h2></div>
+                <span className="count-pill">{run.staff_tasks?.length || 0}</span></div>
+              {!run.staff_tasks?.length ? <p className="muted">No scheduled work.</p> :
+                <div className="task-list">{run.staff_tasks.map((task) => <article className="task-row" key={task.id}>
+                  <strong>{task.meaning}</strong>
+                  <span>{task.status} · {task.target}</span>
+                  <small>{task.owner_name ? `Owned by ${task.owner_name}` : `Available ${formatClock(task.available_at)}`}</small>
+                </article>)}</div>}
             </section>
             <section className="panel timeline-panel">
               <div className="section-head"><div><div className="eyebrow">CAUSAL HISTORY</div><h2>Recent events</h2></div>

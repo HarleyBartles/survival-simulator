@@ -3,8 +3,8 @@ from pydantic import ValidationError
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          CONTRACT_VERSION, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
-                         SETTING_DEFINITIONS, TRAIT_DEFINITIONS, DecisionOption,
-                         DecisionPacket, IntentionName, PersonState)
+                         SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS, TRAIT_DEFINITIONS, DecisionOption,
+                         DecisionPacket, IntentionName, PersonState, StaffWorkName)
 from world.decision import DecisionError, JevProvider, ScriptedProvider
 
 
@@ -46,6 +46,34 @@ def packet():
     )
 
 
+def task_packet(*, action="accept", status="available", owner=None):
+    raw = packet().model_dump(mode="json")
+    raw["intention_definitions"] = {}
+    raw["activity_definitions"] = {}
+    raw["staff_work_definitions"] = {
+        StaffWorkName.KITCHEN_PREPARATION.value:
+            STAFF_WORK_DEFINITIONS[StaffWorkName.KITCHEN_PREPARATION].model_dump(mode="json")
+    }
+    raw["person"]["role"] = "staff"
+    raw["person"]["staff_profile"] = {
+        "job_code": "cook", "title": "Cook", "department": "kitchen",
+        "reports_to": {"id": "staff-head-chef", "name": "Taylor Chef", "job_code": "head_chef"},
+    }
+    raw["options"] = [{
+        "id": "task:kitchen-prep:day-1",
+        "kind": "task",
+        "action": action,
+        "task_id": "kitchen-prep:day-1",
+        "task_code": "kitchen_preparation",
+        "task_status": status,
+        "owner_person_id": owner,
+        "reason": "A kitchen-preparation task is available and this person's job is cook.",
+        "label": "Prepare the kitchen meal",
+        "estimated_duration_seconds": 1800,
+    }]
+    return DecisionPacket.model_validate(raw)
+
+
 class DecisionProviderTests(SimpleTestCase):
     def test_frozen_packet_rejects_an_intention_not_supported_by_activity_pressure(self):
         raw = packet().model_dump(mode="json")
@@ -59,6 +87,48 @@ class DecisionProviderTests(SimpleTestCase):
         answer, _ = ScriptedProvider().choose(typed)
 
         self.assertEqual(answer.option_id, "eat")
+
+    def test_task_choice_is_valid_without_a_fake_activity_or_pressure_intention(self):
+        typed = task_packet()
+
+        self.assertEqual(typed.options[0].kind, "task")
+        self.assertEqual(typed.options[0].task_id, "kitchen-prep:day-1")
+
+    def test_task_only_scripted_choice_selects_the_available_work(self):
+        answer, _ = ScriptedProvider().choose(task_packet())
+
+        self.assertEqual(answer.option_id, "task:kitchen-prep:day-1")
+
+    def test_task_only_jev_choice_explains_work_without_fabricating_a_purpose(self):
+        calls = []
+
+        def transport(endpoint, body, headers, timeout):
+            calls.append(body)
+            return 200, {"model": "jev-prototype", "usage": {}, "answers": {
+                "request-1": {"type": "choice", "choice": "task:kitchen-prep:day-1",
+                              "probabilities": {"task:kitchen-prep:day-1": 1.0}}
+            }}
+
+        answer, _ = JevProvider(route="typesafe", api_key="test-key", transport=transport).choose(task_packet())
+
+        self.assertEqual(answer.option_id, "task:kitchen-prep:day-1")
+        criterion = calls[0]["questions"]["request-1"]["criteria"]["task:kitchen-prep:day-1"]
+        self.assertIn("Task action: accept", criterion)
+        self.assertIn("Eligible because: A kitchen-preparation task is available", criterion)
+        self.assertNotIn("Purpose: None", criterion)
+
+    def test_task_packet_rejects_guest_and_wrong_owner_choices(self):
+        guest_raw = task_packet().model_dump(mode="json")
+        guest_raw["person"]["role"] = "guest"
+        guest_raw["person"]["staff_profile"] = None
+        with self.assertRaisesRegex(ValidationError, "not eligible for this person's job"):
+            DecisionPacket.model_validate(guest_raw)
+
+        with self.assertRaisesRegex(ValidationError, "only valid for the owning person"):
+            task_packet(action="resume", status="paused", owner="another-person")
+
+        with self.assertRaisesRegex(ValidationError, "only unowned available work can be accepted"):
+            task_packet(action="accept", status="paused", owner="p1")
 
     def test_scripted_choice_tracks_recreation_pressure_without_duplicate_values(self):
         original = packet()

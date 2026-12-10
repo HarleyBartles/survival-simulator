@@ -1,7 +1,7 @@
 from django.test import SimpleTestCase
 from pydantic import ValidationError
 
-from world.codex import DecisionOption, PersonState
+from world.codex import DecisionOption, PersonState, StaffWorkName, StaffWorkOption
 from world.knowledge import EvidenceRecord
 from world.rules import (build_options as evaluate_options, build_packet as freeze_packet,
                          project_knowledge, project_understanding)
@@ -150,6 +150,53 @@ class PersonalUnderstandingTests(SimpleTestCase):
 
 
 class DriveDrivenOptionsTests(SimpleTestCase):
+    def test_frozen_packet_can_compete_between_a_need_and_an_eligible_duty(self):
+        person = PersonState(
+            id="cook-1", name="Casey Cook", role="staff", age=30, gender="female",
+            location_id="staff-room", known_location_codes=["staff-room", "restaurant", "kitchen"],
+            needs={"hunger": 0.9, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0},
+            traits={"composure": 0.5, "risk_tolerance": 0.5, "social_preference": 0.5},
+            staff_profile={"job_code": "cook", "title": "Cook", "department": "kitchen",
+                           "reports_to": {"id": "head-chef", "name": "Chef", "job_code": "head_chef"}},
+        )
+        locations = [
+            {"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
+             "access_roles": ["guest", "staff"], "setting": "dining"},
+            {"id": "kitchen", "name": "Kitchen", "activities": [],
+             "access_roles": ["staff"], "setting": "staff_only"},
+        ]
+        task = {"code": "kitchen-preparation:001", "template_code": StaffWorkName.KITCHEN_PREPARATION.value,
+                "status": "available", "target_location_id": "kitchen", "owner_person_id": None}
+
+        packet = freeze_packet(
+            "request-1", 64_800, person, locations, [],
+            reachable_location_codes={"restaurant", "kitchen"}, staff_tasks=[task],
+        )
+
+        self.assertTrue(any(isinstance(option, DecisionOption) and option.activity_code == "eat"
+                            for option in packet.options))
+        self.assertTrue(any(isinstance(option, StaffWorkOption) for option in packet.options))
+
+    def test_staff_work_is_not_offered_when_its_target_is_not_known(self):
+        person = PersonState(
+            id="cook-1", name="Casey Cook", role="staff", age=30, gender="female",
+            location_id="staff-room", known_location_codes=["staff-room"],
+            needs={"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0},
+            traits={"composure": 0.5, "risk_tolerance": 0.5, "social_preference": 0.5},
+            staff_profile={"job_code": "cook", "title": "Cook", "department": "kitchen",
+                           "reports_to": {"id": "head-chef", "name": "Chef", "job_code": "head_chef"}},
+        )
+        task = {"code": "kitchen-preparation:001", "template_code": StaffWorkName.KITCHEN_PREPARATION.value,
+                "status": "available", "target_location_id": "kitchen", "owner_person_id": None}
+        kitchen = {"id": "kitchen", "name": "Kitchen", "activities": [],
+                   "access_roles": ["staff"], "setting": "staff_only"}
+
+        options = evaluate_options(
+            person, [kitchen], reachable_location_codes={"kitchen"}, staff_tasks=[task],
+        )
+
+        self.assertEqual(options, [])
+
     def test_recreation_activity_has_a_distinct_broad_intention(self):
         options = build_options(guest(), hotel_locations())
         reading = next(option for option in options if option.activity_code == "read")

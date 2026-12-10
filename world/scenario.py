@@ -8,8 +8,9 @@ from django.db import transaction
 from faker import Faker
 
 from world.bootstrap import EVENT as BOOTSTRAP_EVENT, simulate_bootstrap_day
-from world.codex import StaffJobName, STAFF_JOB_DEFINITIONS
-from world.models import Connection, Evidence, Location, Person, Run, WorldEvent
+from world.codex import (StaffJobName, StaffWorkEventName, StaffWorkName,
+                         STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS, StaffWorkStatusName)
+from world.models import Connection, Evidence, Location, Person, Run, StaffTask, WorldEvent
 from world.map_layout import doorway_between, grid_capacity
 from world.knowledge import EvidenceKind
 from world.scenario_contract import BOOTSTRAP_RULESET_ID, LIVE_START, STORM_START
@@ -308,6 +309,31 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
 
     manager = people_by_code["staff-manager"]
     staff = [person for person in people_by_code.values() if person.role == Person.Role.STAFF and person != manager]
+    task_specs = []
+    for template_code, definition in STAFF_WORK_DEFINITIONS.items():
+        eligible_people = [person for person in people_by_code.values()
+                           if person.job_code in {job.value for job in definition.eligible_jobs}]
+        eligible_people.sort(key=lambda person: person.code)
+        if not eligible_people:
+            raise ValueError(f"Staff work {template_code.value!r} has no eligible staff in this scenario")
+        for occurrence in range(definition.occurrence_count):
+            task_code = f"{template_code.value}:{occurrence + 1:03}"
+            available_at = definition.first_available_at + occurrence * definition.recurrence_interval_seconds
+            expires_at = available_at + definition.recurrence_interval_seconds
+            event_key = f"task-available:{task_code}" if available_at == START_TIME else None
+            status = (StaffWorkStatusName.AVAILABLE.value if available_at <= START_TIME
+                      else StaffWorkStatusName.SCHEDULED.value)
+            task_specs.append({"code": task_code, "template_code": template_code.value,
+                               "status": status, "target": definition.location_code,
+                               "available_at": available_at, "expires_at": expires_at,
+                               "event_key": event_key})
+            if event_key:
+                event_specs.append({"key": event_key, "time": available_at, "priority": 8,
+                                    "kind": StaffWorkEventName.AVAILABLE.value,
+                                    "actors": [person.code for person in eligible_people],
+                                    "location": definition.location_code,
+                                    "payload": {"task_id": task_code, "task_code": template_code.value,
+                                                "available_at": available_at}})
     road_report_key = "road-closure-report"
     event_specs.append({"key": road_report_key, "time": STORM_TIME, "priority": 1,
                         "kind": "road_closure_report_received", "actors": [manager.code],
@@ -339,6 +365,13 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider="scripted"):
     WorldEvent.objects.bulk_create([_event(run, item, sequence_by_key, locations) for item in event_specs])
     persisted_events = {event.sequence: event for event in run.events.all()}
     event_by_key = {key: persisted_events[sequence] for key, sequence in sequence_by_key.items()}
+    StaffTask.objects.bulk_create([
+        StaffTask(run=run, code=item["code"], template_code=item["template_code"], status=item["status"],
+                  target=locations[item["target"]], available_at=item["available_at"],
+                  expires_at=item["expires_at"],
+                  causal_event=event_by_key.get(item["event_key"]))
+        for item in task_specs
+    ])
     Evidence.objects.bulk_create([
         Evidence(run=run, owner=item["owner"], event=event_by_key[item["event_key"]],
                  subject_kind=item["subject_kind"], subject_code=item["subject_code"],

@@ -6,7 +6,7 @@ from django.urls import reverse
 
 from world.codex import CONTRACT_ID, CONTRACT_VERSION
 from world.map_layout import SELECTED_MARKER_RADIUS, grid_capacity, marker_grid_for
-from world.models import Activity, Evidence, Person, Run, WorldEvent
+from world.models import Activity, Evidence, Person, Run, StaffTask, WorldEvent
 from world.knowledge import EvidenceKind
 from world.services import (_current_evidence_for_people, _knowledge_for_people,
                             create_run, record_corrective_evidence, route_between)
@@ -16,6 +16,22 @@ MINIMUM_MARKER_CLEARANCE = 2
 
 
 class HotelRunApiTests(TestCase):
+    def test_run_projection_shows_work_schedule_and_only_owners_task_in_person_detail(self):
+        run = create_run(person_count=12, seed=20261224, provider="scripted")
+        task = run.staff_tasks.get(status=StaffTask.Status.AVAILABLE)
+        cook = run.people.get(code="staff-cook-1")
+        task.owner = cook
+        task.status = StaffTask.Status.CLAIMED
+        task.save(update_fields=["owner", "status"])
+
+        detail = self.client.get(reverse("run-detail", args=[run.pk])).json()
+        people = {person["id"]: person for person in detail["people"]}
+
+        self.assertEqual(detail["staff_tasks"][0]["id"], task.code)
+        self.assertEqual(detail["staff_tasks"][0]["owner_id"], cook.code)
+        self.assertEqual(people[cook.code]["staff_task"]["id"], task.code)
+        self.assertIsNone(people["staff-cook-2"]["staff_task"])
+
     def test_create_run_rejects_population_that_cannot_include_one_guest(self):
         response = self.client.post(
             reverse("run-list"),
