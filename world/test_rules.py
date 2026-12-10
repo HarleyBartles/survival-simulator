@@ -1,7 +1,7 @@
 from django.test import SimpleTestCase
 from pydantic import ValidationError
 
-from world.codex import CODEX, EvidenceRecord, PersonState
+from world.codex import EvidenceRecord, PersonState
 from world.rules import build_options, build_packet, project_knowledge
 
 
@@ -32,9 +32,11 @@ class DriveDrivenOptionsTests(SimpleTestCase):
     def test_built_packet_carries_the_canonical_codex_terms(self):
         packet = build_packet("request-1", 64_800, guest(), hotel_locations(), [])
 
-        self.assertEqual(packet.terms, CODEX)
+        self.assertIn("0 (no current pressure)", packet.terms["pressure"])
+        self.assertIn("1 (highest defined urgency)", packet.terms["pressure"])
         self.assertIn("not probability", packet.terms["pressure"])
         self.assertIn("64,800 seconds is Day 1 18:00", packet.terms["simulation_time"])
+        self.assertIn("zero and one meanings", packet.terms["trait"])
 
     def test_high_recreation_pressure_has_private_and_communal_activity_choices(self):
         options = build_options(guest(), hotel_locations())
@@ -62,19 +64,63 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         self.assertIn(("read", "staff-room"), {(option.activity_code, option.target_location_id)
                                                  for option in options})
 
-    def test_rest_and_shelter_are_not_offered_without_justifying_pressure(self):
-        person = guest(needs={"hunger": 0.15, "thirst": 0.1, "fatigue": 0.1,
-                              "recreation": 0.1, "danger": 0.05})
+    def test_rest_is_offered_at_the_fatigue_threshold_not_below_it(self):
+        locations = hotel_locations()
+        below = guest(needs={"hunger": 0.0, "thirst": 0.0, "fatigue": 0.449,
+                             "recreation": 0.0, "danger": 0.0})
+        at = below.model_copy(update={"needs": {**below.needs, "fatigue": 0.45}})
+        above = below.model_copy(update={"needs": {**below.needs, "fatigue": 0.451}})
 
-        options = build_options(person, hotel_locations())
+        self.assertNotIn("rest", {option.activity_code for option in build_options(below, locations)})
+        self.assertIn("rest", {option.activity_code for option in build_options(at, locations)})
+        self.assertIn("rest", {option.activity_code for option in build_options(above, locations)})
 
-        self.assertNotIn("rest", {option.activity_code for option in options})
-        self.assertNotIn("shelter", {option.activity_code for option in options})
+    def test_shelter_requires_a_real_offering_and_perceived_danger_threshold(self):
+        locations = hotel_locations() + [
+            {"id": "lobby", "name": "Lobby", "activities": ["shelter"],
+             "access_roles": ["guest", "staff"], "setting": "quiet_public"},
+        ]
+        low_danger = guest(needs={"hunger": 0.0, "thirst": 0.0, "fatigue": 0.0,
+                                  "recreation": 0.0, "danger": 0.199})
+        at_threshold = low_danger.model_copy(update={"needs": {**low_danger.needs, "danger": 0.2}})
+
+        self.assertNotIn("shelter", {option.activity_code for option in build_options(low_danger, locations)})
+        shelter = [option for option in build_options(at_threshold, locations) if option.activity_code == "shelter"]
+        self.assertEqual(len(shelter), 1)
+        self.assertIn("danger", shelter[0].reason)
+        self.assertIn("0.20", shelter[0].reason)
+
+    def test_option_reason_explains_pressure_threshold_and_offering_setting(self):
+        person = guest(needs={"hunger": 0.0, "thirst": 0.0, "fatigue": 0.45,
+                              "recreation": 0.0, "danger": 0.0})
+
+        option = next(option for option in build_options(person, hotel_locations())
+                      if option.activity_code == "rest")
+
+        self.assertIn("fatigue", option.reason)
+        self.assertIn("0.45", option.reason)
+        self.assertIn("threshold 0.45", option.reason)
+        self.assertIn("private", option.reason)
+
+    def test_unknown_activity_names_are_rejected_instead_of_silently_dropped(self):
+        for activity in ("hide", "safety", "teleport"):
+            with self.subTest(activity=activity), self.assertRaisesRegex(ValueError, activity):
+                build_options(guest(), [{"id": "room-a", "name": "Room A", "activities": [activity],
+                                         "access_roles": ["guest"], "setting": "private"}])
+
+    def test_unknown_setting_is_rejected_instead_of_silently_dropped(self):
+        with self.assertRaisesRegex(ValueError, "mystery"):
+            build_options(guest(), [{"id": "room-a", "name": "Room A", "activities": ["read"],
+                                     "access_roles": ["guest"], "setting": "mystery"}])
 
     def test_person_pressure_values_must_use_the_declared_normalized_scale(self):
         with self.assertRaises(ValidationError):
             PersonState(id="guest-2", name="Taylor", role="guest", age=25, gender="female",
                         location_id="room", needs={"hunger": 1.2}, traits={})
+
+    def test_person_trait_names_must_be_declared_in_the_codex(self):
+        with self.assertRaises(ValidationError):
+            PersonState(**{**guest().model_dump(), "traits": {"bravery": 0.8}})
 
     def test_evidence_can_keep_a_typed_json_fact_value(self):
         evidence = EvidenceRecord(owner_id="guest-1", subject_id="road", predicate="status",

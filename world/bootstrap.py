@@ -8,7 +8,7 @@ import random
 import simpy
 
 from world.codex import (ACTIVITY_DEFINITIONS, PRESSURE_DEFINITIONS, SETTING_DEFINITIONS,
-                         PersonState, PressureName)
+                         PersonState, PressureName, SettingName)
 from world.rules import build_options
 from world.scenario_contract import BOOTSTRAP_START, LIVE_START, STORM_START
 
@@ -35,13 +35,13 @@ EVENT = {
     "MOVED": "person_moved_during_bootstrap",
 }
 
-_RATES = {name.value: definition["growth_per_hour"] / 3_600
+_RATES = {name.value: definition.growth_per_hour / 3_600
           for name, definition in PRESSURE_DEFINITIONS.items()}
-_EFFECTS = {activity.value: {need.value: amount for need, amount in definition["effect"].items()}
+_EFFECTS = {activity.value: {need.value: amount for need, amount in definition.effect.items()}
             for activity, definition in ACTIVITY_DEFINITIONS.items()}
-_ACTIVITY_PRESSURE = {activity.value: definition["pressure"].value
+_ACTIVITY_PRESSURE = {activity.value: definition.pressure.value
                       for activity, definition in ACTIVITY_DEFINITIONS.items()}
-_THRESHOLDS = {name.value: definition["offers_at"] for name, definition in PRESSURE_DEFINITIONS.items()
+_THRESHOLDS = {name.value: definition.offers_at for name, definition in PRESSURE_DEFINITIONS.items()
                if name != PressureName.DANGER}
 
 
@@ -242,7 +242,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             pressure_name = _ACTIVITY_PRESSURE.get(option.activity_code, "")
             pressure = profile["needs"].get(pressure_name, 0)
             weight = max(0.02, pressure)
-            social_opportunity = SETTING_DEFINITIONS[option.setting]["social_opportunity"]
+            social_opportunity = SETTING_DEFINITIONS[SettingName(option.setting)].social_opportunity
             social_preference = float(profile["traits"].get("social_preference", 0.5))
             weight *= 1 + (social_preference - 0.5) * 2 * social_opportunity
             weight *= rng.uniform(0.8, 1.2)

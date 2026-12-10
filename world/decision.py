@@ -53,7 +53,7 @@ class ScriptedProvider:
         pressure_order = sorted(pressure_values.items(), key=lambda item: (-item[1], item[0]))
         rank = {name: index for index, (name, _) in enumerate(pressure_order)}
         activity_to_pressure = {
-            activity.value: definition["pressure"].value
+            activity.value: definition.pressure.value
             for activity, definition in ACTIVITY_DEFINITIONS.items()
         }
         selected = max(
@@ -87,10 +87,10 @@ class JevProvider:
         packet = DecisionPacket.model_validate(packet)
         criteria = {}
         for option in packet.options:
-            setting = packet.setting_definitions.get(option.setting, {})
+            setting = packet.setting_definitions.get(option.setting)
             description = [option.label, f"Eligible because: {option.reason}"]
-            if setting.get("meaning"):
-                description.append(f"Setting: {setting['meaning']}")
+            if setting is not None:
+                description.append(f"Setting: {setting.meaning}")
             description.append(
                 f"Estimated duration: {option.estimated_duration_seconds} simulated seconds"
             )

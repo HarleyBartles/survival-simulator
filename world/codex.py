@@ -1,13 +1,12 @@
 """Typed meanings shared by the simulation engine and decision adapter."""
 
-from typing import Any, Literal
-from typing import Annotated
 from enum import StrEnum
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
 
-CONTRACT_VERSION = 3
+CONTRACT_VERSION = 4
 CONTRACT_ID = "hotel-person-decision"
 
 
@@ -40,9 +39,67 @@ class SettingName(StrEnum):
 class ConditionName(StrEnum):
     WET = "wet"
 
+
+class TraitName(StrEnum):
+    COMPOSURE = "composure"
+    RISK_TOLERANCE = "risk_tolerance"
+    PATIENCE = "patience"
+    SOCIAL_PREFERENCE = "social_preference"
+
+
+class TypedModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+NormalizedScalar = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+SignedPressureEffect = Annotated[float, Field(ge=-1, le=1, allow_inf_nan=False)]
+
+
+class PressureDefinition(TypedModel):
+    meaning: str
+    zero: str
+    one: str
+    offers_at: NormalizedScalar
+    growth_per_hour: float = Field(ge=0, allow_inf_nan=False)
+    model_field: str
+
+
+class ActivityDefinition(TypedModel):
+    pressure: PressureName
+    duration_seconds: int = Field(gt=0, strict=True)
+    effect: dict[PressureName, SignedPressureEffect]
+    verb: str
+    local_label: str
+    remote_label: str
+
+
+class SettingDefinition(TypedModel):
+    meaning: str
+    privacy: NormalizedScalar
+    social_opportunity: NormalizedScalar
+
+
+class TraitDefinition(TypedModel):
+    meaning: str
+    zero: str
+    one: str
+    mechanical_effect: str
+
+
+class ConditionDefinition(TypedModel):
+    type: Literal["boolean"]
+    meaning: str
+    effect: str
+
+
 CODEX = {
     "need": "A changing condition that can create pressure for an action.",
     "pressure": "A normalized urgency scalar from 0 (no current pressure) to 1 (highest defined urgency); intermediate values are model intensity, not probability.",
+    "trait": "A normalized, stable profile scalar whose zero and one meanings are defined per trait; it informs choice and is not a probability.",
+    "setting_scalar": "A normalized model value from 0 (none) to 1 (highest defined level); it describes a setting, not a probability.",
+    "privacy": "A normalized setting scalar: 0 means no privacy and 1 means full privacy.",
+    "social_opportunity": "A normalized setting scalar: 0 means no social opportunity and 1 means the highest modeled opportunity.",
+    "activity_effect": "A signed change to a normalized pressure applied once when an activity completes; the resulting pressure is clamped to 0 through 1.",
     "simulation_time": "Integer simulated seconds since Day 1 00:00, never wall time; 64,800 seconds is Day 1 18:00.",
     "evidence": "A sourced fact known by one person, learned at one time, about an effective time.",
     "intention": "A person's current chosen goal. It does not grant hidden knowledge or make an action feasible.",
@@ -57,67 +114,89 @@ CODEX = {
 }
 
 PRESSURE_DEFINITIONS = {
-    PressureName.HUNGER: {"meaning": "Unmet need for food", "higher": "more urgent", "offers_at": 0.3, "growth_per_hour": 0.055, "model_field": "hunger"},
-    PressureName.THIRST: {"meaning": "Unmet need for non-alcoholic drink", "higher": "more urgent", "offers_at": 0.25, "growth_per_hour": 0.06, "model_field": "thirst"},
-    PressureName.FATIGUE: {"meaning": "Need for sleep or rest", "higher": "more urgent", "offers_at": 0.45, "growth_per_hour": 0.035, "model_field": "fatigue"},
-    PressureName.RECREATION: {"meaning": "Need for leisure or social diversion", "higher": "more urgent", "offers_at": 0.45, "growth_per_hour": 0.05, "model_field": "recreation"},
-    PressureName.DANGER: {"meaning": "Danger this person has perceived", "higher": "more threatened", "offers_at": 0.2, "growth_per_hour": 0, "model_field": "perceived_danger"},
+    PressureName.HUNGER: PressureDefinition(meaning="Unmet need for food", zero="No current hunger pressure",
+                                            one="Highest defined hunger urgency", offers_at=0.3,
+                                            growth_per_hour=0.055, model_field="hunger"),
+    PressureName.THIRST: PressureDefinition(meaning="Unmet need for non-alcoholic drink",
+                                            zero="No current thirst pressure",
+                                            one="Highest defined thirst urgency", offers_at=0.25,
+                                            growth_per_hour=0.06, model_field="thirst"),
+    PressureName.FATIGUE: PressureDefinition(meaning="Need for sleep or rest",
+                                            zero="No current fatigue pressure",
+                                            one="Highest defined fatigue urgency", offers_at=0.45,
+                                            growth_per_hour=0.035, model_field="fatigue"),
+    PressureName.RECREATION: PressureDefinition(meaning="Need for leisure or social diversion",
+                                               zero="No current recreation pressure",
+                                               one="Highest defined recreation urgency", offers_at=0.45,
+                                               growth_per_hour=0.05, model_field="recreation"),
+    PressureName.DANGER: PressureDefinition(meaning="Danger this person has perceived",
+                                           zero="No perceived danger", one="Highest defined perceived threat",
+                                           offers_at=0.2, growth_per_hour=0, model_field="perceived_danger"),
 }
 
 ACTIVITY_DEFINITIONS = {
-    ActivityName.EAT: {"pressure": PressureName.HUNGER, "duration_seconds": 600,
-                       "effect": {PressureName.HUNGER: -0.25}, "verb": "Eat",
-                       "local_label": "Eat here", "remote_label": "Eat at {location}"},
-    ActivityName.DRINK: {"pressure": PressureName.THIRST, "duration_seconds": 300,
-                         "effect": {PressureName.THIRST: -0.3}, "verb": "Get a drink",
-                         "local_label": "Get a drink here", "remote_label": "Get a drink at {location}"},
-    ActivityName.REST: {"pressure": PressureName.FATIGUE, "duration_seconds": 1_200,
-                        "effect": {PressureName.FATIGUE: -0.3}, "verb": "Rest",
-                        "local_label": "Rest here", "remote_label": "Rest at {location}"},
-    ActivityName.WATCH_TV: {"pressure": PressureName.RECREATION, "duration_seconds": 1_800,
-                            "effect": {PressureName.RECREATION: -0.3}, "verb": "Watch TV",
-                            "local_label": "Watch TV here", "remote_label": "Watch TV at {location}"},
-    ActivityName.READ: {"pressure": PressureName.RECREATION, "duration_seconds": 1_200,
-                        "effect": {PressureName.RECREATION: -0.2}, "verb": "Read",
-                        "local_label": "Read here", "remote_label": "Read at {location}"},
-    ActivityName.PLAY_GAMES: {"pressure": PressureName.RECREATION, "duration_seconds": 1_800,
-                              "effect": {PressureName.RECREATION: -0.25}, "verb": "Play games",
-                              "local_label": "Play games here", "remote_label": "Play games at {location}"},
-    ActivityName.SHELTER: {"pressure": PressureName.DANGER, "duration_seconds": 300,
-                           "effect": {PressureName.DANGER: -0.1}, "verb": "Take shelter",
-                           "local_label": "Take shelter here", "remote_label": "Take shelter at {location}"},
+    ActivityName.EAT: ActivityDefinition(pressure=PressureName.HUNGER, duration_seconds=600,
+                                         effect={PressureName.HUNGER: -0.25}, verb="Eat",
+                                         local_label="Eat here", remote_label="Eat at {location}"),
+    ActivityName.DRINK: ActivityDefinition(pressure=PressureName.THIRST, duration_seconds=300,
+                                           effect={PressureName.THIRST: -0.3}, verb="Get a drink",
+                                           local_label="Get a drink here", remote_label="Get a drink at {location}"),
+    ActivityName.REST: ActivityDefinition(pressure=PressureName.FATIGUE, duration_seconds=1_200,
+                                          effect={PressureName.FATIGUE: -0.3}, verb="Rest",
+                                          local_label="Rest here", remote_label="Rest at {location}"),
+    ActivityName.WATCH_TV: ActivityDefinition(pressure=PressureName.RECREATION, duration_seconds=1_800,
+                                              effect={PressureName.RECREATION: -0.3}, verb="Watch TV",
+                                              local_label="Watch TV here", remote_label="Watch TV at {location}"),
+    ActivityName.READ: ActivityDefinition(pressure=PressureName.RECREATION, duration_seconds=1_200,
+                                          effect={PressureName.RECREATION: -0.2}, verb="Read",
+                                          local_label="Read here", remote_label="Read at {location}"),
+    ActivityName.PLAY_GAMES: ActivityDefinition(pressure=PressureName.RECREATION, duration_seconds=1_800,
+                                                effect={PressureName.RECREATION: -0.25}, verb="Play games",
+                                                local_label="Play games here", remote_label="Play games at {location}"),
+    ActivityName.SHELTER: ActivityDefinition(pressure=PressureName.DANGER, duration_seconds=300,
+                                             effect={PressureName.DANGER: -0.1}, verb="Take shelter",
+                                             local_label="Take shelter here", remote_label="Take shelter at {location}"),
 }
 SETTING_DEFINITIONS = {
-    SettingName.PRIVATE: {"meaning": "Private activity with little expected social contact",
-                          "privacy": 0.95, "social_opportunity": 0.05},
-    SettingName.COMMUNAL: {"meaning": "Shared guest space where company may be present",
-                           "privacy": 0.1, "social_opportunity": 0.9},
-    SettingName.QUIET_PUBLIC: {"meaning": "Public hotel area with limited social expectation",
-                               "privacy": 0.35, "social_opportunity": 0.25},
-    SettingName.DINING: {"meaning": "Shared dining space with ordinary interaction possible",
-                         "privacy": 0.1, "social_opportunity": 0.75},
-    SettingName.STAFF_ONLY: {"meaning": "Shared staff space restricted to hotel staff",
-                             "privacy": 0.2, "social_opportunity": 0.8},
+    SettingName.PRIVATE: SettingDefinition(meaning="Private activity with little expected social contact",
+                                           privacy=0.95, social_opportunity=0.05),
+    SettingName.COMMUNAL: SettingDefinition(meaning="Shared guest space where company may be present",
+                                            privacy=0.1, social_opportunity=0.9),
+    SettingName.QUIET_PUBLIC: SettingDefinition(meaning="Public hotel area with limited social expectation",
+                                                privacy=0.35, social_opportunity=0.25),
+    SettingName.DINING: SettingDefinition(meaning="Shared dining space with ordinary interaction possible",
+                                          privacy=0.1, social_opportunity=0.75),
+    SettingName.STAFF_ONLY: SettingDefinition(meaning="Shared staff space restricted to hotel staff",
+                                              privacy=0.2, social_opportunity=0.8),
 }
-NEED_MODEL_FIELDS = {definition["model_field"]: name.value for name, definition in PRESSURE_DEFINITIONS.items()}
+NEED_MODEL_FIELDS = {definition.model_field: name.value for name, definition in PRESSURE_DEFINITIONS.items()}
 
 TRAIT_DEFINITIONS = {
-    "composure": {"meaning": "Stable ability to stay deliberate under pressure", "mechanical_effect": "informs choice only"},
-    "risk_tolerance": {"meaning": "Stable preference for more or less risk", "mechanical_effect": "informs choice only"},
-    "patience": {"meaning": "Stable tolerance for delay", "mechanical_effect": "informs choice only in this prototype"},
-    "social_preference": {"meaning": "Stable preference for social company; 0 prefers solitude, 1 prefers company",
-                          "mechanical_effect": "informs choice only"},
+    TraitName.COMPOSURE: TraitDefinition(meaning="Stable ability to stay deliberate under pressure",
+                                         zero="Least able to stay deliberate", one="Most able to stay deliberate",
+                                         mechanical_effect="informs choice only"),
+    TraitName.RISK_TOLERANCE: TraitDefinition(meaning="Stable preference for more or less risk",
+                                              zero="Strongly prefers safer options",
+                                              one="Most willing to accept risk",
+                                              mechanical_effect="informs choice only"),
+    TraitName.PATIENCE: TraitDefinition(meaning="Stable tolerance for delay",
+                                        zero="Least tolerant of delay", one="Most tolerant of delay",
+                                        mechanical_effect="informs choice only in this prototype"),
+    TraitName.SOCIAL_PREFERENCE: TraitDefinition(meaning="Stable preference for social company",
+                                                 zero="Prefers solitude", one="Prefers company",
+                                                 mechanical_effect="informs choice only"),
 }
 CONDITION_DEFINITIONS = {
-    ConditionName.WET: {"type": "boolean", "meaning": "This person got wet while outside during the storm", "effect": "descriptive condition only in this prototype"},
+    ConditionName.WET: ConditionDefinition(type="boolean",
+                                           meaning="This person got wet while outside during the storm",
+                                           effect="descriptive condition only in this prototype"),
 }
 
 
-class TypedModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-NormalizedScalar = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+def serialize_catalog(catalog):
+    """Serialize enum-keyed, validated definitions for JSON API boundaries."""
+    return {name.value: definition.model_dump(mode="json")
+            for name, definition in catalog.items()}
 
 
 class PersonState(TypedModel):
@@ -147,6 +226,13 @@ class PersonState(TypedModel):
     def declared_conditions_only(cls, values):
         if not set(values).issubset({item.value for item in ConditionName}):
             raise ValueError("person conditions must use declared condition names")
+        return values
+
+    @field_validator("traits")
+    @classmethod
+    def declared_traits_only(cls, values):
+        if not set(values).issubset({item.value for item in TraitName}):
+            raise ValueError("person traits must use declared trait names")
         return values
 
 
@@ -193,11 +279,11 @@ class DecisionPacket(TypedModel):
     simulation_time: int = Field(ge=0)
     terms: dict[str, str]
     person: PersonState
-    pressure_definitions: dict[str, dict]
-    trait_definitions: dict[str, dict] = Field(default_factory=dict)
-    condition_definitions: dict[str, dict] = Field(default_factory=dict)
-    activity_definitions: dict[str, dict] = Field(default_factory=dict)
-    setting_definitions: dict[str, dict] = Field(default_factory=dict)
+    pressure_definitions: dict[PressureName, PressureDefinition]
+    trait_definitions: dict[TraitName, TraitDefinition] = Field(default_factory=dict)
+    condition_definitions: dict[ConditionName, ConditionDefinition] = Field(default_factory=dict)
+    activity_definitions: dict[ActivityName, ActivityDefinition] = Field(default_factory=dict)
+    setting_definitions: dict[SettingName, SettingDefinition] = Field(default_factory=dict)
     known_facts: list[dict]
     options: list[DecisionOption] = Field(min_length=1, max_length=255)
 

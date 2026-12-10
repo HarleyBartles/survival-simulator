@@ -3,10 +3,33 @@ import json
 from django.test import TestCase
 from django.urls import reverse
 
+from world.codex import CONTRACT_ID, CONTRACT_VERSION
 from world.map_layout import GRID_MARGIN, GRID_PITCH, grid_capacity
 
 
 class HotelRunApiTests(TestCase):
+    def test_codex_endpoint_explains_profile_scales_and_activity_effects(self):
+        response = self.client.get(reverse("codex"))
+
+        self.assertEqual(response.status_code, 200)
+        codex = response.json()
+        self.assertEqual(codex["contract_id"], CONTRACT_ID)
+        self.assertEqual(codex["contract_version"], CONTRACT_VERSION)
+        self.assertIn("No current fatigue pressure", codex["pressures"]["fatigue"]["zero"])
+        self.assertIn("Highest defined fatigue urgency", codex["pressures"]["fatigue"]["one"])
+        self.assertIn("informs choice only", codex["traits"]["composure"]["mechanical_effect"])
+        self.assertIn("Least able", codex["traits"]["composure"]["zero"])
+        self.assertIn("Most able", codex["traits"]["composure"]["one"])
+        self.assertIn("signed change", codex["terms"]["activity_effect"])
+        self.assertIn("clamped to 0 through 1", codex["terms"]["activity_effect"])
+        self.assertIn("privacy", codex["terms"])
+        self.assertIn("0 means no privacy", codex["terms"]["privacy"])
+        self.assertIn("1 means full privacy", codex["terms"]["privacy"])
+        self.assertIn("0 means no social opportunity", codex["terms"]["social_opportunity"])
+        self.assertIn("1 means the highest modeled opportunity", codex["terms"]["social_opportunity"])
+        self.assertEqual(codex["activities"]["rest"]["duration_seconds"], 1200)
+        self.assertEqual(codex["settings"]["private"]["privacy"], 0.95)
+
     def test_100_person_floor_plan_fits_people_and_connects_spaces_at_doors(self):
         created = self.client.post(
             reverse("run-list"),
