@@ -1,6 +1,6 @@
 # Stage 6b.2: Housekeeping visits and room access
 
-Status: JIT plan drafted against `codex/version-2-simpy@591af46`. Do not implement until the two occupant-response questions at the end are resolved and this plan is refreshed.
+Status: JIT plan drafted against `codex/version-2-simpy@591af46`. The recommended defaults at the end are ready for implementation unless the user steers them before execution.
 
 Roadmap: [Version-two roadmap](../../../docs/v2/roadmap.md), Stage 6b
 
@@ -60,7 +60,7 @@ Prove that the shared staff-work lifecycle can run housekeeping without a separa
 - Provider latency must not advance the response timer. Freeze each person's packet before the provider call, persist the answer, validate the boundary revision, then apply the response and schedule the consequence atomically.
 - Define same-time order for arrival, knock observation, request response, timeout, entry and activity completion. A response recorded at the exact deadline must have an explicit winner rule; the test must prove that rule by changing the event order.
 - Do not tell a housekeeper that a room is empty because nobody answered. Do not expose actual occupancy as a Jev reason, option label, task projection or route hint before the housekeeper observes it.
-- Keep an occupant's response scoped to that occupant. For a shared room, settle whether every present guest receives a private response choice and whether any refusal blocks access before implementation.
+- Keep an occupant's response scoped to that occupant. In a shared room, every present guest receives a private response choice; any refusal blocks access; the engine grants entry only after all present guests consent. Do not disclose another guest's answer in a person's packet.
 - Reuse `StaffTask`, `Activity`, `WorldEvent` and the typed codex where their semantics fit. Do not encode a full workflow DSL or general communication layer for one household task. If the implementation introduces durable access-request state, update or supersede the relevant ADR and index in the same PR.
 
 ## Acceptance evidence
@@ -78,12 +78,12 @@ Prove that the shared staff-work lifecycle can run housekeeping without a separa
 - Run focused model, task, interaction, engine, service, migration, API/UI and full backend checks; run frontend lint/build and `git diff --check`. Do not commit test receipts.
 - Refresh this plan's checkboxes and the feature map/roadmap from reviewed evidence; obtain a fresh independent Luna review of the exact PR head and merge into `codex/version-2-simpy` only after a green review and available checks.
 
-## Open choices before implementation
+## Recommended defaults for the first implementation
 
-The user has been asked to decide both items below. Carry the recommendations forward unless they steer otherwise:
+The user was asked to steer the following defaults; proceed with these recommendations unless they choose differently:
 
 1. **Knock during an in-room activity:** Recommended: interrupt the ordinary timed activity so the guest can allow, refuse or ignore the request; then have the guest make a new grounded choice. If a higher-risk or non-interruptible activity is added later, model its response policy explicitly.
-2. **Shared rooms:** Recommended: all guests physically present receive their own response choice; any refusal blocks entry; cleaning proceeds only when all present guests allow. An ignored or unanswered guest remains unresolved until the request deadline and cannot be treated as consent.
+2. **Shared rooms:** All guests physically present receive their own response choice; any refusal blocks entry; cleaning proceeds only when all present guests allow. An ignored or unanswered guest remains unresolved until the request deadline and cannot be treated as consent. A guest packet contains only that guest's own response status.
 
 ## Research
 
