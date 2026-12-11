@@ -26,14 +26,15 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0016](0016-rules-driven-hotel-lead-up.md) | Generate a rules-driven hotel lead-up | Accepted |
 | [0017](0017-structured-jev-state-and-grounded-option-criteria.md) | Send structured state and grounded option criteria to Jev | Accepted |
 | [0018](0018-typed-codex-catalog.md) | Validate shared simulation vocabulary with Pydantic catalog models | Accepted |
-| [0019](0019-time-bounded-person-evidence.md) | Bound person-specific evidence by simulation knowledge time | Accepted, amended by 0020 |
-| [0020](0020-person-specific-current-understanding.md) | Derive person-specific current understanding from explicit evidence | Accepted |
+| [0019](0019-time-bounded-person-evidence.md) | Bound person-specific evidence by simulation knowledge time | Accepted, amended by 0020 and 0027 |
+| [0020](0020-person-specific-current-understanding.md) | Derive person-specific current understanding from explicit evidence | Accepted, amended by 0027 |
 | [0021](0021-choose-intention-and-first-activity-together.md) | Choose an intention and first activity together | Accepted |
 | [0022](0022-record-engine-owned-activity-outcomes.md) | Record engine-owned activity outcomes and recovery | Accepted |
 | [0023](0023-persist-scoped-room-visit-requests.md) | Persist scoped room-visit requests and private responses | Accepted |
 | [0024](0024-shared-spatial-geometry-for-simulation-and-display.md) | Derive spatial simulation and display from shared geometry | Accepted |
 | [0025](0025-recurring-staff-shift-schedules.md) | Represent recurring staff shifts as typed schedules | Accepted |
 | [0026](0026-local-system-one-with-hosted-jev-fallback.md) | Use local System One first with hosted Jev fallback | Accepted |
+| [0027](0027-event-scoped-personal-evidence-identity.md) | Enforce event-scoped personal evidence identity | Accepted |
 
 ## Writing and changing decisions
 

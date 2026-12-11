@@ -4,6 +4,7 @@
 - Date: 2026-12-09
 - Supersedes: None
 - Amends: [ADR-0019](0019-time-bounded-person-evidence.md)
+- Amended by: [ADR-0027](0027-event-scoped-personal-evidence-identity.md)
 
 ## Context
 
