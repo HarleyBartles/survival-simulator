@@ -21,6 +21,7 @@ from world.services import (_apply_boundary, _current_evidence_for_people, _know
 from world.scenario import create_storm_hotel_run
 from world.test_staff_fixtures import add_kitchen_work_fixture
 from world.scenario_contract import ROOM_VISIT_RESPONSE_WINDOW_SECONDS
+from world.room_inventory import make_room_inventory
 
 
 MINIMUM_MARKER_CLEARANCE = 2
@@ -290,12 +291,17 @@ class HotelRunApiTests(TestCase):
         self.assertIsNone(people["staff-cook-2"]["staff_task"])
 
     def test_operator_schedule_projection_tracks_shift_boundaries_without_leaking_rota_to_guest_packet(self):
-        run = create_run(person_count=12, seed=20261244, provider="scripted")
+        run = create_storm_hotel_run(person_count=12, seed=20261244, provider="scripted")
         day_receptionist = run.people.get(code="staff-reception")
         night_receptionist = run.people.get(code="staff-reception-2")
-        guest_packet = run.boundaries.order_by("sequence").first().decisions.get(
-            person__code="guest-001",
-        ).packet
+        guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        room = run.locations.get(party_code=guest.party_code)
+        guest.location = room
+        guest.fatigue = 0.9
+        guest.save(update_fields=["location", "fatigue"])
+        guest_decision = freeze_decisions(run, person_codes=[guest.code]).decisions.get(person=guest)
+        self.assertIsNotNone(guest_decision)
+        guest_packet = guest_decision.packet
         self.assertIsNone(guest_packet["person"]["staff_profile"])
         self.assertNotIn("staff_schedule", guest_packet)
 
@@ -677,6 +683,21 @@ class HotelRunApiTests(TestCase):
             occupancy[person["location_id"]] = occupancy.get(person["location_id"], 0) + 1
         self.assertTrue(all(count <= locations[code]["occupant_capacity"]
                             for code, count in occupancy.items()))
+        guest_parties = {person["party_code"] for person in run["people"]
+                         if person["role"] == Person.Role.GUEST}
+        bedrooms = [item for item in run["locations"] if item["sleeping_capacity"] is not None]
+        guest_floors = sorted({item["floor"] for item in bedrooms})
+        self.assertEqual(guest_floors, list(range(1, len(guest_floors) + 1)))
+        self.assertEqual(len(guest_floors), len(guest_parties) // 20 + 1)
+        self.assertTrue(all(sum(item["floor"] == floor for item in bedrooms) == 20
+                            for floor in guest_floors))
+        assigned_rooms = [item for item in bedrooms if item["party_code"]]
+        self.assertCountEqual([item["party_code"] for item in assigned_rooms], guest_parties)
+        self.assertTrue(all(item["sleeping_capacity"] == 3 for item in bedrooms))
+        housekeeping_targets = {item["target_id"] for item in run["staff_tasks"]
+                                if item["template_code"] == "guest_room_cleaning"}
+        assigned_room_codes = {item["id"] for item in assigned_rooms}
+        self.assertEqual(housekeeping_targets, assigned_room_codes)
         for location in locations.values():
             box = location["map_geometry"]
             grid = location["marker_grid"]
@@ -723,9 +744,15 @@ class HotelRunApiTests(TestCase):
             graph.setdefault(edge["origin"], []).append((edge["destination"], edge["travel_seconds"]))
         self.assertEqual(route_between(graph, "staff-room", "kitchen"),
                          [{"to": "kitchen", "seconds": 30}])
-        for floor in (1, 2):
+        room_by_party = {item["party_code"]: item["id"] for item in assigned_rooms}
+        for person in run["people"]:
+            if person["role"] == Person.Role.GUEST:
+                self.assertIsNotNone(route_between(graph, person["location_id"],
+                                                   room_by_party[person["party_code"]]))
+        for floor in guest_floors:
             rooms = [item for item in run["locations"]
-                     if item["floor"] == floor and item["id"].startswith("room-")]
+                     if item["floor"] == floor and item["sleeping_capacity"] is not None]
+            self.assertEqual(len(rooms), 20)
             corridor = locations[f"corridor-f{floor}"]["map_geometry"]
             self.assertEqual(corridor["x"] + corridor["width"],
                              max(room["map_geometry"]["x"] + room["map_geometry"]["width"]
@@ -783,6 +810,19 @@ class HotelRunApiTests(TestCase):
                                 second_box["y"] + second_box["height"]) - max(first_box["y"], second_box["y"])
                 self.assertFalse(overlap_x > 0 and overlap_y > 0,
                                  f"{first['id']} overlaps {second['id']}")
+
+    def test_synthetic_inventory_reaches_floor_ten_without_a_larger_run(self):
+        party_codes = [f"party-{index:03}" for index in range(1, 182)]
+
+        inventory = make_room_inventory(party_codes=party_codes, rooms_per_floor=20, seed=20261210)
+
+        floor_ten = [item for item in inventory if item[0] == 10]
+        self.assertEqual(len(floor_ten), 20)
+        self.assertEqual({item[0] for item in inventory}, set(range(1, 11)))
+        vacancies_by_floor = [sum(item[2] is None for item in inventory if item[0] == floor)
+                              for floor in range(1, 11)]
+        self.assertEqual(sum(vacancies_by_floor), 19)
+        self.assertLessEqual(max(vacancies_by_floor) - min(vacancies_by_floor), 1)
 
     def test_run_detail_exposes_the_saved_travel_route_without_moving_the_person(self):
         run = create_run(person_count=12, seed=20261209, provider="scripted")

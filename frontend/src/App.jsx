@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { floorOptions, floorView } from './floorUtils.js'
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -50,7 +51,7 @@ function HotelMap({ run, floor, onSelectPerson, selectedId }) {
   const [containerWidth, setContainerWidth] = useState(800)
   const [zoom, setZoom] = useState(null)
   const locations = useMemo(() => new Map(run.locations.map((item) => [item.id, item])), [run.locations])
-  const visibleLocations = run.locations.filter((item) => item.floor === floor)
+  const { visibleLocations, visibleConnections: visibleEdges } = floorView(run, floor)
   const mapReady = visibleLocations.every(({ map_geometry: box, marker_grid: grid }) => box && grid &&
     Array.isArray(grid.slots) && ['x', 'y', 'width', 'height'].every((key) => Number.isFinite(box[key])))
   const membersByLocation = useMemo(() => {
@@ -105,12 +106,6 @@ function HotelMap({ run, floor, onSelectPerson, selectedId }) {
       fromId = segment.to
     })
   }
-  const visibleEdges = run.connections.filter((edge) => {
-    const from = locations.get(edge.origin)
-    const to = locations.get(edge.destination)
-    return from && to && from.floor === floor && to.floor === floor && edge.origin < edge.destination
-  })
-
   return (
     <>
       <div className="map-tools" aria-label="Floor plan zoom controls">
@@ -661,8 +656,8 @@ export default function App() {
             <div><div className="eyebrow">LIVE FLOOR PLAN</div><h2>Where everyone is</h2></div>
             <div className="board-meta"><span>{run.counts.people} people</span><span>{activities} in activity</span>
               <select value={floor} onChange={(event) => setFloor(Number(event.target.value))} aria-label="Select hotel floor">
-                {[...new Set(run.locations.map((item) => item.floor))].sort().map((item) =>
-                  <option value={item} key={item}>Floor {item}</option>)}
+                {floorOptions(run.locations).map(({ value, label }) =>
+                  <option value={value} key={value}>{label}</option>)}
               </select>
             </div>
           </div>
