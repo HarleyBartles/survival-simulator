@@ -72,6 +72,10 @@ Retire v1 from the active application and promote v2 to main when a 100-person c
 
 The bounded supervisor-offer mechanism is Stage 6d.2. Broader manager task assignment and a full room-service chain remain on the roadmap after cutover unless calm-hotel evidence shows either blocks the gate. Build the necessary part only when that evidence exists. Evaluate persistence approaches against recovery and performance needs without requiring a particular checkpoint architecture. The bounded spatial prototype, forking, deeper social systems, children, outbreak and escape can follow cutover.
 
+## Accommodation, sleep and coverage proposal
+
+The [hotel accommodation, sleep and management coverage design](hotel-accommodation-sleep-and-coverage.md) and [proposed roadmap](../../.agents/plans/hotel-accommodation/roadmap.md) explore fixed room inventory and seeded allocation, staff accommodation, sustained sleep, management coverage and requests. Their stages do not amend the execution sequence above. Assess the smallest sleep or coverage slice against the believable-day cutover gate, retain 7b reception and 7b.1 housekeeping dependencies, and bring work forward only when a specific gap and acceptance evidence justify it. Richer sharing and time-sharing remain proposed rather than assumed cutover requirements. Refresh this paragraph and the feature map as evidence and integration decisions change.
+
 ## Later social and world systems
 
 These items are intentionally sequenced after the core hotel and outbreak roadmaps. Their designs are provisional and should be refreshed when dependencies are real:
