@@ -4,7 +4,7 @@
 
 **Goal:** Measure how independent meal-preparation slots and a shared per-order duration affect a two-cook sitting and natural hotel demand. The implementation gives each order its own lifecycle. The production slot and duration defaults remain unchanged until measured evidence and a separate decision support tuning.
 
-**Current code baseline:** v2 target at `95a2ae6`; feature branch `codex/7a3c-cooking-skill-evaluation` started at `8d6154c`. The current working tree replaces the branch's batch-cap prototype with durable per-order preparations and cook slots. This implementation is not yet committed or merged. Migration `0034_retire_meal_batches` is applied locally, and the API reports `schema: current`.
+**Current code baseline:** v2 integration target `95a2ae6`; feature branch `codex/7a3c-cooking-skill-evaluation` contains `8d6154c` and slot implementation `52895e3`. Fresh review identified late-order refill, paused-preparation handover and bootstrap identity findings; their fixes are in the current working tree for re-review. Migration `0034_retire_meal_batches` is applied locally, and the API reports `schema: current`.
 
 **Decision boundary:** The user selected independent per-order preparations with a bounded number of concurrent cook slots. The architecture is being implemented. Fixed one-slot-per-cook is the control. Slot counts and preparation duration are experiment variables, not calibrated world truths. Do not silently change the live default or the actual four-seat restaurant while measuring kitchen capacity.
 
@@ -49,12 +49,15 @@
 - [x] Replace run `meal_batch_policy` with persisted typed slot-capacity and preparation-duration fields. Keep production behavior explicit.
 - [x] Replace `MealBatch` with one durable `MealPreparation` per `MealRequest`, recording cook, task, slot, time, status, completion and causal source; constrain one preparation per order and one current preparation per cook slot.
 - [x] Assign pending orders in stable FIFO order after a cook owns kitchen work, refill a freed slot while the work commitment continues, and preserve preparations across task pause/resume.
+- [x] Refill a free slot on an already active cook when a later order is placed; retain FIFO and link each assignment to that order's own placement event.
+- [x] On paused-task handover, move unfinished preparations to the replacement cook's slots atomically and preserve remaining preparation time.
 - [x] Preserve same-boundary ownership, meal-window close, seat ownership, frozen packet, replay, restart and idempotent boundary semantics. Per-order engine tests prove independent completion and slot reuse; service tests cover FIFO ownership and recovery.
 - [x] Persist slot capacity and preparation duration on each run and expose workload, free slots and duration in typed cook context.
 - [x] Keep seeded cooking skill reproducible but independent from current fixed-capacity slot values; mapping skill to slots remains a later evidence-based decision.
 - [x] Remove the old model, policy fields and runtime paths through forward migration `0034_retire_meal_batches`; apply migrations to MySQL and clear disposable old runs through the named command.
 - [x] Add profiler parameters for run-scoped slot capacity and preparation duration so matched integrated conditions are recorded in the run metadata.
-- [ ] Close remaining documentation/ADR references and complete exact-head review before merging.
+- [x] Advance the canonical bootstrap ruleset identity because generated meal-preparation mechanics changed; new runs use v14.
+- [x] Amend ADR-0034 to define late-order slot refill and paused-task handover ownership.
 
 ### Task 3: Prove slot throughput and natural-demand fit
 
@@ -69,9 +72,9 @@
 
 - [x] Record the user's selected independent-order slot architecture in ADR-0034. Numeric slot and duration tuning remains pending measurement.
 - [x] Update meal-service design, feature map, roadmap and ADR status together. Remove obsolete batch-cap code and fields; retain old migrations plus a forward schema migration.
-- [x] Run focused behavior tests (240 engine/service/bootstrap/rules tests and 25 API/management-command tests), profile CLI smoke at 1 slot/600 seconds, migration drift check, Django check, frontend lint/build and `git diff --check`. API health reports `schema: current`.
-- [ ] Run the normal pre-commit path, complete fresh exact-head independent review and merge into `codex/version-2-simpy`; refresh the integration checkout and check the progress dashboard.
-- [ ] Complete fresh exact-head independent review, resolve all findings, merge into `codex/version-2-simpy`, refresh the integration checkout and check the progress dashboard.
+- [x] Focused engine, service, bootstrap, rules, staff-offer and meal-capacity coverage includes late-order refill and replacement-cook handover. Earlier API/management checks, profile CLI smoke, migration drift check, Django check, frontend lint/build and schema check remain applicable.
+- [ ] Run the normal pre-commit path and complete fresh exact-head independent review; resolve findings before merging.
+- [ ] Merge into `codex/version-2-simpy`, refresh the integration checkout and check the progress dashboard.
 
 ## Bounded earlier batch-policy observation
 

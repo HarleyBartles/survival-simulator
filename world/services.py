@@ -1117,7 +1117,7 @@ def _assign_meal_preparations(run, task, source_event, decision=None):
             run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
             kind=MealServiceEventName.ORDER_ASSIGNED.value,
             actors=sorted({task.owner.code, request.person.code}),
-            location=task.target, causal_event_sequence=source_event.sequence,
+            location=task.target, causal_event_sequence=request.causal_event.sequence,
             causal_decision=decision or task.causal_decision,
             payload={"request_id": request.pk, "task_id": task.code,
                      "cook_person_id": task.owner.code, "slot_number": slot.slot_number,
@@ -1152,7 +1152,30 @@ def _apply_meal_preparation_started(run, task, source_event):
         raise DecisionError("invalid_meal_start", "Cook work must start its linked meal preparation")
     paused = list(MealPreparation.objects.select_for_update().filter(
         run=run, task=task, status=MealPreparationStatusName.PAUSED.value,
-    ).order_by("sequence"))
+    ).select_related("slot").order_by("sequence"))
+    handover = [preparation for preparation in paused
+                if preparation.slot.cook_id != task.owner_id]
+    if handover:
+        old_slots = list(MealCookSlot.objects.select_for_update().filter(
+            run=run, current_preparation_id__in=[item.pk for item in handover],
+        ).order_by("cook_id", "slot_number"))
+        slot_by_preparation = {slot.current_preparation_id: slot for slot in old_slots}
+        if any(slot_by_preparation.get(item.pk) is None for item in handover):
+            raise DecisionError("stale_meal_slot", "A paused meal no longer owns its previous cook slot")
+        available_slots = list(MealCookSlot.objects.select_for_update().filter(
+            run=run, cook_id=task.owner_id, slot_number__lte=run.meal_slot_capacity,
+            current_preparation__isnull=True,
+        ).order_by("slot_number")[:len(handover)])
+        if len(available_slots) != len(handover):
+            raise DecisionError("meal_handover_capacity", "The new cook has insufficient free preparation slots")
+        for slot in old_slots:
+            slot.current_preparation = None
+        MealCookSlot.objects.bulk_update(old_slots, ["current_preparation"])
+        for preparation, slot in zip(handover, available_slots, strict=True):
+            preparation.slot = slot
+            slot.current_preparation_id = preparation.pk
+        MealPreparation.objects.bulk_update(handover, ["slot"])
+        MealCookSlot.objects.bulk_update(available_slots, ["current_preparation"])
     for preparation in paused:
         preparation.status = MealPreparationStatusName.PREPARING.value
         preparation.due_at = run.simulation_time + preparation.remaining_seconds
@@ -2426,6 +2449,20 @@ def advance_run(run):
             if task is None or source_event is None:
                 raise ValueError("Meal preparation must start from a persisted cook task event")
             _apply_meal_preparation_started(current_run, task, source_event)
+        if meal_order_items:
+            active_tasks = StaffTask.objects.select_for_update().filter(
+                run=current_run,
+                template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+                status=StaffTask.Status.CLAIMED,
+                meal_service_location_id__in={item.service_location_id for item in MealRequest.objects.filter(
+                    activity_id__in=[item["activity_id"] for item in meal_order_items],
+                )},
+                activities__status=Activity.Status.RUNNING,
+                activities__stage=ActivityStageName.SERVICE.value,
+            ).select_related("owner", "target", "meal_service_location").distinct().order_by("code")
+            source_event = min(meal_events.values(), key=lambda event: event.sequence)
+            for task in active_tasks:
+                _assign_meal_preparations(current_run, task, source_event, task.causal_decision)
         completed_cooks = _apply_meal_preparation_boundary(
             current_run, result, tasks, activities, persisted_boundary_events,
         )

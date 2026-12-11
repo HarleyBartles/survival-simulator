@@ -11,7 +11,7 @@ from world.bootstrap import (EVENT, BootstrapChoiceBasisName, BootstrapMealEvent
                              _person_rng, simulate_bootstrap_day)
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityName, IntentionName, PressureName, StaffScheduleName,
-                         MealServiceEventName, TraitName, StaffJobName,
+                         MealServiceEventName,
                          STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS)
 from world.models import Run
 from world.scenario import create_storm_hotel_run
