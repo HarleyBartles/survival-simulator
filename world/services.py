@@ -2014,6 +2014,7 @@ def advance_run(run):
         boundary_first_event_sequence = next_event_sequence
         affected = set()
         break_opened = set()
+        break_closed = set()
         independently_affected = set()
         event_rows = []
         available_event_sequences = {}
@@ -2036,6 +2037,8 @@ def advance_run(run):
                     and person is not None):
                 affected.add(person.code)
                 independently_affected.add(person.code)
+                if item["kind"] == StaffScheduleEventName.BREAK_CLOSED.value:
+                    break_closed.add(person.code)
             elif item["kind"] == StaffScheduleEventName.BREAK_OPENED.value and person is not None:
                 break_opened.add(person.code)
             if item["kind"] in (StaffWorkEventName.AVAILABLE.value,
@@ -2308,6 +2311,13 @@ def advance_run(run):
                 open_activity_work_reviews.add(item["person_id"])
             elif item.get("kind") == StaffWorkEventName.AVAILABLE.value:
                 open_activity_work_reviews.update(item.get("actor_ids", []))
+        available_tasks = [task for task in tasks.values()
+                           if task.status == StaffTask.Status.AVAILABLE]
+        for person_code in break_closed:
+            person = people_by_code[person_code]
+            if any(StaffJobName(person.job_code) in STAFF_WORK_DEFINITIONS[
+                    StaffWorkName(task.template_code)].eligible_jobs for task in available_tasks):
+                open_activity_work_reviews.add(person_code)
         open_activity_work_reviews.update(new_cook_actors)
         new_boundary = freeze_decisions(current_run, person_codes=affected,
                                         break_only_person_codes=break_only,

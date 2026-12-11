@@ -965,6 +965,19 @@ class BoundaryRecoveryTests(TestCase):
         run.simulation_time += 3_600
         run.save(update_fields=["simulation_time"])
         self.assertEqual(_eligible_staff_codes(run, definition), [])
+        Activity.objects.filter(run=run, person=cook, status__in=OPEN_ACTIVITY_STATUSES).update(
+            status=Activity.Status.CANCELLED, open_token=None,
+        )
+        lounge = run.locations.get(code="lounge")
+        cook.location = lounge
+        cook.save(update_fields=["location"])
+        Activity.objects.create(
+            run=run, person=cook, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.READ.value, status=Activity.Status.RUNNING,
+            origin=lounge, target=lounge, route=[], route_index=0, stage=ActivityStageName.SERVICE.value,
+            created_sequence=999, started_at=run.simulation_time, due_at=run.simulation_time + 600,
+            duration_seconds=600, remaining_seconds=600, open_token=cook.code,
+        )
         result = _snapshot(run)
         result["simulation_time"] += 1
         result["events"] = [{
