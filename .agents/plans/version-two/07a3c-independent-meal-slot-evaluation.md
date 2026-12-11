@@ -4,7 +4,7 @@
 
 **Goal:** Measure how independent meal-preparation slots and a shared per-order duration affect a two-cook sitting and natural hotel demand. The implementation gives each order its own lifecycle. The production slot and duration defaults remain unchanged until measured evidence and a separate decision support tuning.
 
-**Current code baseline:** v2 integration target `95a2ae6`; feature branch `codex/7a3c-cooking-skill-evaluation` contains `8d6154c` and slot implementation `52895e3`. Fresh review identified late-order refill, paused-preparation handover and bootstrap identity findings; their fixes are in the current working tree for re-review. Migration `0034_retire_meal_batches` is applied locally, and the API reports `schema: current`.
+**Current code baseline:** v2 integration target `95a2ae6`; feature branch `codex/7a3c-cooking-skill-evaluation` contains `8d6154c`, slot implementation `52895e3`, and reviewer fixes `6ab11ee`. Fresh review of `6ab11ee` found mixed paused/preparing records with incompatible due-time values and an ambiguous paired-run count; the engine fix and plan clarification are in the current working tree for re-review. Migration `0034_retire_meal_batches` is applied locally, and the API reports `schema: current`.
 
 **Decision boundary:** The user selected independent per-order preparations with a bounded number of concurrent cook slots. The architecture is being implemented. Fixed one-slot-per-cook is the control. Slot counts and preparation duration are experiment variables, not calibrated world truths. Do not silently change the live default or the actual four-seat restaurant while measuring kitchen capacity.
 
@@ -33,7 +33,7 @@
 ### Integrated calm-hotel fit
 
 - Use the real 80-guest/20-staff scenario, role schedules, actual four restaurant seats, staff-room demand, meal windows and scripted decision provider. Do not use the 50-seat diagnostic as a claim about current hotel throughput.
-- Compare the one-slot control with the best finite slot/duration candidate from the controlled run over at least three same-seed 100-person 24-hour runs. Keep the versioned decision script fixed and let choices respond to each condition's actual packet; log divergences instead of forcing later actions.
+- Compare the one-slot control with the best finite slot/duration candidate from the controlled run over at least three distinct paired seeds: at least six 100-person/24-hour integrated runs total. Within each pair, hold the seed, scenario and versioned decision script fixed while varying the selected capacity/duration condition; let choices respond to each condition's actual packet and log divergences instead of forcing later actions.
 - Inspect how the four actual seats, order waits, accepted work, cook availability/breaks and Jev/script choices interact. Report requests by service window, waiting-for-seat expiries, order waits, food-ready time, eater-served time, requests still unadmitted at close, admitted orders completing after close, unserved demand, slot occupancy, decisions, boundaries, runtime and serialized history.
 - Inspect at least one period with two active cooks, both cook trajectories, and one representative order from seat claim through cook assignment, slot start, readiness and eating completion.
 
@@ -51,6 +51,7 @@
 - [x] Assign pending orders in stable FIFO order after a cook owns kitchen work, refill a freed slot while the work commitment continues, and preserve preparations across task pause/resume.
 - [x] Refill a free slot on an already active cook when a later order is placed; retain FIFO and link each assignment to that order's own placement event.
 - [x] On paused-task handover, move unfinished preparations to the replacement cook's slots atomically and preserve remaining preparation time.
+- [x] Reconstruct mixed paused and preparing orders without sorting NULL paused due times against active due times; keep paused work unchanged while active cooks progress.
 - [x] Preserve same-boundary ownership, meal-window close, seat ownership, frozen packet, replay, restart and idempotent boundary semantics. Per-order engine tests prove independent completion and slot reuse; service tests cover FIFO ownership and recovery.
 - [x] Persist slot capacity and preparation duration on each run and expose workload, free slots and duration in typed cook context.
 - [x] Keep seeded cooking skill reproducible but independent from current fixed-capacity slot values; mapping skill to slots remains a later evidence-based decision.
@@ -63,7 +64,7 @@
 
 - [ ] Run the paired 50-order controlled sitting across the slot/duration sweep with identical burst and spread arrival traces, 50 seats, two committed cooks and no provider calls. Stop only for a reproducibility or correctness failure, not a short wall-time cap.
 - [ ] Use the 50-order results to select a finite candidate capacity/duration for the integrated test; state theoretical ceiling and the observed distance from it.
-- [ ] Run the three-seed 100-person/24-hour integrated comparison of fixed one slot versus that candidate with the actual four-seat restaurant. Record run revision, seed, script identity, provider, condition and exact service-window end times.
+- [ ] Run at least three paired seeds (six 100-person/24-hour runs) comparing fixed one slot with the selected candidate and the actual four-seat restaurant. Record run revision, seed, script identity, provider, condition and exact service-window end times.
 - [ ] Report natural demand separately from the 50-order stress condition. Quantify what is caused by kitchen throughput, four-seat turnover, staff schedule/break coverage, choice timing and arrival spread.
 - [ ] Inspect the cook and diner decision-to-outcome traces; report duration and order completion spill beyond meal-window close and whether seat-waiters lose the chance to order.
 - [ ] Recommend a bounded capacity/duration range, retain one-slot behavior, adjust and retest, or defer experience mapping if evidence is inconclusive. Do not claim a calibrated population distribution from three seeds.
@@ -72,7 +73,7 @@
 
 - [x] Record the user's selected independent-order slot architecture in ADR-0034. Numeric slot and duration tuning remains pending measurement.
 - [x] Update meal-service design, feature map, roadmap and ADR status together. Remove obsolete batch-cap code and fields; retain old migrations plus a forward schema migration.
-- [x] Focused engine, service, bootstrap, rules, staff-offer and meal-capacity coverage includes late-order refill and replacement-cook handover. Earlier API/management checks, profile CLI smoke, migration drift check, Django check, frontend lint/build and schema check remain applicable.
+- [x] Focused engine, service, bootstrap, rules, staff-offer and meal-capacity coverage includes late-order refill, replacement-cook handover and mixed paused/preparing reconstruction. Earlier API/management checks, profile CLI smoke, migration drift check, Django check, frontend lint/build and schema check remain applicable.
 - [ ] Run the normal pre-commit path and complete fresh exact-head independent review; resolve findings before merging.
 - [ ] Merge into `codex/version-2-simpy`, refresh the integration checkout and check the progress dashboard.
 

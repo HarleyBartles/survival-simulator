@@ -1,12 +1,10 @@
-from copy import deepcopy
-
 from unittest.mock import patch
 
 import simpy
 from django.test import SimpleTestCase
 
 from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInterruptionReasonName,
-                         ActivityWaitReasonName,
+                         ActivityWaitReasonName, MealPreparationStatusName,
                          MealRequestStatusName,
                          MealServiceEventName, MealWindowName, PressureDeferralEventName, RoomVisitEventName,
                          StaffScheduleEventName, StaffScheduleName, StaffTaskOfferExpiryOutcomeName,
@@ -61,6 +59,47 @@ def staff_schedule_snapshot(now, schedule_codes, staff_tasks=None):
 
 
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_paused_and_preparing_orders_advance_without_comparing_null_due_times(self):
+        now = 18 * 3_600
+        state = {
+            "simulation_time": now,
+            "people": [],
+            "locations": [],
+            "connections": [],
+            "activities": [],
+            "staff_tasks": [],
+            "meal_requests": [{
+                "activity_id": "eat-running", "status": MealRequestStatusName.PREPARING.value,
+                "service_window": MealWindowName.DINNER.value,
+                "service_location_code": "restaurant",
+            }],
+            "meal_preparations": [
+                {"id": "paused-prep", "task_id": "paused-task", "activity_id": "eat-paused",
+                 "person_id": "diner-paused", "location_id": "restaurant",
+                 "cook_person_id": "cook-paused", "slot_number": 1,
+                 "sequence": 1, "status": MealPreparationStatusName.PAUSED.value,
+                 "due_at": None, "remaining_seconds": 300},
+                {"id": "running-prep", "task_id": "running-task", "activity_id": "eat-running",
+                 "person_id": "diner-running", "location_id": "restaurant",
+                 "cook_person_id": "cook-running", "slot_number": 1,
+                 "sequence": 2, "status": MealPreparationStatusName.PREPARING.value,
+                 "due_at": now + 600, "remaining_seconds": 600},
+            ],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        preparations = {item["id"]: item for item in result["meal_preparations"]}
+        self.assertEqual(result["simulation_time"], now + 600)
+        self.assertEqual(preparations["paused-prep"]["status"], MealPreparationStatusName.PAUSED.value)
+        self.assertIsNone(preparations["paused-prep"]["due_at"])
+        self.assertEqual(preparations["paused-prep"]["remaining_seconds"], 300)
+        self.assertEqual(preparations["running-prep"]["status"], MealPreparationStatusName.COMPLETE.value)
+        ready = [event for event in result["events"]
+                 if event["kind"] == MealServiceEventName.ORDER_READY.value]
+        self.assertEqual(len(ready), 1)
+        self.assertEqual(ready[0]["activity_id"], "eat-running")
+
     def test_each_meal_order_finishes_on_its_own_prep_timer(self):
         state = {
             "simulation_time": 0,

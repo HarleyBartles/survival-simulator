@@ -301,7 +301,7 @@ def advance_to_next_boundary(snapshot):
                                 state["events"].append(_seat_wait_expired_event(
                                     person, activity, requested_at, patience_deadline, env.now))
                                 return
-                            outcome = yield request | env.timeout(remaining_wait)
+                            yield request | env.timeout(remaining_wait)
                             if (not request.triggered and env.now == patience_deadline):
                                 # Let already-due same-time service completions release seats before
                                 # applying the lower-priority patience timeout.
@@ -495,12 +495,12 @@ def advance_to_next_boundary(snapshot):
     for activity in (*active_resource_requests, *other_active):
         processes[activity["person_id"]] = env.process(work(activity))
 
-    for preparation in sorted(meal_preparations, key=lambda item: (
-            item.get("due_at", now + item.get("remaining_seconds", 0)),
+    active_preparations = [item for item in meal_preparations
+                           if item["status"] == MealPreparationStatusName.PREPARING.value]
+    for preparation in sorted(active_preparations, key=lambda item: (
+            (item["due_at"] if item.get("due_at") is not None
+             else now + item.get("remaining_seconds", 0)),
             item.get("sequence", 0), item["id"])):
-        if preparation["status"] != MealPreparationStatusName.PREPARING.value:
-            continue
-
         def prepare_order(item=preparation):
             remaining = item.get("remaining_seconds")
             if remaining is None:
