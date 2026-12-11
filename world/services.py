@@ -16,7 +16,10 @@ from pydantic import ValidationError
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, ActivityEventName,
                          ActivityKindName, ActivityStageName, ActivityName,
                          DecisionEventName,
-                         DecisionOption, DecisionPacket, NEED_MODEL_FIELDS, PersonState, SettingName, StaffJobName,
+                         DecisionOption, DecisionPacket, NEED_MODEL_FIELDS, PersonState,
+                         PressureDeferralOption, PressureDeferralState, PressureDeferralEventName,
+                         pressure_deferral_review_interval,
+                         SettingName, StaffJobName,
                          StaffProfile, StaffSupervisor, STAFF_JOB_DEFINITIONS,
                          RoomVisitAccessActionName, RoomVisitAccessOption, RoomVisitEventName,
                          RoomVisitResponseActionName,
@@ -77,6 +80,7 @@ def _person_state(person, activity=None, simulation_time=LIVE_START):
         needs={pressure: float(getattr(person, field)) for field, pressure in NEED_MODEL_FIELDS.items()},
         traits={key: float(value) for key, value in person.traits.items()},
         intention=person.intention or None, activity_id=str(activity.pk) if activity else None,
+        pressure_deferrals=person.pressure_deferrals,
     )
 
 
@@ -719,7 +723,8 @@ def _snapshot(run):
                     "location_id": person.location.code,
                     "intention": person.intention or None,
                     "needs": {pressure: float(getattr(person, field))
-                              for field, pressure in NEED_MODEL_FIELDS.items()}} for person in people],
+                              for field, pressure in NEED_MODEL_FIELDS.items()},
+                    "pressure_deferrals": person.pressure_deferrals} for person in people],
         "locations": [_location_state(location) for location in run.locations.order_by("id")],
         "connections": [{"origin": edge.origin.code, "destination": edge.destination.code,
                          "travel_seconds": edge.travel_seconds}
@@ -1345,6 +1350,24 @@ def _apply_boundary(boundary_id):
                 )
                 next_event_sequence += 1
                 touched_room_visits.add(response.request.code)
+            elif isinstance(selected, PressureDeferralOption):
+                existing = person.pressure_deferrals.get(selected.pressure.value, {})
+                repeat_count = existing.get("repeat_count", 0)
+                if (selected.review_at != run.simulation_time + selected.review_interval_seconds
+                        or selected.review_interval_seconds != pressure_deferral_review_interval(repeat_count)):
+                    raise DecisionError("invalid_pressure_deferral", "Frozen pressure review is inconsistent")
+                person.pressure_deferrals = {
+                    **person.pressure_deferrals,
+                    selected.pressure.value: {
+                        "review_at": selected.review_at,
+                        "repeat_count": repeat_count + 1,
+                        "causal_decision_id": request.pk,
+                    },
+                }
+                person.save(update_fields=["pressure_deferrals"])
+                option_payload.update({"deferred_pressure": selected.pressure.value,
+                                       "review_at": selected.review_at,
+                                       "repeat_count": repeat_count + 1})
             elif isinstance(selected, StaffWorkOption):
                 task = StaffTask.objects.select_for_update().select_related("target", "owner").get(
                     run=run, code=selected.task_id)
@@ -1467,7 +1490,12 @@ def _apply_boundary(boundary_id):
                 next_event_sequence += 1
             else:
                 person.intention = selected.intention_code.value
-                person.save(update_fields=["intention"])
+                pressure = ACTIVITY_DEFINITIONS[ActivityName(selected.activity_code)].pressure.value
+                if pressure in person.pressure_deferrals:
+                    person.pressure_deferrals = {
+                        key: value for key, value in person.pressure_deferrals.items() if key != pressure
+                    }
+                person.save(update_fields=["intention", "pressure_deferrals"])
                 for task_option in (option for option in packet.options
                                     if isinstance(option, StaffWorkOption)
                                     and option.action == StaffWorkActionName.ACCEPT):
@@ -1643,10 +1671,12 @@ def advance_run(run):
             person = people_by_code[snapshot_person["id"]]
             person.location_id = locations_by_code[snapshot_person["location_id"]].id
             person.intention = snapshot_person.get("intention") or ""
+            person.pressure_deferrals = snapshot_person.get("pressure_deferrals", {})
             for field, pressure in NEED_MODEL_FIELDS.items():
                 setattr(person, field, pressure_decimal(snapshot_person["needs"][pressure]))
             changed_people.append(person)
-        Person.objects.bulk_update(changed_people, ["location", "intention", *NEED_MODEL_FIELDS.keys()])
+        Person.objects.bulk_update(changed_people, ["location", "intention", "pressure_deferrals",
+                                                    *NEED_MODEL_FIELDS.keys()])
 
         snapshot_activities = {item["id"]: item for item in result["activities"]}
         activities = {item.id: item for item in current_run.activities.filter(pk__in=snapshot_activities)
@@ -1700,6 +1730,7 @@ def advance_run(run):
             if item["kind"] in (ActivityEventName.COMPLETED.value, ActivityEventName.INTERRUPTED.value,
                                  ActivityEventName.FAILED.value,
                                  "pressure_threshold_reached", "intention_completed",
+                                 PressureDeferralEventName.REVIEW_DUE.value,
                                   StaffWorkEventName.COMPLETED.value, StaffWorkEventName.REVIEW_DUE.value,
                                   StaffWorkEventName.OFFER_EXPIRED.value,
                                   RoomVisitEventName.DEADLINE_REACHED.value):
@@ -2046,6 +2077,7 @@ def serialize_person(run, code):
             "intention_label": (INTENTION_DEFINITIONS[person.intention].label if person.intention else None),
             "staff_task": owned_task,
             "staff_task_offers": received_offers,
+            "pressure_deferrals": person.pressure_deferrals,
             "needs": {pressure: float(getattr(person, field))
                       for field, pressure in NEED_MODEL_FIELDS.items()}, "traits": person.traits,
             "known_evidence": [item.model_dump(mode="json") for item in evidence],
@@ -2054,6 +2086,10 @@ def serialize_person(run, code):
                                                          as_of=run.simulation_time)],
             "decision_history": [{"time": item.boundary.simulation_time, "status": item.status,
                                   "reasons": item.reasons, "answer": item.answer,
+                                  "selected_option": next((option for option in
+                                                           item.packet.get("options", [])
+                                                           if item.answer and option.get("id") ==
+                                                           item.answer.get("option_id")), None),
                                   "provider_evidence": item.provider_evidence}
                                  for item in person.decisions.select_related("boundary").order_by("id")],
             "activities": [{"kind": item.kind, "activity_code": item.activity_code, "status": item.status,
@@ -2064,6 +2100,10 @@ def serialize_person(run, code):
                         "causal_event_sequence": event.causal_event_sequence,
                         "causal_decision_id": event.causal_decision_id,
                         "is_staff_task_offer_event": event.kind in STAFF_TASK_OFFER_EVENT_NAMES,
+                        "is_pressure_deferral_event": event.kind in {
+                            PressureDeferralEventName.REVIEW_DUE.value,
+                            PressureDeferralEventName.CLEARED.value,
+                        },
                         "payload": event.payload}
                        for event in run.events.filter(actors__contains=[person.code]).order_by("sequence")]}
 

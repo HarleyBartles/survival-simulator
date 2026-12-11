@@ -9,6 +9,8 @@ from asgiref.sync import async_to_sync
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          CONTRACT_VERSION, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
+                         PressureDeferralOption,
+                         PRESSURE_DEFERRAL_POLICY,
                          SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS, TRAIT_DEFINITIONS, DecisionOption,
                          ChoiceAnswer, DecisionPacket, IntentionName, PersonState, RoomVisitAccessActionName,
                          StaffWorkName)
@@ -30,6 +32,7 @@ def packet():
                            needs={"hunger": 0.7, "thirst": 0.2, "fatigue": 0.1, "recreation": 0.1,
                                   "danger": 0.0}, traits={"composure": 0.5}),
         pressure_definitions=PRESSURE_DEFINITIONS,
+        pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         trait_definitions=TRAIT_DEFINITIONS,
         condition_definitions=CONDITION_DEFINITIONS,
         intention_definitions={IntentionName.OBTAIN_FOOD: INTENTION_DEFINITIONS[IntentionName.OBTAIN_FOOD],
@@ -84,6 +87,21 @@ def task_packet(*, action="accept", status="available", owner=None):
     return DecisionPacket.model_validate(raw)
 
 
+def singleton_pressure_packet():
+    raw = packet().model_dump(mode="json")
+    raw["options"] = [raw["options"][0], {
+        "id": "pressure-deferral:hunger",
+        "kind": "pressure_deferral",
+        "pressure": "hunger",
+        "review_at": 64_800 + 900,
+        "review_interval_seconds": 900,
+        "reason": "Hunger pressure makes eating available but does not require it.",
+        "label": "Defer hunger and reconsider in 15 minutes",
+        "estimated_duration_seconds": 0,
+    }]
+    return DecisionPacket.model_validate(raw)
+
+
 def httpx_transport(handler):
     def send(request):
         status, payload = handler(str(request.url), json.loads(request.content), request.headers, 30)
@@ -93,6 +111,61 @@ def httpx_transport(handler):
 
 
 class DecisionProviderTests(SimpleTestCase):
+    def test_local_system_one_can_choose_between_singleton_activity_and_purposeful_deferral(self):
+        typed = singleton_pressure_packet()
+        body, criteria = build_decision_body(typed, "d1:3b")
+        hosted_calls = []
+
+        class LocalProvider:
+            name = "system_one"
+            model = "d1:3b"
+
+            async def choose(self, packet):
+                self.packet = packet
+                return (ChoiceAnswer(
+                    request_id=packet.request_id,
+                    option_id="pressure-deferral:hunger",
+                    provider=self.name,
+                    model=self.model,
+                    probabilities={option.id: float(option.id == "pressure-deferral:hunger")
+                                   for option in packet.options},
+                    usage={"input_tokens": 120, "output_tokens": 4},
+                ), {})
+
+        class HostedProvider:
+            name = "jev"
+
+            async def choose(self, _packet):
+                hosted_calls.append(True)
+                raise AssertionError("a valid two-choice local response must not fall back")
+
+        local = LocalProvider()
+        chooser = SystemOneWithJevFallback(local_provider=local, hosted_provider=HostedProvider())
+
+        answer, evidence = async_to_sync(chooser.choose)(typed)
+
+        self.assertEqual(len(local.packet.options), 2)
+        self.assertTrue(any(isinstance(option, PressureDeferralOption) for option in local.packet.options))
+        instructions = body["questions"][typed.request_id]["instructions"]
+        self.assertIn("defer", instructions.lower())
+        self.assertIn("current activity", instructions.lower())
+        self.assertIn("reconsider", criteria["pressure-deferral:hunger"].lower())
+        self.assertEqual(answer.option_id, "pressure-deferral:hunger")
+        self.assertEqual(evidence["winner"]["provider"], "system_one")
+        self.assertEqual(hosted_calls, [])
+
+    def test_pressure_deferral_packet_rejects_an_additional_unrelated_choice(self):
+        raw = singleton_pressure_packet().model_dump(mode="json")
+        raw["room_visit_requests"] = [{"request_id": "visit-1", "purpose": "guest_room_cleaning",
+                                       "requested_at": 64_800, "deadline_at": 65_100}]
+        raw["options"].append({"id": "room-visit:visit-1:allow", "kind": "room_visit_response",
+                               "request_id": "visit-1", "action": "allow",
+                               "reason": "A housekeeping request is waiting.",
+                               "label": "Allow the housekeeping visit", "estimated_duration_seconds": 0})
+
+        with self.assertRaisesRegex(ValidationError, "pressure deferral requires exactly two choices"):
+            DecisionPacket.model_validate(raw)
+
     def test_room_visit_terms_sent_to_provider_preserve_guest_room_and_private_response_meanings(self):
         body, _ = build_decision_body(packet(), "d1:3b")
         terms = body["state"]["terms"]

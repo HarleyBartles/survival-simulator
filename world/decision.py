@@ -8,7 +8,8 @@ import time
 
 from pydantic import ValidationError
 
-from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, RoomVisitAccessOption,
+from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, PressureDeferralOption,
+                         RoomVisitAccessOption,
                          RoomVisitResponseOption, StaffTaskOfferOption, StaffWorkOption)
 from world.provider_catalog import (DECISION_PROVIDER_CATALOG,
                                     DECISION_PROVIDER_CHAIN_DEADLINE_SECONDS,
@@ -23,9 +24,12 @@ ROUTES = {
 }
 MAX_JEV_REQUEST_BYTES = 75_000
 DECISION_INSTRUCTIONS = (
-    "Given this person's profile, needs, knowledge, situation and current options, choose the one feasible "
-    "activity, work action, task-offer decision or room-visit response they take now. Choose only an offered "
-    "option ID. The engine has checked its eligibility and mechanics."
+    "Given this person's profile, needs, knowledge, situation and current options, choose the one offered option "
+    "that best fits them. Options may start an activity or work, handle a task offer or room-visit response or "
+    "access choice, or defer one pressure until a scheduled review. A pressure deferral leaves the person's "
+    "current activity and location unchanged; it does not satisfy the pressure, and the engine will reconsider "
+    "it at the stated simulated time. Choose only an offered option ID. The engine has checked its eligibility "
+    "and mechanics."
 )
 
 
@@ -48,6 +52,15 @@ def build_decision_body(packet, model):
                            f"Task action: {option.action.value}",
                            f"Eligible because: {option.reason}",
                            f"Estimated duration: {option.estimated_duration_seconds} simulated seconds"]
+        elif isinstance(option, PressureDeferralOption):
+            pressure = packet.pressure_definitions[option.pressure]
+            description = [
+                f"Pressure: {pressure.meaning}.",
+                option.label,
+                f"Eligible because: {option.reason}",
+                f"This postpones this pressure only until simulated second {option.review_at}; "
+                "the person stays where they are and their current activity is unchanged.",
+            ]
         elif isinstance(option, StaffTaskOfferOption):
             definition = packet.staff_work_definitions[option.task_code]
             recipient = next((item for item in packet.direct_reports

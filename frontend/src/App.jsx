@@ -303,10 +303,20 @@ function PersonPanel({ person, detail, onClose }) {
                 <span>{typeof fact.value === 'string' ? fact.value : JSON.stringify(fact.value)}</span></div>
               <div className="fact-source">{fact.kind} · {fact.source} · learned {formatSimulationTime(fact.learned_at)} · refers to {formatSimulationTime(fact.effective_at)}{fact.source_event_sequence ? ` · event ${fact.source_event_sequence}` : ''}{fact.corrects_event_sequence ? ` · corrects event ${fact.corrects_event_sequence}` : ''}</div>
             </article>)}</div>}
+      <h3>Pressure deferrals</h3>
+      {!detail ? <p className="muted">Loading pressure state…</p>
+        : Object.keys(detail.pressure_deferrals || {}).length === 0
+          ? <p className="muted">No active pressure deferrals.</p>
+          : <div className="fact-list">{Object.entries(detail.pressure_deferrals).map(([pressure, state]) =>
+            <article className="fact-card" key={pressure}>
+              <div className="fact-main"><strong>{pressure.replaceAll('_', ' ')}</strong>
+                <span>{state.review_at == null ? 'Review due' : `Review at ${formatSimulationTime(state.review_at)}`}</span></div>
+              <div className="fact-source">Deferred {state.repeat_count} time{state.repeat_count === 1 ? '' : 's'}</div>
+            </article>)}</div>}
       <h3>Decision and activity trail</h3>
       {!detail ? null : <div className="fact-list">
         {detail.decision_history.slice(-6).reverse().map((item, index) => <article className="fact-card" key={`d-${index}`}>
-          <div className="fact-main"><strong>{item.answer?.option_id || 'Choice pending'}</strong>
+          <div className="fact-main"><strong>{item.selected_option?.label || item.answer?.option_id || 'Choice pending'}</strong>
             <span>{item.status} · {item.time}s</span></div>
           <div className="fact-source">{item.reasons.join(' · ')}</div>
           {item.provider_evidence && <div className="provider-attempt-list">
@@ -330,6 +340,15 @@ function PersonPanel({ person, detail, onClose }) {
               <span>{formatSimulationTime(item.time)}</span></div>
             <div className="fact-source">Task {item.payload.task_id}
               {item.causal_event_sequence ? ` · follows event ${item.causal_event_sequence}` : ''}
+              {item.causal_decision_id ? ` · decision ${item.causal_decision_id}` : ''}</div>
+          </article>)}
+        {detail.events.filter((item) => item.is_pressure_deferral_event).slice(-8).reverse().map((item) =>
+          <article className="fact-card" key={`pressure-deferral-${item.sequence}`}>
+            <div className="fact-main"><strong>{item.payload.pressure.replaceAll('_', ' ')} · {item.kind.replaceAll('_', ' ')}</strong>
+              <span>{formatSimulationTime(item.time)}</span></div>
+            <div className="fact-source">{item.payload.cleared_because
+              ? item.payload.cleared_because.replaceAll('_', ' ')
+              : `Reconsidered after deferral ${item.payload.repeat_count || 0}`}
               {item.causal_decision_id ? ` · decision ${item.causal_decision_id}` : ''}</div>
           </article>)}
       </div>}

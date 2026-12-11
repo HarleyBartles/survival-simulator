@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          CONTRACT_VERSION, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS, SETTING_DEFINITIONS,
+                         PRESSURE_DEFERRAL_POLICY,
                          TRAIT_DEFINITIONS, serialize_catalog)
 from world.decision import DecisionError
 from world.models import Run
@@ -56,6 +57,7 @@ def health(request):
 def codex(request):
     return JsonResponse({"contract_id": CONTRACT_ID, "contract_version": CONTRACT_VERSION,
                          "terms": CODEX, "pressures": serialize_catalog(PRESSURE_DEFINITIONS),
+                         "pressure_deferral_policy": PRESSURE_DEFERRAL_POLICY.model_dump(mode="json"),
                          "traits": serialize_catalog(TRAIT_DEFINITIONS),
                          "conditions": serialize_catalog(CONDITION_DEFINITIONS),
                          "intentions": serialize_catalog(INTENTION_DEFINITIONS),

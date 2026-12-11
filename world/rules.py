@@ -5,6 +5,8 @@ import json
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          CONTRACT_VERSION, INTENTION_DEFINITIONS, INTENTION_FOR_PRESSURE,
                          PRESSURE_DEFINITIONS, SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS,
+                         PRESSURE_DEFERRAL_POLICY, PressureDeferralOption, PressureDeferralState,
+                         pressure_deferral_review_interval,
                          LIVE_START,
                          TRAIT_DEFINITIONS, ActivityName, DecisionOption, SettingName,
                          DecisionPacket, PersonState, RoomVisitAccessActionName,
@@ -99,7 +101,7 @@ def _value(item, key):
 
 def build_options(person: PersonState, locations: list[dict], *, reachable_location_codes,
                   simulation_time=LIVE_START, staff_tasks=None, direct_reports=None,
-                  room_visit_requests=None, room_visit_access=None
+                  room_visit_requests=None, room_visit_access=None, include_pressure_deferral=True
                   ) -> list[DecisionOption | StaffWorkOption | StaffTaskOfferOption |
                             RoomVisitResponseOption | RoomVisitAccessOption]:
     """Match pressures to catalogued activities in accessible, reachable spaces."""
@@ -143,6 +145,9 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             if definition.local_only and not same_location:
                 continue
             pressure_name = definition.pressure
+            deferral = person.pressure_deferrals.get(pressure_name)
+            if deferral is not None and deferral.review_at is not None and deferral.review_at > simulation_time:
+                continue
             intention_name = INTENTION_FOR_PRESSURE.get(pressure_name)
             if intention_name is None:
                 raise ValueError(f"No intention is declared for pressure {pressure_name.value!r}")
@@ -310,6 +315,23 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                     kind="room_visit_access", request_id=visit["request_id"], action=action,
                     reason=reason, label=label, estimated_duration_seconds=0,
                 ))
+    if include_pressure_deferral and len(options) == 1 and isinstance(options[0], DecisionOption):
+        activity_option = options[0]
+        activity = ACTIVITY_DEFINITIONS[ActivityName(activity_option.activity_code)]
+        pressure = activity.pressure
+        prior_deferral = person.pressure_deferrals.get(pressure, PressureDeferralState())
+        review_interval = pressure_deferral_review_interval(prior_deferral.repeat_count)
+        review_at = simulation_time + review_interval
+        pressure_value = person.needs[pressure.value]
+        options.append(PressureDeferralOption(
+            id=f"pressure-deferral:{pressure.value}", kind="pressure_deferral",
+            pressure=pressure, review_at=review_at, review_interval_seconds=review_interval,
+            reason=(f"{pressure.value} pressure is {pressure_value:.2f}; meeting the offer threshold makes "
+                    f"{activity_option.activity_code} available, but does not require it. You can keep your "
+                    f"current activity and location and reconsider at simulated second {review_at}."),
+            label=f"Defer {pressure.value} and reconsider in {review_interval // 60} minutes",
+            estimated_duration_seconds=0,
+        ))
     return options
 
 
@@ -338,6 +360,7 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
         terms=CODEX,
         person=person,
         pressure_definitions=PRESSURE_DEFINITIONS,
+        pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         trait_definitions=TRAIT_DEFINITIONS,
         condition_definitions=CONDITION_DEFINITIONS,
         intention_definitions={option.intention_code: INTENTION_DEFINITIONS[option.intention_code]

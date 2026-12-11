@@ -1,13 +1,14 @@
 from django.test import SimpleTestCase
 from pydantic import ValidationError
 
-from world.codex import (ActivityName, DecisionOption, PersonState, RoomVisitAccessActionName,
+from world.codex import (ActivityName, DecisionOption, PressureDeferralOption, PersonState,
+                         RoomVisitAccessActionName,
                          RoomVisitAccessOption, RoomVisitResponseActionName,
                          RoomVisitResponseOption, StaffJobName, StaffScheduleDefinition,
                          StaffScheduleName, StaffShiftDefinition, StaffShiftName,
                          StaffDutyStateName, staff_duty_context, staff_work_fits_shift,
                          StaffWorkName, StaffWorkOption, STAFF_SCHEDULE_DEFINITIONS,
-                         STAFF_SHIFT_DEFINITIONS, CODEX)
+                         STAFF_SHIFT_DEFINITIONS, CODEX, pressure_deferral_review_interval)
 from world.knowledge import EvidencePredicate, EvidenceRecord
 from world.rules import (build_options as evaluate_options, build_packet as freeze_packet,
                          project_knowledge, project_understanding)
@@ -272,6 +273,12 @@ class PersonalUnderstandingTests(SimpleTestCase):
 
 
 class DriveDrivenOptionsTests(SimpleTestCase):
+    def test_pressure_deferral_review_backoff_is_monotonic_and_bounded(self):
+        self.assertEqual(pressure_deferral_review_interval(0), 900)
+        self.assertEqual(pressure_deferral_review_interval(1), 1_800)
+        self.assertEqual(pressure_deferral_review_interval(4), 14_400)
+        self.assertEqual(pressure_deferral_review_interval(10_000), 14_400)
+
     def test_supervisor_offer_pairs_available_work_with_an_eligible_direct_report(self):
         supervisor = PersonState(
             id="head-chef", name="Taylor Chef", role="staff", age=44, gender="female",
@@ -402,11 +409,79 @@ class DriveDrivenOptionsTests(SimpleTestCase):
                 "access_roles": ["guest", "staff"], "party_code": "party-a", "setting": "private"}
 
         options = build_options(person, [room])
-        water = [option for option in options if option.intention_code.value == "quench_thirst"]
+        water = [option for option in options if isinstance(option, DecisionOption)
+                 and option.intention_code.value == "quench_thirst"]
 
         self.assertEqual(len(water), 1)
         self.assertEqual(water[0].activity_code, "drink_water")
         self.assertIsNone(water[0].target_location_id)
+
+    def test_single_pressure_activity_gets_a_grounded_defer_until_review_choice(self):
+        person = guest({"hunger": 0.1, "thirst": 0.4, "fatigue": 0.1,
+                        "recreation": 0.1, "danger": 0.0})
+        room = {"id": "room-a", "name": "Room A", "activities": ["drink_water"],
+                "access_roles": ["guest", "staff"], "party_code": "party-a", "setting": "private"}
+
+        options = build_options(person, [room])
+
+        self.assertEqual({type(option) for option in options}, {DecisionOption, PressureDeferralOption})
+        defer = next(option for option in options if isinstance(option, PressureDeferralOption))
+        self.assertEqual(defer.pressure.value, "thirst")
+        self.assertEqual(defer.review_at, 64_800 + defer.review_interval_seconds)
+        self.assertIn("does not require it", defer.reason)
+
+    def test_deferral_is_not_added_to_multi_activity_or_staff_task_choices(self):
+        thirsty_guest = PersonState.model_validate({
+            **guest({"hunger": 0.4, "thirst": 0.4, "fatigue": 0.1,
+                     "recreation": 0.1, "danger": 0.0}).model_dump(),
+            "known_location_codes": ["room-a", "restaurant"],
+        })
+        locations = [
+            {"id": "room-a", "name": "Room A", "activities": ["drink_water"],
+             "access_roles": ["guest", "staff"], "party_code": "party-a", "setting": "private"},
+            {"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
+             "access_roles": ["guest", "staff"], "setting": "dining"},
+        ]
+        multi_options = build_options(thirsty_guest, locations)
+        self.assertEqual(sum(isinstance(option, PressureDeferralOption) for option in multi_options), 0)
+
+        cook = PersonState(
+            id="cook-1", name="Morgan Cook", role="staff", age=31, gender="male",
+            location_id="kitchen", known_location_codes=["kitchen"],
+            needs={"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0},
+            traits={"composure": 0.6, "risk_tolerance": 0.5, "social_preference": 0.4},
+            staff_profile={"job_code": "cook", "title": "Cook", "department": "kitchen",
+                           "reports_to": {"id": "head-chef", "name": "Taylor Chef",
+                                           "job_code": "head_chef"}},
+        )
+        task = {"code": "kitchen-preparation:day-1", "template_code": "kitchen_preparation",
+                "status": "available", "target_location_id": "kitchen", "owner_person_id": None}
+        task_options = evaluate_options(
+            cook, [{"id": "kitchen", "name": "Kitchen", "activities": [],
+                    "access_roles": ["staff"], "setting": "staff_only"}],
+            reachable_location_codes={"kitchen"}, staff_tasks=[task],
+        )
+        self.assertEqual(len(task_options), 1)
+        self.assertFalse(any(isinstance(option, PressureDeferralOption) for option in task_options))
+
+    def test_active_pressure_deferral_suppresses_only_its_activity_until_review(self):
+        person = PersonState.model_validate({
+            **guest({"hunger": 0.1, "thirst": 0.4, "fatigue": 0.1,
+                     "recreation": 0.1, "danger": 0.0}).model_dump(),
+            "pressure_deferrals": {"thirst": {"review_at": 70_000, "repeat_count": 1}},
+        })
+        room = {"id": "room-a", "name": "Room A", "activities": ["drink_water"],
+                "access_roles": ["guest", "staff"], "party_code": "party-a", "setting": "private"}
+
+        before_review = evaluate_options(person, [room], reachable_location_codes={"room-a"},
+                                         simulation_time=69_999)
+        at_review = evaluate_options(person, [room], reachable_location_codes={"room-a"},
+                                     simulation_time=70_000)
+
+        self.assertEqual(before_review, [])
+        self.assertEqual(sum(isinstance(option, DecisionOption) for option in at_review), 1)
+        defer = next(option for option in at_review if isinstance(option, PressureDeferralOption))
+        self.assertEqual(defer.review_interval_seconds, 1_800)
 
     def test_local_only_water_is_not_offered_as_a_remote_destination(self):
         person = guest({"hunger": 0.1, "thirst": 0.4, "fatigue": 0.1,
@@ -696,9 +771,12 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         at = below.model_copy(update={"needs": {**below.needs, "fatigue": 0.45}})
         above = below.model_copy(update={"needs": {**below.needs, "fatigue": 0.451}})
 
-        self.assertNotIn("rest", {option.activity_code for option in build_options(below, locations)})
-        self.assertIn("rest", {option.activity_code for option in build_options(at, locations)})
-        self.assertIn("rest", {option.activity_code for option in build_options(above, locations)})
+        self.assertNotIn("rest", {option.activity_code for option in build_options(below, locations)
+                                  if isinstance(option, DecisionOption)})
+        self.assertIn("rest", {option.activity_code for option in build_options(at, locations)
+                               if isinstance(option, DecisionOption)})
+        self.assertIn("rest", {option.activity_code for option in build_options(above, locations)
+                               if isinstance(option, DecisionOption)})
 
     def test_shelter_requires_a_real_offering_and_perceived_danger_threshold(self):
         locations = hotel_locations() + [
@@ -710,8 +788,10 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         low_danger = low_danger.model_copy(update={"known_location_codes": ["room-a", "lounge", "lobby"]})
         at_threshold = low_danger.model_copy(update={"needs": {**low_danger.needs, "danger": 0.2}})
 
-        self.assertNotIn("shelter", {option.activity_code for option in build_options(low_danger, locations)})
-        shelter = [option for option in build_options(at_threshold, locations) if option.activity_code == "shelter"]
+        self.assertNotIn("shelter", {option.activity_code for option in build_options(low_danger, locations)
+                                     if isinstance(option, DecisionOption)})
+        shelter = [option for option in build_options(at_threshold, locations)
+                   if isinstance(option, DecisionOption) and option.activity_code == "shelter"]
         self.assertEqual(len(shelter), 1)
         self.assertIn("danger", shelter[0].reason)
         self.assertIn("0.20", shelter[0].reason)

@@ -470,7 +470,11 @@ class StaffTaskOfferPacketTests(TestCase):
         cook = self.run.people.get(code="staff-cook-1")
         task = self.run.staff_tasks.get(code="kitchen_preparation:001")
         manager.hunger = 0.9
-        manager.save(update_fields=["hunger"])
+        manager.thirst = 0.9
+        restaurant = self.run.locations.get(code="restaurant")
+        manager.location = restaurant
+        manager.known_location_codes = sorted(set(manager.known_location_codes + [restaurant.code]))
+        manager.save(update_fields=["hunger", "thirst", "location", "known_location_codes"])
         boundary = freeze_decisions(self.run, person_codes=[manager.code])
         decision = boundary.decisions.get(person=manager)
         packet = decision.packet
