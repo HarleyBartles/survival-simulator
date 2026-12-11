@@ -33,6 +33,8 @@ Record the owner's own existing activity outcome when an activity completes, fai
 
 For existing room-visit requests/responses, include only the participants for whom request delivery or response is actually modeled and observed by the relevant owner. An attempted request is not a delivered message. Silence is not a response or proof of vacancy. Do not invent conversation content or witnesses.
 
+The guest's explicit `allow`, `refuse`, or `ignore` selection is their own recorded response; `ignore` is not consent. A response that remains unanswered when its deadline passes creates no guest response evidence. The housekeeper receives only the aggregate fact that permission was not granted, with no disclosure of which occupant answered. An all-occupants-allowed result is recorded only from the existing event that explicitly establishes it.
+
 The slice should reuse the existing owner/time Evidence and understanding interface. Define bounded retrieval and inspect its serialized packet cost against the active provider context budget. ADR-0026 requires exact frozen packets and forbids silent truncation, summarization or repacking. If useful history cannot fit, surface that as a contract/admission design problem for a later decision; do not quietly discard history or alter frozen requests.
 
 ## Atomicity, ordering and privacy

@@ -32,6 +32,11 @@ class ActivityExperienceOutcome(StrEnum):
     INTERRUPTED = "interrupted"
 
 
+class RoomVisitExperienceOutcome(StrEnum):
+    PERMISSION_NOT_GRANTED = "permission_not_granted"
+    ALL_OCCUPANTS_ALLOWED = "all_occupants_allowed"
+
+
 class ClaimPredicate(StrEnum):
     STATUS = "status"
 

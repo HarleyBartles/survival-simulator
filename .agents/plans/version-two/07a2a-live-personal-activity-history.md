@@ -18,7 +18,7 @@ Status: JIT plan refreshed against merged v2 commit `00563f4ac00697ffb07c0b53864
 
 - A `WorldEvent` records what happened. `Evidence` records only what its named owner experienced, observed directly as a modeled participant, or was actually told. Keep world state, personal evidence and current understanding separate.
 - Activity outcomes create evidence for the activity owner only. Do not create evidence for co-located people, route observers, indirect witnesses, or people merely present in a room.
-- Record only the existing room-visit request delivered to its requester/actual occupants, each person's own recorded response, and a refusal/deadline outcome actually delivered to the housekeeper. Silence is not an answer and never proves a room is vacant.
+- Record only the existing room-visit request delivered to its requester/actual occupants, each person's own recorded response, and a refusal/deadline outcome actually delivered to the housekeeper. A selected `ignore` is that guest's explicit private response, not permission. A still-pending response at deadline is unanswered and creates no guest response fact. Silence is not an answer and never proves a room is vacant.
 - Use the existing event simulation time as both learned and effective time for a contemporaneous personal experience. Preserve the source event foreign key and causal links. Evidence must be written before same-time decisions freeze.
 - Event and evidence creation must be inside the same run boundary transaction. A failed transaction leaves neither state nor event nor evidence. No mutable-location reconstruction after the event.
 - Give event-scoped evidence a database-enforced stable identity on `(event, owner, subject kind, subject code, predicate)`. A repeat with identical meaning is idempotent; a conflicting repeat must fail visibly rather than rewrite history.
@@ -30,7 +30,7 @@ Status: JIT plan refreshed against merged v2 commit `00563f4ac00697ffb07c0b53864
 ## Review Focus
 
 - A completed, failed, or interrupted activity gives exactly its owner one source-linked experience, while an arrival, travel segment, unrelated event or another person's activity creates none. Cover in Tasks 2 and 4.
-- Only the requester's actual room-visit participants receive request evidence; response evidence is scoped to the responder, and the housekeeper learns only an explicitly delivered refusal or timeout. No silence-to-vacancy inference. Cover in Task 3.
+- Only the requester's actual room-visit participants receive request evidence; response evidence is scoped to the responder, and the housekeeper learns only an explicitly delivered aggregate result. A deliberate `ignore` is recorded as that person's response, while an unanswered timeout creates no guest response fact. No silence-to-vacancy inference. Cover in Task 3.
 - Evidence insertion failure after event generation rolls the complete boundary back. A repeated source event/fact cannot create a duplicate or rewrite an existing value. Cover in Tasks 1, 2 and 4.
 - New evidence is available to a decision frozen at that same simulation time, but cannot alter a prior frozen packet or appear in another person's packet. Cover in Task 4.
 - Added history remains bounded and fits the measured local context where eligible; any hosted fallback is recorded distinctly from successful local admission. Measure in Task 5.
@@ -91,11 +91,11 @@ Status: JIT plan refreshed against merged v2 commit `00563f4ac00697ffb07c0b53864
 - Consumes: current RoomVisitRequest participants, RoomVisitResponse records and explicit delivered refusal/deadline outcomes.
 - Produces: owner-scoped request and response evidence without inventing conversation or awareness.
 
-- [ ] Add negative tests showing an off-room guest, a bystander, and a guest in another room receive no request evidence; an ignored response or unanswered deadline never produces a response fact or room-vacancy claim. Temporarily broaden recipient selection to include an off-room guest and prove the privacy negative test catches it; restore the owner/recipient restriction.
-- [ ] Record the request for the actual requester and occupants represented by the persisted request/response records, linked to the request event. Record each guest's own response against their `room_visit_response_recorded` event.
-- [ ] Record an explicit refusal or elapsed response deadline for the housekeeper only when the corresponding existing event lists the housekeeper as an actor/recipient. Preserve the refuser identity only where the world event explicitly delivers it; do not expose another occupant's private state.
-- [ ] Record the housekeeper's `room_cleaning_started` as an all-occupants-allowed result only because the existing source event explicitly says `all_occupants_allowed`; do not infer which individual allowed entry from this aggregate outcome.
-- [ ] Keep the response choice and same-boundary event/evidence transaction atomic. Ensure evidence is present before any consequent requester decision freezes, and that it creates no new wakeup beyond the current response/deadline rules.
+- [x] Add negative tests showing an off-room guest, a bystander, and a guest in another room receive no request evidence; an unanswered deadline creates no response fact or room-vacancy claim. Record explicit `ignore` as the guest's own response without treating it as permission. Temporarily broaden recipient selection to include an off-room guest and prove the privacy negative test catches it; restore the owner/recipient restriction.
+- [x] Record the request for the actual requester and occupants represented by the persisted request/response records, linked to the request event. Record each guest's own allow, refuse, or ignore response against their `room_visit_response_recorded` event.
+- [x] Record an aggregate `permission_not_granted` result for the housekeeper only when the refusal/deadline event lists the housekeeper as an actor; do not reveal individual response identities or expose another occupant's private state.
+- [x] Record the housekeeper's `room_cleaning_started` as an all-occupants-allowed result only because the existing source event explicitly says `all_occupants_allowed`; do not infer which individual allowed entry from this aggregate outcome.
+- [x] Keep the response choice and same-boundary event/evidence transaction atomic. Ensure evidence is present before any consequent requester decision freezes, and that it creates no new wakeup beyond the current response/deadline rules.
 
 ### Task 4: Preserve packet, privacy and inspection behavior
 
@@ -107,12 +107,12 @@ Status: JIT plan refreshed against merged v2 commit `00563f4ac00697ffb07c0b53864
 - Consumes: persisted personal activity and interaction evidence from Tasks 2-3.
 - Produces: future frozen decisions with bounded owner history and a clear person-detail evidence trace.
 
-- [ ] Test that same-time owner evidence is in the next frozen packet and visible in that owner's `known_evidence`; a request frozen before the experience retains its exact prior JSON packet after later evidence is added.
-- [ ] Test that another person's request and person-detail endpoint cannot retrieve the owner evidence, even when both share a party, room, or interaction event.
-- [ ] Test that event/owner/fact uniqueness rejects a duplicate without mutating the original value/source, while a different fact on the same event remains allowed. The same negative test must fail when the database constraint is removed, not only when a helper validates its own input.
-- [ ] Preserve the separate current-understanding projection and its road/status claims when activity experiences fill the 30-item evidence window. If a relevant claim is lost or the local packet fails admission, record the exact failure and resolve it within this slice only if the accepted design provides a non-lossy bounded path; never truncate a frozen packet.
-- [ ] Make the UI evidence card identify subject kind/id and predicate in plain language, or verify the existing display already communicates the activity and its event source. Do not show an owner's private packet on another person's detail.
-- [ ] Keep an already-saved answer reusable and do not send it back to local System One or Jev when continuing a partially answered boundary.
+- [x] Test that same-time owner evidence is in the next frozen packet and visible in that owner's `known_evidence`; a request frozen before the experience retains its exact prior JSON packet after later evidence is added.
+- [x] Test that another person's request and person-detail endpoint cannot retrieve the owner evidence, even when both share a party, room, or interaction event.
+- [x] Test that event/owner/fact uniqueness rejects a duplicate without mutating the original value/source, while a different fact on the same event remains allowed. The same negative test must fail when the database constraint is removed, not only when a helper validates its own input.
+- [x] Preserve the separate current-understanding projection and its road/status claims when activity experiences fill the 30-item evidence window. If a relevant claim is lost or the local packet fails admission, record the exact failure and resolve it within this slice only if the accepted design provides a non-lossy bounded path; never truncate a frozen packet.
+- [x] Make the UI evidence card identify subject kind/id and predicate in plain language. Do not show an owner's private packet on another person's detail.
+- [x] Keep an already-saved answer reusable and do not send it back to local System One or Jev when continuing a partially answered boundary.
 
 ### Task 5: Measure bounded history growth and run live acceptance
 

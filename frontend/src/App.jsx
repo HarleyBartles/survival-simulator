@@ -297,7 +297,9 @@ function PersonPanel({ person, detail, onClose }) {
         : detail.known_evidence.length === 0 ? <p className="muted">No evidence recorded yet.</p>
           : <div className="fact-list">{detail.known_evidence.slice(-12).reverse().map((fact, index) =>
             <article className="fact-card" key={`${fact.predicate}-${index}`}>
-              <div className="fact-main"><strong>{fact.predicate.replaceAll('_', ' ')}</strong>
+              <div className="fact-main"><strong>
+                {fact.subject_kind.replaceAll('_', ' ')} · {fact.subject_id} · {fact.predicate.replaceAll('_', ' ')}
+              </strong>
                 <span>{typeof fact.value === 'string' ? fact.value : JSON.stringify(fact.value)}</span></div>
               <div className="fact-source">{fact.kind} · {fact.source} · learned {formatSimulationTime(fact.learned_at)} · refers to {formatSimulationTime(fact.effective_at)}{fact.source_event_sequence ? ` · event ${fact.source_event_sequence}` : ''}{fact.corrects_event_sequence ? ` · corrects event ${fact.corrects_event_sequence}` : ''}</div>
             </article>)}</div>}

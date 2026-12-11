@@ -34,7 +34,8 @@ from world.provider_catalog import (DECISION_CLAIM_LEASE_SECONDS, DecisionProvid
                                     ProviderAttemptOutcome, ProviderUsage, ProviderWinner)
 from world.engine import advance_to_next_boundary
 from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, EvidenceKind,
-                             EvidencePredicate, EvidenceRecord, EvidenceSubjectKind)
+                             EvidencePredicate, EvidenceRecord, EvidenceSubjectKind,
+                             RoomVisitExperienceOutcome)
 from world.map_layout import marker_grid_for
 from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence,
                           Location, Person, RoomVisitRequest, RoomVisitResponse,
@@ -289,6 +290,41 @@ def _record_activity_experiences(*, run, events, activities_by_id, people_by_id)
         Evidence.objects.bulk_create(to_create)
 
 
+def _record_room_visit_experience(*, event, owner, visit, predicate, value):
+    """Append one participant-scoped room-visit fact from its delivered event."""
+    if event.run_id != visit.run_id or owner.run_id != visit.run_id:
+        raise ValueError("Room-visit evidence must remain within one run")
+    if owner.code not in event.actors:
+        raise ValueError("A room-visit evidence owner must be an event participant")
+    expected = {
+        "run_id": visit.run_id,
+        "owner_id": owner.pk,
+        "subject_kind": EvidenceSubjectKind.EVENT.value,
+        "subject_code": visit.code,
+        "predicate": predicate.value,
+        "value": value,
+        "kind": EvidenceKind.EXPERIENCED.value,
+        "source": event.kind,
+        "learned_at": event.simulation_time,
+        "effective_at": event.simulation_time,
+        "event": event,
+    }
+    identity = {
+        "event": event,
+        "owner": owner,
+        "subject_kind": expected["subject_kind"],
+        "subject_code": expected["subject_code"],
+        "predicate": expected["predicate"],
+    }
+    existing = Evidence.objects.filter(**identity).first()
+    if existing is not None:
+        if any(getattr(existing, field) != expected[field] for field in
+               ("value", "kind", "source", "learned_at", "effective_at")):
+            raise ValueError("Conflicting room-visit experience already exists for its source event")
+        return existing
+    return Evidence.objects.create(**expected)
+
+
 @transaction.atomic
 def record_corrective_evidence(*, run, owner, event, corrects, value, kind, source,
                                learned_at, effective_at):
@@ -440,6 +476,18 @@ def create_room_visit_request(*, run, requester, task, activity, requested_at, a
         RoomVisitResponse(request=visit, person=person)
         for person in occupants
     ])
+    request_value = {"request_id": visit.code, "purpose": visit.purpose,
+                     "target_location_code": visit.target.code,
+                     "deadline_at": visit.deadline_at}
+    for response in visit.responses.select_related("person").order_by("person_id"):
+        _record_room_visit_experience(
+            event=event, owner=response.person, visit=visit,
+            predicate=EvidencePredicate.ROOM_VISIT_REQUEST, value=request_value,
+        )
+    _record_room_visit_experience(
+        event=event, owner=requester, visit=visit,
+        predicate=EvidencePredicate.ROOM_VISIT_REQUEST, value=request_value,
+    )
     active_activities = list(Activity.objects.select_for_update().filter(
         run=run, person__in=occupants, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
         status__in=OPEN_ACTIVITY_STATUSES, stage=ActivityStageName.SERVICE.value,
@@ -1281,11 +1329,19 @@ def _apply_boundary(boundary_id):
                 option_payload.update({"room_visit_id": response.request.code,
                                        "room_visit_response": selected.action.value})
                 event_kind = RoomVisitEventName.RESPONSE_RECORDED.value
-                WorldEvent.objects.create(
+                outcome_event = WorldEvent.objects.create(
                     run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
                     kind=event_kind, actors=[person.code], location=response.request.target,
                     causal_event_sequence=response.request.causal_event.sequence,
                     causal_decision=request, payload=option_payload,
+                )
+                _record_room_visit_experience(
+                    event=outcome_event, owner=person, visit=response.request,
+                    predicate=EvidencePredicate.ROOM_VISIT_RESPONSE,
+                    value={"request_id": response.request.code,
+                           "purpose": response.request.purpose,
+                           "target_location_code": response.request.target.code,
+                           "action": selected.action.value},
                 )
                 next_event_sequence += 1
                 touched_room_visits.add(response.request.code)
@@ -1482,7 +1538,7 @@ def _apply_boundary(boundary_id):
                 event_actors = sorted({visit.requester.code,
                                        *(item.person.code for item in responses
                                          if item.status == RoomVisitResponse.Status.REFUSED)})
-                WorldEvent.objects.create(
+                outcome_event = WorldEvent.objects.create(
                     run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
                     kind=RoomVisitEventName.REFUSED.value, actors=event_actors, location=visit.target,
                     causal_event_sequence=visit.causal_event.sequence,
@@ -1490,6 +1546,12 @@ def _apply_boundary(boundary_id):
                                           if item.status == RoomVisitResponse.Status.REFUSED), None),
                     payload={"request_id": visit.code, "task_id": visit.task.code,
                              "outcome": "access_refused"},
+                )
+                _record_room_visit_experience(
+                    event=outcome_event, owner=visit.requester, visit=visit,
+                    predicate=EvidencePredicate.ROOM_VISIT_RESULT,
+                    value={"request_id": visit.code,
+                           "outcome": RoomVisitExperienceOutcome.PERMISSION_NOT_GRANTED.value},
                 )
                 next_event_sequence += 1
                 retry_person_codes.add(visit.requester.code)
@@ -1505,13 +1567,19 @@ def _apply_boundary(boundary_id):
                 visit.activity.open_token = visit.requester.code
                 visit.activity.save(update_fields=["status", "stage", "remaining_seconds", "due_at",
                                                    "interrupted_at", "open_token"])
-                WorldEvent.objects.create(
+                outcome_event = WorldEvent.objects.create(
                     run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
                     kind=RoomVisitEventName.CLEANING_STARTED.value, actors=[visit.requester.code],
                     location=visit.target, causal_event_sequence=visit.causal_event.sequence,
                     causal_decision=next((item.causal_decision for item in responses), None),
                     payload={"request_id": visit.code, "task_id": visit.task.code,
                              "activity_id": str(visit.activity_id), "outcome": "all_occupants_allowed"},
+                )
+                _record_room_visit_experience(
+                    event=outcome_event, owner=visit.requester, visit=visit,
+                    predicate=EvidencePredicate.ROOM_VISIT_RESULT,
+                    value={"request_id": visit.code,
+                           "outcome": RoomVisitExperienceOutcome.ALL_OCCUPANTS_ALLOWED.value},
                 )
                 next_event_sequence += 1
         boundary.status = Boundary.Status.APPLIED
@@ -1710,6 +1778,10 @@ def advance_run(run):
         WorldEvent.objects.bulk_create(event_rows)
         arrival_events = {str(event.payload["activity_id"]): event for event in event_rows
                           if event.kind == RoomVisitEventName.ARRIVED.value}
+        deadline_events = {event.payload["request_id"]: event for event in current_run.events.filter(
+            sequence__gte=boundary_first_event_sequence,
+            kind=RoomVisitEventName.DEADLINE_REACHED.value,
+        )}
         for item in result["events"]:
             if item["kind"] == RoomVisitEventName.ARRIVED.value:
                 activity = activities[item["activity_id"]]
@@ -1741,6 +1813,15 @@ def advance_run(run):
                 visit.task.status = StaffTask.Status.PAUSED
                 visit.task.save(update_fields=["status"])
                 tasks[visit.task.code].status = StaffTask.Status.PAUSED
+                deadline_event = deadline_events.get(visit.code)
+                if deadline_event is None:
+                    raise ValueError("A room-visit deadline must have its persisted source event")
+                _record_room_visit_experience(
+                    event=deadline_event, owner=visit.requester, visit=visit,
+                    predicate=EvidencePredicate.ROOM_VISIT_RESULT,
+                    value={"request_id": visit.code,
+                           "outcome": RoomVisitExperienceOutcome.PERMISSION_NOT_GRANTED.value},
+                )
                 affected.add(visit.requester.code)
                 independently_affected.add(visit.requester.code)
         terminal_activity_events = current_run.events.filter(

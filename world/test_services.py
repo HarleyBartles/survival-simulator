@@ -19,7 +19,8 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityKindN
                          STAFF_WORK_DEFINITIONS)
 from world.decision import DecisionError, ScriptedProvider, SystemOneWithJevFallback
 from world.engine import advance_to_next_boundary
-from world.knowledge import ActivityExperienceOutcome, EvidenceKind, EvidencePredicate
+from world.knowledge import (ActivityExperienceOutcome, EvidenceKind, EvidencePredicate,
+                             RoomVisitExperienceOutcome)
 from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence, Location, Person,
                           RoomVisitRequest, RoomVisitResponse, Run, StaffTask, StaffTaskResponse, WorldEvent)
 from world.provider_catalog import ProviderAttemptOutcome
@@ -859,17 +860,27 @@ class StaffWorkOpportunityTests(TestCase):
 
     def test_expired_shared_room_packet_says_permission_was_not_granted_without_revealing_answers(self):
         _, housekeeper, guest, _, _, visit, _, _, packet = self._expired_room_visit(
-            guest_remains_in_room=True, partial_response=True,
+            guest_remains_in_room=True, partial_response=False,
         )
-        other_guest = visit.responses.exclude(person=guest).get().person
-
         access_prompt = packet.room_visit_access[0]
 
         self.assertFalse(access_prompt.permission_granted)
         packet_json = packet.model_dump_json()
         self.assertNotIn(guest.code, packet_json)
-        self.assertNotIn(other_guest.code, packet_json)
         self.assertNotIn("no_response_received", packet_json)
+        self.assertFalse(Evidence.objects.filter(
+            owner=guest, predicate=EvidencePredicate.ROOM_VISIT_RESPONSE.value,
+        ).exists())
+        result = Evidence.objects.get(
+            event__kind=RoomVisitEventName.DEADLINE_REACHED.value,
+            owner=housekeeper, predicate=EvidencePredicate.ROOM_VISIT_RESULT.value,
+        )
+        self.assertEqual(result.value, {
+            "request_id": visit.code,
+            "outcome": RoomVisitExperienceOutcome.PERMISSION_NOT_GRANTED.value,
+        })
+        self.assertIn(result.event.sequence,
+                      {item.source_event_sequence for item in packet.known_evidence})
 
     def _answer_boundary(self, boundary, task_people=()):
         task_people = set(task_people)
@@ -1389,9 +1400,19 @@ class StaffWorkOpportunityTests(TestCase):
         self.assertEqual(visit.causal_event.kind, RoomVisitEventName.REQUESTED.value)
         self.assertEqual(visit.causal_event.causal_decision_id, activity.causal_decision_id)
 
+        request_evidence = list(Evidence.objects.filter(
+            event=visit.causal_event, predicate=EvidencePredicate.ROOM_VISIT_REQUEST.value,
+        ).select_related("owner"))
+        self.assertEqual({item.owner_id for item in request_evidence},
+                         {housekeeper.pk, guests[0].pk, guests[1].pk})
+        self.assertNotIn(guests[2].pk, {item.owner_id for item in request_evidence})
+        self.assertTrue(all(item.value["request_id"] == visit.code for item in request_evidence))
+
         boundary = freeze_decisions(run, person_codes=[guest.code for guest in guests])
         requests = {item.person.code: DecisionPacket.model_validate(item.packet)
                     for item in boundary.decisions.select_related("person")}
+        frozen_packets = {item.person.code: item.packet
+                          for item in boundary.decisions.select_related("person")}
         self.assertEqual(set(requests), {guests[0].code, guests[1].code})
         for packet in requests.values():
             response_options = [option for option in packet.options
@@ -1400,10 +1421,12 @@ class StaffWorkOpportunityTests(TestCase):
                              set(RoomVisitResponseActionName))
             self.assertTrue(all(option.request_id == visit.code for option in response_options))
             self.assertNotIn(housekeeper.name, packet.model_dump_json())
+            self.assertIn(visit.causal_event.sequence,
+                          {item.source_event_sequence for item in packet.known_evidence})
         self.assertNotIn(guests[1].name, requests[guests[0].code].model_dump_json())
         self.assertNotIn(guests[0].name, requests[guests[1].code].model_dump_json())
 
-        selected_actions = {guests[0].code: RoomVisitResponseActionName.ALLOW,
+        selected_actions = {guests[0].code: RoomVisitResponseActionName.IGNORE,
                             guests[1].code: RoomVisitResponseActionName.REFUSE}
         for person_code, packet in requests.items():
             decision = boundary.decisions.get(person__code=person_code)
@@ -1417,7 +1440,7 @@ class StaffWorkOpportunityTests(TestCase):
 
         responses = {response.person.code: response.status for response in visit.responses.select_related("person")}
         self.assertEqual(responses, {
-            guests[0].code: RoomVisitResponse.Status.ALLOWED,
+            guests[0].code: RoomVisitResponse.Status.IGNORED,
             guests[1].code: RoomVisitResponse.Status.REFUSED,
         })
         response_events = list(run.events.filter(
@@ -1425,7 +1448,31 @@ class StaffWorkOpportunityTests(TestCase):
         self.assertEqual({event.actors[0] for event in response_events},
                          {guests[0].code, guests[1].code})
         self.assertEqual({event.payload["room_visit_response"] for event in response_events},
-                         {RoomVisitResponseActionName.ALLOW.value, RoomVisitResponseActionName.REFUSE.value})
+                         {RoomVisitResponseActionName.IGNORE.value, RoomVisitResponseActionName.REFUSE.value})
+        for event in response_events:
+            evidence = Evidence.objects.get(
+                event=event, owner__code=event.actors[0],
+                predicate=EvidencePredicate.ROOM_VISIT_RESPONSE.value,
+            )
+            self.assertEqual(evidence.value["action"], event.payload["room_visit_response"])
+            self.assertEqual(evidence.value["request_id"], visit.code)
+            self.assertFalse(Evidence.objects.filter(event=event).exclude(
+                owner__code=event.actors[0],
+            ).exists())
+        self.assertEqual({code: boundary.decisions.get(person__code=code).packet
+                          for code in frozen_packets}, frozen_packets)
+        result = Evidence.objects.get(
+            event__kind=RoomVisitEventName.REFUSED.value,
+            owner=housekeeper, predicate=EvidencePredicate.ROOM_VISIT_RESULT.value,
+        )
+        self.assertEqual(result.value, {
+            "request_id": visit.code,
+            "outcome": RoomVisitExperienceOutcome.PERMISSION_NOT_GRANTED.value,
+        })
+        self.assertFalse(Evidence.objects.filter(
+            event__kind=RoomVisitEventName.REFUSED.value, owner__in=guests,
+            predicate=EvidencePredicate.ROOM_VISIT_RESULT.value,
+        ).exists())
         visit.refresh_from_db()
         task.refresh_from_db()
         activity.refresh_from_db()
@@ -1438,6 +1485,78 @@ class StaffWorkOpportunityTests(TestCase):
                                                          deferred_until__gt=run.simulation_time).exists())
         refusal = run.events.get(kind=RoomVisitEventName.REFUSED.value)
         self.assertEqual(refusal.payload["outcome"], "access_refused")
+        retry_request = run.boundaries.order_by("sequence").last().decisions.get(person=housekeeper)
+        retry_packet = DecisionPacket.model_validate(retry_request.packet)
+        self.assertIn(refusal.sequence,
+                      {item.source_event_sequence for item in retry_packet.known_evidence})
+
+    def test_all_occupants_allowed_is_a_housekeeper_only_aggregate_result(self):
+        run = create_storm_hotel_run(person_count=20, seed=20261246, provider="scripted")
+        housekeeper = run.people.get(job_code="housekeeper")
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code")[:2])
+        task = run.staff_tasks.filter(
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+        ).order_by("code").first()
+        Person.objects.filter(role=Person.Role.GUEST).exclude(
+            pk__in=[guest.pk for guest in guests],
+        ).update(location=run.locations.exclude(pk=task.target_id).filter(code__startswith="room-").first())
+        Person.objects.filter(pk__in=[guest.pk for guest in guests]).update(location=task.target)
+        task.status = StaffTask.Status.CLAIMED
+        task.owner = housekeeper
+        task.save(update_fields=["status", "owner"])
+        activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=task.template_code, status=Activity.Status.WAITING_ACCESS,
+            origin=housekeeper.location, target=task.target, route=[], route_index=0,
+            stage=ActivityStageName.ACCESS_CHECK.value, created_sequence=1,
+            started_at=run.simulation_time, due_at=run.simulation_time + ROOM_VISIT_RESPONSE_WINDOW_SECONDS,
+            duration_seconds=600, remaining_seconds=600, open_token=housekeeper.code,
+            staff_task=task,
+        )
+        visit = create_room_visit_request(
+            run=run, requester=housekeeper, task=task, activity=activity,
+            requested_at=run.simulation_time,
+            arrival_event=WorldEvent.objects.create(
+                run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
+                simulation_time=run.simulation_time, kind=RoomVisitEventName.ARRIVED.value,
+                actors=[housekeeper.code], location=task.target,
+            ),
+        )
+        boundary = freeze_decisions(run, person_codes=[guest.code for guest in guests])
+        for decision in boundary.decisions.select_related("person"):
+            packet = DecisionPacket.model_validate(decision.packet)
+            option = next(item for item in packet.options
+                          if isinstance(item, RoomVisitResponseOption)
+                          and item.action == RoomVisitResponseActionName.ALLOW)
+            decision.answer = {"option_id": option.id}
+            decision.status = DecisionRequest.Status.ANSWERED
+            decision.save(update_fields=["answer", "status"])
+
+        with patch("world.services.Evidence.objects.create", side_effect=IntegrityError("simulated")):
+            with self.assertRaises(IntegrityError):
+                _apply_boundary(boundary.id)
+
+        boundary.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(boundary.status, Boundary.Status.FROZEN)
+        self.assertEqual(activity.status, Activity.Status.WAITING_ACCESS)
+        self.assertFalse(run.events.filter(kind=RoomVisitEventName.RESPONSE_RECORDED.value).exists())
+        self.assertEqual(visit.responses.filter(status=RoomVisitResponse.Status.PENDING).count(), 2)
+
+        _apply_boundary(boundary.id)
+
+        result = Evidence.objects.get(
+            event__kind=RoomVisitEventName.CLEANING_STARTED.value,
+            owner=housekeeper, predicate=EvidencePredicate.ROOM_VISIT_RESULT.value,
+        )
+        self.assertEqual(result.value, {
+            "request_id": visit.code,
+            "outcome": RoomVisitExperienceOutcome.ALL_OCCUPANTS_ALLOWED.value,
+        })
+        self.assertFalse(Evidence.objects.filter(
+            event=result.event, owner__in=guests,
+            predicate=EvidencePredicate.ROOM_VISIT_RESULT.value,
+        ).exists())
 
     def test_staff_task_rejects_a_person_from_another_run(self):
         run = create_run(person_count=12, seed=20261220, provider="scripted")
