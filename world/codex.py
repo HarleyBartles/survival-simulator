@@ -973,12 +973,13 @@ class DecisionPacket(TypedModel):
                                     if isinstance(candidate, DecisionOption)]
                 deferral_options = [candidate for candidate in self.options
                                     if isinstance(candidate, PressureDeferralOption)]
-                if (len(deferral_options) != 1 or len(activity_options) != 1
+                if (len(self.options) != 2 or len(deferral_options) != 1 or len(activity_options) != 1
                         or self.person.needs.get(option.pressure.value, 0)
                         < self.pressure_definitions[option.pressure].offers_at
                         or self.person.pressure_deferrals.get(option.pressure, PressureDeferralState()).review_at
                         not in (None, self.simulation_time)):
-                    raise ValueError("pressure deferral requires one eligible activity at a review boundary")
+                    raise ValueError("pressure deferral requires exactly two choices and one eligible activity "
+                                     "at a review boundary")
                 definition = self.activity_definitions[ActivityName(activity_options[0].activity_code)]
                 if definition.pressure != option.pressure:
                     raise ValueError("pressure deferral must match the sole offered activity")

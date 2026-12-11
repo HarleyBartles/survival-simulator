@@ -24,9 +24,12 @@ ROUTES = {
 }
 MAX_JEV_REQUEST_BYTES = 75_000
 DECISION_INSTRUCTIONS = (
-    "Given this person's profile, needs, knowledge, situation and current options, choose the one feasible "
-    "activity, work action, task-offer decision or room-visit response they take now. Choose only an offered "
-    "option ID. The engine has checked its eligibility and mechanics."
+    "Given this person's profile, needs, knowledge, situation and current options, choose the one offered option "
+    "that best fits them. Options may start an activity or work, handle a task offer or room-visit response or "
+    "access choice, or defer one pressure until a scheduled review. A pressure deferral leaves the person's "
+    "current activity and location unchanged; it does not satisfy the pressure, and the engine will reconsider "
+    "it at the stated simulated time. Choose only an offered option ID. The engine has checked its eligibility "
+    "and mechanics."
 )
 
 

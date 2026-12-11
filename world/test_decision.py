@@ -113,6 +113,7 @@ def httpx_transport(handler):
 class DecisionProviderTests(SimpleTestCase):
     def test_local_system_one_can_choose_between_singleton_activity_and_purposeful_deferral(self):
         typed = singleton_pressure_packet()
+        body, criteria = build_decision_body(typed, "d1:3b")
         hosted_calls = []
 
         class LocalProvider:
@@ -145,9 +146,25 @@ class DecisionProviderTests(SimpleTestCase):
 
         self.assertEqual(len(local.packet.options), 2)
         self.assertTrue(any(isinstance(option, PressureDeferralOption) for option in local.packet.options))
+        instructions = body["questions"][typed.request_id]["instructions"]
+        self.assertIn("defer", instructions.lower())
+        self.assertIn("current activity", instructions.lower())
+        self.assertIn("reconsider", criteria["pressure-deferral:hunger"].lower())
         self.assertEqual(answer.option_id, "pressure-deferral:hunger")
         self.assertEqual(evidence["winner"]["provider"], "system_one")
         self.assertEqual(hosted_calls, [])
+
+    def test_pressure_deferral_packet_rejects_an_additional_unrelated_choice(self):
+        raw = singleton_pressure_packet().model_dump(mode="json")
+        raw["room_visit_requests"] = [{"request_id": "visit-1", "purpose": "guest_room_cleaning",
+                                       "requested_at": 64_800, "deadline_at": 65_100}]
+        raw["options"].append({"id": "room-visit:visit-1:allow", "kind": "room_visit_response",
+                               "request_id": "visit-1", "action": "allow",
+                               "reason": "A housekeeping request is waiting.",
+                               "label": "Allow the housekeeping visit", "estimated_duration_seconds": 0})
+
+        with self.assertRaisesRegex(ValidationError, "pressure deferral requires exactly two choices"):
+            DecisionPacket.model_validate(raw)
 
     def test_room_visit_terms_sent_to_provider_preserve_guest_room_and_private_response_meanings(self):
         body, _ = build_decision_body(packet(), "d1:3b")
