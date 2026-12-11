@@ -28,7 +28,7 @@ The kitchen does not receive a recurring scheduled task. Create a shared cook ta
 
 Use shared typed definitions for the breakfast, lunch and dinner windows and align bootstrap with the same window semantics. Guests use the restaurant during windows. On-shift staff use the staff room only during their individual break windows. Open windows allow grounded choices but do not force people to eat. Accepted requests continue after close. Cook work is bounded by active staff capacity; assigning, preparing and serving orders uses stable FIFO chronology.
 
-The first implementation excludes queue-length perception and leave/return decisions. It records the durable waiting reason (food preparation versus seat capacity) so a later slice can model person-specific observations and choices. It also excludes room service, payment, ingredients, spoilage and any general economy.
+The first implementation excludes queue-length perception and leave/return decisions. It records the durable waiting reason (food preparation versus seat capacity) so a later slice can model person-specific observations and choices. ADR-0031 amends this boundary for pre-order seat waiting: the seat owner may reconsider before order creation, while a seated order remains committed through preparation and eating. It also excludes room service, payment, ingredients, spoilage and any general economy.
 
 ## Consequences
 
@@ -37,4 +37,4 @@ The first implementation excludes queue-length perception and leave/return decis
 - Request creation, batch assignment and completion effects must be idempotent and transactionally consistent; restart and replay must not duplicate orders or portions.
 - SimPy remains the timing/concurrency mechanism, while the database remains the authority across boundaries. Resource instances are reconstructed, not persisted.
 - Queue behavior and the adequacy of initial cook/seat capacity remain measured scenario assumptions; they are not calibrated by this decision.
-- Later inventory, room service, service-window exceptions or generalized queue choices require separate design and may amend this record.
+- Later inventory, room service, service-window exceptions or post-order cancellation require separate design and may amend this record. Pre-order person-specific seat waiting is specified in [ADR-0031](0031-purposeful-meal-seat-waiting.md).
