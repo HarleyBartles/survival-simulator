@@ -1,7 +1,7 @@
 from django.test import SimpleTestCase
 from pydantic import ValidationError
 
-from world.codex import (ActivityName, DecisionOption, PressureDeferralOption, PersonState,
+from world.codex import (ActivityName, DecisionOption, MealWindowName, PressureDeferralOption, PersonState,
                          RoomVisitAccessActionName,
                          RoomVisitAccessOption, RoomVisitResponseActionName,
                          RoomVisitResponseOption, StaffJobName, StaffScheduleDefinition,
@@ -179,6 +179,13 @@ class MealWindowEligibilityTests(SimpleTestCase):
                         if isinstance(option, DecisionOption) and option.activity_code == "eat"]
 
         self.assertEqual([option.service_location_code for option in meal_options], ["staff-room"])
+
+        packet = build_packet("staff-meal", 10 * 3_600, person, locations, [])
+        schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName.DAY_COOK_EARLY]
+        self.assertEqual(packet.meal_service_windows[MealWindowName.STAFF_BREAK].start_seconds,
+                         schedule.break_start_seconds)
+        self.assertEqual(packet.meal_service_windows[MealWindowName.STAFF_BREAK].end_seconds,
+                         schedule.break_end_seconds)
 
 
 def guest(needs=None):

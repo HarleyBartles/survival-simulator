@@ -50,6 +50,31 @@ class MealServicePersistenceTests(TestCase):
             duration_seconds=600, remaining_seconds=600, causal_decision=self.decision,
         )
 
+    def test_selected_meal_keeps_its_window_on_the_travelling_activity(self):
+        run = create_storm_hotel_run(person_count=12, seed=202612111, provider="scripted")
+        person = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        person.hunger = 0.9
+        person.thirst = person.fatigue = person.recreation = person.perceived_danger = 0
+        person.known_location_codes = list(dict.fromkeys([*person.known_location_codes, "restaurant"]))
+        person.save(update_fields=["hunger", "thirst", "fatigue", "recreation", "perceived_danger",
+                                   "known_location_codes"])
+        boundary = freeze_decisions(run, person_codes=[person.code])
+        decision = boundary.decisions.get(person=person)
+        packet = DecisionPacket.model_validate(decision.packet)
+        meal = next(option for option in packet.options
+                    if isinstance(option, DecisionOption) and option.activity_code == ActivityName.EAT.value)
+        self.assertEqual(meal.service_window, MealWindowName.DINNER)
+
+        decision.answer = {"option_id": meal.id}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        _apply_boundary(boundary.id)
+
+        activity = person.activities.get(open_token=person.code)
+        self.assertEqual(activity.activity_code, ActivityName.EAT.value)
+        self.assertEqual(activity.service_window_code, MealWindowName.DINNER.value)
+        self.assertFalse(MealRequest.objects.filter(activity=activity).exists())
+
     def test_meal_orders_are_unique_by_activity_and_run_sequence(self):
         request = MealRequest.objects.create(
             run=self.run, person=self.person, activity=self.activity,

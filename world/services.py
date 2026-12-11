@@ -1525,6 +1525,7 @@ def _apply_boundary(boundary_id):
                         route=route, route_index=0, stage=stage, created_sequence=next_activity_sequence,
                         started_at=run.simulation_time, due_at=run.simulation_time + remaining,
                         duration_seconds=selected.estimated_duration_seconds, remaining_seconds=remaining,
+                        service_window_code=(selected.service_window.value if selected.service_window else ""),
                         open_token=person.code, causal_decision=request,
                     )
                     next_activity_sequence += 1

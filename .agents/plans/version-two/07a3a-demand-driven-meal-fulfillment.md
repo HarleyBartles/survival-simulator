@@ -63,7 +63,11 @@
 
 ### Task 4: Generate and apply service choices from state.
 
-- [ ] **4. Generate and apply service choices from state.** Extend activity eligibility so guests can select restaurant `eat` only in a meal window and staff can select staff-room `eat` only during their individual break while on shift. Verify typed options identify window, location and timing accurately to local System One. On selection, atomically create one owner order, attach it to a durable meal activity and enqueue only meaningful cooks/supervisors. Invalid, stale, repeated or conflicting selections must create no request. Cook task options expose only bounded order-count/task facts, never diners' private needs.
+- [x] **4. Generate and apply service choices from state.** Extend activity eligibility so guests can select restaurant `eat` only in a meal window and staff can select staff-room `eat` only in their individual break while on shift. Typed options and frozen packets identify the service location and exact guest window or the employee's own catalogued break. Selection persists the selected window on the activity across travel. The request is created once the person reaches service, not when travel begins, so an interruption en route does not create an orphan order; only that service-entry demand wakes eligible cooks/supervisors. Invalid, stale, repeated or conflicting selections create no request. Cook task options expose bounded order/task facts, never diners' private needs.
+
+  Ruling: request creation is tied to arrival at the service stage rather than choice application. This follows the meal design and prevents travel interrupted before arrival from becoming durable food demand.
+
+  Evidence: the travelling-activity test failed when the frozen dinner choice lost its window, then passed after window persistence. Staff packet tests confirm System One receives that employee's schedule-derived break window. `MealWindowEligibilityTests` and the targeted service-choice test pass.
 
 ### Task 5: Fulfil requests through shared cook work and SimPy.
 

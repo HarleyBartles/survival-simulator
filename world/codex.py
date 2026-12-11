@@ -802,6 +802,20 @@ def staff_work_fits_shift(schedule_code: StaffScheduleName | str, simulation_tim
             and travel_seconds >= 0 and service_seconds > 0
             and travel_seconds + service_seconds <= remaining)
 
+def meal_service_windows_for(person):
+    """Add only this staff member's canonical break window to their decision packet."""
+    windows = MEAL_SERVICE_WINDOWS.copy()
+    profile = person.staff_profile
+    if profile is not None and profile.schedule_code is not None:
+        schedule = STAFF_SCHEDULE_DEFINITIONS[profile.schedule_code]
+        windows[MealWindowName.STAFF_BREAK] = MealServiceWindowDefinition(
+            label="Scheduled staff break",
+            start_seconds=schedule.break_start_seconds,
+            end_seconds=schedule.break_end_seconds,
+            meaning="This person's optional meal opportunity in the staff room during their scheduled break.",
+        )
+    return windows
+
 STAFF_WORK_DEFINITIONS = {
     StaffWorkName.KITCHEN_PREPARATION: StaffWorkDefinition(
         meaning="Prepare the scheduled kitchen meal as timed staff work.",
@@ -1155,6 +1169,13 @@ class DecisionPacket(TypedModel):
                                            and meal.requires_staff_break)
                                        else None)
                     expected_location = meal.staff_location_code
+                    if expected_window is not None:
+                        break_window = self.meal_service_windows.get(MealWindowName.STAFF_BREAK)
+                        schedule = STAFF_SCHEDULE_DEFINITIONS[self.person.staff_profile.schedule_code]
+                        if (break_window is None
+                                or break_window.start_seconds != schedule.break_start_seconds
+                                or break_window.end_seconds != schedule.break_end_seconds):
+                            raise ValueError("staff meal packet must include this person's scheduled break window")
                 actual_location = option.target_location_id or self.person.location_id
                 if (expected_window is None or option.service_window != expected_window
                         or option.service_location_code != expected_location
