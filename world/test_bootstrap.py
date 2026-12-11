@@ -11,6 +11,7 @@ from world.bootstrap import (EVENT, BootstrapChoiceBasisName, BootstrapMealEvent
                              _person_rng, simulate_bootstrap_day)
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityName, IntentionName, PressureName, StaffScheduleName,
+                         MealBatchPolicyName, TraitName, StaffJobName,
                          STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS)
 from world.models import Run
 from world.scenario import create_storm_hotel_run
@@ -400,6 +401,25 @@ class HotelBootstrapKnowledgeTests(TestCase):
             self.assertEqual(start["key"], complete["causal_key"])
         assigned_keys = [key for batch in batches for key in batch["payload"]["meal_request_keys"]]
         self.assertCountEqual(assigned_keys, [request["key"] for request in requests])
+
+    def test_bootstrap_uses_the_same_persisted_cook_skill_policy(self):
+        profiles, locations, connections = bootstrap_meal_fixture()
+        cook = next(profile for profile in profiles
+                    if profile.get("job_code") == StaffJobName.COOK.value)
+        cook["traits"][TraitName.COOKING_SKILL.value] = 0.0
+
+        result = simulate_bootstrap_day(
+            profiles, locations, connections, seed=713,
+            meal_batch_policy=MealBatchPolicyName.SKILL_BROAD.value,
+        )
+
+        batches = [event for event in result["events"]
+                   if event["kind"] == BootstrapMealEventName.BATCH_CREATED.value]
+        self.assertTrue(batches)
+        self.assertTrue(all(batch["payload"]["meal_batch_policy"]
+                            == MealBatchPolicyName.SKILL_BROAD.value for batch in batches))
+        self.assertTrue(all(batch["payload"]["portion_cap"] == 1
+                            and batch["payload"]["portion_count"] <= 1 for batch in batches))
 
     def test_seeded_daytime_meal_work_replays_and_varies_across_seeds(self):
         profiles, locations, connections = bootstrap_meal_fixture()

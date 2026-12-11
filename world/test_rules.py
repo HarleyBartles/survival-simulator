@@ -12,7 +12,8 @@ from world.codex import (ActivityName, ActivityInterruptionContext, ActivityStag
                          StaffDutyStateName, staff_duty_context, staff_work_fits_shift,
                          StaffWorkName, StaffWorkActionName, StaffWorkOption, StaffWorkCommitmentName,
                          STAFF_SCHEDULE_DEFINITIONS,
-                         STAFF_SHIFT_DEFINITIONS, CODEX, pressure_deferral_review_interval)
+                         STAFF_SHIFT_DEFINITIONS, CODEX, pressure_deferral_review_interval,
+                         MealBatchPolicyName, MEAL_BATCH_POLICY_DEFINITIONS)
 from world.codex import meal_seat_wait_seconds
 from world.knowledge import EvidencePredicate, EvidenceRecord
 from world.rules import (build_options as evaluate_options, build_packet as freeze_packet,
@@ -973,6 +974,13 @@ class DriveDrivenOptionsTests(SimpleTestCase):
 
         self.assertEqual(set(packet.intention_definitions), {"recreation"})
         self.assertEqual(packet.intention_definitions["recreation"].pressure.value, "recreation")
+
+    def test_packet_explains_the_active_meal_batch_policy(self):
+        packet = build_packet("request-1", 64_800, guest(), hotel_locations(), [])
+
+        self.assertEqual(packet.meal_batch_policy, MealBatchPolicyName.FIXED_FOUR)
+        self.assertEqual(packet.meal_batch_policy_definitions,
+                         MEAL_BATCH_POLICY_DEFINITIONS)
 
     def test_built_packet_carries_the_canonical_codex_terms(self):
         person = guest(needs={"hunger": 0.15, "thirst": 0.1, "fatigue": 0.6,

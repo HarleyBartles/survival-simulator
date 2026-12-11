@@ -20,6 +20,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, ActivityEv
                          ActivityStatusName, ActivityWaitReasonName,
                          TraitName,
                          MealBatchStatusName, MealRequestStatusName, MealServiceEventName, MealWindowName,
+                         MealBatchPolicyName,
                          DecisionEventName,
                          DecisionOption, DecisionPacket, NEED_MODEL_FIELDS, PersonState,
                          MealSeatWaitContext, MealSeatWaitOption, meal_seat_wait_seconds,
@@ -48,6 +49,7 @@ from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, Evidence
                              EvidencePredicate, EvidenceRecord, EvidenceSubjectKind,
                              RoomVisitExperienceOutcome)
 from world.map_layout import marker_grid_for
+from world.meal_capacity import planning_portions, portion_cap_for
 from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence, MealBatch, MealRequest,
                           Location, Person, RoomVisitRequest, RoomVisitResponse,
                           Run, StaffTask, StaffTaskResponse, WorldEvent)
@@ -595,22 +597,42 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
     candidate_contexts = []
     tasks = list(run.staff_tasks.filter(status__in=(StaffTask.Status.AVAILABLE, StaffTask.Status.PAUSED,
                                                     StaffTask.Status.OFFERED))
-                 .select_related("target", "owner", "offered_by", "offered_to")
+                 .select_related("target", "owner", "offered_by", "offered_to", "meal_service_location")
                  .order_by("available_at", "code"))
-    meal_task_ids = [task.pk for task in tasks
-                     if task.template_code == StaffWorkName.KITCHEN_PREPARATION.value
-                     and task.status == StaffTask.Status.AVAILABLE]
+    meal_service_location_ids = {task.meal_service_location_id for task in tasks
+                                 if task.template_code == StaffWorkName.KITCHEN_PREPARATION.value
+                                 and task.status == StaffTask.Status.AVAILABLE
+                                 and task.meal_service_location_id is not None}
     meal_demand_by_task = {}
-    if meal_task_ids:
+    if meal_service_location_ids:
         for demand in MealRequest.objects.filter(
-                batch__task_id__in=meal_task_ids,
+                run=run, batch__task_id__in=[task.pk for task in tasks
+                                             if task.template_code == StaffWorkName.KITCHEN_PREPARATION.value],
                 status__in=(MealRequestStatusName.PENDING.value, MealRequestStatusName.PREPARING.value),
-        ).values("batch__task_id").annotate(
-                outstanding=Count("id"), oldest=Min("requested_at")):
+        ).values("batch__task_id").annotate(outstanding=Count("id"), oldest=Min("requested_at")):
             meal_demand_by_task[demand["batch__task_id"]] = {
                 "outstanding_meal_orders": demand["outstanding"],
                 "oldest_wait_seconds": max(0, run.simulation_time - demand["oldest"]),
             }
+        opportunity_location_ids = {task.meal_service_location_id for task in tasks
+                                    if task.template_code == StaffWorkName.KITCHEN_PREPARATION.value
+                                    and task.status == StaffTask.Status.AVAILABLE
+                                    and not MealBatch.objects.filter(task=task).exists()}
+        demand_by_service_location = {
+            demand["service_location_id"]: {
+                "outstanding_meal_orders": demand["outstanding"],
+                "oldest_wait_seconds": max(0, run.simulation_time - demand["oldest"]),
+            }
+            for demand in MealRequest.objects.filter(
+                run=run, service_location_id__in=opportunity_location_ids,
+                status=MealRequestStatusName.PENDING.value, batch__isnull=True,
+            ).values("service_location_id").annotate(
+                outstanding=Count("id"), oldest=Min("requested_at"))
+        }
+        meal_demand_by_task.update({
+            task.pk: demand_by_service_location[task.meal_service_location_id]
+            for task in tasks if task.meal_service_location_id in demand_by_service_location
+        })
     reports_by_supervisor = {}
     for report in run.people.filter(role=Person.Role.STAFF, supervisor__isnull=False).order_by(
             "supervisor_id", "code").values("supervisor_id", "code", "name", "job_code",
@@ -687,6 +709,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         visible_locations = _reachable_locations(person, locations, graph)
         reachable_codes = {location.code for location in visible_locations}
         state = _person_state(person, activity=active_activity, simulation_time=run.simulation_time)
+        if run.meal_batch_policy == MealBatchPolicyName.FIXED_FOUR.value:
+            state.traits.pop(TraitName.COOKING_SKILL.value, None)
         person_room_visits = room_responses_by_person.get(person.pk, [])
         person_room_access = room_access_by_person.get(person.pk, [])
         access_task_codes = {visit["task_id"] for visit in person_room_access}
@@ -718,6 +742,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                 "code": task.code, "template_code": task.template_code,
                 "status": task.status, "target_location_id": task.target.code,
                 "target_location_name": task.target.name,
+                "meal_service_location_id": (task.meal_service_location.code
+                                              if task.meal_service_location_id else None),
                 "owner_person_id": owner_id,
                 "offered_by_person_id": task.offered_by.code if task.offered_by_id else None,
                 "offered_to_person_id": task.offered_to.code if task.offered_to_id else None,
@@ -795,6 +821,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         room_visit_access=person_room_access,
         current_activity=current_activity,
         meal_seat_wait=meal_seat_wait,
+        meal_batch_policy=run.meal_batch_policy,
     )) for person, state, visible_locations, reachable_codes, person_tasks, direct_reports,
            person_room_visits, person_room_access, current_activity, meal_seat_wait, request_id in candidate_contexts]
 
@@ -831,6 +858,7 @@ def _snapshot(run):
     meal_batches_by_task = {batch.task_id: batch for batch in run.meal_batches.all()}
     return {
         "simulation_time": run.simulation_time,
+        "meal_batch_policy": run.meal_batch_policy,
         "people": [{"id": person.code, "role": person.role, "job_code": person.job_code,
                     "staff_schedule_code": person.staff_schedule_code,
                     "supervisor_id": person.supervisor.code if person.supervisor_id else None,
@@ -866,8 +894,17 @@ def _snapshot(run):
                           for item in run.meal_requests.filter(
                               activity_id__in=[activity.id for activity in active],
                           ).select_related("service_location").order_by("sequence")],
+        "meal_batches": [{"code": item.code, "status": item.status,
+                          "service_location_code": item.service_location.code,
+                          "task_id": item.task.code, "portion_cap": item.portion_cap,
+                          "request_ids": list(item.requests.order_by("sequence", "id")
+                                              .values_list("id", flat=True))}
+                         for item in run.meal_batches.select_related("service_location", "task")
+                         .order_by("sequence")],
         "staff_tasks": [{"id": item.code, "template_code": item.template_code,
                          "status": item.status, "target_location_id": item.target.code,
+                         "meal_service_location_id": (item.meal_service_location.code
+                                                      if item.meal_service_location_id else None),
                          "available_at": item.available_at, "expires_at": item.expires_at,
                          "owner_person_id": item.owner.code if item.owner_id else None,
                          "offered_by_person_id": item.offered_by.code if item.offered_by_id else None,
@@ -889,7 +926,8 @@ def _snapshot(run):
                                                                       StaffTask.Status.OFFERED,
                                                                       StaffTask.Status.CLAIMED,
                                                                       StaffTask.Status.PAUSED))
-                        .select_related("target", "owner", "offered_by", "offered_to", "causal_event")
+                        .select_related("target", "meal_service_location", "owner", "offered_by", "offered_to",
+                                        "causal_event")
                         .order_by("available_at", "code")],
         "room_visit_requests": [{
             "id": item.code,
@@ -951,8 +989,8 @@ def _eligible_staff_codes(run, definition):
             == StaffDutyStateName.ON_SHIFT]
 
 
-def _ensure_meal_batches(run):
-    """Create FIFO cook tasks only when pending orders and free cooks justify them."""
+def _ensure_meal_work(run):
+    """Create bounded cook task opportunities for pending, unassigned meal demand."""
     definition = STAFF_WORK_DEFINITIONS[StaffWorkName.KITCHEN_PREPARATION]
     all_qualified = list(run.people.select_related("supervisor", "location").filter(
         role=Person.Role.STAFF, job_code__in=[job.value for job in definition.eligible_jobs],
@@ -976,62 +1014,38 @@ def _ensure_meal_batches(run):
         if not can_interrupt:
             occupied.add(activity.person_id)
     free_cooks = [person for person in eligible if person.pk not in occupied]
-    available_batch_count = MealBatch.objects.filter(
-        run=run, status=MealBatchStatusName.AVAILABLE.value,
+    available_task_count = StaffTask.objects.filter(
+        run=run, template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+        status__in=(StaffTask.Status.AVAILABLE, StaffTask.Status.OFFERED),
     ).count()
-    slots = max(0, len(free_cooks) - available_batch_count)
+    slots = max(0, len(free_cooks) - available_task_count)
     if slots == 0:
         return set()
 
-    next_batch_sequence = (run.meal_batches.aggregate(value=Max("sequence"))["value"] or 0) + 1
     next_task_sequence = (run.staff_tasks.count() + 1)
     next_event_sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
     graph = _adjacency(run)
     newly_affected = set()
-    locations = list(Location.objects.filter(
-        meal_requests__run=run, meal_requests__status=MealRequestStatusName.PENDING.value,
-        meal_requests__batch__isnull=True,
-    ).distinct().order_by("code"))
-    for service_location in locations:
+    demand_by_location = list(MealRequest.objects.filter(
+        run=run, status=MealRequestStatusName.PENDING.value, batch__isnull=True,
+    ).values("service_location_id").annotate(
+        outstanding=Count("id"), oldest=Min("requested_at"),
+    ).order_by("service_location_id"))
+    task_target = Location.objects.get(run=run, code=definition.location_code)
+    for demand in demand_by_location:
         if slots <= 0:
             break
-        requests = list(MealRequest.objects.filter(
-            run=run, service_location=service_location,
-            status=MealRequestStatusName.PENDING.value, batch__isnull=True,
-        ).order_by("sequence", "id")[:definition.max_portions * slots])
-        for offset in range(0, len(requests), definition.max_portions):
-            if slots <= 0:
-                break
-            batch_requests = requests[offset:offset + definition.max_portions]
-            if not batch_requests:
-                continue
-            batch_code = f"meal-batch:{next_batch_sequence:06}"
+        service_location = Location.objects.get(pk=demand["service_location_id"])
+        planned_portions = planning_portions(run.meal_batch_policy)
+        opportunities = (demand["outstanding"] + planned_portions - 1) // planned_portions
+        existing = StaffTask.objects.filter(
+            run=run, template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+            meal_service_location=service_location,
+            status__in=(StaffTask.Status.AVAILABLE, StaffTask.Status.OFFERED),
+        ).count()
+        for _ in range(min(slots, max(0, opportunities - existing))):
             task_code = f"{StaffWorkName.KITCHEN_PREPARATION.value}:{next_task_sequence:06}"
             now = run.simulation_time
-            batch_event = WorldEvent.objects.create(
-                run=run, sequence=next_event_sequence, simulation_time=now,
-                kind=MealServiceEventName.BATCH_CREATED.value, actors=[],
-                location=service_location,
-                causal_event_sequence=batch_requests[0].causal_event.sequence,
-                causal_decision=batch_requests[0].causal_decision,
-                payload={"batch_id": batch_code, "task_id": task_code,
-                         "service_location_id": service_location.code,
-                         "request_ids": [item.pk for item in batch_requests],
-                         "portion_count": len(batch_requests)},
-            )
-            task = StaffTask.objects.create(
-                run=run, code=task_code, template_code=StaffWorkName.KITCHEN_PREPARATION.value,
-                status=StaffTask.Status.AVAILABLE,
-                target=Location.objects.get(run=run, code=definition.location_code),
-                available_at=now, expires_at=now + definition.demand_expiry_seconds,
-                causal_event=batch_event,
-            )
-            batch = MealBatch.objects.create(
-                run=run, code=batch_code, service_location=service_location,
-                sequence=next_batch_sequence, status=MealBatchStatusName.AVAILABLE.value,
-                created_at=now, task=task, causal_event=batch_event,
-            )
-            MealRequest.objects.filter(pk__in=[item.pk for item in batch_requests]).update(batch=batch)
             actors = set()
             for cook in free_cooks:
                 actors.add(cook.code)
@@ -1043,27 +1057,81 @@ def _ensure_meal_batches(run):
                 if (cook.staff_schedule_code
                         and staff_duty_context(cook.staff_schedule_code, now)[1]
                         == StaffDutyStateName.OFF_SHIFT
-                        and task.target.code in cook.known_location_codes
-                        and Person.Role.STAFF in (task.target.access_roles or
+                        and task_target.code in cook.known_location_codes
+                        and Person.Role.STAFF in (task_target.access_roles or
                                                   [Person.Role.GUEST, Person.Role.STAFF])
-                        and route_between(graph, cook.location.code, task.target.code) is not None):
+                        and route_between(graph, cook.location.code, task_target.code) is not None):
                     actors.add(cook.code)
             available_event = WorldEvent.objects.create(
-                run=run, sequence=next_event_sequence + 1, simulation_time=now,
+                run=run, sequence=next_event_sequence, simulation_time=now,
                 kind=StaffWorkEventName.AVAILABLE.value, actors=sorted(actors),
-                location=task.target, causal_event_sequence=batch_event.sequence,
-                causal_decision=batch_requests[0].causal_decision,
-                payload={"task_id": task.code, "task_code": task.template_code,
-                         "batch_id": batch.code, "available_at": now},
+                location=task_target,
+                causal_event_sequence=MealRequest.objects.filter(
+                    run=run, service_location=service_location,
+                    status=MealRequestStatusName.PENDING.value, batch__isnull=True,
+                ).order_by("sequence", "id").values_list("causal_event__sequence", flat=True).first(),
+                payload={"task_id": task_code,
+                         "task_code": StaffWorkName.KITCHEN_PREPARATION.value,
+                         "meal_service_location_id": service_location.code,
+                         "outstanding_meal_orders": demand["outstanding"],
+                         "oldest_wait_seconds": max(0, now - demand["oldest"]),
+                         "available_at": now},
             )
-            task.causal_event = available_event
-            task.save(update_fields=["causal_event"])
+            task = StaffTask.objects.create(
+                run=run, code=task_code, template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+                status=StaffTask.Status.AVAILABLE,
+                target=task_target, meal_service_location=service_location,
+                available_at=now, expires_at=now + definition.demand_expiry_seconds,
+                causal_event=available_event,
+            )
+            next_event_sequence += 1
             newly_affected.update(actors)
-            next_batch_sequence += 1
             next_task_sequence += 1
-            next_event_sequence += 2
             slots -= 1
     return newly_affected
+
+
+def _claim_meal_batch(run, task, source_event, decision):
+    """Atomically assign oldest unbatched demand to this cook-owned task."""
+    if (task.template_code != StaffWorkName.KITCHEN_PREPARATION.value
+            or task.meal_service_location_id is None or task.owner_id is None):
+        raise DecisionError("invalid_meal_task", "Meal batches require an owned kitchen task and service location")
+    definition = STAFF_WORK_DEFINITIONS[StaffWorkName.KITCHEN_PREPARATION]
+    skill = task.owner.traits.get(TraitName.COOKING_SKILL.value)
+    portion_cap = portion_cap_for(run.meal_batch_policy, skill, definition.max_portions)
+    requests = list(MealRequest.objects.select_for_update().filter(
+        run=run, service_location_id=task.meal_service_location_id,
+        status=MealRequestStatusName.PENDING.value, batch__isnull=True,
+    ).order_by("sequence", "id")[:portion_cap])
+    if not requests:
+        return None
+    sequence = (run.meal_batches.aggregate(value=Max("sequence"))["value"] or 0) + 1
+    batch_code = f"meal-batch:{sequence:06}"
+    event_sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
+    event = WorldEvent.objects.create(
+        run=run, sequence=event_sequence, simulation_time=run.simulation_time,
+        kind=MealServiceEventName.BATCH_CREATED.value, actors=[task.owner.code],
+        location=task.meal_service_location,
+        causal_event_sequence=source_event.sequence,
+        causal_decision=decision,
+        payload={"batch_id": batch_code, "task_id": task.code,
+                 "cook_person_id": task.owner.code,
+                 "meal_batch_policy": MealBatchPolicyName(run.meal_batch_policy).value,
+                 "portion_cap": portion_cap,
+                 "service_location_id": task.meal_service_location.code,
+                 "request_ids": [item.pk for item in requests],
+                 "portion_count": len(requests)},
+    )
+    batch = MealBatch.objects.create(
+        run=run, code=batch_code, service_location=task.meal_service_location,
+        sequence=sequence, status=MealBatchStatusName.AVAILABLE.value,
+        created_at=run.simulation_time, portion_cap=portion_cap,
+        task=task, causal_event=event,
+    )
+    MealRequest.objects.filter(pk__in=[item.pk for item in requests]).update(batch=batch)
+    task.causal_event = event
+    task.save(update_fields=["causal_event"])
+    return batch
 
 
 def _apply_meal_preparation_started(run, task, source_event):
@@ -1421,6 +1489,15 @@ def _apply_boundary(boundary_id):
                             conflict = _staff_task_shift_conflict(
                                 person, run.simulation_time, route, definition.duration_seconds,
                             )
+                        if (conflict is None and task.meal_service_location_id is not None
+                                and not MealBatch.objects.filter(task=task).exists()
+                                and not MealRequest.objects.filter(
+                                    run=run, service_location_id=task.meal_service_location_id,
+                                    status=MealRequestStatusName.PENDING.value, batch__isnull=True,
+                                ).exists()):
+                            task.status = StaffTask.Status.EXPIRED
+                            task.save(update_fields=["status"])
+                            conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
                     if conflict is not None:
                         _record_staff_task_offer_conflict(
                             run, task, person, request, next_event_sequence, selected, conflict, actors,
@@ -1474,6 +1551,9 @@ def _apply_boundary(boundary_id):
                         task.causal_event = accepted_event
                         task.save(update_fields=["causal_event"])
                         next_event_sequence += 1
+                        if task.meal_service_location_id is not None:
+                            if _claim_meal_batch(run, task, accepted_event, request) is not None:
+                                next_event_sequence += 1
                         event_kind = StaffWorkEventName.OFFER_ACCEPTED.value
                         event_actors = sorted(set(actors))
                     else:
@@ -1692,6 +1772,15 @@ def _apply_boundary(boundary_id):
                                     else _staff_task_shift_conflict(
                                         person, run.simulation_time, route, definition.duration_seconds,
                                     ))
+                    if (conflict is None and task.meal_service_location_id is not None
+                            and not MealBatch.objects.filter(task=task).exists()
+                            and not MealRequest.objects.filter(
+                                run=run, service_location_id=task.meal_service_location_id,
+                                status=MealRequestStatusName.PENDING.value, batch__isnull=True,
+                            ).exists()):
+                        task.status = StaffTask.Status.EXPIRED
+                        task.save(update_fields=["status"])
+                        conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
                     if conflict is not None:
                         option_payload.update({"task_id": task.code, "task_code": task.template_code,
                                                "task_action": selected.action.value,
@@ -1800,6 +1889,11 @@ def _apply_boundary(boundary_id):
                     task.causal_event = task_event
                     task.save(update_fields=["causal_event"])
                 next_event_sequence += 1
+                if (selected.action == StaffWorkActionName.ACCEPT
+                        and event_kind == StaffWorkEventName.ACCEPTED.value
+                        and task.meal_service_location_id is not None):
+                    if _claim_meal_batch(run, task, task_event, request) is not None:
+                        next_event_sequence += 1
             else:
                 person.intention = selected.intention_code.value
                 pressure = ACTIVITY_DEFINITIONS[ActivityName(selected.activity_code)].pressure.value
@@ -2270,7 +2364,9 @@ def advance_run(run):
                         causal_event_sequence=source.sequence, causal_decision=source.causal_decision,
                         payload={"batch_id": batch.code, "task_id": task.code,
                                  "request_ids": [request.pk for request in requests],
-                                 "portion_count": len(requests)},
+                                 "portion_count": len(requests),
+                                 "meal_batch_policy": current_run.meal_batch_policy,
+                                 "portion_cap": batch.portion_cap},
                     )
                     persisted_boundary_events[completion_event.sequence] = completion_event
             elif item["kind"] == ActivityEventName.COMPLETED.value:
@@ -2365,7 +2461,7 @@ def advance_run(run):
                                       ["status", "owner", "review_at", "review_decision",
                                        "completed_at", "causal_event", "offered_by", "offered_to",
                                        "offer_expires_at"])
-        new_cook_actors = _ensure_meal_batches(current_run)
+        new_cook_actors = _ensure_meal_work(current_run)
         affected.update(new_cook_actors)
         independently_affected.update(new_cook_actors)
         break_only = break_opened - independently_affected
@@ -2517,6 +2613,7 @@ def serialize_run(run):
         "seed": run.seed, "bootstrap_ruleset": run.bootstrap_ruleset,
         "day": run.simulation_time // SECONDS_PER_DAY + 1,
         "revision": run.revision, "provider": run.provider,
+        "meal_batch_policy": run.meal_batch_policy,
         "people": [{"id": person.code, "name": person.name, "role": person.role,
                     "staff_profile": _staff_profile_payload(person), "party_code": person.party_code,
                     "staff_schedule": _staff_schedule_projection(person, run.simulation_time),
@@ -2586,6 +2683,7 @@ def serialize_run(run):
                                 "location": batch.service_location.name,
                                 "task_status": batch.task.status,
                                 "owner_name": batch.task.owner.name if batch.task.owner_id else None,
+                                "portion_cap": batch.portion_cap,
                                 "request_count": batch.request_count}
                                for batch in active_batches],
         },

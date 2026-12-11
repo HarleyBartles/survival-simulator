@@ -11,9 +11,11 @@ import simpy
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityName,
                          SETTING_DEFINITIONS, IntentionName, PersonState, PressureName, SettingName,
+                         MealBatchPolicyName, TraitName,
                          StaffJobName, StaffProfile, StaffScheduleEventName, StaffScheduleName, StaffSupervisor,
                          STAFF_JOB_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
                          STAFF_WORK_DEFINITIONS, StaffWorkName, staff_duty_context)
+from world.meal_capacity import normalize_meal_batch_policy, portion_cap_for
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.rules import build_options
 from world.scenario_contract import (BOOTSTRAP_MEAL_WINDOWS, BOOTSTRAP_START, LIVE_START, SECONDS_PER_DAY,
@@ -205,13 +207,15 @@ def _initial_history(profile, rng, stay_days, events):
     return needs
 
 
-def simulate_bootstrap_day(profiles, locations, connections, seed):
+def simulate_bootstrap_day(profiles, locations, connections, seed,
+                           meal_batch_policy=MealBatchPolicyName.FIXED_FOUR.value):
     """Simulate compressed prior history and day one 00:00-18:00 without Jev.
 
     `profiles` contain identity, role, assigned room or staff post, and traits.
     The function returns final person state and causally linked event specs for
     persistence by the scenario bootstrap.
     """
+    meal_batch_policy = normalize_meal_batch_policy(meal_batch_policy)
     people = {profile["code"]: deepcopy(profile) for profile in profiles}
     location_by_code = {item["code"]: item for item in locations}
     graph = {}
@@ -891,7 +895,12 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                 continue
 
             orders = [request_event.value]
-            while len(orders) < work.max_portions and meal_orders.items:
+            portion_cap = portion_cap_for(
+                meal_batch_policy,
+                profile["traits"].get(TraitName.COOKING_SKILL.value, 0.5),
+                work.max_portions,
+            )
+            while len(orders) < portion_cap and meal_orders.items:
                 queued = yield meal_orders.get()
                 orders.append(queued)
             if env.now + work.duration_seconds > until:
@@ -906,7 +915,9 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                 env.now, EVENT["MEAL_BATCH_CREATED"], [code], "kitchen",
                 causal_key=order_keys[0],
                 payload={"batch_id": batch_code, "task_code": StaffWorkName.KITCHEN_PREPARATION.value,
-                         "meal_request_keys": order_keys, "portion_count": len(orders)},
+                         "meal_request_keys": order_keys, "portion_count": len(orders),
+                         "meal_batch_policy": MealBatchPolicyName(meal_batch_policy).value,
+                         "portion_cap": portion_cap},
             )
             started_key = emit(
                 env.now, EVENT["STAFF_WORK_STARTED"], [code], "kitchen", causal_key=batch_key,
@@ -920,7 +931,9 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                 env.now, EVENT["STAFF_WORK_COMPLETED"], [code], "kitchen", causal_key=started_key,
                 payload={"batch_id": batch_code, "task_code": StaffWorkName.KITCHEN_PREPARATION.value,
                          "duration_seconds": work.duration_seconds,
-                         "meal_request_keys": order_keys, "portion_count": len(orders)},
+                         "meal_request_keys": order_keys, "portion_count": len(orders),
+                         "meal_batch_policy": MealBatchPolicyName(meal_batch_policy).value,
+                         "portion_cap": portion_cap},
             )
             for order in orders:
                 order["ready"].succeed((completed_key, order_keys))

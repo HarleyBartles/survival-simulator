@@ -2,7 +2,8 @@ from django.db import models
 from django.db.models import F, Q
 
 from world.codex import (ActivityKindName, ActivityStageName, ActivityStatusName, ActivityWaitReasonName,
-                         MealBatchStatusName, MealRequestStatusName, MealWindowName, SettingName,
+                         MAX_EXPERIMENTAL_MEAL_PORTIONS, STANDARD_MEAL_PORTION_CAP,
+                         MealBatchPolicyName, MealBatchStatusName, MealRequestStatusName, MealWindowName, SettingName,
                          RoomVisitResponseStatusName, RoomVisitStatusName,
                          StaffJobName, StaffScheduleName, StaffWorkName, StaffWorkStatusName,
                          STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS)
@@ -29,6 +30,11 @@ class Run(models.Model):
     revision = models.PositiveIntegerField(default=0)
     seed = models.PositiveIntegerField(default=1)
     bootstrap_ruleset = models.CharField(max_length=80, default=current_bootstrap_ruleset_id)
+    meal_batch_policy = models.CharField(
+        max_length=24,
+        choices=[(item.value, item.value.replace("_", " ").title()) for item in MealBatchPolicyName],
+        default=MealBatchPolicyName.FIXED_FOUR.value,
+    )
     provider = models.CharField(
         max_length=16,
         choices=[(code.value, definition.label) for code, definition in DECISION_PROVIDER_CATALOG.items()],
@@ -211,6 +217,10 @@ class StaffTask(models.Model):
                                      choices=[(item.value, item.value) for item in StaffWorkName])
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.SCHEDULED)
     target = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="staff_tasks")
+    meal_service_location = models.ForeignKey(
+        Location, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="meal_service_tasks",
+    )
     available_at = models.PositiveBigIntegerField()
     expires_at = models.PositiveBigIntegerField()
     owner = models.OneToOneField(Person, on_delete=models.PROTECT, null=True, blank=True,
@@ -278,6 +288,7 @@ class MealBatch(models.Model):
     sequence = models.PositiveIntegerField()
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.AVAILABLE)
     created_at = models.PositiveBigIntegerField()
+    portion_cap = models.PositiveSmallIntegerField(default=STANDARD_MEAL_PORTION_CAP)
     task = models.OneToOneField(StaffTask, on_delete=models.PROTECT, related_name="meal_batch")
     causal_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT,
                                      related_name="meal_batches")
@@ -287,6 +298,10 @@ class MealBatch(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["run", "code"], name="unique_run_meal_batch_code"),
             models.UniqueConstraint(fields=["run", "sequence"], name="unique_run_meal_batch_sequence"),
+            models.CheckConstraint(
+                condition=Q(portion_cap__gte=1, portion_cap__lte=MAX_EXPERIMENTAL_MEAL_PORTIONS),
+                name="meal_batch_portion_cap_in_range",
+            ),
         ]
         indexes = [models.Index(fields=["run", "status", "sequence"])]
 

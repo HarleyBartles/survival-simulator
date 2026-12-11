@@ -11,12 +11,14 @@ from faker import Faker
 
 from world.bootstrap import EVENT as BOOTSTRAP_EVENT, simulate_bootstrap_day
 from world.codex import (ActivityName, StaffDutyStateName, StaffJobName, StaffScheduleName, StaffShiftName,
+                         MealBatchPolicyName, TraitName,
                          STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
                          StaffWorkEventName, StaffWorkName,
                          StaffWorkCreationModeName,
                          STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS, StaffWorkStatusName,
                          StaffWorkTargetScopeName, staff_duty_context)
 from world.models import Connection, Evidence, Location, Person, Run, StaffTask, WorldEvent
+from world.meal_capacity import normalize_meal_batch_policy, seeded_cooking_skill
 from world.map_layout import doorway_between, grid_capacity
 from world.knowledge import EvidenceKind
 from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER, DecisionProviderCode
@@ -214,7 +216,8 @@ def _ordered_event_specs(event_specs):
 
 
 @transaction.atomic
-def create_storm_hotel_run(*, person_count=12, seed=None, provider=None):
+def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
+                           meal_batch_policy=MealBatchPolicyName.FIXED_FOUR.value):
     validate_staff_roster()
     if not MINIMUM_PERSON_COUNT <= person_count <= MAX_PERSON_COUNT:
         raise ValueError(f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_PERSON_COUNT}")
@@ -232,7 +235,9 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None):
         raise ValueError("provider must be selected from the decision provider catalog") from None
     if provider not in {code.value for code in DECISION_PROVIDER_CATALOG}:
         raise ValueError("provider must be selected from the decision provider catalog")
-    run = Run.objects.create(seed=seed, provider=provider, simulation_time=START_TIME,
+    meal_batch_policy = normalize_meal_batch_policy(meal_batch_policy).value
+    run = Run.objects.create(seed=seed, provider=provider, meal_batch_policy=meal_batch_policy,
+                             simulation_time=START_TIME,
                              bootstrap_ruleset=BOOTSTRAP_RULESET_ID)
     rng = random.Random(seed)
     fake = Faker("en_US")
@@ -376,6 +381,8 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None):
         name = fake.name_female() if member.gender == "female" else fake.name_male()
         traits = {trait: round(rng.uniform(0.1, 0.95), 3)
                   for trait in ("composure", "risk_tolerance", "patience", "social_preference")}
+        if member.job_code == StaffJobName.COOK:
+            traits[TraitName.COOKING_SKILL.value] = float(seeded_cooking_skill(seed, member.code))
         profiles.append({"code": member.code, "party_code": "", "name": name, "role": Person.Role.STAFF,
                          "job_code": member.job_code.value, "schedule_code": member.schedule_code.value,
                          "supervisor_code": member.supervisor_code,
@@ -399,7 +406,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None):
          for origin, destination, duration in edges]
         + [{"origin": destination, "destination": origin, "travel_seconds": duration}
            for origin, destination, duration in edges],
-        seed,
+        seed, meal_batch_policy=meal_batch_policy,
     )
 
     people_by_code = {}

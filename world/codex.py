@@ -10,8 +10,11 @@ from world.knowledge import KnownEvidence, KnownUnderstanding
 from world.scenario_contract import LIVE_START, MEAL_WINDOWS, SECONDS_PER_DAY
 
 
-CONTRACT_VERSION = 29
+CONTRACT_VERSION = 30
 CONTRACT_ID = "hotel-person-decision"
+
+STANDARD_MEAL_PORTION_CAP = 4
+MAX_EXPERIMENTAL_MEAL_PORTIONS = 5
 
 
 class PressureName(StrEnum):
@@ -97,6 +100,12 @@ class MealBatchStatusName(StrEnum):
     CANCELLED = "cancelled"
 
 
+class MealBatchPolicyName(StrEnum):
+    FIXED_FOUR = "fixed_four"
+    SKILL_BROAD = "skill_broad"
+    SKILL_CENTERED = "skill_centered"
+
+
 class MealServiceEventName(StrEnum):
     ORDER_PLACED = "meal_order_placed"
     WINDOW_CLOSED = "meal_service_window_closed"
@@ -154,6 +163,7 @@ class TraitName(StrEnum):
     RISK_TOLERANCE = "risk_tolerance"
     PATIENCE = "patience"
     SOCIAL_PREFERENCE = "social_preference"
+    COOKING_SKILL = "cooking_skill"
 
 
 class DepartmentName(StrEnum):
@@ -446,6 +456,11 @@ class TraitDefinition(TypedModel):
     zero: str
     one: str
     mechanical_effect: str
+
+
+class MealBatchPolicyDefinition(TypedModel):
+    meaning: str
+    portion_mapping: str
 
 
 class StaffJobDefinition(TypedModel):
@@ -788,6 +803,29 @@ TRAIT_DEFINITIONS = {
     TraitName.SOCIAL_PREFERENCE: TraitDefinition(meaning="Stable preference for social company",
                                                  zero="Prefers solitude", one="Prefers company",
                                                  mechanical_effect="informs choice only"),
+    TraitName.COOKING_SKILL: TraitDefinition(
+        meaning="Stable normalized ability to prepare meal portions in one cook task",
+        zero="Least modeled batch capacity",
+        one="Most modeled batch capacity",
+        mechanical_effect=("For an accepted cook task, determines its maximum meal portions under the "
+                           "current meal_batch_policy; it does not change cooking time, food quality or job eligibility."),
+    ),
+}
+MEAL_BATCH_POLICY_DEFINITIONS = {
+    MealBatchPolicyName.FIXED_FOUR: MealBatchPolicyDefinition(
+        meaning="Every accepted cook task claims up to four oldest pending meal requests.",
+        portion_mapping="Exactly four portions maximum, independent of cooking skill.",
+    ),
+    MealBatchPolicyName.SKILL_BROAD: MealBatchPolicyDefinition(
+        meaning="Cooking skill controls the maximum batch size using the broad experimental curve.",
+        portion_mapping=("For normalized skill s in [0,1], cap = 1 + floor(4s + 0.5), clamped to the "
+                         "task maximum; endpoints map 0 to 1 and 1 to 5, midpoint maps to 3."),
+    ),
+    MealBatchPolicyName.SKILL_CENTERED: MealBatchPolicyDefinition(
+        meaning="Cooking skill controls the maximum batch size using the fixed-four-centered experimental curve.",
+        portion_mapping=("For normalized skill s in [0,1], cap = 3 + floor(2s + 0.5), clamped to the "
+                         "task maximum; endpoints map 0 to 3 and 1 to 5, midpoint maps to 4."),
+    ),
 }
 CONDITION_DEFINITIONS = {
     ConditionName.WET: ConditionDefinition(type="boolean",
@@ -903,7 +941,7 @@ STAFF_WORK_DEFINITIONS = {
         eligible_jobs=(StaffJobName.COOK,), target_scope=StaffWorkTargetScopeName.FIXED_LOCATION,
         location_code="kitchen", duration_seconds=1_800,
         review_interval_seconds=900, creation_mode=StaffWorkCreationModeName.DEMAND_DRIVEN,
-        max_portions=4, demand_expiry_seconds=SECONDS_PER_DAY,
+        max_portions=MAX_EXPERIMENTAL_MEAL_PORTIONS, demand_expiry_seconds=SECONDS_PER_DAY,
         completion_outcome="Requested meal portions prepared for the linked diners.",
     ),
     StaffWorkName.GUEST_ROOM_CLEANING: StaffWorkDefinition(
@@ -963,6 +1001,20 @@ class PersonState(TypedModel):
             raise ValueError("person needs must use declared pressure names")
         return values
 
+    @field_validator("traits")
+    @classmethod
+    def declared_traits_only(cls, values):
+        if not set(values).issubset({item.value for item in TraitName}):
+            raise ValueError("person traits must use declared trait names")
+        return values
+
+    @model_validator(mode="after")
+    def cooking_skill_is_cook_specific(self):
+        if (TraitName.COOKING_SKILL.value in self.traits
+                and (self.staff_profile is None or self.staff_profile.job_code != StaffJobName.COOK)):
+            raise ValueError("cooking skill is only present on eligible cook profiles")
+        return self
+
     @field_validator("conditions")
     @classmethod
     def declared_conditions_only(cls, values):
@@ -975,13 +1027,6 @@ class PersonState(TypedModel):
     def unique_known_locations(cls, values):
         if len(values) != len(set(values)):
             raise ValueError("known location codes must be unique")
-        return values
-
-    @field_validator("traits")
-    @classmethod
-    def declared_traits_only(cls, values):
-        if not set(values).issubset({item.value for item in TraitName}):
-            raise ValueError("person traits must use declared trait names")
         return values
 
     @model_validator(mode="after")
@@ -1177,6 +1222,8 @@ class DecisionPacket(TypedModel):
     contract_id: str
     contract_version: StrictInt
     simulation_time: int = Field(ge=0)
+    meal_batch_policy: MealBatchPolicyName
+    meal_batch_policy_definitions: dict[MealBatchPolicyName, MealBatchPolicyDefinition]
     terms: dict[str, str]
     person: PersonState
     active_activity: "ActivityInterruptionContext | None" = None

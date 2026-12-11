@@ -94,7 +94,7 @@ def run_list(request):
         return JsonResponse({"runs": [{"id": item.pk, "scenario": item.scenario, "status": item.status,
                                        "simulation_time": item.simulation_time,
                                        "clock": clock_label(item.simulation_time), "provider": item.provider,
-                                       "seed": item.seed}
+                                       "seed": item.seed, "meal_batch_policy": item.meal_batch_policy}
                               for item in Run.objects.order_by("-id")[:50]]})
     try:
         body = _body(request)

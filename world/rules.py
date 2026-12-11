@@ -15,6 +15,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          activity_is_interruptible,
                          DecisionOption, SettingName,
                          DecisionPacket, PersonState, RoomVisitAccessActionName,
+                         MealBatchPolicyName, MEAL_BATCH_POLICY_DEFINITIONS,
                          RoomVisitAccessOption, StaffJobName, StaffWorkActionName,
                           StaffWorkCommitmentName,
                           RoomVisitResponseActionName, RoomVisitResponseOption, StaffWorkName,
@@ -470,7 +471,8 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
 def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  reachable_location_codes, current_evidence=None, staff_tasks=None,
                  direct_reports=None, room_visit_requests=None, room_visit_access=None,
-                 current_activity=None, meal_seat_wait=None):
+                 current_activity=None, meal_seat_wait=None,
+                 meal_batch_policy=MealBatchPolicyName.FIXED_FOUR):
     options = build_options(person, locations, reachable_location_codes=reachable_location_codes,
                             simulation_time=simulation_time,
                             staff_tasks=staff_tasks, direct_reports=direct_reports,
@@ -501,6 +503,8 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         meal_service_windows=meal_service_windows_for(person),
         trait_definitions=TRAIT_DEFINITIONS,
+        meal_batch_policy=MealBatchPolicyName(meal_batch_policy),
+        meal_batch_policy_definitions=MEAL_BATCH_POLICY_DEFINITIONS,
         condition_definitions=CONDITION_DEFINITIONS,
         intention_definitions={option.intention_code: INTENTION_DEFINITIONS[option.intention_code]
                                for option in options if isinstance(option, DecisionOption)},
