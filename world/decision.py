@@ -8,7 +8,8 @@ import time
 
 from pydantic import ValidationError
 
-from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, MealSeatWaitOption, TraitName,
+from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, MealSeatWaitOption,
+                         NoticeReadOption, TraitName,
                          PressureDeferralOption,
                          RoomVisitAccessOption,
                          RoomVisitResponseOption, StaffTaskOfferOption, StaffWorkOption)
@@ -61,6 +62,11 @@ def build_decision_body(packet, model):
                             f"{wait.policy.maximum_seconds:,} simulated seconds; this request's budget is "
                             f"{wait.deadline_at - wait.requested_at:,} seconds"),
                            f"This wait ends no later than simulated second {option.deadline_at}."]
+        elif isinstance(option, NoticeReadOption):
+            description = ["Communication: choose whether to check the reception information board.",
+                           option.label, f"Eligible because: {option.reason}",
+                           f"Estimated reading time: {option.estimated_duration_seconds} simulated seconds.",
+                           "The wording and any notice content are not known until the reader reaches the board."]
         elif isinstance(option, StaffWorkOption):
             definition = packet.staff_work_definitions[option.task_code]
             description = [f"Work: {definition.meaning}", option.label,

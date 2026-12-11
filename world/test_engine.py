@@ -163,6 +163,96 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertEqual(activities["eat-1"]["status"], "running")
         self.assertEqual(activities["eat-2"]["status"], "waiting_resource")
 
+    def test_scenario_outage_deadline_is_a_persistable_simulation_boundary(self):
+        outage_at = 24 * 3_600 + 6 * 3_600 + 55 * 60
+        state = {
+            "simulation_time": outage_at - 1, "people": [], "locations": [],
+            "connections": [], "activities": [], "staff_tasks": [],
+            "scenario_events": [{
+                "time": outage_at, "kind": ScenarioEventName.RESTAURANT_MEAL_SERVICE_CLOSED.value,
+                "actor_ids": [], "location_id": "restaurant", "causal_event_sequence": None,
+                "payload": {"service_code": "restaurant_guest_meals", "effective_at": outage_at},
+            }],
+            "restaurant_meal_service_unavailable_at": outage_at,
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], outage_at)
+        self.assertEqual(result["events"], [{
+            "kind": ScenarioEventName.RESTAURANT_MEAL_SERVICE_CLOSED.value,
+            "time": outage_at, "actor_ids": [], "location_id": "restaurant",
+            "causal_event_sequence": None,
+            "service_code": "restaurant_guest_meals", "effective_at": outage_at,
+        }])
+
+    def test_scenario_event_at_current_time_keeps_coincident_queue_observation_and_activity_state(self):
+        state = shared_resource_snapshot()
+        state["scenario_events"] = [{
+            "time": 0, "kind": ScenarioEventName.RESTAURANT_MEAL_SERVICE_CLOSED.value,
+            "actor_ids": [], "location_id": "restaurant", "causal_event_sequence": None,
+            "payload": {"service_code": "restaurant_guest_meals", "effective_at": 0},
+        }]
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 0)
+        queue_event = next(event for event in result["events"]
+                           if event["kind"] == MealServiceEventName.SEAT_QUEUE_JOINED.value)
+        self.assertEqual(queue_event["person_id"], "p2")
+        self.assertIn("people_ahead", queue_event)
+        self.assertTrue(all("_stage_due_at" not in activity and "_stage_started_at" not in activity
+                            for activity in result["activities"]))
+        self.assertEqual(result["activities"][1]["remaining_seconds"], 10)
+
+    def test_current_time_scenario_event_keeps_same_time_task_publication_boundary_work(self):
+        task = {"id": "notice-1", "template_code": StaffWorkName.GUEST_NOTICE_POSTING.value,
+                "status": "scheduled", "target_location_id": "reception", "available_at": 0,
+                "expires_at": 3_600, "owner_person_id": None, "responses": []}
+        state = staff_schedule_snapshot(0, [("staff-manager", StaffScheduleName.DAY_MANAGER)], [task])
+        state["locations"] = [{"id": "reception", "activities": [], "capacities": {}}]
+        state["scenario_events"] = [{
+            "time": 0, "kind": ScenarioEventName.RESTAURANT_MEAL_SERVICE_CLOSED.value,
+            "actor_ids": [], "location_id": "restaurant", "causal_event_sequence": None,
+            "payload": {"service_code": "restaurant_guest_meals", "effective_at": 0},
+        }]
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 0)
+        self.assertEqual(result["staff_tasks"][0]["status"], "available")
+        publication = next(event for event in result["events"]
+                          if event["kind"] == StaffWorkEventName.AVAILABLE.value)
+        self.assertEqual(publication["task_id"], "notice-1")
+        self.assertEqual(publication["time"], 0)
+
+    def test_guest_meal_attempt_during_outage_fails_before_seat_or_order_commit(self):
+        now = 24 * 3_600 + 7 * 3_600
+        state = {
+            "simulation_time": now,
+            "restaurant_meal_service_unavailable_at": 24 * 3_600 + 6 * 3_600 + 55 * 60,
+            "people": [{"id": "guest", "role": "guest", "location_id": "restaurant",
+                        "traits": {"patience": 0.5}, "needs": {
+                            "hunger": 0.8, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0}}],
+            "locations": [{"id": "restaurant", "activities": ["eat"], "capacities": {"eat": 1}}],
+            "connections": [], "meal_requests": [], "staff_tasks": [],
+            "activities": [{"id": 31, "person_id": "guest", "activity_code": "eat",
+                            "target_location_id": "restaurant", "route": [], "route_index": 0,
+                            "stage": "service", "status": "running", "remaining_seconds": 600,
+                            "duration_seconds": 600, "created_sequence": 1, "started_at": now,
+                            "service_window_code": "breakfast", "wait_reason": ""}],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["activities"][0]["status"], "failed")
+        failure = next(event for event in result["events"] if event["kind"] == ActivityEventName.FAILED.value)
+        self.assertEqual(failure["reason_code"], ActivityFailureReason.MEAL_SERVICE_UNAVAILABLE.value)
+        self.assertFalse(any(event["kind"] in (MealServiceEventName.ORDER_PLACED.value,
+                                                MealServiceEventName.SEAT_QUEUE_JOINED.value)
+                             for event in result["events"]))
+        self.assertEqual(result["activities"][0].get("resource_requested_at"), None)
+
     def test_meal_arrival_creates_one_order_and_waits_for_preparation_without_hunger_relief(self):
         state = {
             "simulation_time": 18 * 3_600,

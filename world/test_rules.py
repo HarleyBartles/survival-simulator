@@ -437,6 +437,76 @@ class PersonalUnderstandingTests(SimpleTestCase):
 
 
 class DriveDrivenOptionsTests(SimpleTestCase):
+    def test_on_shift_manager_can_choose_grounded_water_need_before_guest_notice_task(self):
+        manager = PersonState(
+            id="staff-manager", name="Manager", role="staff", age=45, gender="female",
+            location_id="lounge", known_location_codes=["lounge", "restaurant", "reception"],
+            needs={"hunger": 0, "thirst": 0.9, "fatigue": 0, "recreation": 0, "danger": 0},
+            traits={"composure": 0.7, "risk_tolerance": 0.4, "social_preference": 0.5},
+            staff_profile={"job_code": "hotel_manager", "title": "Hotel Manager",
+                           "department": "management", "reports_to": None,
+                           "schedule_code": "day_manager", "shift_code": "day",
+                           "duty_state": "on_shift", "remaining_shift_seconds": 8 * 3_600},
+        )
+        task = {"code": "breakfast-notice", "template_code": StaffWorkName.GUEST_NOTICE_POSTING.value,
+                "status": "available", "target_location_id": "reception",
+                "target_location_name": "Reception", "owner_person_id": None,
+                "travel_seconds": 60, "service_seconds": 900,
+                "expires_at": 24 * 3_600}
+
+        options = evaluate_options(
+            manager,
+            [{"id": "lounge", "name": "Lounge", "activities": [ActivityName.DRINK_WATER.value],
+              "access_roles": ["staff"], "setting": "communal"},
+             {"id": "restaurant", "name": "Restaurant",
+              "activities": [ActivityName.DRINK_WATER.value],
+              "access_roles": ["guest", "staff"], "setting": "dining"},
+             {"id": "reception", "name": "Reception", "activities": ["read"],
+              "access_roles": ["guest", "staff"], "setting": "quiet_public"}],
+            reachable_location_codes={"lounge", "restaurant", "reception"},
+            simulation_time=8 * 3_600, staff_tasks=[task],
+        )
+
+        self.assertTrue(any(isinstance(option, DecisionOption)
+                            and option.activity_code == ActivityName.DRINK_WATER.value
+                            for option in options))
+        self.assertEqual(len([option for option in options if isinstance(option, StaffWorkOption)
+                              and option.task_code == StaffWorkName.GUEST_NOTICE_POSTING]), 3)
+
+    def test_off_shift_manager_may_volunteer_for_notice_but_it_is_not_shift_duty(self):
+        manager = PersonState(
+            id="staff-manager", name="Manager", role="staff", age=45, gender="female",
+            location_id="lounge", known_location_codes=["lounge", "reception"],
+            needs={"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0},
+            traits={"composure": 0.7, "risk_tolerance": 0.4, "social_preference": 0.5},
+            staff_profile={"job_code": "hotel_manager", "title": "Hotel Manager",
+                           "department": "management", "reports_to": None,
+                           "schedule_code": "day_manager", "shift_code": "day",
+                           "duty_state": "off_shift", "remaining_shift_seconds": 0},
+        )
+        task = {"code": "breakfast-notice", "template_code": StaffWorkName.GUEST_NOTICE_POSTING.value,
+                "status": "available", "target_location_id": "reception",
+                "target_location_name": "Reception", "owner_person_id": None,
+                "travel_seconds": 60, "service_seconds": 300, "expires_at": 24 * 3_600}
+
+        options = evaluate_options(
+            manager,
+            [{"id": "lounge", "name": "Lounge", "activities": [],
+              "access_roles": ["staff"], "setting": "communal"},
+             {"id": "reception", "name": "Reception", "activities": [],
+              "access_roles": ["guest", "staff"], "setting": "quiet_public"}],
+            reachable_location_codes={"lounge", "reception"}, simulation_time=19 * 3_600,
+            staff_tasks=[task],
+        )
+
+        notice = next(option for option in options
+                      if isinstance(option, StaffWorkOption)
+                      and option.task_code == StaffWorkName.GUEST_NOTICE_POSTING)
+        self.assertEqual(notice.commitment, StaffWorkCommitmentName.VOLUNTARY)
+        self.assertTrue(notice.label.startswith("Volunteer:"))
+        self.assertEqual(len([option for option in options if isinstance(option, StaffWorkOption)
+                             and option.task_code == StaffWorkName.GUEST_NOTICE_POSTING]), 3)
+
     def test_on_shift_staff_prioritize_available_role_work_over_reading(self):
         cook = PersonState(
             id="cook-1", name="Morgan Cook", role="staff", age=31, gender="male",

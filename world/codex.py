@@ -69,6 +69,7 @@ class ActivityStageName(StrEnum):
 class ActivityFailureReason(StrEnum):
     OFFERING_UNAVAILABLE = "offering_unavailable"
     MEAL_WINDOW_CLOSED = "meal_window_closed"
+    MEAL_SERVICE_UNAVAILABLE = "meal_service_unavailable"
     ROOM_ASSIGNMENT_CHANGED = "room_assignment_changed"
 
 
@@ -113,6 +114,18 @@ class MealServiceEventName(StrEnum):
     REQUEST_CANCELLED = "meal_request_cancelled"
     SEAT_QUEUE_JOINED = "meal_seat_queue_joined"
     SEAT_WAIT_EXPIRED = "meal_seat_wait_expired"
+
+
+class ScenarioEventName(StrEnum):
+    RESTAURANT_MEAL_SERVICE_CLOSED = "restaurant_meal_service_closed"
+    RESTAURANT_MEAL_SERVICE_REOPENED = "restaurant_meal_service_reopened"
+    HEAD_CHEF_REPORTED_FOOD_STOCKOUT = "head_chef_reported_food_stockout"
+
+
+class NoticeEventName(StrEnum):
+    POSTED = "guest_notice_posted"
+    GENERATION_FAILED = "guest_notice_generation_failed"
+    READ = "guest_notice_read"
 
 
 class StaffWorkCreationModeName(StrEnum):
@@ -215,6 +228,58 @@ class StaffScheduleEventName(StrEnum):
 class StaffWorkName(StrEnum):
     KITCHEN_PREPARATION = "kitchen_preparation"
     GUEST_ROOM_CLEANING = "guest_room_cleaning"
+    GUEST_NOTICE_POSTING = "guest_notice_posting"
+
+
+class NoticeClaimName(StrEnum):
+    RESTAURANT_MEAL_SERVICE_UNAVAILABLE = "restaurant_meal_service_unavailable"
+    HEAD_CHEF_REPORTED_FOOD_SHORTAGE = "head_chef_reported_food_shortage"
+    REOPENING_TIME_UNKNOWN = "reopening_time_unknown"
+
+
+class NoticeIntentName(StrEnum):
+    STATUS_ONLY = "status_only"
+    STATUS_AND_SOURCE = "status_and_source"
+    STATUS_SOURCE_AND_UNKNOWN_REOPENING = "status_source_and_unknown_reopening"
+
+
+class NoticeReadReasonName(StrEnum):
+    BREAKFAST_STATUS_UNCERTAIN = "breakfast_status_uncertain"
+    SERVICE_CAUSE_OR_REOPENING_UNCERTAIN = "service_cause_or_reopening_uncertain"
+
+
+NOTICE_BOARD_ID = "reception-information-board"
+NOTICE_READING_SECONDS = 60
+
+
+NOTICE_INTENT_LABELS = {
+    NoticeIntentName.STATUS_ONLY: "Service status only",
+    NoticeIntentName.STATUS_AND_SOURCE: "Service status and the Head Chef's report",
+    NoticeIntentName.STATUS_SOURCE_AND_UNKNOWN_REOPENING: (
+        "Service status, the Head Chef's report, and no known reopening time"
+    ),
+}
+NOTICE_CLAIM_BUNDLES = {
+    NoticeIntentName.STATUS_ONLY: (NoticeClaimName.RESTAURANT_MEAL_SERVICE_UNAVAILABLE,),
+    NoticeIntentName.STATUS_AND_SOURCE: (
+        NoticeClaimName.RESTAURANT_MEAL_SERVICE_UNAVAILABLE,
+        NoticeClaimName.HEAD_CHEF_REPORTED_FOOD_SHORTAGE,
+    ),
+    NoticeIntentName.STATUS_SOURCE_AND_UNKNOWN_REOPENING: (
+        NoticeClaimName.RESTAURANT_MEAL_SERVICE_UNAVAILABLE,
+        NoticeClaimName.HEAD_CHEF_REPORTED_FOOD_SHORTAGE,
+        NoticeClaimName.REOPENING_TIME_UNKNOWN,
+    ),
+}
+NOTICE_CLAIM_TEXT = {
+    NoticeClaimName.RESTAURANT_MEAL_SERVICE_UNAVAILABLE: (
+        "The restaurant cannot serve breakfast."
+    ),
+    NoticeClaimName.HEAD_CHEF_REPORTED_FOOD_SHORTAGE: (
+        "The Head Chef reports the kitchen has run out of food."
+    ),
+    NoticeClaimName.REOPENING_TIME_UNKNOWN: "No restock or reopening time is known.",
+}
 
 
 class StaffWorkTargetScopeName(StrEnum):
@@ -948,6 +1013,14 @@ STAFF_WORK_DEFINITIONS = {
         recurrence_interval_seconds=SECONDS_PER_DAY, occurrence_count=1,
         completion_outcome="Guest room cleaning completed after access was permitted.",
     ),
+    StaffWorkName.GUEST_NOTICE_POSTING: StaffWorkDefinition(
+        meaning="Write and post one guest notice at the reception information board.",
+        eligible_jobs=(StaffJobName.HOTEL_MANAGER,), target_scope=StaffWorkTargetScopeName.FIXED_LOCATION,
+        location_code="reception", duration_seconds=900, review_interval_seconds=900,
+        creation_mode=StaffWorkCreationModeName.DEMAND_DRIVEN,
+        demand_expiry_seconds=SECONDS_PER_DAY,
+        completion_outcome="The manager's guest notice was posted at reception.",
+    ),
 }
 INTENTION_DEFINITIONS = {
     IntentionName.OBTAIN_FOOD: IntentionDefinition(
@@ -1103,6 +1176,18 @@ class MealSeatWaitOption(TypedModel):
     estimated_duration_seconds: Literal[0] = 0
 
 
+class NoticeReadOption(TypedModel):
+    id: str
+    kind: Literal["notice_read"]
+    board_id: Literal["reception-information-board"]
+    target_location_id: Literal["reception"]
+    reason_code: NoticeReadReasonName
+    interrupts_activity: "ActivityInterruptionContext | None" = None
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[60] = NOTICE_READING_SECONDS
+
+
 class DecisionOption(TypedModel):
     id: str
     kind: str
@@ -1148,6 +1233,7 @@ class StaffWorkOption(TypedModel):
     task_id: str
     task_code: StaffWorkName
     task_status: StaffWorkStatusName
+    communication_intent: NoticeIntentName | None = None
     owner_person_id: str | None = None
     commitment: StaffWorkCommitmentName | None = None
     meal_demand: StaffWorkDemandContext | None = None
@@ -1156,6 +1242,14 @@ class StaffWorkOption(TypedModel):
     reason: str
     label: str
     estimated_duration_seconds: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def communication_intent_matches_task_action(self):
+        requires_intent = (self.task_code == StaffWorkName.GUEST_NOTICE_POSTING
+                           and self.action == StaffWorkActionName.ACCEPT)
+        if requires_intent != (self.communication_intent is not None):
+            raise ValueError("accepting guest notice work requires one communication intent")
+        return self
 
 
 class StaffTaskOfferOption(TypedModel):
@@ -1244,8 +1338,8 @@ class DecisionPacket(TypedModel):
     staff_work_definitions: dict[StaffWorkName, StaffWorkDefinition] = Field(default_factory=dict)
     room_visit_requests: list[RoomVisitPrompt] = Field(default_factory=list, max_length=255)
     room_visit_access: list[RoomVisitAccessPrompt] = Field(default_factory=list, max_length=255)
-    options: list[DecisionOption | PressureDeferralOption | MealSeatWaitOption | StaffWorkOption | StaffTaskOfferOption |
-                  RoomVisitResponseOption | RoomVisitAccessOption] = Field(
+    options: list[DecisionOption | PressureDeferralOption | MealSeatWaitOption | NoticeReadOption |
+                  StaffWorkOption | StaffTaskOfferOption | RoomVisitResponseOption | RoomVisitAccessOption] = Field(
         min_length=1, max_length=255,
     )
 
@@ -1389,6 +1483,10 @@ class DecisionPacket(TypedModel):
                         raise ValueError("offer responses are only valid for this person's pending offer")
                 else:
                     raise ValueError("unsupported task offer action")
+                continue
+            if isinstance(option, NoticeReadOption):
+                if self.person.role != "guest" or option.interrupts_activity != expected_interruption:
+                    raise ValueError("board reading is guest work and must preserve interruption context")
                 continue
             intention = self.intention_definitions.get(option.intention_code)
             if intention is None:
