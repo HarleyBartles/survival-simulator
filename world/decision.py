@@ -8,7 +8,8 @@ import time
 
 from pydantic import ValidationError
 
-from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, PressureDeferralOption,
+from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, MealSeatWaitOption, TraitName,
+                         PressureDeferralOption,
                          RoomVisitAccessOption,
                          RoomVisitResponseOption, StaffTaskOfferOption, StaffWorkOption)
 from world.provider_catalog import (DECISION_PROVIDER_CATALOG,
@@ -25,7 +26,7 @@ ROUTES = {
 MAX_JEV_REQUEST_BYTES = 75_000
 DECISION_INSTRUCTIONS = (
     "Given this person's profile, needs, knowledge, situation and current options, choose the one offered option "
-    "that best fits them. Options may start an activity or work, handle a task offer or room-visit response or "
+    "that best fits them. Options may continue waiting for a meal seat, start an activity or work, handle a task offer or room-visit response or "
     "access choice, or defer one pressure until a scheduled review. Meal options are eligible only during "
     "the named guest service window or the person's own scheduled staff break, at the specified service location. "
     "A pressure deferral leaves the person's "
@@ -48,7 +49,19 @@ def build_decision_body(packet, model):
     packet = DecisionPacket.model_validate(packet)
     criteria = {}
     for option in packet.options:
-        if isinstance(option, StaffWorkOption):
+        if isinstance(option, MealSeatWaitOption):
+            wait = packet.meal_seat_wait
+            patience_definition = packet.trait_definitions[TraitName.PATIENCE]
+            patience = packet.person.traits[TraitName.PATIENCE.value]
+            description = ["Purposeful wait: keep waiting for a meal seat for the current meal-seeking intention.",
+                           option.label, f"Eligible because: {option.reason}",
+                           (f"Patience is a stable 0-1 tolerance trait: 0 is {patience_definition.zero}; "
+                            f"1 is {patience_definition.one}. This person's patience is {patience:.2f}. "
+                            f"The bounded wait budget maps patience to {wait.policy.minimum_seconds:,} through "
+                            f"{wait.policy.maximum_seconds:,} simulated seconds; this request's budget is "
+                            f"{wait.deadline_at - wait.requested_at:,} seconds"),
+                           f"This wait ends no later than simulated second {option.deadline_at}."]
+        elif isinstance(option, StaffWorkOption):
             definition = packet.staff_work_definitions[option.task_code]
             description = [f"Work: {definition.meaning}", option.label,
                            f"Task action: {option.action.value}",

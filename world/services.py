@@ -14,11 +14,16 @@ from django.utils import timezone
 from pydantic import ValidationError
 
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, ActivityEventName,
+                         ActivityInterruptionReasonName,
                          ActivityInterruptionContext,
                          ActivityKindName, ActivityStageName, ActivityName,
+                         ActivityStatusName, ActivityWaitReasonName,
+                         TraitName,
                          MealBatchStatusName, MealRequestStatusName, MealServiceEventName, MealWindowName,
                          DecisionEventName,
                          DecisionOption, DecisionPacket, NEED_MODEL_FIELDS, PersonState,
+                         MealSeatWaitContext, MealSeatWaitOption, meal_seat_wait_seconds,
+                         activity_is_interruptible,
                          PressureDeferralOption, PressureDeferralState, PressureDeferralEventName,
                          pressure_deferral_review_interval,
                          SettingName, StaffJobName,
@@ -227,6 +232,7 @@ ACTIVITY_EXPERIENCE_OUTCOME_BY_EVENT = {
     ActivityEventName.COMPLETED.value: ActivityExperienceOutcome.COMPLETED,
     ActivityEventName.FAILED.value: ActivityExperienceOutcome.FAILED,
     ActivityEventName.INTERRUPTED.value: ActivityExperienceOutcome.INTERRUPTED,
+    MealServiceEventName.SEAT_WAIT_EXPIRED.value: ActivityExperienceOutcome.INTERRUPTED,
     StaffWorkEventName.COMPLETED.value: ActivityExperienceOutcome.COMPLETED,
 }
 
@@ -255,6 +261,14 @@ def _record_activity_experiences(*, run, events, activities_by_id, people_by_id)
         }
         if event.payload.get("reason_code"):
             value["reason_code"] = event.payload["reason_code"]
+        if event.kind == MealServiceEventName.SEAT_WAIT_EXPIRED.value:
+            requested_at = event.payload.get("requested_at")
+            if requested_at is None or requested_at > event.simulation_time:
+                raise ValueError("A seat-wait expiry must record its request time")
+            value["wait_duration_seconds"] = event.simulation_time - requested_at
+            service_window_code = event.payload.get("service_window_code")
+            if service_window_code:
+                value["service_window_code"] = service_window_code
         identity = (event.pk, owner.pk, EvidenceSubjectKind.EVENT.value,
                     str(activity.pk), EvidencePredicate.ACTIVITY_OUTCOME.value)
         expected = {
@@ -305,7 +319,9 @@ def _interrupt_for_decision(*, run, person, request, context, sequence):
     if (activity is None or activity.activity_code != context.activity_code.value
             or activity.status != context.status.value or activity.stage != context.stage.value
             or activity.remaining_seconds != context.remaining_seconds
-            or not ACTIVITY_DEFINITIONS[ActivityName(activity.activity_code)].interruptible_by_decision):
+            or activity.wait_reason != (context.wait_reason.value if context.wait_reason else "")
+            or not activity_is_interruptible(activity.activity_code, activity.status,
+                                              activity.wait_reason)):
         raise DecisionError("stale_activity", "The activity selected for interruption has changed")
     activity.status = Activity.Status.INTERRUPTED
     activity.interrupted_at = run.simulation_time
@@ -319,7 +335,8 @@ def _interrupt_for_decision(*, run, person, request, context, sequence):
         kind=ActivityEventName.INTERRUPTED.value, actors=[person.code], location=person.location,
         causal_decision=request,
         payload={"activity_id": str(activity.pk), "activity_code": activity.activity_code,
-                 "reason_code": "accepted_role_work", "remaining_seconds": activity.remaining_seconds},
+                 "reason_code": ActivityInterruptionReasonName.DECISION_SELECTED_OTHER_ACTIVITY.value,
+                 "remaining_seconds": activity.remaining_seconds},
     )
     _record_activity_experiences(
         run=run, events=[event], activities_by_id={str(activity.pk): activity},
@@ -556,7 +573,7 @@ def create_room_visit_request(*, run, requester, task, activity, requested_at, a
 
 @transaction.atomic
 def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
-                     allow_open_activity_person_codes=()):
+                     allow_open_activity_person_codes=(), meal_seat_observations=None):
     run = Run.objects.select_for_update().get(pk=run.pk)
     current = Boundary.objects.filter(run=run).order_by("-sequence").first()
     if current and current.status != Boundary.Status.APPLIED:
@@ -571,6 +588,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         .select_related("target").order_by("id")
     }
     allow_open_activity_person_codes = set(allow_open_activity_person_codes)
+    meal_seat_observations = meal_seat_observations or {}
     people_query = run.people.select_related("location", "supervisor").order_by("id")
     if person_codes is not None:
         people_query = people_query.filter(code__in=person_codes)
@@ -635,12 +653,14 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
     for person in people_query:
         active_activity = open_activities_by_person.get(person.pk)
         current_activity = None
+        meal_seat_wait = None
         if active_activity is not None:
             if (person.code not in allow_open_activity_person_codes
                     or active_activity.staff_task_id is not None
                     or active_activity.activity_code not in {item.value for item in ActivityName}
-                    or not ACTIVITY_DEFINITIONS[ActivityName(active_activity.activity_code)]
-                    .interruptible_by_decision):
+                    or not activity_is_interruptible(active_activity.activity_code,
+                                                     active_activity.status,
+                                                     active_activity.wait_reason)):
                 continue
             current_activity = ActivityInterruptionContext(
                 activity_id=str(active_activity.pk),
@@ -648,7 +668,22 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                 status=Activity.Status(active_activity.status),
                 stage=ActivityStageName(active_activity.stage),
                 remaining_seconds=active_activity.remaining_seconds,
+                wait_reason=(ActivityWaitReasonName(active_activity.wait_reason)
+                             if active_activity.wait_reason else None),
             )
+            if (active_activity.activity_code == ActivityName.EAT.value
+                    and active_activity.wait_reason == ActivityWaitReasonName.SEATING.value):
+                observation = meal_seat_observations.get(str(active_activity.pk))
+                if observation is not None and active_activity.resource_requested_at is not None:
+                    requested_at = active_activity.resource_requested_at
+                    deadline_at = requested_at + meal_seat_wait_seconds(
+                        person.traits[TraitName.PATIENCE.value])
+                    meal_seat_wait = MealSeatWaitContext(
+                        activity_id=str(active_activity.pk),
+                        people_ahead=observation["people_ahead"],
+                        requested_at=requested_at,
+                        deadline_at=deadline_at,
+                    )
         visible_locations = _reachable_locations(person, locations, graph)
         reachable_codes = {location.code for location in visible_locations}
         state = _person_state(person, activity=active_activity, simulation_time=run.simulation_time)
@@ -724,8 +759,11 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                                 direct_reports=direct_reports,
                                 room_visit_requests=person_room_visits,
                                 room_visit_access=person_room_access,
-                                current_activity=current_activity)
+                                current_activity=current_activity,
+                                meal_seat_wait=meal_seat_wait)
         if not options:
+            continue
+        if len(options) == 1 and isinstance(options[0], MealSeatWaitOption):
             continue
         if person.code in break_only_person_codes and not any(
                 isinstance(option, DecisionOption)
@@ -736,15 +774,15 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         request_id = str(uuid.uuid4())
         candidate_contexts.append((person, state, visible_locations, reachable_codes, person_tasks,
                                    direct_reports, person_room_visits, person_room_access,
-                                   current_activity, request_id))
+                                   current_activity, meal_seat_wait, request_id))
     if not candidate_contexts:
         return None
 
     knowledge_by_person = _knowledge_for_people(
-        run, [person for person, _, _, _, _, _, _, _, _, _ in candidate_contexts], run.simulation_time,
+        run, [person for person, _, _, _, _, _, _, _, _, _, _ in candidate_contexts], run.simulation_time,
     )
     understanding_evidence_by_person = _current_evidence_for_people(
-        run, [person for person, _, _, _, _, _, _, _, _, _ in candidate_contexts], run.simulation_time,
+        run, [person for person, _, _, _, _, _, _, _, _, _, _ in candidate_contexts], run.simulation_time,
     )
     candidates = [(person, build_packet(
         request_id, run.simulation_time, state,
@@ -756,8 +794,9 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         room_visit_requests=person_room_visits,
         room_visit_access=person_room_access,
         current_activity=current_activity,
+        meal_seat_wait=meal_seat_wait,
     )) for person, state, visible_locations, reachable_codes, person_tasks, direct_reports,
-           person_room_visits, person_room_access, current_activity, request_id in candidate_contexts]
+           person_room_visits, person_room_access, current_activity, meal_seat_wait, request_id in candidate_contexts]
 
     sequence = (current.sequence + 1) if current else 1
     boundary = Boundary.objects.create(run=run, sequence=sequence,
@@ -797,6 +836,7 @@ def _snapshot(run):
                     "supervisor_id": person.supervisor.code if person.supervisor_id else None,
                     "location_id": person.location.code,
                     "intention": person.intention or None,
+                    "traits": person.traits,
                     "needs": {pressure: float(getattr(person, field))
                               for field, pressure in NEED_MODEL_FIELDS.items()},
                     "pressure_deferrals": person.pressure_deferrals} for person in people],
@@ -926,12 +966,11 @@ def _ensure_meal_batches(run):
     ).values_list("owner_id", flat=True))
     active_personal_activities = Activity.objects.filter(
         run=run, person__role=Person.Role.STAFF, status__in=OPEN_ACTIVITY_STATUSES,
-    ).exclude(staff_task__isnull=False).only("person_id", "activity_code")
+    ).exclude(staff_task__isnull=False).only("person_id", "activity_code", "status", "wait_reason")
     for activity in active_personal_activities:
         try:
-            can_interrupt = (activity.activity_code in {item.value for item in ActivityName}
-                             and ACTIVITY_DEFINITIONS[ActivityName(activity.activity_code)]
-                             .interruptible_by_decision)
+            can_interrupt = activity_is_interruptible(activity.activity_code, activity.status,
+                                                       activity.wait_reason)
         except (KeyError, ValueError):
             can_interrupt = False
         if not can_interrupt:
@@ -1242,10 +1281,30 @@ def _apply_boundary(boundary_id):
             person = request.person
             previous_intention = person.intention or None
             option_payload = {"option_id": selected.id, "label": selected.label,
-                              "prior_intention": previous_intention, "reason": selected.reason}
+                              "prior_intention": previous_intention}
+            if not isinstance(selected, MealSeatWaitOption):
+                option_payload["reason"] = selected.reason
             event_kind = DecisionEventName.APPLIED.value
             event_actors = [person.code]
-            if isinstance(selected, StaffTaskOfferOption):
+            if isinstance(selected, MealSeatWaitOption):
+                activity = Activity.objects.select_for_update().filter(
+                    run=run, person=person, pk=selected.activity_id,
+                    status=Activity.Status.WAITING_RESOURCE,
+                    wait_reason=ActivityWaitReasonName.SEATING.value,
+                    open_token=person.code,
+                ).first()
+                context = packet.meal_seat_wait
+                if (activity is None or context is None
+                        or context.activity_id != str(activity.pk)
+                        or selected.deadline_at != context.deadline_at
+                        or selected.people_ahead != context.people_ahead
+                        or activity.resource_requested_at != context.requested_at
+                        or context.deadline_at != context.requested_at + meal_seat_wait_seconds(
+                            person.traits[TraitName.PATIENCE.value], context.policy)):
+                    raise DecisionError("stale_meal_seat_wait", "The frozen seat wait is no longer active")
+                option_payload.update({"meal_seat_wait_action": selected.action,
+                                       "activity_id": str(activity.pk)})
+            elif isinstance(selected, StaffTaskOfferOption):
                 task = StaffTask.objects.select_for_update().select_related(
                     "target", "owner", "offered_by", "offered_to", "causal_event",
                 ).get(run=run, code=selected.task_id)
@@ -2015,6 +2074,7 @@ def advance_run(run):
         affected = set()
         break_opened = set()
         break_closed = set()
+        open_activity_meal_wait_reviews = set()
         independently_affected = set()
         event_rows = []
         available_event_sequences = {}
@@ -2027,10 +2087,15 @@ def advance_run(run):
                                  PressureDeferralEventName.REVIEW_DUE.value,
                                   StaffWorkEventName.COMPLETED.value, StaffWorkEventName.REVIEW_DUE.value,
                                   StaffWorkEventName.OFFER_EXPIRED.value,
-                                  RoomVisitEventName.DEADLINE_REACHED.value):
+                                  RoomVisitEventName.DEADLINE_REACHED.value,
+                                  MealServiceEventName.SEAT_WAIT_EXPIRED.value):
                 if person is not None:
                     affected.add(person.code)
                     independently_affected.add(person.code)
+            if item["kind"] == MealServiceEventName.SEAT_QUEUE_JOINED.value and person is not None:
+                affected.add(person.code)
+                independently_affected.add(person.code)
+                open_activity_meal_wait_reviews.add(person.code)
             if (item["kind"] in (StaffScheduleEventName.SHIFT_STARTED.value,
                                   StaffScheduleEventName.SHIFT_ENDED.value,
                                   StaffScheduleEventName.BREAK_CLOSED.value)
@@ -2321,7 +2386,13 @@ def advance_run(run):
         open_activity_work_reviews.update(new_cook_actors)
         new_boundary = freeze_decisions(current_run, person_codes=affected,
                                         break_only_person_codes=break_only,
-                                        allow_open_activity_person_codes=open_activity_work_reviews)
+                                        allow_open_activity_person_codes=(open_activity_work_reviews
+                                                                         | open_activity_meal_wait_reviews),
+                                        meal_seat_observations={
+                                            str(item["activity_id"]): item
+                                            for item in result["events"]
+                                            if item["kind"] == MealServiceEventName.SEAT_QUEUE_JOINED.value
+                                        })
         if not result["events"] and not new_boundary:
             current_run.status = Run.Status.COMPLETE
             current_run.save(update_fields=["status"])
@@ -2417,7 +2488,10 @@ def serialize_run(run):
     events = [{"sequence": event.sequence, "time": event.simulation_time, "clock": clock_label(event.simulation_time),
                "kind": event.kind, "actors": event.actors, "location": event.location.name if event.location else None,
                "causal_event_sequence": event.causal_event_sequence,
-               "causal_decision_id": event.causal_decision_id, "payload": event.payload}
+               "causal_decision_id": event.causal_decision_id,
+               "payload": ({key: value for key, value in event.payload.items() if key != "people_ahead"}
+                           if event.kind == MealServiceEventName.SEAT_QUEUE_JOINED.value
+                           else event.payload)}
               for event in run.events.select_related("location").order_by("-sequence")[:150]][::-1]
     order_counts = {row["status"]: row["count"] for row in run.meal_requests.values("status").annotate(
         count=Count("pk"),
@@ -2556,12 +2630,33 @@ def serialize_person(run, code):
                      "causal_event_sequence": request.causal_event.sequence,
                      "causal_decision_id": request.causal_decision_id}
                     for request in recent_meal_requests]
+    seat_activity = person.activities.filter(
+        status=Activity.Status.WAITING_RESOURCE,
+        wait_reason=ActivityWaitReasonName.SEATING.value,
+    ).order_by("-created_sequence").first()
+    meal_seat_wait = None
+    if seat_activity is not None and seat_activity.resource_requested_at is not None:
+        queue_event = run.events.filter(
+            kind=MealServiceEventName.SEAT_QUEUE_JOINED.value,
+            actors=[person.code], payload__activity_id=seat_activity.pk,
+        ).order_by("-sequence").first()
+        if queue_event is not None:
+            deadline_at = seat_activity.resource_requested_at + meal_seat_wait_seconds(
+                person.traits[TraitName.PATIENCE.value])
+            meal_seat_wait = {
+                "activity_id": str(seat_activity.pk),
+                "people_ahead": queue_event.payload["people_ahead"],
+                "requested_at": seat_activity.resource_requested_at,
+                "deadline_at": deadline_at,
+                "remaining_seconds": max(0, deadline_at - run.simulation_time),
+                "source_event_sequence": queue_event.sequence,
+            }
     return {"id": person.code, "name": person.name, "role": person.role,
             "staff_profile": _staff_profile_payload(person),
             "staff_schedule": _staff_schedule_projection(person, run.simulation_time),
             "party_code": person.party_code, "age": person.age, "gender": person.gender,
             "conditions": person.conditions, "location": person.location.name,
-            "meal_history": meal_history,
+            "meal_history": meal_history, "meal_seat_wait": meal_seat_wait,
             "room_visits": room_visit_history,
             "intention": person.intention or None,
             "intention_label": (INTENTION_DEFINITIONS[person.intention].label if person.intention else None),

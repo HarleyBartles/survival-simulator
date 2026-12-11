@@ -7,10 +7,12 @@ from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
 
-from world.codex import (ActivityEventName, ActivityFailureReason, ActivityKindName, ActivityName,
+from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInterruptionReasonName,
+                         ActivityKindName, ActivityName,
                          ActivityStageName, ActivityWaitReasonName, ChoiceAnswer, MealBatchStatusName,
                          MealRequestStatusName, MealServiceEventName, MealWindowName,
-                         DecisionOption, DecisionPacket, PressureDeferralOption, StaffDutyStateName,
+                         DecisionOption, DecisionPacket, MealSeatWaitOption, PressureDeferralOption,
+                         StaffDutyStateName,
                          StaffJobName, StaffScheduleName, StaffWorkCommitmentName,
                          RoomVisitAccessActionName, RoomVisitAccessOption, RoomVisitEventName,
                          RoomVisitResponseActionName, RoomVisitResponseOption,
@@ -19,7 +21,8 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityKindN
                          StaffWorkStatusName,
                          STAFF_WORK_DEFINITIONS)
 from world.codex import staff_duty_context
-from world.decision import DecisionError, ScriptedProvider, SystemOneWithJevFallback
+from world.decision import (DecisionError, ScriptedProvider, SystemOneWithJevFallback,
+                            build_decision_body)
 from world.engine import advance_to_next_boundary
 from world.knowledge import (ActivityExperienceOutcome, EvidenceKind, EvidencePredicate,
                              RoomVisitExperienceOutcome)
@@ -53,6 +56,223 @@ class MealServicePersistenceTests(TestCase):
             started_at=self.run.simulation_time, due_at=self.run.simulation_time + 600,
             duration_seconds=600, remaining_seconds=600, causal_decision=self.decision,
         )
+
+    def test_seat_queue_observation_is_frozen_only_for_its_owner(self):
+        run = create_storm_hotel_run(person_count=20, seed=202612441, provider="scripted")
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code")[:3])
+        owner, other_waiter, bystander = guests
+        restaurant = run.locations.get(code="restaurant")
+        for person in guests:
+            person.location = restaurant
+            person.hunger = 0
+            person.thirst = 0.8
+            person.fatigue = person.recreation = person.perceived_danger = 0
+        Person.objects.bulk_update(guests, ["location", "hunger", "thirst", "fatigue",
+                                            "recreation", "perceived_danger"])
+        activities = [Activity.objects.create(
+            run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
+            origin=restaurant, target=restaurant, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=900 + index,
+            started_at=run.simulation_time, due_at=run.simulation_time + 600,
+            duration_seconds=600, remaining_seconds=600,
+            service_window_code=MealWindowName.DINNER.value,
+            wait_reason=ActivityWaitReasonName.SEATING.value,
+            resource_requested_at=run.simulation_time, open_token=person.code,
+        ) for index, person in enumerate((owner, other_waiter))]
+
+        boundary = freeze_decisions(
+            run, person_codes=[person.code for person in guests],
+            allow_open_activity_person_codes=[owner.code],
+            meal_seat_observations={str(activities[0].pk): {"people_ahead": 2}},
+        )
+
+        owner_packet = DecisionPacket.model_validate(boundary.decisions.get(person=owner).packet)
+        bystander_packet = DecisionPacket.model_validate(boundary.decisions.get(person=bystander).packet)
+        self.assertEqual(owner_packet.meal_seat_wait.people_ahead, 2)
+        self.assertTrue(any(isinstance(option, MealSeatWaitOption) for option in owner_packet.options))
+        self.assertFalse(boundary.decisions.filter(person=other_waiter).exists())
+        self.assertIsNone(bystander_packet.meal_seat_wait)
+        self.assertFalse(any(isinstance(option, MealSeatWaitOption) for option in bystander_packet.options))
+
+    def test_continue_waiting_preserves_the_existing_seat_request_without_creating_an_order(self):
+        run = create_storm_hotel_run(person_count=20, seed=202612442, provider="scripted")
+        person = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        restaurant = run.locations.get(code="restaurant")
+        person.location = restaurant
+        person.hunger = 0
+        person.thirst = 0.8
+        person.fatigue = person.recreation = person.perceived_danger = 0
+        person.save(update_fields=["location", "hunger", "thirst", "fatigue",
+                                   "recreation", "perceived_danger"])
+        requested_at = run.simulation_time
+        activity = Activity.objects.create(
+            run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
+            origin=restaurant, target=restaurant, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=900,
+            started_at=requested_at, due_at=requested_at + 600,
+            duration_seconds=600, remaining_seconds=600,
+            service_window_code=MealWindowName.DINNER.value,
+            wait_reason=ActivityWaitReasonName.SEATING.value,
+            resource_requested_at=requested_at, open_token=person.code,
+        )
+        boundary = freeze_decisions(
+            run, person_codes=[person.code], allow_open_activity_person_codes=[person.code],
+            meal_seat_observations={str(activity.pk): {"people_ahead": 0}},
+        )
+        request = boundary.decisions.get(person=person)
+        packet = DecisionPacket.model_validate(request.packet)
+        selected = next(option for option in packet.options if isinstance(option, MealSeatWaitOption))
+        request.answer = {"option_id": selected.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        activity.refresh_from_db()
+        self.assertEqual(activity.status, Activity.Status.WAITING_RESOURCE)
+        self.assertEqual(activity.wait_reason, ActivityWaitReasonName.SEATING.value)
+        self.assertEqual(activity.resource_requested_at, requested_at)
+        self.assertEqual(activity.open_token, person.code)
+        self.assertFalse(MealRequest.objects.filter(activity=activity).exists())
+        applied = run.events.get(causal_decision=request, kind="decision_applied")
+        self.assertEqual(applied.payload["meal_seat_wait_action"], "continue_waiting")
+
+    def test_singleton_continue_waiting_creates_no_decision_request(self):
+        run = create_storm_hotel_run(person_count=20, seed=202612444, provider="scripted")
+        person = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        restaurant = run.locations.get(code="restaurant")
+        person.location = restaurant
+        person.intention = ""
+        person.hunger = person.thirst = person.fatigue = person.recreation = person.perceived_danger = 0
+        person.save(update_fields=["location", "intention", "hunger", "thirst", "fatigue",
+                                   "recreation", "perceived_danger"])
+        activity = Activity.objects.create(
+            run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
+            origin=restaurant, target=restaurant, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=900,
+            started_at=run.simulation_time, due_at=run.simulation_time + 600,
+            duration_seconds=600, remaining_seconds=600,
+            service_window_code=MealWindowName.DINNER.value,
+            wait_reason=ActivityWaitReasonName.SEATING.value,
+            resource_requested_at=run.simulation_time, open_token=person.code,
+        )
+
+        boundary = freeze_decisions(
+            run, person_codes=[person.code], allow_open_activity_person_codes=[person.code],
+            meal_seat_observations={str(activity.pk): {"people_ahead": 0}},
+        )
+
+        self.assertIsNone(boundary)
+        self.assertFalse(run.boundaries.exists())
+        self.assertFalse(DecisionRequest.objects.filter(person=person).exists())
+
+    def test_choosing_water_cancels_only_the_unseated_request_and_creates_no_meal_order(self):
+        run = create_storm_hotel_run(person_count=20, seed=202612443, provider="scripted")
+        person = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        restaurant = run.locations.get(code="restaurant")
+        person.location = restaurant
+        person.hunger = 0
+        person.thirst = 0.8
+        person.fatigue = person.recreation = person.perceived_danger = 0
+        person.save(update_fields=["location", "hunger", "thirst", "fatigue",
+                                   "recreation", "perceived_danger"])
+        activity = Activity.objects.create(
+            run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
+            origin=restaurant, target=restaurant, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=900,
+            started_at=run.simulation_time, due_at=run.simulation_time + 600,
+            duration_seconds=600, remaining_seconds=600,
+            service_window_code=MealWindowName.DINNER.value,
+            wait_reason=ActivityWaitReasonName.SEATING.value,
+            resource_requested_at=run.simulation_time, open_token=person.code,
+        )
+        boundary = freeze_decisions(
+            run, person_codes=[person.code], allow_open_activity_person_codes=[person.code],
+            meal_seat_observations={str(activity.pk): {"people_ahead": 1}},
+        )
+        request = boundary.decisions.get(person=person)
+        packet = DecisionPacket.model_validate(request.packet)
+        water = next(option for option in packet.options
+                     if isinstance(option, DecisionOption)
+                     and option.activity_code == ActivityName.DRINK_WATER.value)
+        self.assertEqual(water.interrupts_activity.activity_id, str(activity.pk))
+        request.answer = {"option_id": water.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        activity.refresh_from_db()
+        self.assertEqual(activity.status, Activity.Status.INTERRUPTED)
+        self.assertIsNone(activity.resource_requested_at)
+        self.assertFalse(MealRequest.objects.filter(activity=activity).exists())
+        interruption = run.events.get(kind=ActivityEventName.INTERRUPTED.value,
+                                      payload__activity_id=str(activity.pk))
+        self.assertEqual(interruption.payload["reason_code"],
+                         ActivityInterruptionReasonName.DECISION_SELECTED_OTHER_ACTIVITY.value)
+        replacement = person.activities.exclude(pk=activity.pk).get(open_token=person.code)
+        self.assertEqual(replacement.activity_code, ActivityName.DRINK_WATER.value)
+        self.assertFalse(MealRequest.objects.filter(person=person).exists())
+
+    def test_patience_timeout_is_recorded_as_the_owner_experiencing_an_interruption(self):
+        event = WorldEvent.objects.create(
+            run=self.run, sequence=self.run.events.order_by("-sequence").first().sequence + 1,
+            simulation_time=self.run.simulation_time + 300,
+            kind=MealServiceEventName.SEAT_WAIT_EXPIRED.value,
+            actors=[self.person.code], location=self.location,
+            payload={"activity_id": str(self.activity.pk),
+                     "requested_at": self.run.simulation_time,
+                     "deadline_at": self.run.simulation_time + 300,
+                     "service_window_code": MealWindowName.DINNER.value,
+                     "reason_code": ActivityInterruptionReasonName.MEAL_SEAT_PATIENCE_EXPIRED.value},
+        )
+
+        _record_activity_experiences(
+            run=self.run, events=[event], activities_by_id={str(self.activity.pk): self.activity},
+            people_by_id={self.person.pk: self.person},
+        )
+
+        experience = Evidence.objects.get(event=event, owner=self.person)
+        self.assertEqual(experience.predicate, EvidencePredicate.ACTIVITY_OUTCOME.value)
+        self.assertEqual(experience.value["outcome"], ActivityExperienceOutcome.INTERRUPTED.value)
+        self.assertEqual(experience.value["reason_code"],
+                         ActivityInterruptionReasonName.MEAL_SEAT_PATIENCE_EXPIRED.value)
+        self.assertEqual(experience.value["wait_duration_seconds"], 300)
+        self.assertEqual(experience.value["service_window_code"], MealWindowName.DINNER.value)
+
+        self.activity.status = Activity.Status.INTERRUPTED
+        self.activity.interrupted_at = event.simulation_time
+        self.activity.open_token = None
+        self.activity.resource_requested_at = None
+        self.activity.wait_reason = ""
+        self.activity.save(update_fields=["status", "interrupted_at", "open_token",
+                                         "resource_requested_at", "wait_reason"])
+        self.person.location = self.location
+        self.person.hunger = 0.8
+        self.person.known_location_codes = list(dict.fromkeys([*self.person.known_location_codes,
+                                                                self.location.code]))
+        self.person.save(update_fields=["location", "hunger", "known_location_codes"])
+        self.run.simulation_time = event.simulation_time
+        self.run.save(update_fields=["simulation_time"])
+        boundary = freeze_decisions(self.run, person_codes=[self.person.code])
+        packet = DecisionPacket.model_validate(boundary.decisions.get(person=self.person).packet)
+        owner_history = [item for item in packet.known_evidence
+                         if item.source_event_sequence == event.sequence]
+        self.assertEqual(len(owner_history), 1)
+        self.assertEqual(owner_history[0].value["reason_code"],
+                         ActivityInterruptionReasonName.MEAL_SEAT_PATIENCE_EXPIRED.value)
+        self.assertEqual(owner_history[0].value["wait_duration_seconds"], 300)
+        body, _criteria = build_decision_body(packet, "d1:3b")
+        provider_history = [item for item in body["state"]["known_evidence"]
+                            if item["source_event_sequence"] == event.sequence]
+        self.assertEqual(len(provider_history), 1)
+        self.assertEqual(provider_history[0]["value"]["reason_code"],
+                         ActivityInterruptionReasonName.MEAL_SEAT_PATIENCE_EXPIRED.value)
+        self.assertIn("meal_seat_patience_expired", body["state"]["terms"])
 
     def test_selected_meal_keeps_its_window_on_the_travelling_activity(self):
         run = create_storm_hotel_run(person_count=12, seed=202612111, provider="scripted")
@@ -1118,6 +1338,9 @@ class BoundaryRecoveryTests(TestCase):
 
         snapshot = _snapshot(run)
         snapshot_activities = {item["id"]: item for item in snapshot["activities"]}
+        snapshot_people = {item["id"]: item for item in snapshot["people"]}
+        self.assertEqual(snapshot_people[waiter_person.code]["traits"], waiter_person.traits)
+        self.assertIn("patience", snapshot_people[waiter_person.code]["traits"])
         self.assertEqual(snapshot_activities[waiter.pk]["resource_requested_at"], waiter_requested_at)
         self.assertEqual(snapshot_activities[holder.pk]["resource_requested_at"], holder_requested_at)
 
@@ -1675,6 +1898,8 @@ class StaffWorkOpportunityTests(TestCase):
         interrupted = run.events.get(kind=ActivityEventName.INTERRUPTED.value,
                                      payload__activity_id=str(leisure.pk))
         self.assertEqual(interrupted.causal_decision_id, decision.pk)
+        self.assertEqual(interrupted.payload["reason_code"],
+                         ActivityInterruptionReasonName.DECISION_SELECTED_OTHER_ACTIVITY.value)
         self.assertEqual(interrupted.payload["remaining_seconds"], leisure.remaining_seconds)
 
     def test_duty_allows_brief_water_then_reoffers_work_after_thirst_is_cleared(self):

@@ -5,11 +5,14 @@ import json
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          CONTRACT_VERSION, INTENTION_DEFINITIONS, INTENTION_FOR_PRESSURE,
                          PRESSURE_DEFINITIONS, SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS,
-                         MEAL_SERVICE_WINDOWS, meal_window_at, meal_service_windows_for,
+                         meal_window_at, meal_service_windows_for,
                          PRESSURE_DEFERRAL_POLICY, PressureDeferralOption, PressureDeferralState,
                          pressure_deferral_review_interval,
                          LIVE_START,
                          TRAIT_DEFINITIONS, ActivityInterruptionContext, ActivityName,
+                         ActivityWaitReasonName, MealSeatWaitContext, MealSeatWaitOption,
+                         MealWindowName,
+                         activity_is_interruptible,
                          DecisionOption, SettingName,
                          DecisionPacket, PersonState, RoomVisitAccessActionName,
                          RoomVisitAccessOption, StaffJobName, StaffWorkActionName,
@@ -105,17 +108,27 @@ def _value(item, key):
 def build_options(person: PersonState, locations: list[dict], *, reachable_location_codes,
                   simulation_time=LIVE_START, staff_tasks=None, direct_reports=None,
                   room_visit_requests=None, room_visit_access=None, include_pressure_deferral=True,
-                  current_activity=None,
+                  current_activity=None, meal_seat_wait=None,
                   ) -> list[DecisionOption | StaffWorkOption | StaffTaskOfferOption |
-                            RoomVisitResponseOption | RoomVisitAccessOption]:
+                            RoomVisitResponseOption | RoomVisitAccessOption | MealSeatWaitOption]:
     """Match pressures to catalogued activities in accessible, reachable spaces."""
     options = []
     interruption = (ActivityInterruptionContext.model_validate(current_activity)
                     if current_activity is not None else None)
-    current_activity_definition = (ACTIVITY_DEFINITIONS.get(interruption.activity_code)
-                                   if interruption is not None else None)
-    current_activity_interruptible = bool(current_activity_definition
-                                          and current_activity_definition.interruptible_by_decision)
+    current_activity_interruptible = bool(interruption and activity_is_interruptible(
+        interruption.activity_code, interruption.status, interruption.wait_reason,
+    ))
+    seat_wait = MealSeatWaitContext.model_validate(meal_seat_wait) if meal_seat_wait else None
+    if seat_wait is not None:
+        options.append(MealSeatWaitOption(
+            id=f"meal-seat-wait:{seat_wait.activity_id}:continue",
+            kind="meal_seat_wait", activity_id=seat_wait.activity_id,
+            action="continue_waiting", people_ahead=seat_wait.people_ahead,
+            deadline_at=seat_wait.deadline_at,
+            reason=(f"You are waiting for a meal seat. {seat_wait.people_ahead} people are ahead of you. "
+                    f"Your patience gives you until simulated second {seat_wait.deadline_at} to wait."),
+            label="Keep waiting for a meal seat", estimated_duration_seconds=0,
+        ))
     staff_profile = person.staff_profile
     active_role_work_obligation = bool(
         person.role == "staff" and staff_profile is not None
@@ -162,6 +175,10 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                 and location["party_code"] != person.party_code):
             continue
         for activity_code, activity_name in declared_activities:
+            if (interruption is not None and interruption.activity_code == ActivityName.EAT
+                    and interruption.wait_reason == ActivityWaitReasonName.SEATING
+                    and activity_name == ActivityName.EAT):
+                continue
             definition = ACTIVITY_DEFINITIONS[activity_name]
             if active_role_work_obligation and not definition.may_precede_due_work:
                 continue
@@ -226,6 +243,17 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             interruption_reason = (f" Selecting this interrupts your current {interruption.activity_code.value} "
                                    f"activity and preserves {interruption.remaining_seconds} seconds remaining."
                                    if interrupts_activity is not None else "")
+            meal_reason = ""
+            if service_window is not None:
+                window = meal_service_windows_for(person).get(service_window)
+                if window is None:
+                    raise ValueError(f"No meal service window is defined for {service_window.value!r}")
+                if service_window == MealWindowName.STAFF_BREAK:
+                    meal_reason = f"; this is the {window.label.lower()}"
+                else:
+                    meal_reason = (f"; the {window.label.lower()} window is open until "
+                                   f"{window.end_seconds // 3600:02}:"
+                                   f"{window.end_seconds % 3600 // 60:02}")
             options.append(DecisionOption(
                 id=(f"continue:{interruption.activity_id}" if continuing else
                     f"{activity_name.value}:{target or location['id']}"),
@@ -241,11 +269,7 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                         f"{activity_name.value} is offered in the {setting} setting at {location['name']}, "
                         f"which this person knows and can reach and access; it pursues "
                         f"{intention.label.lower()}"
-                        + (f"; the {MEAL_SERVICE_WINDOWS[service_window].label} window is open "
-                           f"until {MEAL_SERVICE_WINDOWS[service_window].end_seconds // 3600:02}:"
-                           f"{MEAL_SERVICE_WINDOWS[service_window].end_seconds % 3600 // 60:02}"
-                           if service_window in MEAL_SERVICE_WINDOWS else
-                           "; this is the person's scheduled staff break")
+                        + meal_reason
                         + interruption_reason),
                 label=label,
                 estimated_duration_seconds=definition.duration_seconds,
@@ -446,12 +470,13 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
 def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  reachable_location_codes, current_evidence=None, staff_tasks=None,
                  direct_reports=None, room_visit_requests=None, room_visit_access=None,
-                 current_activity=None):
+                 current_activity=None, meal_seat_wait=None):
     options = build_options(person, locations, reachable_location_codes=reachable_location_codes,
                             simulation_time=simulation_time,
                             staff_tasks=staff_tasks, direct_reports=direct_reports,
                             room_visit_requests=room_visit_requests,
-                            room_visit_access=room_visit_access, current_activity=current_activity)
+                            room_visit_access=room_visit_access, current_activity=current_activity,
+                            meal_seat_wait=meal_seat_wait)
     if not options:
         raise ValueError("a person without an eligible opportunity has no decision packet")
     offered_report_ids = {
@@ -470,6 +495,8 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
         person=person,
         active_activity=(ActivityInterruptionContext.model_validate(current_activity)
                          if current_activity is not None else None),
+        meal_seat_wait=(MealSeatWaitContext.model_validate(meal_seat_wait)
+                        if meal_seat_wait is not None else None),
         pressure_definitions=PRESSURE_DEFINITIONS,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         meal_service_windows=meal_service_windows_for(person),

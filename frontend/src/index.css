@@ -181,6 +181,8 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .work-task-card { display: grid; gap: 5px; margin-top: 12px; padding-top: 10px; border-top: 1px solid #e5ecee; }
 .work-task-card > span { color: #71838b; font-size: 11px; }
 .offered-task-card { padding: 9px; border: 1px solid #c9dce4; border-radius: 6px; background: #f1f8fb; }
+.meal-seat-wait-card { padding: 9px; border: 1px solid #ead6b6; border-radius: 6px; background: #fffaf1; }
+.meal-seat-wait-card .eyebrow { color: #927044; }
 .tasks-panel { padding: 15px; }
 .task-list { display: grid; gap: 9px; max-height: 380px; overflow-y: auto; }
 .task-row { display: grid; gap: 4px; padding: 9px; border: 1px solid #e3eaec; border-radius: 8px; }

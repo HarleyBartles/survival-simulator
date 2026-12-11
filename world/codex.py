@@ -10,7 +10,7 @@ from world.knowledge import KnownEvidence, KnownUnderstanding
 from world.scenario_contract import LIVE_START, MEAL_WINDOWS, SECONDS_PER_DAY
 
 
-CONTRACT_VERSION = 25
+CONTRACT_VERSION = 29
 CONTRACT_ID = "hotel-person-decision"
 
 
@@ -66,6 +66,11 @@ class ActivityFailureReason(StrEnum):
     MEAL_WINDOW_CLOSED = "meal_window_closed"
 
 
+class ActivityInterruptionReasonName(StrEnum):
+    DECISION_SELECTED_OTHER_ACTIVITY = "decision_selected_other_activity"
+    MEAL_SEAT_PATIENCE_EXPIRED = "meal_seat_patience_expired"
+
+
 class ActivityResourceName(StrEnum):
     SEAT = "seat"
 
@@ -100,6 +105,8 @@ class MealServiceEventName(StrEnum):
     PORTIONS_READY = "meal_portions_ready"
     SERVED = "meal_served"
     REQUEST_CANCELLED = "meal_request_cancelled"
+    SEAT_QUEUE_JOINED = "meal_seat_queue_joined"
+    SEAT_WAIT_EXPIRED = "meal_seat_wait_expired"
 
 
 class StaffWorkCreationModeName(StrEnum):
@@ -391,6 +398,7 @@ class ActivityDefinition(TypedModel):
     local_only: StrictBool = False
     requires_staff_break_in_staff_space: StrictBool = False
     interruptible_by_decision: StrictBool = False
+    interruptible_wait_reasons: list[ActivityWaitReasonName] = Field(default_factory=list)
     discretionary: StrictBool = False
     verb: str
     local_label: str
@@ -592,7 +600,8 @@ CODEX = {
     "evidence_kind": "Observed, reported, experienced, or generated evidence describes how this person acquired the record.",
     "activity_outcome": "A person's own completed, failed, or interrupted timed activity; its value identifies the activity and outcome and includes a target or reason only when the source event establishes it.",
     "activity_interruption": "The person's currently open activity, including its status, stage and remaining time, when a newly selected eligible action will interrupt it.",
-    "activity_outcome_value": "A JSON object with activity_code, outcome (completed, failed, or interrupted), and target_location_code; reason_code is included only when the source event identifies a reason the owner experienced.",
+    "activity_outcome_value": "A JSON object with activity_code, outcome (completed, failed, or interrupted), and target_location_code; reason_code is included only when the source event identifies a reason the owner experienced. A meal-seat patience expiry also includes the elapsed wait in wait_duration_seconds and the originating service_window_code.",
+    "meal_seat_patience_expired": "This person's bounded wait for a meal seat ended before a seat opened. The wait did not create a meal order or satisfy hunger; its duration and service window come from the source event.",
     "room_visit_request": "A time-bounded housekeeping request to enter a named guest room for a stated purpose; it is delivered only to its requester and each actual occupant and does not imply permission or establish occupancy.",
     "room_visit_response": "This person's private allow, refuse, or ignore choice for a delivered room-entry request; silence or an unanswered timeout is not a response and reveals no other occupant's choice.",
     "room_visit_result": "A refusal, timeout, or all-occupants-allowed outcome explicitly delivered to the housekeeper; it does not identify private individual responses unless the source event does.",
@@ -659,6 +668,7 @@ ACTIVITY_DEFINITIONS = {
     ActivityName.EAT: ActivityDefinition(pressure=PressureName.HUNGER, duration_seconds=600,
                                          effect={PressureName.HUNGER: -0.75}, verb="Eat",
                                          shared_resource=ActivityResourceName.SEAT,
+                                         interruptible_wait_reasons=[ActivityWaitReasonName.SEATING],
                                          meal_service=MealServiceRequirement(
                                              guest_location_code="restaurant",
                                              staff_location_code="staff-room",
@@ -738,6 +748,18 @@ ACTIVITY_DEFINITIONS = {
                                              ],
                                              local_label="Take shelter here", remote_label="Take shelter at {location}"),
 }
+
+
+def activity_is_interruptible(activity_code, status, wait_reason=None):
+    """Return whether this activity state may be interrupted by a new decision."""
+    definition = ACTIVITY_DEFINITIONS.get(ActivityName(activity_code))
+    if definition is None:
+        return False
+    if definition.interruptible_by_decision:
+        return True
+    return (ActivityStatusName(status) == ActivityStatusName.WAITING_RESOURCE
+            and wait_reason is not None
+            and ActivityWaitReasonName(wait_reason) in definition.interruptible_wait_reasons)
 SETTING_DEFINITIONS = {
     SettingName.PRIVATE: SettingDefinition(meaning="Private activity with little expected social contact",
                                            privacy=0.95, social_opportunity=0.05),
@@ -762,7 +784,7 @@ TRAIT_DEFINITIONS = {
                                               mechanical_effect="informs choice only"),
     TraitName.PATIENCE: TraitDefinition(meaning="Stable tolerance for delay",
                                         zero="Least tolerant of delay", one="Most tolerant of delay",
-                                        mechanical_effect="informs choice only in this prototype"),
+                                        mechanical_effect="sets the bounded wait budget for a meal seat"),
     TraitName.SOCIAL_PREFERENCE: TraitDefinition(meaning="Stable preference for social company",
                                                  zero="Prefers solitude", one="Prefers company",
                                                  mechanical_effect="informs choice only"),
@@ -991,6 +1013,53 @@ class ActivityInterruptionContext(TypedModel):
     status: ActivityStatusName
     stage: ActivityStageName
     remaining_seconds: StrictInt = Field(ge=0)
+    wait_reason: ActivityWaitReasonName | None = None
+
+
+class MealSeatWaitPolicy(TypedModel):
+    minimum_seconds: StrictInt = Field(gt=0)
+    maximum_seconds: StrictInt = Field(gt=0)
+
+    @model_validator(mode="after")
+    def maximum_exceeds_minimum(self):
+        if self.maximum_seconds < self.minimum_seconds:
+            raise ValueError("maximum seat wait must not be shorter than its minimum")
+        return self
+
+
+MEAL_SEAT_WAIT_POLICY = MealSeatWaitPolicy(minimum_seconds=300, maximum_seconds=1_800)
+
+
+def meal_seat_wait_seconds(patience, policy=MEAL_SEAT_WAIT_POLICY):
+    """Map normalized patience to its finite seat-wait budget using one linear policy."""
+    value = float(patience)
+    if not 0 <= value <= 1:
+        raise ValueError("patience must be normalized between zero and one")
+    policy = MealSeatWaitPolicy.model_validate(policy)
+    span = policy.maximum_seconds - policy.minimum_seconds
+    return policy.minimum_seconds + int(span * value)
+
+
+class MealSeatWaitContext(TypedModel):
+    activity_id: str
+    people_ahead: StrictInt = Field(ge=0)
+    requested_at: StrictInt = Field(ge=0)
+    deadline_at: StrictInt = Field(gt=0)
+    policy: MealSeatWaitPolicy = Field(
+        default_factory=lambda: MEAL_SEAT_WAIT_POLICY.model_copy(deep=True),
+    )
+
+
+class MealSeatWaitOption(TypedModel):
+    id: str
+    kind: Literal["meal_seat_wait"]
+    activity_id: str
+    action: Literal["continue_waiting"]
+    people_ahead: StrictInt = Field(ge=0)
+    deadline_at: StrictInt = Field(gt=0)
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[0] = 0
 
 
 class DecisionOption(TypedModel):
@@ -1111,6 +1180,7 @@ class DecisionPacket(TypedModel):
     terms: dict[str, str]
     person: PersonState
     active_activity: "ActivityInterruptionContext | None" = None
+    meal_seat_wait: MealSeatWaitContext | None = None
     direct_reports: list[StaffDirectReportContext] = Field(default_factory=list, max_length=20)
     pressure_definitions: dict[PressureName, PressureDefinition]
     pressure_deferral_policy: PressureDeferralPolicy
@@ -1127,7 +1197,7 @@ class DecisionPacket(TypedModel):
     staff_work_definitions: dict[StaffWorkName, StaffWorkDefinition] = Field(default_factory=dict)
     room_visit_requests: list[RoomVisitPrompt] = Field(default_factory=list, max_length=255)
     room_visit_access: list[RoomVisitAccessPrompt] = Field(default_factory=list, max_length=255)
-    options: list[DecisionOption | PressureDeferralOption | StaffWorkOption | StaffTaskOfferOption |
+    options: list[DecisionOption | PressureDeferralOption | MealSeatWaitOption | StaffWorkOption | StaffTaskOfferOption |
                   RoomVisitResponseOption | RoomVisitAccessOption] = Field(
         min_length=1, max_length=255,
     )
@@ -1137,9 +1207,32 @@ class DecisionPacket(TypedModel):
         expected_interruption = self.active_activity
         if expected_interruption is not None:
             definition = self.activity_definitions.get(expected_interruption.activity_code)
-            if (definition is None or not definition.interruptible_by_decision
+            interruptible = bool(definition and (
+                definition.interruptible_by_decision
+                or (expected_interruption.status == ActivityStatusName.WAITING_RESOURCE
+                    and expected_interruption.wait_reason in definition.interruptible_wait_reasons)
+            ))
+            if (not interruptible
                     or self.person.activity_id != expected_interruption.activity_id):
                 raise ValueError("active activity context must identify this person's interruptible activity")
+        seat_wait_options = [option for option in self.options if isinstance(option, MealSeatWaitOption)]
+        if seat_wait_options:
+            option = seat_wait_options[0]
+            wait = self.meal_seat_wait
+            if (len(seat_wait_options) != 1 or wait is None or expected_interruption is None
+                    or expected_interruption.activity_code != ActivityName.EAT
+                    or expected_interruption.status != ActivityStatusName.WAITING_RESOURCE
+                    or expected_interruption.wait_reason != ActivityWaitReasonName.SEATING
+                    or option.activity_id != wait.activity_id
+                    or option.activity_id != expected_interruption.activity_id
+                    or self.person.activity_id != option.activity_id
+                    or option.people_ahead != wait.people_ahead
+                    or option.deadline_at != wait.deadline_at
+                    or wait.deadline_at != wait.requested_at + meal_seat_wait_seconds(
+                        self.person.traits[TraitName.PATIENCE.value], wait.policy)):
+                raise ValueError("continue-waiting option must match this person's active seat wait")
+        elif self.meal_seat_wait is not None:
+            raise ValueError("seat-wait context requires a matching continue-waiting option")
         visit_request_ids = {request.request_id for request in self.room_visit_requests}
         if len(visit_request_ids) != len(self.room_visit_requests):
             raise ValueError("room visit prompt identifiers must be unique within one packet")
@@ -1164,6 +1257,8 @@ class DecisionPacket(TypedModel):
                     raise ValueError("pressure deferral review interval does not match the codex policy")
                 if option.review_at != self.simulation_time + option.review_interval_seconds:
                     raise ValueError("pressure deferral review must follow the frozen decision time")
+                continue
+            if isinstance(option, MealSeatWaitOption):
                 continue
             if isinstance(option, RoomVisitAccessOption):
                 access_ids = {request.request_id for request in self.room_visit_access}

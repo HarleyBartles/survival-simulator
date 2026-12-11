@@ -6,7 +6,8 @@ from collections import defaultdict
 import simpy
 
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
-                         ActivityEventName, ActivityName, ActivityFailureReason, ActivityStageName,
+                         ActivityEventName, ActivityName, ActivityFailureReason,
+                         ActivityInterruptionReasonName, ActivityStageName,
                          ActivityStatusName, ActivityWaitReasonName, MealRequestStatusName,
                          MealBatchStatusName, MealServiceEventName, MealWindowName, PressureName, PressureDeferralEventName,
                          StaffWorkEventName,
@@ -14,7 +15,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          StaffScheduleEventName, StaffScheduleName, StaffWorkName,
                          StaffWorkStatusName, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
                          STAFF_WORK_DEFINITIONS, MEAL_SERVICE_WINDOWS, staff_duty_context,
-                         StaffDutyStateName)
+                         StaffDutyStateName, meal_seat_wait_seconds)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.scenario_contract import SECONDS_PER_DAY
 
@@ -35,6 +36,44 @@ NEED_THRESHOLDS = {
     name.value: definition.offers_at for name, definition in PRESSURE_DEFINITIONS.items()
     if name != PressureName.DANGER
 }
+
+
+def _retain_future_interruptions(state, boundary_time):
+    pending = [item for item in state.get("interruptions", [])
+               if item["time"] > boundary_time]
+    if pending:
+        state["interruptions"] = pending
+    else:
+        state.pop("interruptions", None)
+
+
+def _record_seat_queue_observations(state, activities, boundary_time):
+    for activity in activities:
+        observation = activity.pop("_seat_queue_observation", None)
+        if observation is None or activity["status"] != ActivityStatusName.WAITING_RESOURCE.value:
+            continue
+        state["events"].append({
+            "kind": MealServiceEventName.SEAT_QUEUE_JOINED.value,
+            "time": boundary_time, "person_id": activity["person_id"],
+            "activity_id": activity["id"],
+            "location_id": activity["target_location_id"],
+            "people_ahead": observation["people_ahead"],
+            "requested_at": activity["resource_requested_at"],
+        })
+
+
+def _seat_wait_expired_event(person, activity, requested_at, deadline_at, simulation_time):
+    return {
+        "kind": MealServiceEventName.SEAT_WAIT_EXPIRED.value,
+        "time": simulation_time,
+        "person_id": person["id"],
+        "activity_id": activity["id"],
+        "location_id": activity["target_location_id"],
+        "requested_at": requested_at,
+        "deadline_at": deadline_at,
+        "service_window_code": activity.get("service_window_code"),
+        "reason_code": ActivityInterruptionReasonName.MEAL_SEAT_PATIENCE_EXPIRED.value,
+    }
 
 
 def _resource_key(activity):
@@ -231,13 +270,54 @@ def advance_to_next_boundary(snapshot):
 
             resource = None if staff_task else resources.get(_resource_key(activity))
             if resource is not None:
+                newly_queued_for_seat = False
                 if activity.get("resource_requested_at") is None:
                     activity["resource_requested_at"] = env.now
+                    newly_queued_for_seat = (activity["activity_code"] == ActivityName.EAT.value
+                                             and activity.get("wait_reason")
+                                             != ActivityWaitReasonName.MEAL_PREPARATION.value)
+                people_ahead = len(resource.queue)
                 request = resource.request()
                 if not request.triggered:
                     activity["status"] = ActivityStatusName.WAITING_RESOURCE.value
                     if activity["activity_code"] == ActivityName.EAT.value:
                         activity["wait_reason"] = ActivityWaitReasonName.SEATING.value
+                        if newly_queued_for_seat:
+                            activity["_seat_queue_observation"] = {"people_ahead": people_ahead}
+                        patience_deadline = (activity["resource_requested_at"] + meal_seat_wait_seconds(
+                            person["traits"]["patience"]))
+                        close_at = meal_window_closes.get(activity["id"])
+                        if close_at is None or patience_deadline < close_at:
+                            remaining_wait = max(0, patience_deadline - env.now)
+                            if remaining_wait == 0:
+                                requested_at = activity["resource_requested_at"]
+                                request.cancel()
+                                request = None
+                                activity["status"] = ActivityStatusName.INTERRUPTED.value
+                                activity["interrupted_at"] = env.now
+                                activity["resource_requested_at"] = None
+                                activity["wait_reason"] = ""
+                                state["events"].append(_seat_wait_expired_event(
+                                    person, activity, requested_at, patience_deadline, env.now))
+                                return
+                            outcome = yield request | env.timeout(remaining_wait)
+                            if (not request.triggered and env.now == patience_deadline):
+                                # Let already-due same-time service completions release seats before
+                                # applying the lower-priority patience timeout.
+                                yield env.timeout(0)
+                            if not request.triggered and request not in resource.users:
+                                if request in resource.queue:
+                                    request.cancel()
+                                request = None
+                                requested_at = activity["resource_requested_at"]
+                                activity["status"] = ActivityStatusName.INTERRUPTED.value
+                                activity["interrupted_at"] = env.now
+                                activity["resource_requested_at"] = None
+                                activity["wait_reason"] = ""
+                                activity["remaining_seconds"] = activity["duration_seconds"]
+                                state["events"].append(_seat_wait_expired_event(
+                                    person, activity, requested_at, patience_deadline, env.now))
+                                return
                 yield request
 
             if (meal_request is None and not staff_task
@@ -386,7 +466,7 @@ def advance_to_next_boundary(snapshot):
             if request is not None:
                 if request.triggered:
                     resources[_resource_key(activity)].release(request)
-                else:
+                elif request in resources[_resource_key(activity)].queue:
                     request.cancel()
 
     active_resource_requests = [
@@ -446,15 +526,19 @@ def advance_to_next_boundary(snapshot):
     while env.peek() == now:
         env.step()
 
+    _record_seat_queue_observations(state, active, now)
+
     if any(event["kind"] in (RoomVisitEventName.ARRIVED.value,
-                              MealServiceEventName.ORDER_PLACED.value) and event["time"] == now
+                              MealServiceEventName.ORDER_PLACED.value,
+                              MealServiceEventName.SEAT_QUEUE_JOINED.value,
+                              MealServiceEventName.SEAT_WAIT_EXPIRED.value) and event["time"] == now
            for event in state["events"]):
         for activity in active:
             if activity["status"] == ActivityStatusName.RUNNING.value:
                 activity["remaining_seconds"] = max(0, activity.get("_stage_due_at", now) - now)
             activity.pop("_stage_started_at", None)
             activity.pop("_stage_due_at", None)
-        state.pop("interruptions", None)
+        _retain_future_interruptions(state, now)
         return state
 
     if any(event["kind"] == ActivityEventName.FAILED.value and event["time"] == now
@@ -464,7 +548,7 @@ def advance_to_next_boundary(snapshot):
                 activity["remaining_seconds"] = max(0, activity.get("_stage_due_at", now) - now)
             activity.pop("_stage_started_at", None)
             activity.pop("_stage_due_at", None)
-        state.pop("interruptions", None)
+        _retain_future_interruptions(state, now)
         return state
 
     # Capture rates only after all zero-time starts at this boundary have settled.
@@ -528,6 +612,7 @@ def advance_to_next_boundary(snapshot):
         return state
     while env.peek() <= next_time:
         env.step()
+    _record_seat_queue_observations(state, active, next_time)
     elapsed = next_time - now
     state["simulation_time"] = next_time
     for person in state["people"]:
@@ -677,5 +762,5 @@ def advance_to_next_boundary(snapshot):
             activity["remaining_seconds"] = max(0, activity.get("_stage_due_at", next_time) - next_time)
         activity.pop("_stage_started_at", None)
         activity.pop("_stage_due_at", None)
-    state.pop("interruptions", None)
+    _retain_future_interruptions(state, next_time)
     return state

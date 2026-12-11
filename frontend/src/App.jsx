@@ -211,7 +211,12 @@ function PersonPanel({ person, detail, onClose }) {
   const party = person.party_code ? person.party_code.replace('party-', 'Party ') : null
   const activity = person.activity
   const roomVisit = person.room_visit
+  const mealSeatWait = detail?.meal_seat_wait
   const staffSchedule = person.staff_schedule
+  const waitLabel = {
+    seating: 'Waiting for a meal seat',
+    meal_preparation: 'Waiting for food preparation',
+  }[activity?.wait_reason] || activity?.wait_reason?.replaceAll('_', ' ')
   const dutyStateLabel = {
     on_shift: 'On shift', off_shift: 'Off shift', break_available: 'Break window open',
   }[staffSchedule?.duty_state]
@@ -266,7 +271,15 @@ function PersonPanel({ person, detail, onClose }) {
         <span className={`activity-state ${activity.stage}`}>{activity.kind === 'staff_task' ? 'Staff work' : activity.stage === 'travel' ? 'Moving' : activity.status}</span>
         <span>{activity.stage === 'travel' ? `At ${person.location_name} · planned for ${activity.target}` : activity.target}</span>
         <span>{activity.remaining_seconds}s left in this step</span>
-        {activity.wait_reason && <span>Waiting for {activity.wait_reason.replaceAll('_', ' ')}</span>}
+        {waitLabel && <span>{waitLabel}</span>}
+      </div>}
+      {mealSeatWait && <div className="work-task-card meal-seat-wait-card">
+        <div className="eyebrow">Your meal seat wait</div>
+        <strong>{mealSeatWait.people_ahead === 0
+          ? 'No one was ahead when you joined'
+          : `${mealSeatWait.people_ahead} ${mealSeatWait.people_ahead === 1 ? 'person' : 'people'} ahead when you joined`}</strong>
+        <span>Patience deadline · {formatSimulationTime(mealSeatWait.deadline_at)}</span>
+        <span>{mealSeatWait.remaining_seconds}s of your wait budget remaining</span>
       </div>}
       {roomVisit && <div className="work-task-card room-visit-card">
         <div className="eyebrow">{roomVisit.role === 'requester' ? 'Housekeeping room visit' : 'Housekeeping request'}</div>
