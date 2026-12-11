@@ -78,7 +78,7 @@ JIT refresh for the v2 baseline after PR #79. SimPy resources and FIFO requests 
 ### Task 8: Close and publish
 
 - [x] Update ADR/design/roadmap/feature map with evidence and limitations. Keep the plan checkboxes aligned with actual stage status and inspect the live dashboard.
-- [ ] Request fresh exact-head independent review; resolve findings, rerun affected checks, and merge into `codex/version-2-simpy` only after green review and checks. Fast-forward the destination checkout, verify clean tree and current schema, and confirm dashboard-derived plan status.
+- [x] Complete a fresh exact-head review, resolve findings and rerun affected checks. Merge PR #80 into `codex/version-2-simpy`, fast-forward the local integration checkout, and confirm the clean tree, current schema and dashboard state.
 
 ## Exit condition
 
