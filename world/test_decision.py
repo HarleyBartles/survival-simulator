@@ -9,11 +9,13 @@ from asgiref.sync import async_to_sync
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          CONTRACT_VERSION, INTENTION_DEFINITIONS, MEAL_SERVICE_WINDOWS,
+                         ActivityName, ActivityStageName, ActivityStatusName, ActivityWaitReasonName,
                          MealWindowName, PRESSURE_DEFINITIONS,
                          PressureDeferralOption,
                          PRESSURE_DEFERRAL_POLICY,
                          SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS, TRAIT_DEFINITIONS, DecisionOption,
-                         ChoiceAnswer, DecisionPacket, IntentionName, PersonState, RoomVisitAccessActionName,
+                         ChoiceAnswer, DecisionPacket, IntentionName, MealSeatWaitOption, PersonState,
+                         RoomVisitAccessActionName,
                          StaffWorkName)
 from world.decision import (DecisionError, JevProvider, ScriptedProvider, SystemOneProvider,
                             SystemOneWithJevFallback, build_decision_body, provider_for)
@@ -110,6 +112,30 @@ def singleton_pressure_packet():
     return DecisionPacket.model_validate(raw)
 
 
+def meal_seat_wait_packet():
+    raw = packet().model_dump(mode="json")
+    raw["person"]["traits"]["patience"] = 0.25
+    raw["person"]["activity_id"] = "activity-1"
+    raw["active_activity"] = {
+        "activity_id": "activity-1", "activity_code": ActivityName.EAT.value,
+        "status": ActivityStatusName.WAITING_RESOURCE.value,
+        "stage": ActivityStageName.SERVICE.value, "remaining_seconds": 600,
+        "wait_reason": ActivityWaitReasonName.SEATING.value,
+    }
+    raw["meal_seat_wait"] = {
+        "activity_id": "activity-1", "people_ahead": 2,
+        "requested_at": 64_700, "deadline_at": 65_375,
+        "policy": {"minimum_seconds": 300, "maximum_seconds": 1_800},
+    }
+    raw["options"] = [{
+        "id": "meal-seat-wait:activity-1:continue", "kind": "meal_seat_wait",
+        "activity_id": "activity-1", "action": "continue_waiting", "people_ahead": 2,
+        "deadline_at": 65_375, "reason": "Two people were ahead when you joined.",
+        "label": "Continue waiting for a seat", "estimated_duration_seconds": 0,
+    }]
+    return DecisionPacket.model_validate(raw)
+
+
 def httpx_transport(handler):
     def send(request):
         status, payload = handler(str(request.url), json.loads(request.content), request.headers, 30)
@@ -119,6 +145,33 @@ def httpx_transport(handler):
 
 
 class DecisionProviderTests(SimpleTestCase):
+    def test_meal_wait_criteria_explain_patience_scale_and_bounded_wait_policy(self):
+        typed = meal_seat_wait_packet()
+
+        _body, criteria = build_decision_body(typed, "d1:3b")
+
+        context = criteria["meal-seat-wait:activity-1:continue"].lower()
+        self.assertIn("0 is least tolerant", context)
+        self.assertIn("1 is most tolerant", context)
+        self.assertIn("300 through 1,800 simulated seconds", context)
+        self.assertIn("675 seconds", context)
+
+    def test_seat_wait_option_must_match_its_owner_activity_and_waiting_state(self):
+        mutations = (
+            ("person", lambda raw: raw["person"].update(activity_id="different-activity"),
+             "active activity context"),
+            ("activity", lambda raw: raw["options"][0].update(activity_id="different-activity"),
+             "continue-waiting option"),
+            ("status", lambda raw: raw["active_activity"].update(status=ActivityStatusName.RUNNING.value),
+             "active activity context"),
+        )
+        for label, mutate, error in mutations:
+            with self.subTest(label=label):
+                raw = meal_seat_wait_packet().model_dump(mode="json")
+                mutate(raw)
+                with self.assertRaisesRegex(ValueError, error):
+                    DecisionPacket.model_validate(raw)
+
     def test_local_system_one_can_choose_between_singleton_activity_and_purposeful_deferral(self):
         typed = singleton_pressure_packet()
         body, criteria = build_decision_body(typed, "d1:3b")

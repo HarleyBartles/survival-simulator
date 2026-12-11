@@ -1,7 +1,10 @@
 from django.test import SimpleTestCase
 from pydantic import ValidationError
 
-from world.codex import (ActivityName, DecisionOption, MealWindowName, PressureDeferralOption, PersonState,
+from world.codex import (ActivityName, ActivityInterruptionContext, ActivityStageName,
+                         ActivityStatusName, ActivityWaitReasonName,
+                         DecisionOption, MealSeatWaitContext, MealSeatWaitOption,
+                         MealSeatWaitPolicy, MealWindowName, PressureDeferralOption, PersonState,
                          RoomVisitAccessActionName,
                          RoomVisitAccessOption, RoomVisitResponseActionName,
                          RoomVisitResponseOption, StaffJobName, StaffScheduleDefinition,
@@ -10,6 +13,7 @@ from world.codex import (ActivityName, DecisionOption, MealWindowName, PressureD
                          StaffWorkName, StaffWorkActionName, StaffWorkOption, StaffWorkCommitmentName,
                          STAFF_SCHEDULE_DEFINITIONS,
                          STAFF_SHIFT_DEFINITIONS, CODEX, pressure_deferral_review_interval)
+from world.codex import meal_seat_wait_seconds
 from world.knowledge import EvidencePredicate, EvidenceRecord
 from world.rules import (build_options as evaluate_options, build_packet as freeze_packet,
                          project_knowledge, project_understanding)
@@ -140,6 +144,28 @@ class StaffBreakOptionEligibilityTests(SimpleTestCase):
 
 
 class MealWindowEligibilityTests(SimpleTestCase):
+    def test_guest_meal_reason_does_not_label_unrelated_choices_as_a_staff_break(self):
+        person = guest({"hunger": 0.8, "thirst": 0.8, "fatigue": 0.1,
+                        "recreation": 0.1, "danger": 0.0}).model_copy(update={
+            "location_id": "restaurant",
+            "known_location_codes": ["restaurant"],
+        })
+        restaurant = [{"id": "restaurant", "name": "Restaurant",
+                       "activities": ["eat", "drink_water"],
+                       "access_roles": ["guest"], "setting": "dining"}]
+
+        options = build_options(person, restaurant, simulation_time=18 * 3_600)
+        meal = next(option for option in options
+                    if isinstance(option, DecisionOption) and option.activity_code == "eat")
+        water = next(option for option in options
+                      if isinstance(option, DecisionOption)
+                      and option.activity_code == "drink_water")
+
+        self.assertIn("dinner window is open", meal.reason.lower())
+        self.assertNotIn("staff break", meal.reason.lower())
+        self.assertNotIn("staff break", water.reason.lower())
+        self.assertNotIn("window is open", water.reason.lower())
+
     def test_guest_meal_choice_exists_only_inside_declared_restaurant_windows(self):
         person = guest({"hunger": 0.8, "thirst": 0.1, "fatigue": 0.1,
                         "recreation": 0.1, "danger": 0.0}).model_copy(update={
@@ -180,6 +206,7 @@ class MealWindowEligibilityTests(SimpleTestCase):
                         if isinstance(option, DecisionOption) and option.activity_code == "eat"]
 
         self.assertEqual([option.service_location_code for option in meal_options], ["staff-room"])
+        self.assertIn("scheduled staff break", meal_options[0].reason.lower())
 
         packet = build_packet("staff-meal", 10 * 3_600, person, locations, [])
         schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName.DAY_COOK_EARLY]
@@ -189,6 +216,91 @@ class MealWindowEligibilityTests(SimpleTestCase):
                          schedule.break_end_seconds)
 
 
+class MealSeatWaitChoiceTests(SimpleTestCase):
+    def test_patience_maps_to_the_frozen_bounded_wait_budget(self):
+        policy = MealSeatWaitPolicy(minimum_seconds=300, maximum_seconds=1_800)
+
+        self.assertEqual(meal_seat_wait_seconds(0, policy), 300)
+        self.assertEqual(meal_seat_wait_seconds(0.5, policy), 1_050)
+        self.assertEqual(meal_seat_wait_seconds(1, policy), 1_800)
+        self.assertEqual(meal_seat_wait_seconds(0.5, {"minimum_seconds": 10,
+                                                       "maximum_seconds": 30}), 20)
+        for value in (-0.01, 1.01):
+            with self.assertRaisesRegex(ValueError, "normalized"):
+                meal_seat_wait_seconds(value, policy)
+
+    def test_seat_wait_packet_offers_purposeful_wait_and_only_interruptible_alternatives(self):
+        current = ActivityInterruptionContext(
+            activity_id="activity-1", activity_code=ActivityName.EAT,
+            status=ActivityStatusName.WAITING_RESOURCE, stage=ActivityStageName.SERVICE,
+            remaining_seconds=600, wait_reason=ActivityWaitReasonName.SEATING,
+        )
+        seat_wait = MealSeatWaitContext(activity_id="activity-1", people_ahead=2,
+                                        requested_at=64_800,
+                                        deadline_at=64_800 + meal_seat_wait_seconds(0.5))
+        person = guest({"hunger": 0.8, "thirst": 0.1, "fatigue": 0.7,
+                        "recreation": 0.8, "danger": 0.0}).model_copy(update={
+                            "activity_id": "activity-1",
+                            "known_location_codes": ["room-a", "restaurant", "lounge"],
+                        })
+        locations = [
+            {"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
+             "access_roles": ["guest"], "setting": "dining"},
+            {"id": "room-a", "name": "Room A", "activities": ["rest", "watch_tv", "read"],
+             "access_roles": ["guest"], "setting": "private"},
+            {"id": "lounge", "name": "Lounge", "activities": ["watch_tv", "read"],
+             "access_roles": ["guest"], "setting": "communal"},
+        ]
+
+        options = build_options(person, locations, reachable_location_codes={
+            "restaurant", "room-a", "lounge",
+        }, simulation_time=64_800, current_activity=current, meal_seat_wait=seat_wait)
+
+        wait = next(option for option in options if isinstance(option, MealSeatWaitOption))
+        activities = [option for option in options if isinstance(option, DecisionOption)]
+        self.assertEqual((wait.people_ahead, wait.deadline_at),
+                         (2, 64_800 + meal_seat_wait_seconds(0.5)))
+        self.assertNotIn(ActivityName.EAT.value, {option.activity_code for option in activities})
+        self.assertTrue(activities)
+        self.assertTrue(all(option.interrupts_activity == current for option in activities))
+
+        packet = freeze_packet(
+            "seat-wait", 64_800, person, locations, [],
+            reachable_location_codes={"restaurant", "room-a", "lounge"},
+            current_activity=current, meal_seat_wait=seat_wait,
+        )
+        self.assertEqual(packet.meal_seat_wait.people_ahead, 2)
+        self.assertEqual(sum(isinstance(option, MealSeatWaitOption) for option in packet.options), 1)
+
+    def test_meal_preparation_cannot_use_seat_wait_or_activity_interruption_context(self):
+        current = ActivityInterruptionContext(
+            activity_id="activity-1", activity_code=ActivityName.EAT,
+            status=ActivityStatusName.WAITING_RESOURCE, stage=ActivityStageName.SERVICE,
+            remaining_seconds=600, wait_reason=ActivityWaitReasonName.MEAL_PREPARATION,
+        )
+        seat_wait = MealSeatWaitContext(activity_id="activity-1", people_ahead=0,
+                                        requested_at=64_800,
+                                        deadline_at=64_800 + meal_seat_wait_seconds(0.5))
+        person = guest({"hunger": 0.8, "thirst": 0.1, "fatigue": 0.7,
+                        "recreation": 0.8, "danger": 0.0}).model_copy(update={
+                            "activity_id": "activity-1",
+                            "known_location_codes": ["room-a", "restaurant"],
+                        })
+        locations = [
+            {"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
+             "access_roles": ["guest"], "setting": "dining"},
+            {"id": "room-a", "name": "Room A", "activities": ["rest"],
+             "access_roles": ["guest"], "setting": "private"},
+        ]
+
+        with self.assertRaisesRegex(ValidationError, "interruptible activity"):
+            freeze_packet(
+                "preparation-wait", 64_800, person, locations, [],
+                reachable_location_codes={"restaurant", "room-a"},
+                current_activity=current, meal_seat_wait=seat_wait,
+            )
+
+
 def guest(needs=None):
     return PersonState(
         id="guest-1", name="Sam", role="guest", age=34, gender="nonbinary",
@@ -196,7 +308,8 @@ def guest(needs=None):
         known_location_codes=["room-a", "lounge"],
         needs=needs or {"hunger": 0.15, "thirst": 0.1, "fatigue": 0.1,
                         "recreation": 0.7, "danger": 0.05},
-        traits={"composure": 0.7, "risk_tolerance": 0.5, "social_preference": 0.5},
+        traits={"composure": 0.7, "risk_tolerance": 0.5, "social_preference": 0.5,
+                "patience": 0.5},
     )
 
 
