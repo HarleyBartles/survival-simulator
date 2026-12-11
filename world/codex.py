@@ -64,6 +64,7 @@ class ActivityStageName(StrEnum):
 class ActivityFailureReason(StrEnum):
     OFFERING_UNAVAILABLE = "offering_unavailable"
     MEAL_WINDOW_CLOSED = "meal_window_closed"
+    ROOM_ASSIGNMENT_CHANGED = "room_assignment_changed"
 
 
 class ActivityInterruptionReasonName(StrEnum):

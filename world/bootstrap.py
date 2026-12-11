@@ -310,14 +310,13 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
         reachable = []
         for item in locations:
             code = item["code"]
-            if code.startswith("room-") and code != profile.get("room_code"):
-                continue
             if _route(graph, profile["location_code"], code) is not None:
                 reachable.append({"id": code, "name": item["name"], "activities": item["activities"],
                                   "capacities": item["capacities"],
                                   "access_roles": item.get("access_roles", ["guest", "staff"]),
                                   "known_to_roles": item.get("known_to_roles", []),
-                                  "party_code": item.get("party_code"), "setting": item.get("setting")})
+                                  "party_code": item.get("party_code"), "setting": item.get("setting"),
+                                  "sleeping_capacity": item.get("sleeping_capacity")})
         staff_profile = None
         if profile["role"] == "staff":
             job_code = StaffJobName(profile["job_code"])

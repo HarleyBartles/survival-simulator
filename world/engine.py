@@ -17,6 +17,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          STAFF_WORK_DEFINITIONS, MEAL_SERVICE_WINDOWS, staff_duty_context,
                          StaffDutyStateName, meal_seat_wait_seconds)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
+from world.room_use import personal_room_use_allowed
 from world.scenario_contract import SECONDS_PER_DAY
 
 
@@ -211,6 +212,24 @@ def advance_to_next_boundary(snapshot):
                 activity["_stage_started_at"] = env.now
                 activity["_stage_due_at"] = env.now + duration
                 yield env.timeout(duration)
+                destination = locations.get(segment["to"])
+                if (not staff_task and segment["to"] == activity["target_location_id"]
+                        and destination is not None
+                        and not personal_room_use_allowed(
+                            role=person["role"], party_code=person.get("party_code"),
+                            location=destination)):
+                    activity["status"] = ActivityStatusName.FAILED.value
+                    activity["remaining_seconds"] = 0
+                    activity["resource_requested_at"] = None
+                    activity["open_token"] = None
+                    state["events"].append({
+                        "kind": ActivityEventName.FAILED.value, "time": env.now,
+                        "person_id": person["id"], "activity_id": activity["id"],
+                        "activity_code": activity["activity_code"],
+                        "location_id": segment["to"],
+                        "reason_code": ActivityFailureReason.ROOM_ASSIGNMENT_CHANGED.value,
+                    })
+                    return
                 person["location_id"] = segment["to"]
                 activity["route_index"] += 1
                 activity["remaining_seconds"] = 0
