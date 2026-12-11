@@ -14,11 +14,11 @@ from world.rules import (build_options as evaluate_options, build_packet as free
                          project_knowledge, project_understanding)
 
 
-def build_options(person, locations, reachable_location_codes=None):
+def build_options(person, locations, reachable_location_codes=None, **kwargs):
     """Treat unqualified test fixtures as connected; route tests specify the set explicitly."""
     reachable = ({location["id"] for location in locations}
                  if reachable_location_codes is None else reachable_location_codes)
-    return evaluate_options(person, locations, reachable_location_codes=reachable)
+    return evaluate_options(person, locations, reachable_location_codes=reachable, **kwargs)
 
 
 def build_packet(request_id, simulation_time, person, locations, evidence, current_evidence=None):
@@ -136,6 +136,49 @@ class StaffBreakOptionEligibilityTests(SimpleTestCase):
                                    simulation_time=17 * 3_600 + 30 * 60, staff_tasks=[task])
 
         self.assertFalse(any(isinstance(option, StaffWorkOption) for option in options))
+
+
+class MealWindowEligibilityTests(SimpleTestCase):
+    def test_guest_meal_choice_exists_only_inside_declared_restaurant_windows(self):
+        person = guest({"hunger": 0.8, "thirst": 0.1, "fatigue": 0.1,
+                        "recreation": 0.1, "danger": 0.0}).model_copy(update={
+            "known_location_codes": ["restaurant"],
+        })
+        restaurant = [{"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
+                       "access_roles": ["guest", "staff"], "setting": "dining"}]
+
+        offered_at = [
+            simulation_time for simulation_time in (
+                7 * 3_600 - 1, 7 * 3_600, 10 * 3_600 - 1, 10 * 3_600,
+                12 * 3_600 - 1, 12 * 3_600, 20 * 3_600 - 1, 20 * 3_600,
+            )
+            if any(isinstance(option, DecisionOption) and option.activity_code == "eat"
+                   for option in build_options(person, restaurant, simulation_time=simulation_time))
+        ]
+
+        self.assertEqual(offered_at, [7 * 3_600, 10 * 3_600 - 1,
+                                      12 * 3_600, 20 * 3_600 - 1])
+
+    def test_staff_meal_choice_is_only_in_staff_room_during_their_break(self):
+        person = StaffBreakOptionEligibilityTests()._cook(
+            StaffDutyStateName.BREAK_AVAILABLE, fatigue=0.1, recreation=0.1,
+        ).model_copy(update={
+            "needs": {"hunger": 0.8, "thirst": 0.1, "fatigue": 0.1,
+                      "recreation": 0.1, "danger": 0.0},
+            "known_location_codes": ["staff-room", "restaurant"],
+        })
+        locations = [
+            {"id": "staff-room", "name": "Staff room", "activities": ["eat"],
+             "access_roles": ["staff"], "setting": "staff_only"},
+            {"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
+             "access_roles": ["guest", "staff"], "setting": "dining"},
+        ]
+
+        options = build_options(person, locations, simulation_time=10 * 3_600)
+        meal_options = [option for option in options
+                        if isinstance(option, DecisionOption) and option.activity_code == "eat"]
+
+        self.assertEqual([option.service_location_code for option in meal_options], ["staff-room"])
 
 
 def guest(needs=None):
@@ -532,11 +575,15 @@ class DriveDrivenOptionsTests(SimpleTestCase):
             needs={"hunger": 0.9, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0},
             traits={"composure": 0.5, "risk_tolerance": 0.5, "social_preference": 0.5},
             staff_profile={"job_code": "cook", "title": "Cook", "department": "kitchen",
-                           "reports_to": {"id": "head-chef", "name": "Chef", "job_code": "head_chef"}},
+                           "reports_to": {"id": "head-chef", "name": "Chef", "job_code": "head_chef"},
+                           "schedule_code": "day_cook_early", "shift_code": "day",
+                           "duty_state": "break_available", "remaining_shift_seconds": 8 * 3_600},
         )
         locations = [
             {"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
              "access_roles": ["guest", "staff"], "setting": "dining"},
+            {"id": "staff-room", "name": "Staff room", "activities": ["eat"],
+             "access_roles": ["staff"], "setting": "staff_only"},
             {"id": "kitchen", "name": "Kitchen", "activities": [],
              "access_roles": ["staff"], "setting": "staff_only"},
         ]
@@ -544,8 +591,8 @@ class DriveDrivenOptionsTests(SimpleTestCase):
                 "status": "available", "target_location_id": "kitchen", "owner_person_id": None}
 
         packet = freeze_packet(
-            "request-1", 64_800, person, locations, [],
-            reachable_location_codes={"restaurant", "kitchen"}, staff_tasks=[task],
+            "request-1", 10 * 3_600, person, locations, [],
+            reachable_location_codes={"restaurant", "staff-room", "kitchen"}, staff_tasks=[task],
         )
 
         self.assertTrue(any(isinstance(option, DecisionOption) and option.activity_code == "eat"
@@ -578,34 +625,40 @@ class DriveDrivenOptionsTests(SimpleTestCase):
              "access_roles": ["guest", "staff"], "setting": "quiet_public"},
             {"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
              "access_roles": ["guest", "staff"], "setting": "dining"},
+            {"id": "staff-room", "name": "Staff room", "activities": ["eat"],
+             "access_roles": ["staff"], "setting": "staff_only"},
             {"id": "room-001", "name": "Room 1", "activities": ["rest"],
              "access_roles": ["guest", "staff"], "party_code": "party-001", "setting": "private"},
         ]
         housekeeper = PersonState(
             id="housekeeper-1", name="Casey", role="staff", age=30, gender="female",
-            location_id="corridor", known_location_codes=["corridor", "restaurant", "room-001"],
+            location_id="corridor", known_location_codes=["corridor", "restaurant", "staff-room", "room-001"],
             needs={"hunger": 0.9, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0},
             traits={"composure": 0.5, "risk_tolerance": 0.5, "patience": 0.5,
                     "social_preference": 0.5},
             staff_profile={"job_code": "housekeeper", "title": "Housekeeper",
                            "department": "housekeeping",
                            "reports_to": {"id": "manager", "name": "Manager",
-                                           "job_code": "hotel_manager"}},
+                                           "job_code": "hotel_manager"},
+                           "schedule_code": "day_housekeeper", "shift_code": "day",
+                           "duty_state": "break_available", "remaining_shift_seconds": 4 * 3_600},
         )
         cook = PersonState.model_validate({
             **housekeeper.model_dump(mode="python"),
             "id": "cook-1",
             "staff_profile": {"job_code": "cook", "title": "Cook", "department": "kitchen",
                               "reports_to": {"id": "head-chef", "name": "Chef",
-                                              "job_code": "head_chef"}},
+                                              "job_code": "head_chef"},
+                              "schedule_code": "day_cook_late", "shift_code": "day",
+                              "duty_state": "break_available", "remaining_shift_seconds": 4 * 3_600},
         })
         tasks = [{"code": f"guest_room_cleaning:room-{index:03}:001",
                   "template_code": StaffWorkName.GUEST_ROOM_CLEANING.value,
                   "status": "available", "target_location_id": "room-001",
                   "owner_person_id": None} for index in range(1, 90)]
 
-        packet = work_packet("housekeeper-request", 64_800, housekeeper, locations, tasks)
-        cook_packet = work_packet("cook-request", 64_800, cook, locations, tasks)
+        packet = work_packet("housekeeper-request", 14 * 3_600, housekeeper, locations, tasks)
+        cook_packet = work_packet("cook-request", 14 * 3_600, cook, locations, tasks)
 
         self.assertTrue(any(isinstance(option, DecisionOption) and option.activity_code == "eat"
                             for option in packet.options))

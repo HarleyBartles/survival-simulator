@@ -5,6 +5,7 @@ import json
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          CONTRACT_VERSION, INTENTION_DEFINITIONS, INTENTION_FOR_PRESSURE,
                          PRESSURE_DEFINITIONS, SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS,
+                         MEAL_SERVICE_WINDOWS, meal_window_at,
                          PRESSURE_DEFERRAL_POLICY, PressureDeferralOption, PressureDeferralState,
                          pressure_deferral_review_interval,
                          LIVE_START,
@@ -133,6 +134,24 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             continue
         for activity_code, activity_name in declared_activities:
             definition = ACTIVITY_DEFINITIONS[activity_name]
+            meal_service = definition.meal_service
+            service_window = None
+            service_location_code = None
+            if meal_service is not None:
+                if person.role == "guest":
+                    service_window = meal_window_at(simulation_time)
+                    service_location_code = meal_service.guest_location_code
+                    if service_window is None:
+                        continue
+                else:
+                    profile = person.staff_profile
+                    if (profile is None or not meal_service.requires_staff_break
+                            or profile.duty_state != StaffDutyStateName.BREAK_AVAILABLE):
+                        continue
+                    service_window = meal_service.staff_window
+                    service_location_code = meal_service.staff_location_code
+                if location["id"] != service_location_code:
+                    continue
             if (person.role == "staff" and person.staff_profile is not None
                     and definition.requires_staff_break_in_staff_space
                     and setting_name == SettingName.STAFF_ONLY
@@ -171,13 +190,20 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                 id=f"{activity_name.value}:{target or location['id']}",
                 kind=option_kind,
                 target_location_id=target,
+                service_window=service_window,
+                service_location_code=service_location_code,
                 activity_code=activity_name.value,
                 intention_code=intention_name,
                 setting=setting,
                 reason=(f"{pressure_name.value} pressure is {pressure:.2f}, meeting threshold {threshold:.2f}; "
                         f"{activity_name.value} is offered in the {setting} setting at {location['name']}, "
                         f"which this person knows and can reach and access; it pursues "
-                        f"{intention.label.lower()}"),
+                        f"{intention.label.lower()}"
+                        + (f"; the {MEAL_SERVICE_WINDOWS[service_window].label} window is open "
+                           f"until {MEAL_SERVICE_WINDOWS[service_window].end_seconds // 3600:02}:"
+                           f"{MEAL_SERVICE_WINDOWS[service_window].end_seconds % 3600 // 60:02}"
+                           if service_window in MEAL_SERVICE_WINDOWS else
+                           "; this is the person's scheduled staff break")),
                 label=label,
                 estimated_duration_seconds=definition.duration_seconds,
             ))
@@ -361,6 +387,7 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
         person=person,
         pressure_definitions=PRESSURE_DEFINITIONS,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
+        meal_service_windows=MEAL_SERVICE_WINDOWS,
         trait_definitions=TRAIT_DEFINITIONS,
         condition_definitions=CONDITION_DEFINITIONS,
         intention_definitions={option.intention_code: INTENTION_DEFINITIONS[option.intention_code]

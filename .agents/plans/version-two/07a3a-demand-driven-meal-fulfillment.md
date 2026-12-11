@@ -45,16 +45,48 @@
 
 ## Tasks
 
+### Task 1: Close Stage 7a.2b and establish the baseline.
+
 - [x] **1. Close Stage 7a.2b and establish the baseline.** PR #77 merged at `9412aef6dd5075e81349dbc310fb030e5b56a405` following fresh exact-head review. The existing plan's task 8 is checked here with its closeout evidence. Keep its local provider calls as routing evidence only; do not claim calibration.
-- [ ] **2. Define and test the meal policy once.** Extend the existing canonical breakfast/lunch definitions with dinner and typed service-window/activity metadata. Remove duplicated dinner coverage literals in `world/scenario.py`. Add exact-boundary tests for open/closed windows and role-specific restaurant/staff-room settings. Inspect bootstrap's existing `MEAL_WINDOWS` use; derive its window choices from the shared policy, but keep bootstrap strictly before 18:00. Dinner opens at the live cutover and must not leak bootstrap events across it. Prove same-seed replay and multiple-seed variation.
+
+### Task 2: Define and test the meal policy once.
+
+- [x] **2. Define and test the meal policy once.** Extend the existing canonical breakfast/lunch definitions with dinner and typed service-window/activity metadata. Remove duplicated dinner coverage literals in `world/scenario.py`. Add exact-boundary tests for open/closed windows and role-specific restaurant/staff-room settings. Inspect bootstrap's existing `MEAL_WINDOWS` use; derive its window choices from the shared policy, but keep bootstrap strictly before 18:00. Dinner opens at the live cutover and must not leak bootstrap events across it. Prove same-seed replay and multiple-seed variation.
+
+  Evidence: `python manage.py test world.test_bootstrap.HotelBootstrapKnowledgeTests world.test_rules.MealWindowEligibilityTests world.test_decision --noinput` passed 72 tests. A targeted bootstrap cutoff assertion failed when the bootstrap set included dinner, then passed after deriving pre-live windows.
+
+### Task 3: Add durable order and production-batch state.
+
 - [ ] **3. Add durable order and production-batch state.** Add typed `MealRequest` and `MealBatch` models and migration. Requests have one owner, a service location/window, request sequence/time, status and decision/event/activity causes. Batches group a bounded FIFO order set, have their own lifecycle and link one-to-one to existing meal-preparation `StaffTask`. Validate all linked records belong to the same run; enforce unique batch/order assignment and invalid status/link combinations with database constraints where representable and service validation otherwise. Add only indexes needed for run/status/time and order-to-batch reads; verify MySQL migration SQL and query shape.
+
+### Task 4: Generate and apply service choices from state.
+
 - [ ] **4. Generate and apply service choices from state.** Extend activity eligibility so guests can select restaurant `eat` only in a meal window and staff can select staff-room `eat` only during their individual break while on shift. Verify typed options identify window, location and timing accurately to local System One. On selection, atomically create one owner order, attach it to a durable meal activity and enqueue only meaningful cooks/supervisors. Invalid, stale, repeated or conflicting selections must create no request. Cook task options expose only bounded order-count/task facts, never diners' private needs.
+
+### Task 5: Fulfil requests through shared cook work and SimPy.
+
 - [ ] **5. Fulfil requests through shared cook work and SimPy.** Create bounded FIFO batches only for unassigned orders, limiting open production work to available on-shift cook capacity. Use the shared StaffTask ownership/offer/release lifecycle. Add the typed preparation duration and portion cap to the codex. At production completion, atomically mark only linked orders ready and wake their eaters. Persist and reconstruct whether the activity awaits preparation or a seat. Prevent ready meals, task ownership and resource chronology from being duplicated or lost on interruptions/restarts. Continue already-accepted work after window close.
+
+### Task 6: Verify eating effects, queues and transaction/replay boundaries.
+
 - [ ] **6. Verify eating effects, queues and transaction/replay boundaries.** Tests must demonstrate that meal completion applies the hunger effect once; hunger does not fall during prep/seat wait, refusal/deferral, or interruption. Include later-created-but-earlier-arriving diners, simultaneous requests, FIFO batches, seat contention, accepted orders after close, no eligible cook, cook decline, stale choice and interrupted cook. Use an adversarial replay with recorded decisions and restart during preparation to prove exactly which path ran and that provider calls are not repeated. Audit same-time phase order and event/evidence causality.
+
+### Task 7: Expose the actual service trace.
+
 - [ ] **7. Expose the actual service trace.** Add API and React inspection for a person's request status/location/window, their activity wait reason and the causal decision; run detail shows batch/cook status, order count, seats and unresolved demand without leaking private owner-only state. Verify the 100-person floor plan still fits declared room capacities and that choosing a run/person displays valid empty and populated responses.
+
+### Task 8: Run bounded multi-seed scripted service diagnostics.
+
 - [ ] **8. Run bounded multi-seed scripted service diagnostics.** On fresh current-schema runs, test 100-person dinner, next-day breakfast and lunch over at least three seeds; let the scripted service reach each service endpoint, not an arbitrary short cap. Record chosen meal requests, eligible/served/unserved demand, batch count and duration, cook utilization, seat utilization, wait split by food/seat, backlog after close, hunger outcomes, boundary/provider counts, storage and representative traces. Do not add thresholds unsupported by the design; report stuck orders, pathological concentration or an unexplained bottleneck and resolve anything that prevents the stage exit.
+
+### Task 9: Exercise real local System One.
+
 - [ ] **9. Exercise real local System One.** Run a bounded, progressing local-provider scenario with at least one eligible guest choosing a meal and one cook deciding on preparation work. Confirm frozen packet contents, ordered provider/fallback identity, saved choices, activities and portion outcome in the UI/API. Provide enough wall time for the target, investigate stalls, preserve the run and report actual endpoint and limitations; do not turn this into a full-day/overnight acceptance claim.
+
+### Task 10: Close and publish the slice.
+
 - [ ] **10. Close and publish the slice.** Update this plan, ADR index, roadmap and feature map with exact merged commit, fresh exact-head review and run evidence. Apply the migration and current-schema runbook; clear incompatible disposable runs as needed and create fresh acceptance runs. Run backend suite, Django and migration drift checks, frontend lint/build and `git diff --check`; respect the repository pre-commit gate. Request fresh independent Luna review of the exact PR head, resolve findings, merge into `codex/version-2-simpy`, then fast-forward the destination checkout and confirm dashboard-derived plan status.
+
 
 ## Acceptance
 

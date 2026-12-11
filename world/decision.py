@@ -26,7 +26,9 @@ MAX_JEV_REQUEST_BYTES = 75_000
 DECISION_INSTRUCTIONS = (
     "Given this person's profile, needs, knowledge, situation and current options, choose the one offered option "
     "that best fits them. Options may start an activity or work, handle a task offer or room-visit response or "
-    "access choice, or defer one pressure until a scheduled review. A pressure deferral leaves the person's "
+    "access choice, or defer one pressure until a scheduled review. Meal options are eligible only during "
+    "the named guest service window or the person's own scheduled staff break, at the specified service location. "
+    "A pressure deferral leaves the person's "
     "current activity and location unchanged; it does not satisfy the pressure, and the engine will reconsider "
     "it at the stated simulated time. Choose only an offered option ID. The engine has checked its eligibility "
     "and mechanics."

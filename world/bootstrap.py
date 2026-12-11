@@ -16,7 +16,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          staff_duty_context)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.rules import build_options
-from world.scenario_contract import (BOOTSTRAP_START, LIVE_START, MEAL_WINDOWS, SECONDS_PER_DAY,
+from world.scenario_contract import (BOOTSTRAP_MEAL_WINDOWS, BOOTSTRAP_START, LIVE_START, SECONDS_PER_DAY,
                                     STORM_START, STORM_START_EVENT_KEY)
 
 
@@ -427,7 +427,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
 
     def offsite_meal(profile, meal_window, latest_completion_at, decision_parent):
         """Roll a need-weighted meal choice while the person is outside the hotel."""
-        window_start, window_end = dict(MEAL_WINDOWS)[meal_window]
+        window_start, window_end = dict(BOOTSTRAP_MEAL_WINDOWS)[meal_window]
         duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds
         earliest = max(env.now, window_start)
         latest = min(window_end - duration, latest_completion_at - duration)
@@ -543,7 +543,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             seconds = seconds_to_threshold(value, threshold, _RATES_PER_HOUR.get(need, 0))
             if seconds is not None:
                 waits.append(seconds)
-        waits.extend(start - env.now for _, (start, _) in MEAL_WINDOWS if start > env.now)
+        waits.extend(start - env.now for _, (start, _) in BOOTSTRAP_MEAL_WINDOWS if start > env.now)
         return min(waits, default=LIVE_START - env.now)
 
     def meal_window_for(profile, option):
@@ -562,7 +562,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
         queue_delay = (occupied // capacity) * duration
         service_start = env.now + travel_seconds + queue_delay
         service_end = service_start + duration
-        return next((name for name, (start, end) in MEAL_WINDOWS
+        return next((name for name, (start, end) in BOOTSTRAP_MEAL_WINDOWS
                      if start <= service_start and service_end <= end), None)
 
     def sleep_until_waking(profile, wake_at=None):
@@ -635,7 +635,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                 yield request
                 accrue(code, env.now)
                 if meal_window is not None:
-                    window_end = dict(MEAL_WINDOWS)[meal_window][1]
+                    window_end = dict(BOOTSTRAP_MEAL_WINDOWS)[meal_window][1]
                     if env.now + option.estimated_duration_seconds > window_end:
                         skipped_key = emit(
                             env.now, EVENT["ACTIVITY_SKIPPED"], [code], target,
@@ -693,7 +693,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             travel = rng.randint(12 * 60, 35 * 60)
             departure = max(env.now, completion - travel - 8 * 60)
             departure_parent = wake_key
-            for meal_window, _ in MEAL_WINDOWS:
+            for meal_window, _ in BOOTSTRAP_MEAL_WINDOWS:
                 meal_key = yield from offsite_meal(profile, meal_window, departure, departure_parent)
                 if meal_key is not None:
                     departure_parent = meal_key
@@ -778,7 +778,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                                        "planned_return_at": planned_return})
             outside_cause[code] = return_key
             meal_parent = return_key
-            for meal_window, (window_start, window_end) in MEAL_WINDOWS:
+            for meal_window, (window_start, window_end) in BOOTSTRAP_MEAL_WINDOWS:
                 if planned_return <= window_start or env.now >= window_end:
                     continue
                 meal_key = yield from offsite_meal(profile, meal_window, planned_return, meal_parent)

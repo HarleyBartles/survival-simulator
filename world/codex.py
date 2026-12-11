@@ -7,10 +7,10 @@ from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictInt, field
                       model_validator)
 
 from world.knowledge import KnownEvidence, KnownUnderstanding
-from world.scenario_contract import LIVE_START, SECONDS_PER_DAY
+from world.scenario_contract import LIVE_START, MEAL_WINDOWS, SECONDS_PER_DAY
 
 
-CONTRACT_VERSION = 18
+CONTRACT_VERSION = 19
 CONTRACT_ID = "hotel-person-decision"
 
 
@@ -30,6 +30,13 @@ class ActivityName(StrEnum):
     READ = "read"
     PLAY_GAMES = "play_games"
     SHELTER = "shelter"
+
+
+class MealWindowName(StrEnum):
+    BREAKFAST = "breakfast"
+    LUNCH = "lunch"
+    DINNER = "dinner"
+    STAFF_BREAK = "staff_break"
 
 
 class ActivityStatusName(StrEnum):
@@ -317,17 +324,55 @@ class ActivityContextEligibility(TypedModel):
     settings: list[SettingName] = Field(min_length=1)
 
 
+class MealServiceRequirement(TypedModel):
+    guest_location_code: str
+    staff_location_code: str
+    staff_window: Literal[MealWindowName.STAFF_BREAK] = MealWindowName.STAFF_BREAK
+    requires_staff_break: StrictBool = True
+
+
 class ActivityDefinition(TypedModel):
     pressure: PressureName
     duration_seconds: int = Field(gt=0, strict=True)
     effect: dict[PressureName, SignedPressureEffect]
     ongoing_effects_per_hour: dict[PressureName, SignedPressureEffect] = Field(default_factory=dict)
     eligible_contexts: list[ActivityContextEligibility] = Field(min_length=1)
+    meal_service: "MealServiceRequirement | None" = None
     local_only: StrictBool = False
     requires_staff_break_in_staff_space: StrictBool = False
     verb: str
     local_label: str
     remote_label: str
+
+
+class MealServiceWindowDefinition(TypedModel):
+    label: str
+    start_seconds: StrictInt = Field(ge=0, lt=SECONDS_PER_DAY)
+    end_seconds: StrictInt = Field(gt=0, le=SECONDS_PER_DAY)
+    meaning: str
+
+    @model_validator(mode="after")
+    def positive_window(self):
+        if self.start_seconds >= self.end_seconds:
+            raise ValueError("meal service window must start before it ends")
+        return self
+
+
+MEAL_SERVICE_WINDOWS = {
+    MealWindowName(name): MealServiceWindowDefinition(
+        label=name.title(), start_seconds=window[0], end_seconds=window[1],
+        meaning=f"Guest meal service is open from {window[0] // 3600:02}:{window[0] % 3600 // 60:02} "
+                f"to {window[1] // 3600:02}:{window[1] % 3600 // 60:02}.",
+    )
+    for name, window in MEAL_WINDOWS
+}
+
+
+def meal_window_at(simulation_time: int) -> MealWindowName | None:
+    """Return the active guest meal window; windows include start and exclude end."""
+    clock_time = simulation_time % SECONDS_PER_DAY
+    return next((name for name, window in MEAL_SERVICE_WINDOWS.items()
+                 if window.start_seconds <= clock_time < window.end_seconds), None)
 
 
 class SettingDefinition(TypedModel):
@@ -511,6 +556,8 @@ CODEX = {
     "staff_schedule": "This person's own canonical shift assignment, current duty state and remaining scheduled shift time; it exposes no coworker's roster or current state.",
     "staff_duty_state": "Off shift means the scheduled shift is not active; on shift means work time is active; break available means the person's scheduled voluntary break window is open. A break is never forced.",
     "staff_break_activity": "A fatigue or recreation activity in a staff-only setting that an on-shift employee may choose only while their break window is open; this does not interrupt active work.",
+    "meal_service_window": "A half-open simulated-time period when guest meal service accepts new requests; staff meals use the person's own scheduled break window.",
+    "meal_request": "One person's accepted choice to eat, recorded when their meal activity reaches service; the request remains tied to that eater and supplies no other person.",
     "job_code": "The stable identifier for a role in the canonical staff job catalog; its display title and department are derived from that catalog.",
     "department": "The organizational area assigned by the canonical staff job catalog; it does not imply additional authority or room access.",
     "reports_to": "The named direct supervisor this staff member knows; it does not include coworkers or subordinate state.",
@@ -540,9 +587,13 @@ PRESSURE_DEFINITIONS = {
 ACTIVITY_DEFINITIONS = {
     ActivityName.EAT: ActivityDefinition(pressure=PressureName.HUNGER, duration_seconds=600,
                                          effect={PressureName.HUNGER: -0.75}, verb="Eat",
+                                         meal_service=MealServiceRequirement(
+                                             guest_location_code="restaurant",
+                                             staff_location_code="staff-room",
+                                         ),
                                          eligible_contexts=[
                                              ActivityContextEligibility(role="guest", settings=[SettingName.DINING]),
-                                             ActivityContextEligibility(role="staff", settings=[SettingName.DINING]),
+                                             ActivityContextEligibility(role="staff", settings=[SettingName.STAFF_ONLY]),
                                          ],
                                          local_label="Eat here", remote_label="Eat at {location}"),
     ActivityName.DRINK_WATER: ActivityDefinition(pressure=PressureName.THIRST, duration_seconds=60,
@@ -843,6 +894,8 @@ class DecisionOption(TypedModel):
     id: str
     kind: str
     target_location_id: str | None = None
+    service_window: MealWindowName | None = None
+    service_location_code: str | None = None
     activity_code: str
     intention_code: IntentionName
     setting: str
@@ -947,6 +1000,9 @@ class DecisionPacket(TypedModel):
     direct_reports: list[StaffDirectReportContext] = Field(default_factory=list, max_length=20)
     pressure_definitions: dict[PressureName, PressureDefinition]
     pressure_deferral_policy: PressureDeferralPolicy
+    meal_service_windows: dict[MealWindowName, MealServiceWindowDefinition] = Field(
+        default_factory=lambda: MEAL_SERVICE_WINDOWS.copy(),
+    )
     trait_definitions: dict[TraitName, TraitDefinition] = Field(default_factory=dict)
     condition_definitions: dict[ConditionName, ConditionDefinition] = Field(default_factory=dict)
     intention_definitions: dict[IntentionName, IntentionDefinition] = Field(default_factory=dict)
@@ -1059,6 +1115,34 @@ class DecisionPacket(TypedModel):
                 raise ValueError(
                     f"Option {option.id!r} activity pressure does not support its intention"
                 )
+            if activity.meal_service is not None:
+                meal = activity.meal_service
+                if self.person.role == "guest":
+                    expected_window = meal_window_at(self.simulation_time)
+                    expected_location = meal.guest_location_code
+                else:
+                    on_break = False
+                    if self.person.staff_profile and self.person.staff_profile.schedule_code:
+                        _, current_duty, _ = staff_duty_context(
+                            self.person.staff_profile.schedule_code, self.simulation_time,
+                        )
+                        on_break = current_duty == StaffDutyStateName.BREAK_AVAILABLE
+                    expected_window = (meal.staff_window
+                                       if (on_break and self.person.staff_profile is not None
+                                           and self.person.staff_profile.duty_state
+                                           == StaffDutyStateName.BREAK_AVAILABLE
+                                           and meal.requires_staff_break)
+                                       else None)
+                    expected_location = meal.staff_location_code
+                actual_location = option.target_location_id or self.person.location_id
+                if (expected_window is None or option.service_window != expected_window
+                        or option.service_location_code != expected_location
+                        or actual_location != expected_location):
+                    raise ValueError(
+                        f"Option {option.id!r} does not match this person's current meal service"
+                    )
+            elif option.service_window is not None or option.service_location_code is not None:
+                raise ValueError(f"Option {option.id!r} includes metadata for a non-meal activity")
         offer_target_ids = {
             option.target_person_id for option in self.options
             if isinstance(option, StaffTaskOfferOption) and option.action == StaffTaskOfferActionName.OFFER

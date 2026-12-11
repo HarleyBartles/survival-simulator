@@ -8,7 +8,8 @@ from pydantic import ValidationError
 from asgiref.sync import async_to_sync
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
-                         CONTRACT_VERSION, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
+                         CONTRACT_VERSION, INTENTION_DEFINITIONS, MEAL_SERVICE_WINDOWS,
+                         MealWindowName, PRESSURE_DEFINITIONS,
                          PressureDeferralOption,
                          PRESSURE_DEFERRAL_POLICY,
                          SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS, TRAIT_DEFINITIONS, DecisionOption,
@@ -33,6 +34,7 @@ def packet():
                                   "danger": 0.0}, traits={"composure": 0.5}),
         pressure_definitions=PRESSURE_DEFINITIONS,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
+        meal_service_windows=MEAL_SERVICE_WINDOWS,
         trait_definitions=TRAIT_DEFINITIONS,
         condition_definitions=CONDITION_DEFINITIONS,
         intention_definitions={IntentionName.OBTAIN_FOOD: INTENTION_DEFINITIONS[IntentionName.OBTAIN_FOOD],
@@ -49,8 +51,10 @@ def packet():
                                             "source_event_sequence": 1,
                                             "corrects_event_sequence": None}]}],
         options=[
-            DecisionOption(id="eat", kind="eat", activity_code="eat", intention_code="obtain_food",
-                           setting="dining", reason="hungry",
+            DecisionOption(id="eat", kind="go_to_activity", target_location_id="restaurant",
+                           service_window=MealWindowName.DINNER,
+                           service_location_code="restaurant", activity_code="eat",
+                           intention_code="obtain_food", setting="dining", reason="hungry",
                            label="Eat at the restaurant", estimated_duration_seconds=300),
             DecisionOption(id="drink_water", kind="drink_water", target_location_id=None,
                            activity_code="drink_water", intention_code="quench_thirst", setting="private",

@@ -14,8 +14,8 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS)
 from world.models import Run
 from world.scenario import create_storm_hotel_run
-from world.scenario_contract import (BOOTSTRAP_RULESET_ID, BOOTSTRAP_START, BREAKFAST_WINDOW, LIVE_START,
-                                     LUNCH_WINDOW, STORM_START)
+from world.scenario_contract import (BOOTSTRAP_MEAL_WINDOWS, BOOTSTRAP_RULESET_ID, BOOTSTRAP_START,
+                                     BREAKFAST_WINDOW, DINNER_WINDOW, LIVE_START, LUNCH_WINDOW, STORM_START)
 from world.pressures import integrate_pressure
 
 
@@ -305,6 +305,13 @@ class HotelBootstrapKnowledgeTests(TestCase):
                     self.assertGreaterEqual(location.capacities[water_activity], location.occupant_capacity)
                 else:
                     self.assertNotIn(water_activity, location.capacities)
+
+    def test_bootstrap_meal_windows_stop_before_live_dinner_opens(self):
+        self.assertEqual(
+            BOOTSTRAP_MEAL_WINDOWS,
+            (("breakfast", BREAKFAST_WINDOW), ("lunch", LUNCH_WINDOW)),
+        )
+        self.assertEqual(DINNER_WINDOW[0], LIVE_START)
 
     def test_guest_meal_events_are_inside_declared_windows(self):
         profiles, locations, connections = bootstrap_fixture()
