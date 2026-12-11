@@ -1,6 +1,6 @@
 # Hotel accommodation, sleep and management coverage
 
-Status: design and branch-local implementation, 11 December 2026. The accommodation side branch is refreshed to v2 `95a2ae66bd8dd787cdd8605e9461faa67ac4a0f4` (PR #82); Stage 1 merged into `codex/hotel-accommodation-coverage` by PR #83 at `89fe1da`. Guest live sleep policy is accepted in [ADR-0033](../decisions/0033-seeded-live-guest-sleep.md) and implemented on the isolated `codex/guest-overnight-sleep` branch; independent review and merge to the accommodation side branch remain. The [accompanying roadmap](../../.agents/plans/hotel-accommodation/roadmap.md) sequences just-in-time plans. The authoritative [v2 roadmap](roadmap.md) remains the integration sequence. ADR-0032 and ADR-0033 are not integrated into v2.
+Status: design and branch-local implementation, 11 December 2026. The accommodation side branch is refreshed to v2 `95a2ae66bd8dd787cdd8605e9461faa67ac4a0f4`; Stage 1 merged by PR #83 at `89fe1da`, and guest sleep Stage 3a merged by PR #84 at `9432cde`. Guest live sleep follows accepted [ADR-0033](../decisions/0033-seeded-live-guest-sleep.md). The [accompanying roadmap](../../.agents/plans/hotel-accommodation/roadmap.md) sequences just-in-time plans. The authoritative [v2 roadmap](roadmap.md) remains the integration sequence. ADR-0032 and ADR-0033 are not integrated into v2.
 
 ## Purpose and current state
 

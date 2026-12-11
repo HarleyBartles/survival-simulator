@@ -56,7 +56,7 @@ This adds durable live activity timing and recovery semantics, so add a focused 
 - [x] After scripted behavior passed, make one bounded local System One choice sample with the hosted Jev fallback configured. Run 14 (seed 61313) offered `rest` and `sleep`; local d1:3b selected `rest` with probability 0.8902 and assigned `sleep` probability 0.1098. The call took 6,088 ms and no fallback was used. This is a single choice signal, not calibrated preference or full overnight provider evidence.
 - [x] Refresh `docs/v2/feature-map.md`, this accommodation roadmap, design and ADR references from observed behavior. Upstream remains at v2 `95a2ae66bd8dd787cdd8605e9461faa67ac4a0f4`; no open PR supplies reception 7b, so Stage 2 retains its dependency hold.
 - [x] Run focused rules, engine and service tests, Django system check, migration check and diff whitespace check; no schema migration was needed. Keep the full local gate for the repository hook and preserve all existing simulation runs.
-- [ ] Obtain a fresh independent review and green required checks before creating and merging a PR into `codex/hotel-accommodation-coverage`. Do not merge this branch directly into v2.
+- [x] Obtain a fresh independent review and merge PR #84 into `codex/hotel-accommodation-coverage` at `9432cde`. The independent review returned no findings. GitHub reported no checks for the branch and no required status-check protection on the accommodation base; focused tests and Django/migration checks were green. Do not merge this branch directly into v2.
 
 ## Coordination guard
 
