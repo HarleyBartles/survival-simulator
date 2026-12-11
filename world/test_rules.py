@@ -459,8 +459,10 @@ class DriveDrivenOptionsTests(SimpleTestCase):
                 "template_code": StaffWorkName.KITCHEN_PREPARATION.value,
                 "status": "available", "target_location_id": "kitchen",
                 "target_location_name": "Kitchen", "owner_person_id": None,
-                "travel_seconds": 120, "service_seconds": 1_800,
-                "meal_demand": {"outstanding_meal_orders": 3, "oldest_wait_seconds": 720}}
+                "travel_seconds": 120, "service_seconds": 900,
+                "meal_demand": {"pending_orders": 3, "orders_in_preparation": 1,
+                                "oldest_wait_seconds": 720, "free_slots": 2,
+                                "slot_capacity": 4, "preparation_seconds": 900}}
 
         options = evaluate_options(
             cook, locations, reachable_location_codes={"lounge", "kitchen"},
@@ -471,7 +473,7 @@ class DriveDrivenOptionsTests(SimpleTestCase):
                             and option.action.value == "accept" for option in options))
         work = next(option for option in options if isinstance(option, StaffWorkOption)
                     and option.action.value == "accept")
-        self.assertEqual(work.meal_demand.outstanding_meal_orders, 3)
+        self.assertEqual(work.meal_demand.pending_orders, 3)
         self.assertEqual(work.meal_demand.oldest_wait_seconds, 720)
         self.assertEqual(work.remaining_shift_seconds, 28_800)
         self.assertFalse(any(isinstance(option, DecisionOption)
@@ -974,6 +976,12 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         self.assertEqual(set(packet.intention_definitions), {"recreation"})
         self.assertEqual(packet.intention_definitions["recreation"].pressure.value, "recreation")
 
+    def test_packet_declares_per_order_preparation_and_slot_capacity(self):
+        packet = build_packet("request-1", 64_800, guest(), hotel_locations(), [])
+
+        self.assertEqual(packet.meal_slot_capacity, 4)
+        self.assertEqual(packet.meal_preparation_seconds, 900)
+
     def test_built_packet_carries_the_canonical_codex_terms(self):
         person = guest(needs={"hunger": 0.15, "thirst": 0.1, "fatigue": 0.6,
                               "recreation": 0.7, "danger": 0.05})
@@ -1085,7 +1093,7 @@ class DriveDrivenOptionsTests(SimpleTestCase):
             {"id": "kitchen", "name": "Kitchen", "activities": [],
              "access_roles": ["staff"], "setting": "staff_only"},
         ]
-        work = {"code": "meal-batch:1", "template_code": "kitchen_preparation",
+        work = {"code": "kitchen-task:1", "template_code": "kitchen_preparation",
                 "status": "available", "target_location_id": "kitchen",
                 "target_location_name": "Kitchen", "owner_person_id": None,
                 "travel_seconds": 10, "service_seconds": 1_800, "expires_at": 100_000}

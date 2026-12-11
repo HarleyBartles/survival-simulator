@@ -11,6 +11,7 @@ from world.bootstrap import (EVENT, BootstrapChoiceBasisName, BootstrapMealEvent
                              _person_rng, simulate_bootstrap_day)
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityName, IntentionName, PressureName, StaffScheduleName,
+                         MealServiceEventName,
                          STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS)
 from world.models import Run
 from world.scenario import create_storm_hotel_run
@@ -354,7 +355,7 @@ class HotelBootstrapKnowledgeTests(TestCase):
         meal_duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds
         request_by_key = {event["key"]: event for event in requests}
         completion_by_key = {event["key"]: event for event in result["events"]
-                             if event["kind"] == BootstrapMealEventName.WORK_COMPLETED.value}
+                             if event["kind"] == MealServiceEventName.ORDER_READY.value}
         for event in meals:
             request = request_by_key[event["payload"]["meal_request_key"]]
             self.assertTrue(any(start <= request["time"] < end
@@ -367,39 +368,48 @@ class HotelBootstrapKnowledgeTests(TestCase):
             self.assertIn(event["payload"]["preparation_completion_key"], completion_by_key)
             self.assertGreaterEqual(event["time"], event["payload"]["meal_time"] + meal_duration)
 
-    def test_daytime_guest_demand_creates_timed_bounded_cook_work(self):
+    def test_daytime_guest_demand_uses_independently_timed_cook_slots(self):
         profiles, locations, connections = bootstrap_meal_fixture()
         result = simulate_bootstrap_day(profiles, locations, connections, seed=713)
 
         requests = [event for event in result["events"]
                     if event["kind"] == BootstrapMealEventName.REQUESTED.value]
-        batches = [event for event in result["events"]
-                   if event["kind"] == BootstrapMealEventName.BATCH_CREATED.value]
+        assignments = [event for event in result["events"]
+                       if event["kind"] == MealServiceEventName.ORDER_ASSIGNED.value]
         starts = [event for event in result["events"]
-                  if event["kind"] == BootstrapMealEventName.WORK_STARTED.value]
+                  if event["kind"] == MealServiceEventName.PREPARATION_STARTED.value]
         completions = [event for event in result["events"]
-                       if event["kind"] == BootstrapMealEventName.WORK_COMPLETED.value]
+                       if event["kind"] == MealServiceEventName.ORDER_READY.value]
 
         self.assertTrue(requests)
-        self.assertEqual(len(batches), len(starts))
+        self.assertEqual(len(assignments), len(starts))
         self.assertEqual(len(starts), len(completions))
-        work_by_code = bootstrap.STAFF_WORK_DEFINITIONS[bootstrap.StaffWorkName.KITCHEN_PREPARATION]
-        completion_by_batch = {event["payload"]["batch_id"]: event for event in completions}
-        batch_by_code = {event["payload"]["batch_id"]: event for event in batches}
-        self.assertTrue(all(0 < len(batch["payload"]["meal_request_keys"])
-                            <= batch["payload"]["portion_count"] <= work_by_code.max_portions
-                            for batch in batches))
+        ready_by_id = {event["payload"]["preparation_id"]: event for event in completions}
         for start in starts:
-            batch_id = start["payload"]["batch_id"]
-            batch = batch_by_code[batch_id]
-            complete = completion_by_batch[batch_id]
+            complete = ready_by_id[start["payload"]["preparation_id"]]
             self.assertGreaterEqual(start["time"], 6 * 3_600)
             self.assertLess(complete["time"], LIVE_START)
-            self.assertEqual(complete["time"] - start["time"], work_by_code.duration_seconds)
-            self.assertEqual(batch["key"], start["causal_key"])
+            self.assertEqual(complete["time"] - start["time"], 900)
             self.assertEqual(start["key"], complete["causal_key"])
-        assigned_keys = [key for batch in batches for key in batch["payload"]["meal_request_keys"]]
+        assigned_keys = [event["payload"]["request_id"] for event in assignments]
         self.assertCountEqual(assigned_keys, [request["key"] for request in requests])
+
+    def test_bootstrap_uses_the_run_slot_and_preparation_settings(self):
+        profiles, locations, connections = bootstrap_meal_fixture()
+        result = simulate_bootstrap_day(
+            profiles, locations, connections, seed=713,
+            meal_slot_capacity=2, meal_preparation_seconds=600,
+        )
+
+        starts = [event for event in result["events"]
+                  if event["kind"] == MealServiceEventName.PREPARATION_STARTED.value]
+        ready = [event for event in result["events"]
+                 if event["kind"] == MealServiceEventName.ORDER_READY.value]
+        self.assertTrue(starts)
+        self.assertEqual(len(starts), len(ready))
+        self.assertTrue(all(event["payload"]["duration_seconds"] == 600 for event in starts))
+        self.assertTrue(all(1 <= event["payload"]["slot_number"] <= 2
+                            for event in starts))
 
     def test_seeded_daytime_meal_work_replays_and_varies_across_seeds(self):
         profiles, locations, connections = bootstrap_meal_fixture()
@@ -409,9 +419,9 @@ class HotelBootstrapKnowledgeTests(TestCase):
             return [(event["kind"], event["time"], event["actors"], event["payload"])
                     for event in result["events"]
                     if event["kind"] in {BootstrapMealEventName.REQUESTED.value,
-                                          BootstrapMealEventName.BATCH_CREATED.value,
-                                          BootstrapMealEventName.WORK_STARTED.value,
-                                          BootstrapMealEventName.WORK_COMPLETED.value}]
+                                          MealServiceEventName.ORDER_ASSIGNED.value,
+                                          MealServiceEventName.PREPARATION_STARTED.value,
+                                          MealServiceEventName.ORDER_READY.value}]
 
         self.assertEqual(signature(731), signature(731))
         self.assertGreater(len({str(signature(seed)) for seed in range(731, 743)}), 1)
@@ -926,11 +936,11 @@ class HotelBootstrapKnowledgeTests(TestCase):
         meal_requests = [event for event in events
                          if event.kind == BootstrapMealEventName.REQUESTED.value]
         cook_completions = [event for event in events
-                            if event.kind == BootstrapMealEventName.WORK_COMPLETED.value]
-        meal_batches = [event for event in events
-                        if event.kind == BootstrapMealEventName.BATCH_CREATED.value]
-        fulfilled_request_sequences = [sequence for event in cook_completions
-                                      for sequence in event.payload["meal_request_event_sequences"]]
+                            if event.kind == MealServiceEventName.ORDER_READY.value]
+        assigned_orders = [event for event in events
+                           if event.kind == MealServiceEventName.ORDER_ASSIGNED.value]
+        fulfilled_request_sequences = [event.payload["request_event_sequence"]
+                                       for event in cook_completions]
         guest_codes = set(run.people.filter(role="guest").values_list("code", flat=True))
         guest_meals = [event for event in events
                        if event.kind == EVENT["ACTIVITY_COMPLETED"]
@@ -941,15 +951,13 @@ class HotelBootstrapKnowledgeTests(TestCase):
         self.assertTrue(meal_requests)
         self.assertCountEqual(fulfilled_request_sequences,
                               [event.sequence for event in meal_requests])
-        self.assertCountEqual(
-            [sequence for event in meal_batches
-             for sequence in event.payload["meal_request_event_sequences"]],
-            [event.sequence for event in meal_requests],
-        )
+        self.assertCountEqual([event.payload["request_event_sequence"]
+                               for event in assigned_orders],
+                              [event.sequence for event in meal_requests])
         self.assertEqual(len(guest_meals), len(meal_requests))
         for event in guest_meals:
             cause = next(item for item in events if item.sequence == event.causal_event_sequence)
-            self.assertEqual(cause.kind, BootstrapMealEventName.WORK_COMPLETED.value)
+            self.assertEqual(cause.kind, MealServiceEventName.ORDER_READY.value)
             self.assertEqual(event.payload["preparation_completion_event_sequence"], cause.sequence)
             self.assertLess(event.simulation_time, LIVE_START)
         self.assertTrue(all(event.simulation_time < LIVE_START for event in cook_completions))

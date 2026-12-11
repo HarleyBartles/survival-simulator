@@ -1,12 +1,10 @@
-from copy import deepcopy
-
 from unittest.mock import patch
 
 import simpy
 from django.test import SimpleTestCase
 
 from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInterruptionReasonName,
-                         ActivityWaitReasonName,
+                         ActivityWaitReasonName, MealPreparationStatusName,
                          MealRequestStatusName,
                          MealServiceEventName, MealWindowName, PressureDeferralEventName, RoomVisitEventName,
                          StaffScheduleEventName, StaffScheduleName, StaffTaskOfferExpiryOutcomeName,
@@ -61,6 +59,110 @@ def staff_schedule_snapshot(now, schedule_codes, staff_tasks=None):
 
 
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_paused_and_preparing_orders_advance_without_comparing_null_due_times(self):
+        now = 18 * 3_600
+        state = {
+            "simulation_time": now,
+            "people": [],
+            "locations": [],
+            "connections": [],
+            "activities": [],
+            "staff_tasks": [],
+            "meal_requests": [{
+                "activity_id": "eat-running", "status": MealRequestStatusName.PREPARING.value,
+                "service_window": MealWindowName.DINNER.value,
+                "service_location_code": "restaurant",
+            }],
+            "meal_preparations": [
+                {"id": "paused-prep", "task_id": "paused-task", "activity_id": "eat-paused",
+                 "person_id": "diner-paused", "location_id": "restaurant",
+                 "cook_person_id": "cook-paused", "slot_number": 1,
+                 "sequence": 1, "status": MealPreparationStatusName.PAUSED.value,
+                 "due_at": None, "remaining_seconds": 300},
+                {"id": "running-prep", "task_id": "running-task", "activity_id": "eat-running",
+                 "person_id": "diner-running", "location_id": "restaurant",
+                 "cook_person_id": "cook-running", "slot_number": 1,
+                 "sequence": 2, "status": MealPreparationStatusName.PREPARING.value,
+                 "due_at": now + 600, "remaining_seconds": 600},
+            ],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        preparations = {item["id"]: item for item in result["meal_preparations"]}
+        self.assertEqual(result["simulation_time"], now + 600)
+        self.assertEqual(preparations["paused-prep"]["status"], MealPreparationStatusName.PAUSED.value)
+        self.assertIsNone(preparations["paused-prep"]["due_at"])
+        self.assertEqual(preparations["paused-prep"]["remaining_seconds"], 300)
+        self.assertEqual(preparations["running-prep"]["status"], MealPreparationStatusName.COMPLETE.value)
+        ready = [event for event in result["events"]
+                 if event["kind"] == MealServiceEventName.ORDER_READY.value]
+        self.assertEqual(len(ready), 1)
+        self.assertEqual(ready[0]["activity_id"], "eat-running")
+
+    def test_each_meal_order_finishes_on_its_own_prep_timer(self):
+        state = {
+            "simulation_time": 0,
+            "people": [
+                {"id": "cook", "role": "staff", "job_code": "cook",
+                 "staff_schedule_code": "day_cook_early", "location_id": "kitchen",
+                 "needs": {"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0}},
+                *[{"id": f"diner-{index}", "role": "guest", "location_id": "restaurant",
+                   "needs": {"hunger": 0.8, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0}}
+                  for index in (1, 2)],
+            ],
+            "locations": [
+                {"id": "kitchen", "activities": [], "capacities": {}},
+                {"id": "restaurant", "activities": ["eat"], "capacities": {"eat": 2}},
+            ],
+            "connections": [],
+            "activities": [
+                {"id": "cook-activity", "person_id": "cook", "activity_code": "kitchen_preparation",
+                 "target_location_id": "kitchen", "staff_task_id": "cook-task", "route": [],
+                 "route_index": 0, "stage": "service", "status": "running",
+                 "remaining_seconds": 1800, "duration_seconds": 1800, "created_sequence": 1},
+                *[{"id": f"eat-{index}", "person_id": f"diner-{index}", "activity_code": "eat",
+                   "target_location_id": "restaurant", "route": [], "route_index": 0,
+                   "stage": "service", "status": "waiting_resource", "wait_reason": "meal_preparation",
+                   "remaining_seconds": 600, "duration_seconds": 600, "created_sequence": index + 1,
+                   "service_window_code": "dinner", "resource_requested_at": 0}
+                  for index in (1, 2)],
+            ],
+            "meal_requests": [
+                {"activity_id": "eat-1", "status": "preparing", "service_window": "dinner",
+                 "service_location_code": "restaurant"},
+                {"activity_id": "eat-2", "status": "preparing", "service_window": "dinner",
+                 "service_location_code": "restaurant"},
+            ],
+            "meal_preparations": [
+                {"id": "prep-1", "task_id": "cook-task", "activity_id": "eat-1",
+                 "cook_person_id": "cook", "person_id": "diner-1", "location_id": "restaurant",
+                 "status": "preparing", "slot_number": 1, "remaining_seconds": 600,
+                 "duration_seconds": 900},
+                {"id": "prep-2", "task_id": "cook-task", "activity_id": "eat-2",
+                 "cook_person_id": "cook", "person_id": "diner-2", "location_id": "restaurant",
+                 "status": "preparing", "slot_number": 2, "remaining_seconds": 900,
+                 "duration_seconds": 900},
+            ],
+            "staff_tasks": [{"id": "cook-task", "template_code": "kitchen_preparation",
+                              "status": "claimed", "target_location_id": "kitchen",
+                              "owner_person_id": "cook", "available_at": 0, "expires_at": 86400}],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        ready = [event for event in result["events"]
+                 if event["kind"] == MealServiceEventName.ORDER_READY.value]
+        self.assertEqual(result["simulation_time"], 600)
+        self.assertEqual([(event["activity_id"], event["time"]) for event in ready], [("eat-1", 600)])
+        preparations = {item["id"]: item for item in result["meal_preparations"]}
+        self.assertEqual(preparations["prep-1"]["status"], "complete")
+        self.assertEqual(preparations["prep-2"]["remaining_seconds"], 300)
+        activities = {item["id"]: item for item in result["activities"]}
+        self.assertEqual(activities["cook-activity"]["status"], "running")
+        self.assertEqual(activities["eat-1"]["status"], "running")
+        self.assertEqual(activities["eat-2"]["status"], "waiting_resource")
+
     def test_meal_arrival_creates_one_order_and_waits_for_preparation_without_hunger_relief(self):
         state = {
             "simulation_time": 18 * 3_600,
@@ -496,23 +598,23 @@ class ReconstructedSimPyTests(SimpleTestCase):
     def test_interrupted_staff_work_preserves_ownership_and_remaining_duration(self):
         state = {
             "simulation_time": 0,
-            "people": [{"id": "cook-1", "role": "staff", "job_code": "cook",
-                        "location_id": "kitchen", "needs": {
+            "people": [{"id": "housekeeper-1", "role": "staff", "job_code": "housekeeper",
+                        "location_id": "room", "needs": {
                             "hunger": 0.0, "thirst": 0.0, "fatigue": 0.0,
                             "recreation": 0.0, "danger": 0.0}}],
-            "locations": [{"id": "kitchen", "activities": [], "capacities": {}}],
+            "locations": [{"id": "room", "activities": [], "capacities": {}}],
             "connections": [],
-            "activities": [{"id": 1, "person_id": "cook-1", "activity_code": "kitchen_preparation",
-                            "target_location_id": "kitchen", "staff_task_id": "kitchen-preparation:001",
+            "activities": [{"id": 1, "person_id": "housekeeper-1", "activity_code": "guest_room_cleaning",
+                            "target_location_id": "room", "staff_task_id": "guest-room-cleaning:001",
                             "route": [], "route_index": 0, "stage": "service", "status": "running",
                             "remaining_seconds": 1800, "duration_seconds": 1800, "created_sequence": 1}],
             "staff_tasks": [{
-                "id": "kitchen-preparation:001", "template_code": "kitchen_preparation",
-                "status": "claimed", "target_location_id": "kitchen", "available_at": 0,
-                "expires_at": 1000, "owner_person_id": "cook-1", "review_at": None,
+                "id": "guest-room-cleaning:001", "template_code": "guest_room_cleaning",
+                "status": "claimed", "target_location_id": "room", "available_at": 0,
+                "expires_at": 1000, "owner_person_id": "housekeeper-1", "review_at": None,
                 "responses": [],
             }],
-            "interruptions": [{"time": 5, "sequence": 1, "person_id": "cook-1", "reason": "urgent_need"}],
+            "interruptions": [{"time": 5, "sequence": 1, "person_id": "housekeeper-1", "reason": "urgent_need"}],
         }
 
         result = advance_to_next_boundary(state)
@@ -521,9 +623,9 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertEqual(result["activities"][0]["status"], "interrupted")
         self.assertEqual(result["activities"][0]["remaining_seconds"], 1795)
         self.assertEqual(result["staff_tasks"][0]["status"], "paused")
-        self.assertEqual(result["staff_tasks"][0]["owner_person_id"], "cook-1")
+        self.assertEqual(result["staff_tasks"][0]["owner_person_id"], "housekeeper-1")
         paused = next(event for event in result["events"] if event["kind"] == StaffWorkEventName.PAUSED.value)
-        self.assertEqual(paused["task_id"], "kitchen-preparation:001")
+        self.assertEqual(paused["task_id"], "guest-room-cleaning:001")
         self.assertEqual(paused["activity_id"], 1)
         self.assertFalse(any(event["kind"] == StaffWorkEventName.COMPLETED.value for event in result["events"]))
 
@@ -723,17 +825,24 @@ class ReconstructedSimPyTests(SimpleTestCase):
                  "remaining_seconds": 5, "duration_seconds": 5, "created_sequence": 3,
                  "started_at": now},
             ],
-            "meal_requests": [{"activity_id": "1", "status": "preparing", "batch_id": "batch-1",
+            "meal_requests": [{"activity_id": "1", "status": "preparing",
                                "service_window": "dinner", "service_location_code": "restaurant"}],
+            "meal_preparations": [{"id": "prep-1", "sequence": 1, "task_id": "prep-1",
+                                   "activity_id": "1", "person_id": "guest-1",
+                                   "cook_person_id": "cook", "location_id": "restaurant",
+                                   "slot_number": 1, "status": "preparing",
+                                   "remaining_seconds": 5, "due_at": now + 5,
+                                   "duration_seconds": 5}],
             "staff_tasks": [{"id": "prep-1", "template_code": "kitchen_preparation",
                              "status": "claimed", "target_location_id": "kitchen",
                              "available_at": now, "expires_at": now + 3_600,
-                             "owner_person_id": "cook", "meal_batch_id": "batch-1",
-                             "meal_batch_status": "preparing"}],
+                             "owner_person_id": "cook"}],
         }
 
         prepared = advance_to_next_boundary(state)
         prepared["meal_requests"][0]["status"] = "ready"
+        prepared["activities"] = [item for item in prepared["activities"] if item["id"] != 3]
+        prepared["staff_tasks"] = []
         result = advance_to_next_boundary(prepared)
 
         activities = {item["id"]: item for item in result["activities"]}
