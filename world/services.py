@@ -1281,7 +1281,9 @@ def _apply_boundary(boundary_id):
             person = request.person
             previous_intention = person.intention or None
             option_payload = {"option_id": selected.id, "label": selected.label,
-                              "prior_intention": previous_intention, "reason": selected.reason}
+                              "prior_intention": previous_intention}
+            if not isinstance(selected, MealSeatWaitOption):
+                option_payload["reason"] = selected.reason
             event_kind = DecisionEventName.APPLIED.value
             event_actors = [person.code]
             if isinstance(selected, MealSeatWaitOption):
@@ -1301,9 +1303,7 @@ def _apply_boundary(boundary_id):
                             person.traits[TraitName.PATIENCE.value], context.policy)):
                     raise DecisionError("stale_meal_seat_wait", "The frozen seat wait is no longer active")
                 option_payload.update({"meal_seat_wait_action": selected.action,
-                                       "activity_id": str(activity.pk),
-                                       "people_ahead": selected.people_ahead,
-                                       "wait_deadline_at": selected.deadline_at})
+                                       "activity_id": str(activity.pk)})
             elif isinstance(selected, StaffTaskOfferOption):
                 task = StaffTask.objects.select_for_update().select_related(
                     "target", "owner", "offered_by", "offered_to", "causal_event",

@@ -14,7 +14,7 @@
 
 ## JIT refresh
 
-Refreshed 11 December 2026 against v2 commit `b2cfcef9a30e9526a13d69a3e1eb0c9a432518c4`, after PR #79 and the PR #78 merge. The implementation now records a queue-entry event, freezes an owner-only queue context, and reconstructs SimPy requests from durable activity facts. Deadline is derived from `resource_requested_at` and the owner's persisted patience trait. Contract version is centralized at `world.codex.CONTRACT_VERSION == 29`; there is no schema migration, and `/api/health/` reports MySQL, SimPy and schema `current`. The first implementation pass fixed four observed contract gaps: queue-entry reconsideration was delayed by one boundary, early-return handling dropped scheduled interruptions, `_snapshot` omitted traits, and generic packet reason text incorrectly described all choices as scheduled staff breaks. A further run-data audit showed repeated scripted eat choices already received owner-scoped interruption evidence, but that evidence omitted the timeout cause and duration. Contract 29 adds `meal_seat_patience_expired`, elapsed wait seconds and service-window identity to the source-linked experience exposed to a later owner packet. Existing incompatible local runs were cleared through `clear_simulation_runs --yes` before testing version 29. Queue counts remain based on observed, owner-safe requests, not hidden kitchen state.
+JIT refresh for the v2 baseline after PR #79. SimPy resources and FIFO requests are reconstructed from durable activity facts; a seat deadline derives from the original `resource_requested_at` and the owner's persisted patience. The decision contract version is centralized in `world.codex.CONTRACT_VERSION` (29); no schema change is needed. Queue counts come from observable requests, not hidden kitchen state. A patience expiry is an owner-scoped, source-linked experience with a typed cause, elapsed wait and service window. In the run-event stream, retain only that a person chose to continue waiting; the count, detailed reason and personal deadline remain in that person's packet and inspection view.
 
 ## Constraints
 
@@ -33,8 +33,8 @@ Refreshed 11 December 2026 against v2 commit `b2cfcef9a30e9526a13d69a3e1eb0c9a43
 
 ### Task 1: Confirm actual wait-state and decision-trigger contracts
 
-- [x] Trace `advance_to_next_boundary`, `freeze_decisions`, `_apply_boundary`, SimPy request reconstruction and current API person projection from merged code. Record the exact trigger path for a resource-queue join and timeout, including same-time ordering. Do not change behavior until the end-to-end path is understood. Current path: an untriggered SimPy request becomes `WAITING_RESOURCE`; no arrival event is emitted, so the boundary advances to release/deadline. `freeze_decisions` cannot include the open eater unless explicitly allowed and globally interruptible. This plan adds the causal owner wake at queue entry and restricts interruption to typed `seating` wait.
-- [x] Confirm the old-run and local-schema procedure; check migrations and `/api/health/` before creating any disposable run. No migration is expected. The local schema is current on merged base; the documented reset command is available if frozen packet versions later conflict.
+- [x] Trace the queue-join and patience-timeout paths through SimPy, boundary freezing, decision application, and API projections. Preserve same-time ordering and owner scoping.
+- [x] Read the local schema and disposable-run procedure; keep this slice migration-free and use the documented run reset if a future packet contract change makes existing test runs incompatible.
 
 ### Task 2: Define the typed wait and patience contract
 
@@ -46,7 +46,7 @@ Refreshed 11 December 2026 against v2 commit `b2cfcef9a30e9526a13d69a3e1eb0c9a43
 
 - [x] When a seat request is not immediately granted, append a causal queue-entry event with actor, activity, location, request time and queue count, without other diner details. Stop the engine at this same-time event so the owner can be frozen before later seat release or timeout.
 - [x] In the boundary service, add only that owner to affected/open-activity candidates. Build count-ahead from durable same-location seating requests ordered by `(resource_requested_at, created_sequence, id)`; keep the count in the owner's frozen packet and person inspection only.
-- [x] Prove one owner receives one request at queue entry, another waiter and a bystander receive none, and a queue event cannot expose identities or private state in API or provider criteria.
+- [x] Prove one owner receives one request at queue entry, another waiter and a bystander receive none, and neither queue nor continued-wait events expose identities or private state in shared API projections or provider criteria.
 
 ### Task 4: Make waiting and leaving meaningful choices
 
@@ -69,15 +69,15 @@ Refreshed 11 December 2026 against v2 commit `b2cfcef9a30e9526a13d69a3e1eb0c9a43
 
 ### Task 7: Validate recovery, replay and variation
 
-- [x] Add falsifiable engine/service/API tests for wait choice, alternative cancellation, patience expiry, seat release, simultaneous request ordering, close/tie semantics, persisted-answer recovery, and recorded-choice replay without provider calls. The new timeout-reason tests were first run before their implementation and failed on the missing event/evidence fields, then passed after the change.
-- [x] Run three scripted 100-person dinner traces with fixed seeds from 18:00 to 20:00. They produced 330-355 queue joins and 180-195 patience expiries per run, 12 orders and 8 served in each run, with 29-37 guests retrying five or more times. They found no same-second retry loop, but the scripted provider repeatedly preferred eating after timeout. This provider is heuristic, so the retries are a diagnostic to explain in context, not a calibrated behavioral score. The runs took 555-592 wall seconds each; the equivalent breakfast/lunch/staff-break close precedence is covered by deterministic engine tests. Full-day multi-window sensitivity remains in the later cutover gate, not this plan.
-- [x] Complete one bounded real local-System-One run through at least one patience timeout. Run 196 (100 people, seed 846320123) reached 18:43:10 before being paused. It recorded 73 seat-wait timeouts and 384 decisions: 378 answered by local d1:3b and six routed to hosted Jev because the local choice count was one. A later frozen owner packet contained the exact reason, elapsed wait and dinner window; examples show real local choices to retry eating and to continue waiting. No provider or packet validation errors occurred. The largest local input was 15,039 tokens of 16,384, so context headroom is limited; this bounded run does not establish longer-run capacity or behavior quality. It is not a full meal-window or longitudinal acceptance run.
-- [x] Inspect replayed packets, event payloads, state and API traces for equivalence; clearly report any limitation.
-- [x] Run backend suite (`324` tests passed), migration drift (`No changes detected`), Django checks (no issues), frontend production build, `git diff --check`, and the live API health/contract check (`schema: current`, contract 29).
+- [x] Add behavior tests for wait choice, alternative cancellation, patience expiry, seat release, simultaneous request ordering, close/tie semantics, persisted-answer recovery, recorded-choice reuse, and owner-only event projection.
+- [x] Run three scripted 100-person dinner traces with fixed seeds. Their repeated choices are heuristic-provider diagnostics rather than calibrated behavior; breakfast/lunch/staff-break close precedence is covered by deterministic tests. Full-day multi-window sensitivity remains in the later cutover gate, not this plan. See the [meal-service design](../../../docs/v2/meal-service-design.md) and [feature map](../../../docs/v2/feature-map.md) for the bounded findings and their limits.
+- [x] Complete a bounded real local-System-One run through patience expiry and verify that the later owner packet contains the source reason, elapsed wait and service window. See the [meal-service design](../../../docs/v2/meal-service-design.md) and [feature map](../../../docs/v2/feature-map.md) for provider results and limitations.
+- [x] Inspect the frozen owner packet, source event, decision outcome, state transition and API projections for causal consistency.
+- [x] Run the planned backend, migration, Django, frontend and diff validations.
 
 ### Task 8: Close and publish
 
-- [x] Update ADR/design/roadmap/feature map with evidence and limitations. Keep checkboxes accurate and inspect the live dashboard; it now identifies 7a.3b as the active implementation and reads the plan's live checkbox state.
+- [x] Update ADR/design/roadmap/feature map with evidence and limitations. Keep the plan checkboxes aligned with actual stage status and inspect the live dashboard.
 - [ ] Request fresh exact-head independent review; resolve findings, rerun affected checks, and merge into `codex/version-2-simpy` only after green review and checks. Fast-forward the destination checkout, verify clean tree and current schema, and confirm dashboard-derived plan status.
 
 ## Exit condition

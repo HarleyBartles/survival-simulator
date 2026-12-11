@@ -9,13 +9,13 @@ from django.urls import reverse
 
 from world.codex import (ActivityKindName, ActivityName, ActivityStageName, CONTRACT_ID, CONTRACT_VERSION,
                          ActivityWaitReasonName, MealRequestStatusName, MealServiceEventName, MealWindowName,
-                         RoomVisitEventName, StaffWorkEventName, StaffWorkName)
+                         MealSeatWaitOption, RoomVisitEventName, StaffWorkEventName, StaffWorkName)
 from world.map_layout import SELECTED_MARKER_RADIUS, grid_capacity, marker_grid_for
 from world.models import (Activity, Boundary, DecisionRequest, Evidence, MealRequest, Person,
                           RoomVisitRequest, RoomVisitResponse, Run,
                           StaffTask, WorldEvent)
 from world.knowledge import EvidenceKind, EvidencePredicate
-from world.services import (_current_evidence_for_people, _knowledge_for_people,
+from world.services import (_apply_boundary, _current_evidence_for_people, _knowledge_for_people,
                             create_room_visit_request, create_run, freeze_decisions, record_corrective_evidence,
                             route_between, DECISION_CLAIM_LEASE)
 from world.scenario import create_storm_hotel_run
@@ -64,6 +64,55 @@ class HotelRunApiTests(TestCase):
         self.assertIsNone(other_detail["meal_seat_wait"])
         public_event = next(item for item in run_detail["events"] if item["sequence"] == event.sequence)
         self.assertNotIn("people_ahead", public_event["payload"])
+
+    def test_continue_wait_choice_count_stays_out_of_run_events_but_in_owner_detail(self):
+        run = create_storm_hotel_run(person_count=20, seed=202612445, provider="scripted")
+        person = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        restaurant = run.locations.get(code="restaurant")
+        person.location = restaurant
+        person.save(update_fields=["location"])
+        requested_at = run.simulation_time
+        activity = Activity.objects.create(
+            run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
+            origin=restaurant, target=restaurant, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=999,
+            started_at=requested_at, due_at=requested_at + 600,
+            duration_seconds=600, remaining_seconds=600,
+            service_window_code=MealWindowName.DINNER.value,
+            wait_reason=ActivityWaitReasonName.SEATING.value,
+            resource_requested_at=requested_at, open_token=person.code,
+        )
+        WorldEvent.objects.create(
+            run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
+            simulation_time=requested_at, kind=MealServiceEventName.SEAT_QUEUE_JOINED.value,
+            actors=[person.code], location=restaurant,
+            payload={"activity_id": activity.pk, "people_ahead": 2, "requested_at": requested_at},
+        )
+        boundary = freeze_decisions(
+            run, person_codes=[person.code], allow_open_activity_person_codes=[person.code],
+            meal_seat_observations={str(activity.pk): {"people_ahead": 2}},
+        )
+        decision = boundary.decisions.get(person=person)
+        option = next(item for item in decision.packet["options"]
+                      if item["kind"] == "meal_seat_wait")
+        decision.answer = {"option_id": option["id"]}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        applied = WorldEvent.objects.get(run=run, kind="decision_applied", causal_decision=decision)
+        run_detail = self.client.get(reverse("run-detail", args=[run.pk])).json()
+        owner_detail = self.client.get(reverse("person-detail", args=[run.pk, person.code])).json()
+        public_event = next(item for item in run_detail["events"] if item["sequence"] == applied.sequence)
+
+        self.assertEqual(owner_detail["meal_seat_wait"]["people_ahead"], 2)
+        self.assertEqual(public_event["payload"]["meal_seat_wait_action"], "continue_waiting")
+        self.assertNotIn("people_ahead", public_event["payload"])
+        self.assertNotIn("wait_deadline_at", public_event["payload"])
+        self.assertNotIn("reason", public_event["payload"])
+        self.assertNotIn("ahead", str(public_event["payload"]).lower())
 
     def test_run_and_person_meal_projections_show_seats_orders_and_private_history(self):
         run = create_run(person_count=20, seed=20261243, provider="scripted")
