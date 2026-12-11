@@ -87,3 +87,5 @@
 ## Exit
 
 A new isolated run has one correctly assigned suitable room per guest party, a fixed 20 rooms per guest floor, balanced seeded vacant rooms and consistent map and bootstrap. Personal-use authorization distinguishes assigned bedrooms from spare or other parties' rooms in option generation and stale application; existing housekeeping/consent remains intact. Counts, mappings and privacy are verifiable, and no staff accommodation, sleep or physical-occupancy enforcement is falsely claimed.
+
+**Integration:** Stage 1 merged into `codex/hotel-accommodation-coverage` by PR #83 at `89fe1da`. It remains branch-only and has not been integrated into v2.
