@@ -65,6 +65,27 @@ class ActivityFailureReason(StrEnum):
     OFFERING_UNAVAILABLE = "offering_unavailable"
 
 
+class ActivityWaitReasonName(StrEnum):
+    MEAL_PREPARATION = "meal_preparation"
+    SEATING = "seating"
+
+
+class MealRequestStatusName(StrEnum):
+    PENDING = "pending"
+    PREPARING = "preparing"
+    READY = "ready"
+    SERVED = "served"
+    CANCELLED = "cancelled"
+
+
+class MealBatchStatusName(StrEnum):
+    AVAILABLE = "available"
+    PREPARING = "preparing"
+    COMPLETE = "complete"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
 class ActivityEventName(StrEnum):
     COMPLETED = "activity_completed"
     INTERRUPTED = "activity_interrupted"

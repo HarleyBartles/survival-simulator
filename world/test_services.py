@@ -8,7 +8,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from world.codex import (ActivityEventName, ActivityFailureReason, ActivityKindName, ActivityName,
-                         ActivityStageName, ChoiceAnswer,
+                         ActivityStageName, ChoiceAnswer, MealBatchStatusName, MealRequestStatusName, MealWindowName,
                          DecisionOption, DecisionPacket, PressureDeferralOption, StaffDutyStateName,
                          StaffJobName, StaffScheduleName,
                          RoomVisitAccessActionName, RoomVisitAccessOption, RoomVisitEventName,
@@ -21,8 +21,9 @@ from world.decision import DecisionError, ScriptedProvider, SystemOneWithJevFall
 from world.engine import advance_to_next_boundary
 from world.knowledge import (ActivityExperienceOutcome, EvidenceKind, EvidencePredicate,
                              RoomVisitExperienceOutcome)
-from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence, Location, Person,
-                          RoomVisitRequest, RoomVisitResponse, Run, StaffTask, StaffTaskResponse, WorldEvent)
+from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence, Location, MealBatch,
+                          MealRequest, Person, RoomVisitRequest, RoomVisitResponse, Run, StaffTask,
+                          StaffTaskResponse, WorldEvent)
 from world.provider_catalog import ProviderAttemptOutcome
 from world.services import (_apply_boundary, _snapshot, advance_run, create_run,
                              create_room_visit_request, freeze_decisions, resolve_decisions,
@@ -31,6 +32,93 @@ from world.services import (_apply_boundary, _snapshot, advance_run, create_run,
                              _record_activity_experiences, _resolve_one, _validate_staff_task_scope)
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import LIVE_START, ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY
+
+
+class MealServicePersistenceTests(TestCase):
+    def setUp(self):
+        self.run = create_storm_hotel_run(person_count=12, seed=202612110, provider="scripted")
+        self.person = self.run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        self.location = self.run.locations.get(code="restaurant")
+        self.event = self.run.events.order_by("sequence").first()
+        self.decision = None
+        self.activity = Activity.objects.create(
+            run=self.run, person=self.person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
+            origin=self.person.location, target=self.location, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=90,
+            started_at=self.run.simulation_time, due_at=self.run.simulation_time + 600,
+            duration_seconds=600, remaining_seconds=600, causal_decision=self.decision,
+        )
+
+    def test_meal_orders_are_unique_by_activity_and_run_sequence(self):
+        request = MealRequest.objects.create(
+            run=self.run, person=self.person, activity=self.activity,
+            service_location=self.location, service_window=MealWindowName.DINNER.value,
+            requested_at=self.run.simulation_time, sequence=1, status=MealRequestStatusName.PENDING.value,
+            causal_decision=self.decision, causal_event=self.event,
+        )
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            MealRequest.objects.create(
+                run=self.run, person=self.person, activity=self.activity,
+                service_location=self.location, service_window=MealWindowName.DINNER.value,
+                requested_at=self.run.simulation_time, sequence=2, status=MealRequestStatusName.PENDING.value,
+                causal_decision=self.decision, causal_event=self.event,
+            )
+
+        other_activity = Activity.objects.create(
+            run=self.run, person=self.person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, origin=self.person.location, target=self.location,
+            route=[], created_sequence=91, stage=ActivityStageName.SERVICE.value,
+            started_at=self.run.simulation_time, due_at=self.run.simulation_time + 600,
+            duration_seconds=600, remaining_seconds=600,
+        )
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            MealRequest.objects.create(
+                run=self.run, person=self.person, activity=other_activity,
+                service_location=self.location, service_window=MealWindowName.DINNER.value,
+                requested_at=self.run.simulation_time, sequence=1, status=MealRequestStatusName.PENDING.value,
+                causal_decision=self.decision, causal_event=self.event,
+            )
+
+        request.refresh_from_db()
+        self.assertEqual(request.activity_id, self.activity.id)
+        self.assertEqual(request.person_id, self.person.id)
+
+    def test_meal_request_status_requires_matching_durable_milestones(self):
+        invalid_states = [
+            (MealRequestStatusName.READY.value, None, None),
+            (MealRequestStatusName.PENDING.value, self.run.simulation_time, None),
+            (MealRequestStatusName.PREPARING.value, None, None),
+            (MealRequestStatusName.SERVED.value, self.run.simulation_time, None),
+        ]
+        for sequence, (status, ready_at, served_at) in enumerate(invalid_states, start=1):
+            with self.subTest(status=status, ready_at=ready_at, served_at=served_at):
+                with self.assertRaises(IntegrityError), transaction.atomic():
+                    MealRequest.objects.create(
+                        run=self.run, person=self.person, activity=self.activity,
+                        service_location=self.location, service_window=MealWindowName.DINNER.value,
+                        requested_at=self.run.simulation_time, sequence=sequence,
+                        status=status, ready_at=ready_at, served_at=served_at,
+                        causal_decision=self.decision, causal_event=self.event,
+                    )
+
+    def test_one_production_batch_owns_one_cook_task(self):
+        task = self.run.staff_tasks.filter(template_code=StaffWorkName.KITCHEN_PREPARATION.value).first()
+        if task is None:
+            self.fail("scenario should define cook preparation work")
+        MealBatch.objects.create(
+            run=self.run, code="dinner-batch-001", service_location=self.location,
+            sequence=1, status=MealBatchStatusName.AVAILABLE.value, created_at=self.run.simulation_time,
+            task=task, causal_event=self.event,
+        )
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            MealBatch.objects.create(
+                run=self.run, code="dinner-batch-002", service_location=self.location,
+                sequence=2, status=MealBatchStatusName.AVAILABLE.value, created_at=self.run.simulation_time,
+                task=task, causal_event=self.event,
+            )
 
 
 class EventEvidenceIdentityTests(TestCase):

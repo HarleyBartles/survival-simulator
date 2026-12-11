@@ -57,7 +57,9 @@
 
 ### Task 3: Add durable order and production-batch state.
 
-- [ ] **3. Add durable order and production-batch state.** Add typed `MealRequest` and `MealBatch` models and migration. Requests have one owner, a service location/window, request sequence/time, status and decision/event/activity causes. Batches group a bounded FIFO order set, have their own lifecycle and link one-to-one to existing meal-preparation `StaffTask`. Validate all linked records belong to the same run; enforce unique batch/order assignment and invalid status/link combinations with database constraints where representable and service validation otherwise. Add only indexes needed for run/status/time and order-to-batch reads; verify MySQL migration SQL and query shape.
+- [x] **3. Add durable order and production-batch state.** Add typed `MealRequest` and `MealBatch` models and migration. Requests have one owner, a service location/window, request sequence/time, status and decision/event/activity causes. Batches group a bounded FIFO order set, have their own lifecycle and link one-to-one to existing meal-preparation `StaffTask`. Validate all linked records belong to the same run; enforce unique batch/order assignment and invalid status/link combinations with database constraints where representable and service validation otherwise. Add only indexes needed for run/status/time and order-to-batch reads; verify MySQL migration SQL and query shape.
+
+  Evidence: migration `0030_durable_meal_requests_and_batches` adds typed activity wait/window fields, request and batch state, uniqueness/status constraints and run/status/order indexes. `sqlmigrate` generated MySQL DDL; `makemigrations --check --dry-run` reported no changes. Three persistence tests cover one order per activity/run sequence, one batch per task, and rejected inconsistent status/timestamp/batch combinations.
 
 ### Task 4: Generate and apply service choices from state.
 
