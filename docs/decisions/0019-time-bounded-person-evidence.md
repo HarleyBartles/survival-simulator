@@ -5,6 +5,7 @@
 - Supersedes: None
 - Amends: [ADR-0017](0017-structured-jev-state-and-grounded-option-criteria.md)
 - Amended by: [ADR-0020](0020-person-specific-current-understanding.md)
+- Amended by: [ADR-0027](0027-event-scoped-personal-evidence-identity.md)
 
 ## Context
 

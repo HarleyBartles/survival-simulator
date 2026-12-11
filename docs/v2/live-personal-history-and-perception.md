@@ -1,6 +1,6 @@
 # Live personal history and perception
 
-Status: proposed roadmap design, 10 December 2026. This document records a bounded future direction. It is not an implementation plan or approval to expand the current staff-shift slice. Refresh it against merged v2 code, the active roadmap and ADRs before writing the JIT plan. See the [codex and personal knowledge design](codex-and-personal-knowledge-design.md), [simulation invariants](simulation-invariants.md), and ADRs [0012](../decisions/0012-record-observed-co-presence-as-causal-events.md), [0017](../decisions/0017-structured-jev-state-and-grounded-option-criteria.md), [0019](../decisions/0019-time-bounded-person-evidence.md), [0020](../decisions/0020-person-specific-current-understanding.md), [0023](../decisions/0023-persist-scoped-room-visit-requests.md), [0024](../decisions/0024-shared-spatial-geometry-for-simulation-and-display.md), and [0026](../decisions/0026-local-system-one-with-hosted-jev-fallback.md).
+Status: accepted staged design for 7a.2a, refreshed 11 December 2026 against merged provider PR #75 and the implemented evidence identity rule in ADR-0027. This document records bounded owner history only; it does not approve bystander attention, door-state changes, spatial exposure, relationship inference, SLM selection, meal service or outbreak behavior. The implementation plan is [Stage 7a.2a](../../.agents/plans/version-two/07a2a-live-personal-activity-history.md). See the [codex and personal knowledge design](codex-and-personal-knowledge-design.md), [simulation invariants](simulation-invariants.md), and ADRs [0012](../decisions/0012-record-observed-co-presence-as-causal-events.md), [0017](../decisions/0017-structured-jev-state-and-grounded-option-criteria.md), [0019](../decisions/0019-time-bounded-person-evidence.md), [0020](../decisions/0020-person-specific-current-understanding.md), [0023](../decisions/0023-persist-scoped-room-visit-requests.md), [0024](../decisions/0024-shared-spatial-geometry-for-simulation-and-display.md), [0026](../decisions/0026-local-system-one-with-hosted-jev-fallback.md) and [0027](../decisions/0027-event-scoped-personal-evidence-identity.md).
 
 ## Goal
 
@@ -33,6 +33,8 @@ Record the owner's own existing activity outcome when an activity completes, fai
 
 For existing room-visit requests/responses, include only the participants for whom request delivery or response is actually modeled and observed by the relevant owner. An attempted request is not a delivered message. Silence is not a response or proof of vacancy. Do not invent conversation content or witnesses.
 
+The guest's explicit `allow`, `refuse`, or `ignore` selection is their own recorded response; `ignore` is not consent. A response that remains unanswered when its deadline passes creates no guest response evidence. The housekeeper receives only the aggregate fact that permission was not granted, with no disclosure of which occupant answered. An all-occupants-allowed result is recorded only from the existing event that explicitly establishes it.
+
 The slice should reuse the existing owner/time Evidence and understanding interface. Define bounded retrieval and inspect its serialized packet cost against the active provider context budget. ADR-0026 requires exact frozen packets and forbids silent truncation, summarization or repacking. If useful history cannot fit, surface that as a contract/admission design problem for a later decision; do not quietly discard history or alter frozen requests.
 
 ## Atomicity, ordering and privacy
@@ -42,6 +44,8 @@ Commit the source outcome/event, its owner evidence, idempotency identity and an
 Before adding bystander evidence or danger reactions, separately decide stable same-time phases for movement, persistent door state, cue emission/exposure, state effects, observations and frozen decisions. Define simultaneous arrival and door-change semantics rather than inheriting SimPy callback insertion order. This ordering decision is not required to record an actor's own completed activity.
 
 Use stable event/cue/owner identity with database-enforced idempotency. Specify how multiple modalities fuse and how staggered cues are represented. Canonicalize numeric and serialized inputs before hashing or comparing; a raw MySQL JSON round trip is not a canonical fingerprint. Record only event-time inputs needed for replay, not every person's position for every event. Passive observations must not wake everyone.
+
+For the implemented Evidence ledger, ADR-0027 specifies event-scoped identity on `(event, owner, subject_kind, subject_code, predicate)`. Its nullable event deliberately leaves source-less generated history outside that uniqueness rule; transactional service checks still enforce run scope.
 
 ## Validation and open questions
 

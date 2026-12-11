@@ -13,7 +13,7 @@ from world.map_layout import SELECTED_MARKER_RADIUS, grid_capacity, marker_grid_
 from world.models import (Activity, Boundary, DecisionRequest, Evidence, Person,
                           RoomVisitRequest, RoomVisitResponse, Run,
                           StaffTask, WorldEvent)
-from world.knowledge import EvidenceKind
+from world.knowledge import EvidenceKind, EvidencePredicate
 from world.services import (_current_evidence_for_people, _knowledge_for_people,
                             create_room_visit_request, create_run, record_corrective_evidence,
                             route_between, DECISION_CLAIM_LEASE)
@@ -114,6 +114,18 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(first_person_detail["room_visits"][0]["response"],
                          RoomVisitResponse.Status.ALLOWED)
         self.assertNotIn(guests[1].name, str(first_person_detail["room_visits"]))
+        request_facts = [item for item in first_person_detail["known_evidence"]
+                         if item["predicate"] == EvidencePredicate.ROOM_VISIT_REQUEST.value]
+        self.assertEqual(len(request_facts), 1)
+        self.assertEqual(request_facts[0]["subject_kind"], "event")
+        self.assertEqual(request_facts[0]["subject_id"], visit.code)
+        self.assertEqual(request_facts[0]["source_event_sequence"], visit.causal_event.sequence)
+        bystander_detail = self.client.get(
+            reverse("person-detail", args=[run.pk, guests[2].code]),
+        ).json()
+        self.assertFalse(any(item["predicate"] == EvidencePredicate.ROOM_VISIT_REQUEST.value
+                             and item["subject_id"] == visit.code
+                             for item in bystander_detail["known_evidence"]))
 
     @patch("world.middleware.pending_migrations", return_value=["world.0024_example"])
     def test_api_reports_pending_schema_migrations_before_serving_run_data(self, _pending_migrations):
@@ -448,6 +460,11 @@ class HotelRunApiTests(TestCase):
         people = list(run.people.order_by("id")[:2])
         as_of = run.simulation_time + 100
         for person in people:
+            Evidence.objects.create(
+                run=run, owner=person, subject_kind="world", subject_code="road", predicate="status",
+                value="closed", kind=EvidenceKind.REPORTED.value, source=f"road-{person.code}",
+                learned_at=as_of - 40, effective_at=as_of - 40,
+            )
             for ordinal in range(31):
                 Evidence.objects.create(
                     run=run, owner=person, subject_kind="event", subject_code=f"event-{ordinal}",
@@ -465,6 +482,8 @@ class HotelRunApiTests(TestCase):
             evidence_by_person = _knowledge_for_people(run, people, as_of)
 
         self.assertEqual(set(evidence_by_person), {person.code for person in people})
+        current_by_person = _current_evidence_for_people(run, people, as_of)
+        self.assertEqual(set(current_by_person), {person.code for person in people})
         for person in people:
             with self.subTest(person=person.code):
                 records = evidence_by_person[person.code]
@@ -472,6 +491,8 @@ class HotelRunApiTests(TestCase):
                 self.assertTrue(all(item.owner_id == person.code for item in records))
                 self.assertEqual(records[0].source, f"source-{person.code}-01")
                 self.assertEqual(records[-1].source, f"source-{person.code}-30")
+                self.assertIn(f"road-{person.code}",
+                              {item.source for item in current_by_person[person.code]})
 
     def test_codex_endpoint_explains_profile_scales_and_activity_effects(self):
         response = self.client.get(reverse("codex"))

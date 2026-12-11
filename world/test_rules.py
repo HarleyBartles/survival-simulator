@@ -7,8 +7,8 @@ from world.codex import (ActivityName, DecisionOption, PersonState, RoomVisitAcc
                          StaffScheduleName, StaffShiftDefinition, StaffShiftName,
                          StaffDutyStateName, staff_duty_context, staff_work_fits_shift,
                          StaffWorkName, StaffWorkOption, STAFF_SCHEDULE_DEFINITIONS,
-                         STAFF_SHIFT_DEFINITIONS)
-from world.knowledge import EvidenceRecord
+                         STAFF_SHIFT_DEFINITIONS, CODEX)
+from world.knowledge import EvidencePredicate, EvidenceRecord
 from world.rules import (build_options as evaluate_options, build_packet as freeze_packet,
                          project_knowledge, project_understanding)
 
@@ -172,6 +172,13 @@ def road_status(owner, value, learned_at, effective_at, source, *, evidence_id=N
     if correction_of is not None:
         evidence["correction_of_id"] = correction_of
     return evidence
+
+
+class EvidencePredicateVocabularyTests(SimpleTestCase):
+    def test_personal_experience_predicates_have_codex_meanings(self):
+        for predicate in EvidencePredicate:
+            with self.subTest(predicate=predicate.value):
+                self.assertTrue(CODEX[predicate.value].strip())
 
 
 class PersonalUnderstandingTests(SimpleTestCase):

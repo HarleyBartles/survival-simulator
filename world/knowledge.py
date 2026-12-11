@@ -19,6 +19,24 @@ class EvidenceSubjectKind(StrEnum):
     WORLD = "world"
 
 
+class EvidencePredicate(StrEnum):
+    ACTIVITY_OUTCOME = "activity_outcome"
+    ROOM_VISIT_REQUEST = "room_visit_request"
+    ROOM_VISIT_RESPONSE = "room_visit_response"
+    ROOM_VISIT_RESULT = "room_visit_result"
+
+
+class ActivityExperienceOutcome(StrEnum):
+    COMPLETED = "completed"
+    FAILED = "failed"
+    INTERRUPTED = "interrupted"
+
+
+class RoomVisitExperienceOutcome(StrEnum):
+    PERMISSION_NOT_GRANTED = "permission_not_granted"
+    ALL_OCCUPANTS_ALLOWED = "all_occupants_allowed"
+
+
 class ClaimPredicate(StrEnum):
     STATUS = "status"
 

@@ -433,6 +433,11 @@ CODEX = {
     "simulation_time": "Integer simulated seconds since Day 1 00:00, never wall time; 64,800 seconds is Day 1 18:00.",
     "evidence": "A source-attributed record available to one person; learned time is distinct from the world time it describes.",
     "evidence_kind": "Observed, reported, experienced, or generated evidence describes how this person acquired the record.",
+    "activity_outcome": "A person's own completed, failed, or interrupted timed activity; its value identifies the activity and outcome and includes a target or reason only when the source event establishes it.",
+    "activity_outcome_value": "A JSON object with activity_code, outcome (completed, failed, or interrupted), and target_location_code; reason_code is included only when the source event identifies a reason the owner experienced.",
+    "room_visit_request": "A time-bounded housekeeping request to enter a named guest room for a stated purpose; it is delivered only to its requester and each actual occupant and does not imply permission or establish occupancy.",
+    "room_visit_response": "This person's private allow, refuse, or ignore choice for a delivered room-entry request; silence or an unanswered timeout is not a response and reveals no other occupant's choice.",
+    "room_visit_result": "A refusal, timeout, or all-occupants-allowed outcome explicitly delivered to the housekeeper; it does not identify private individual responses unless the source event does.",
     "understanding": "A person-specific projection of time-scoped claims from their own evidence; it preserves support, disagreement, and explicit correction without asserting world truth.",
     "claim_status": "Consistent means all eligible sources for this time-scoped claim agree; disputed means they conflict; corrected means an explicit source-linked correction changed this person's view. None of these statuses asserts world truth.",
     "evidence_correction": "A new evidence record explicitly supersedes one earlier evidence record for the same subject and predicate; the original record remains available.",
@@ -464,8 +469,6 @@ CODEX = {
     "job_code": "The stable identifier for a role in the canonical staff job catalog; its display title and department are derived from that catalog.",
     "department": "The organizational area assigned by the canonical staff job catalog; it does not imply additional authority or room access.",
     "reports_to": "The named direct supervisor this staff member knows; it does not include coworkers or subordinate state.",
-    "room_visit_request": "A time-bounded request for permission to enter this person's own room for a stated purpose; silence is not consent.",
-    "room_visit_response": "This person's private choice to allow, refuse, or ignore a room-entry request; it reveals no other resident's response.",
 }
 
 PRESSURE_DEFINITIONS = {

@@ -93,6 +93,17 @@ def httpx_transport(handler):
 
 
 class DecisionProviderTests(SimpleTestCase):
+    def test_room_visit_terms_sent_to_provider_preserve_guest_room_and_private_response_meanings(self):
+        body, _ = build_decision_body(packet(), "d1:3b")
+        terms = body["state"]["terms"]
+
+        self.assertIn("guest room", terms["room_visit_request"])
+        self.assertIn("requester and each actual occupant", terms["room_visit_request"])
+        self.assertNotIn("this person's own room", terms["room_visit_request"])
+        self.assertIn("allow, refuse, or ignore", terms["room_visit_response"])
+        self.assertIn("silence or an unanswered timeout is not a response", terms["room_visit_response"])
+        self.assertIn("other occupant", terms["room_visit_response"])
+
     def test_provider_for_system_one_returns_a_local_provider(self):
         provider = provider_for("system_one")
 
@@ -679,7 +690,13 @@ class DecisionProviderTests(SimpleTestCase):
         self.assertIn("Use the work key", criteria[typed.options[0].id])
         self.assertIn("without permission to enter", criteria[typed.options[0].id])
         self.assertIn("does not say whether any individual occupant responded", criteria[typed.options[0].id])
-        self.assertNotIn("occupants", str(calls[0]["state"]))
+        self.assertEqual(calls[0]["state"]["room_visit_access"], [{
+            "request_id": "room-visit:clean-room-1:001",
+            "task_id": "clean-room-1",
+            "target_location_id": "room-1",
+            "deadline_at": 65_100,
+            "permission_granted": False,
+        }])
 
     def test_frozen_packet_rejects_an_intention_not_supported_by_activity_pressure(self):
         raw = packet().model_dump(mode="json")

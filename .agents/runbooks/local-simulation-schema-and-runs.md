@@ -14,6 +14,8 @@ Use this runbook whenever starting the local v2 app after pulling code, changing
 
 4. Start or refresh the React dev server, then verify run listing and run detail through the UI. Django derives schema readiness from the migration graph and refuses application routes with HTTP 503 plus pending migration names if the schema is behind. `/api/health/` remains available to explain readiness; do not work around the guard or introduce a second handwritten schema-version constant.
 
+During v2 development, start Django from the repository root with the command in [README](../../README.md), without `--noreload`. If a server already owns port 8011, inspect that process and restart the existing server when it belongs to this checkout; do not start a second listener. The autoreloader may use a parent and child Python process, but only one process should listen on the API port. A `--noreload` process continues serving the Python code it imported at startup and must be restarted after code changes.
+
 ## Local System One provider setup
 
 The default provider for new runs is local d1 System One, with hosted Jev fallback. Provider readiness is reported separately at `GET /api/decision-providers/`; `/api/health/` reports only database and migration readiness. A provider can report `not_loaded` before the first decision and still be usable. The first inference loads the model; readiness does not download or load it.

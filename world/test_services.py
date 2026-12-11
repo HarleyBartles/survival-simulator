@@ -3,29 +3,74 @@ from datetime import timedelta
 from unittest.mock import Mock, patch
 
 from django.db.models import Max
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
 
-from world.codex import (ActivityFailureReason, ActivityKindName, ActivityStageName, ChoiceAnswer,
+from world.codex import (ActivityEventName, ActivityFailureReason, ActivityKindName, ActivityName,
+                         ActivityStageName, ChoiceAnswer,
                          DecisionOption, DecisionPacket, StaffDutyStateName,
+                         StaffJobName, StaffScheduleName,
                          RoomVisitAccessActionName, RoomVisitAccessOption, RoomVisitEventName,
                          RoomVisitResponseActionName, RoomVisitResponseOption,
                          StaffWorkActionName, StaffWorkName, StaffTaskOfferConflictName,
                          StaffScheduleEventName, StaffWorkEventName, StaffWorkOption,
+                         StaffWorkStatusName,
                          STAFF_WORK_DEFINITIONS)
 from world.decision import DecisionError, ScriptedProvider, SystemOneWithJevFallback
 from world.engine import advance_to_next_boundary
-from world.knowledge import EvidenceKind
+from world.knowledge import (ActivityExperienceOutcome, EvidenceKind, EvidencePredicate,
+                             RoomVisitExperienceOutcome)
 from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence, Location, Person,
-                          RoomVisitRequest, RoomVisitResponse, StaffTask, StaffTaskResponse, WorldEvent)
+                          RoomVisitRequest, RoomVisitResponse, Run, StaffTask, StaffTaskResponse, WorldEvent)
 from world.provider_catalog import ProviderAttemptOutcome
 from world.services import (_apply_boundary, _snapshot, advance_run, create_run,
                              create_room_visit_request, freeze_decisions, resolve_decisions,
                              DECISION_CLAIM_LEASE,
                              route_between, serialize_person, _adjacency,
-                             _resolve_one, _validate_staff_task_scope)
+                             _record_activity_experiences, _resolve_one, _validate_staff_task_scope)
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import LIVE_START, ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY
+
+
+class EventEvidenceIdentityTests(TestCase):
+    def test_event_facts_are_unique_without_collapsing_source_less_facts(self):
+        run = create_run(person_count=12, seed=20261210, provider="scripted")
+        owner = run.people.first()
+        source_event = run.events.first()
+        if source_event is None:
+            source_event = WorldEvent.objects.create(
+                run=run,
+                sequence=1,
+                simulation_time=run.simulation_time,
+                kind="test_event",
+            )
+
+        fact = {
+            "run": run,
+            "owner": owner,
+            "subject_kind": "event",
+            "subject_code": "activity-1",
+            "predicate": "activity_outcome",
+            "value": {"outcome": "completed"},
+            "kind": "experienced",
+            "source": "simulation",
+            "learned_at": run.simulation_time,
+            "effective_at": run.simulation_time,
+            "event": source_event,
+        }
+        original = Evidence.objects.create(**fact)
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Evidence.objects.create(**fact)
+
+        distinct_fact = Evidence.objects.create(**{**fact, "predicate": "different_outcome_fact"})
+        self.assertNotEqual(original.pk, distinct_fact.pk)
+
+        source_less = {**fact, "event": None, "predicate": "generated_history"}
+        first_generated = Evidence.objects.create(**source_less)
+        second_generated = Evidence.objects.create(**source_less)
+        self.assertNotEqual(first_generated.pk, second_generated.pk)
 
 
 class BoundaryRecoveryTests(TestCase):
@@ -504,6 +549,254 @@ class BoundaryRecoveryTests(TestCase):
         self.assertEqual(list(boundary.decisions.values_list("person_id", flat=True)), [person.id])
 
 
+class PersonalActivityExperienceTests(TestCase):
+    def _run_with_activity(self, *, activity_code=ActivityName.READ.value, duration=10):
+        run = create_storm_hotel_run(person_count=20, seed=20261210, provider="scripted")
+        owner = run.people.filter(role=Person.Role.GUEST).order_by("id").first()
+        bystander = run.people.filter(role=Person.Role.GUEST).exclude(pk=owner.pk).order_by("id").first()
+        lobby = run.locations.get(code="lobby")
+        owner.location = lobby
+        owner.recreation = 0.9
+        owner.save(update_fields=["location", "recreation"])
+        bystander.location = lobby
+        bystander.save(update_fields=["location"])
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["status"])
+        activity = Activity.objects.create(
+            run=run, person=owner, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=activity_code, status=Activity.Status.RUNNING,
+            origin=lobby, target=lobby, stage=ActivityStageName.SERVICE.value,
+            created_sequence=1, started_at=LIVE_START, due_at=LIVE_START + duration,
+            duration_seconds=duration, remaining_seconds=duration, open_token="history-read",
+        )
+        return run, owner, bystander, activity
+
+    def test_completed_activity_creates_owner_only_experience_before_freezing_next_decision(self):
+        run, owner, bystander, activity = self._run_with_activity()
+        lobby = activity.target
+
+        advance_run(run)
+
+        event = run.events.get(kind=ActivityEventName.COMPLETED.value,
+                               payload__activity_id=activity.pk)
+        evidence = Evidence.objects.get(event=event, owner=owner,
+                                        predicate=EvidencePredicate.ACTIVITY_OUTCOME.value)
+        self.assertEqual(evidence.subject_kind, "event")
+        self.assertEqual(evidence.subject_code, str(activity.pk))
+        self.assertEqual(evidence.kind, EvidenceKind.EXPERIENCED.value)
+        self.assertEqual(evidence.source, event.kind)
+        self.assertEqual(evidence.learned_at, event.simulation_time)
+        self.assertEqual(evidence.effective_at, event.simulation_time)
+        self.assertEqual(evidence.value, {
+            "activity_code": ActivityName.READ.value,
+            "outcome": ActivityExperienceOutcome.COMPLETED.value,
+            "target_location_code": lobby.code,
+        })
+        self.assertFalse(Evidence.objects.filter(event=event, owner=bystander).exists())
+
+        decision = DecisionRequest.objects.get(boundary__run=run, person=owner)
+        self.assertIn({
+            "subject_kind": "event", "subject_id": str(activity.pk),
+            "predicate": EvidencePredicate.ACTIVITY_OUTCOME.value,
+            "value": evidence.value, "kind": EvidenceKind.EXPERIENCED.value,
+            "source": event.kind, "learned_at": event.simulation_time,
+            "effective_at": event.simulation_time, "source_event_sequence": event.sequence,
+            "corrects_event_sequence": None,
+        }, decision.packet["known_evidence"])
+        self.assertFalse(DecisionRequest.objects.filter(boundary__run=run, person=bystander).exists())
+
+        _record_activity_experiences(
+            run=run, events=[event], activities_by_id={str(activity.pk): activity},
+            people_by_id={owner.pk: owner},
+        )
+        evidence.refresh_from_db()
+        self.assertEqual(Evidence.objects.filter(event=event, owner=owner,
+                                                 predicate=EvidencePredicate.ACTIVITY_OUTCOME.value).count(), 1)
+        original_value = evidence.value
+        event.payload = {**event.payload, "activity_code": "a-conflicting-replay"}
+        with self.assertRaisesRegex(ValueError, "Conflicting personal experience"):
+            _record_activity_experiences(
+                run=run, events=[event], activities_by_id={str(activity.pk): activity},
+                people_by_id={owner.pk: owner},
+            )
+        evidence.refresh_from_db()
+        self.assertEqual(evidence.value, original_value)
+
+    def test_failed_activity_records_the_owner_known_outcome(self):
+        run, owner, _bystander, activity = self._run_with_activity(activity_code="not_offered")
+
+        advance_run(run)
+
+        event = run.events.get(kind=ActivityEventName.FAILED.value,
+                               payload__activity_id=activity.pk)
+        evidence = Evidence.objects.get(event=event, owner=owner,
+                                        predicate=EvidencePredicate.ACTIVITY_OUTCOME.value)
+        self.assertEqual(evidence.value, {
+            "activity_code": "not_offered",
+            "outcome": ActivityExperienceOutcome.FAILED.value,
+            "target_location_code": activity.target.code,
+            "reason_code": ActivityFailureReason.OFFERING_UNAVAILABLE.value,
+        })
+
+    def test_travel_arrival_does_not_create_terminal_activity_experience(self):
+        run = create_storm_hotel_run(person_count=20, seed=20261213, provider="scripted")
+        owner = run.people.filter(role=Person.Role.GUEST).order_by("id").first()
+        origin = run.locations.filter(code__startswith="room-").order_by("code").first()
+        owner.location = origin
+        owner.save(update_fields=["location"])
+        target = run.locations.get(code="lobby")
+        route = route_between(_adjacency(run), origin.code, target.code)
+        self.assertGreater(len(route), 1)
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["status"])
+        activity = Activity.objects.create(
+            run=run, person=owner, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.READ.value, status=Activity.Status.RUNNING,
+            origin=origin, target=target, route=route, stage=ActivityStageName.TRAVEL.value,
+            created_sequence=1, started_at=LIVE_START, due_at=LIVE_START + route[0]["seconds"],
+            duration_seconds=10, remaining_seconds=route[0]["seconds"], open_token="history-travel",
+        )
+
+        advance_run(run)
+
+        arrival = run.events.get(kind="person_arrived", payload__activity_id=activity.pk)
+        self.assertFalse(Evidence.objects.filter(event=arrival, owner=owner).exists())
+
+    def test_interrupted_activity_records_its_owner_without_copying_interrupt_reason(self):
+        run, owner, _bystander, activity = self._run_with_activity(duration=100)
+        advance = advance_to_next_boundary
+
+        def advance_with_interruption(state):
+            state["interruptions"] = [{
+                "time": state["simulation_time"] + 5,
+                "sequence": 1,
+                "person_id": owner.code,
+                "reason": "private_interrupt_reason",
+            }]
+            return advance(state)
+
+        with patch("world.services.advance_to_next_boundary", side_effect=advance_with_interruption):
+            advance_run(run)
+
+        event = run.events.get(kind=ActivityEventName.INTERRUPTED.value,
+                               payload__activity_id=activity.pk)
+        evidence = Evidence.objects.get(event=event, owner=owner,
+                                        predicate=EvidencePredicate.ACTIVITY_OUTCOME.value)
+        self.assertEqual(evidence.value, {
+            "activity_code": ActivityName.READ.value,
+            "outcome": ActivityExperienceOutcome.INTERRUPTED.value,
+            "target_location_code": activity.target.code,
+        })
+        self.assertNotIn("private_interrupt_reason", str(evidence.value))
+
+    def test_room_visit_knock_records_the_interrupted_guest_experience_before_freezing_response(self):
+        run = create_storm_hotel_run(person_count=20, seed=20261212, provider="scripted")
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        guest, bystander = list(run.people.filter(role=Person.Role.GUEST).order_by("code")[:2])
+        task = run.staff_tasks.filter(
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+        ).order_by("code").first()
+        room = task.target
+        guest.location = room
+        guest.recreation = 0.9
+        guest.save(update_fields=["location", "recreation"])
+        bystander.location = run.locations.exclude(pk=room.pk).filter(code__startswith="room-").first()
+        bystander.save(update_fields=["location"])
+        housekeeper.location = room
+        housekeeper.save(update_fields=["location"])
+        task.status = StaffTask.Status.CLAIMED
+        task.owner = housekeeper
+        task.save(update_fields=["status", "owner"])
+        housekeeper_activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=Activity.Status.RUNNING, origin=room, target=room, route=[],
+            stage=ActivityStageName.ACCESS_CHECK.value, created_sequence=1,
+            started_at=LIVE_START, due_at=LIVE_START + 600, duration_seconds=600,
+            remaining_seconds=600, open_token=housekeeper.code, staff_task=task,
+        )
+        guest_activity = Activity.objects.create(
+            run=run, person=guest, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.READ.value, status=Activity.Status.RUNNING,
+            origin=room, target=room, route=[], stage=ActivityStageName.SERVICE.value,
+            created_sequence=2, started_at=LIVE_START, due_at=LIVE_START + 240,
+            duration_seconds=1200, remaining_seconds=240, open_token=guest.code,
+        )
+
+        advance_run(run)
+
+        interruption = run.events.get(kind=ActivityEventName.INTERRUPTED.value,
+                                      payload__activity_id=str(guest_activity.pk))
+        evidence = Evidence.objects.get(event=interruption, owner=guest,
+                                        predicate=EvidencePredicate.ACTIVITY_OUTCOME.value)
+        self.assertEqual(interruption.actors, [guest.code])
+        self.assertEqual(evidence.value["outcome"], ActivityExperienceOutcome.INTERRUPTED.value)
+        self.assertFalse(Evidence.objects.filter(event=interruption, owner__in=[housekeeper, bystander]).exists())
+        self.assertFalse(Evidence.objects.filter(
+            event__kind=RoomVisitEventName.ARRIVED.value, owner=housekeeper,
+            predicate=EvidencePredicate.ACTIVITY_OUTCOME.value,
+        ).exists())
+        decision = DecisionRequest.objects.get(boundary__run=run, person=guest)
+        self.assertIn(interruption.sequence, [item["source_event_sequence"]
+                                             for item in decision.packet["known_evidence"]])
+
+    def test_staff_task_completion_records_the_specific_staff_owners_experience(self):
+        run = create_storm_hotel_run(person_count=20, seed=20261211, provider="scripted")
+        owner = run.people.get(job_code=StaffJobName.COOK.value,
+                               staff_schedule_code=StaffScheduleName.OVERNIGHT_COOK_EARLY.value)
+        kitchen = run.locations.get(code="kitchen")
+        owner.location = kitchen
+        owner.save(update_fields=["location"])
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["status"])
+        task = StaffTask.objects.create(
+            run=run, code="history-kitchen-task", template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+            status=StaffWorkStatusName.CLAIMED.value, target=kitchen,
+            available_at=LIVE_START, expires_at=LIVE_START + 3_600, owner=owner,
+        )
+        activity = Activity.objects.create(
+            run=run, person=owner, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code="", status=Activity.Status.RUNNING,
+            origin=kitchen, target=kitchen, route=[], stage=ActivityStageName.SERVICE.value,
+            created_sequence=1, started_at=LIVE_START, due_at=LIVE_START + 10,
+            duration_seconds=10, remaining_seconds=10, open_token="history-staff-task",
+            staff_task=task,
+        )
+
+        advance_run(run)
+
+        event = run.events.get(kind=StaffWorkEventName.COMPLETED.value,
+                               payload__activity_id=activity.pk)
+        evidence = Evidence.objects.get(event=event, owner=owner,
+                                        predicate=EvidencePredicate.ACTIVITY_OUTCOME.value)
+        self.assertEqual(evidence.value["activity_code"], StaffWorkName.KITCHEN_PREPARATION.value)
+        self.assertEqual(evidence.value["outcome"], ActivityExperienceOutcome.COMPLETED.value)
+        self.assertEqual(evidence.value["target_location_code"], kitchen.code)
+
+    def test_evidence_write_failure_rolls_back_activity_and_event_and_retry_records_once(self):
+        run, owner, _bystander, activity = self._run_with_activity()
+        initial_revision = run.revision
+        initial_event_count = run.events.count()
+
+        with patch("world.services.Evidence.objects.bulk_create", side_effect=IntegrityError("simulated")):
+            with self.assertRaises(IntegrityError):
+                advance_run(run)
+
+        run.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(run.revision, initial_revision)
+        self.assertEqual(run.simulation_time, LIVE_START)
+        self.assertEqual(run.events.count(), initial_event_count)
+        self.assertEqual(activity.status, Activity.Status.RUNNING)
+
+        advance_run(run)
+
+        event = run.events.get(kind=ActivityEventName.COMPLETED.value,
+                               payload__activity_id=activity.pk)
+        self.assertEqual(Evidence.objects.filter(event=event, owner=owner,
+                                                 predicate=EvidencePredicate.ACTIVITY_OUTCOME.value).count(), 1)
+
+
 class StaffWorkOpportunityTests(TestCase):
     def _expired_room_visit(self, *, guest_remains_in_room, partial_response=False):
         run = create_storm_hotel_run(person_count=20, seed=20261239, provider="scripted")
@@ -567,17 +860,27 @@ class StaffWorkOpportunityTests(TestCase):
 
     def test_expired_shared_room_packet_says_permission_was_not_granted_without_revealing_answers(self):
         _, housekeeper, guest, _, _, visit, _, _, packet = self._expired_room_visit(
-            guest_remains_in_room=True, partial_response=True,
+            guest_remains_in_room=True, partial_response=False,
         )
-        other_guest = visit.responses.exclude(person=guest).get().person
-
         access_prompt = packet.room_visit_access[0]
 
         self.assertFalse(access_prompt.permission_granted)
         packet_json = packet.model_dump_json()
         self.assertNotIn(guest.code, packet_json)
-        self.assertNotIn(other_guest.code, packet_json)
         self.assertNotIn("no_response_received", packet_json)
+        self.assertFalse(Evidence.objects.filter(
+            owner=guest, predicate=EvidencePredicate.ROOM_VISIT_RESPONSE.value,
+        ).exists())
+        result = Evidence.objects.get(
+            event__kind=RoomVisitEventName.DEADLINE_REACHED.value,
+            owner=housekeeper, predicate=EvidencePredicate.ROOM_VISIT_RESULT.value,
+        )
+        self.assertEqual(result.value, {
+            "request_id": visit.code,
+            "outcome": RoomVisitExperienceOutcome.PERMISSION_NOT_GRANTED.value,
+        })
+        self.assertIn(result.event.sequence,
+                      {item.source_event_sequence for item in packet.known_evidence})
 
     def _answer_boundary(self, boundary, task_people=()):
         task_people = set(task_people)
@@ -1097,9 +1400,19 @@ class StaffWorkOpportunityTests(TestCase):
         self.assertEqual(visit.causal_event.kind, RoomVisitEventName.REQUESTED.value)
         self.assertEqual(visit.causal_event.causal_decision_id, activity.causal_decision_id)
 
+        request_evidence = list(Evidence.objects.filter(
+            event=visit.causal_event, predicate=EvidencePredicate.ROOM_VISIT_REQUEST.value,
+        ).select_related("owner"))
+        self.assertEqual({item.owner_id for item in request_evidence},
+                         {housekeeper.pk, guests[0].pk, guests[1].pk})
+        self.assertNotIn(guests[2].pk, {item.owner_id for item in request_evidence})
+        self.assertTrue(all(item.value["request_id"] == visit.code for item in request_evidence))
+
         boundary = freeze_decisions(run, person_codes=[guest.code for guest in guests])
         requests = {item.person.code: DecisionPacket.model_validate(item.packet)
                     for item in boundary.decisions.select_related("person")}
+        frozen_packets = {item.person.code: item.packet
+                          for item in boundary.decisions.select_related("person")}
         self.assertEqual(set(requests), {guests[0].code, guests[1].code})
         for packet in requests.values():
             response_options = [option for option in packet.options
@@ -1108,10 +1421,12 @@ class StaffWorkOpportunityTests(TestCase):
                              set(RoomVisitResponseActionName))
             self.assertTrue(all(option.request_id == visit.code for option in response_options))
             self.assertNotIn(housekeeper.name, packet.model_dump_json())
+            self.assertIn(visit.causal_event.sequence,
+                          {item.source_event_sequence for item in packet.known_evidence})
         self.assertNotIn(guests[1].name, requests[guests[0].code].model_dump_json())
         self.assertNotIn(guests[0].name, requests[guests[1].code].model_dump_json())
 
-        selected_actions = {guests[0].code: RoomVisitResponseActionName.ALLOW,
+        selected_actions = {guests[0].code: RoomVisitResponseActionName.IGNORE,
                             guests[1].code: RoomVisitResponseActionName.REFUSE}
         for person_code, packet in requests.items():
             decision = boundary.decisions.get(person__code=person_code)
@@ -1125,7 +1440,7 @@ class StaffWorkOpportunityTests(TestCase):
 
         responses = {response.person.code: response.status for response in visit.responses.select_related("person")}
         self.assertEqual(responses, {
-            guests[0].code: RoomVisitResponse.Status.ALLOWED,
+            guests[0].code: RoomVisitResponse.Status.IGNORED,
             guests[1].code: RoomVisitResponse.Status.REFUSED,
         })
         response_events = list(run.events.filter(
@@ -1133,7 +1448,31 @@ class StaffWorkOpportunityTests(TestCase):
         self.assertEqual({event.actors[0] for event in response_events},
                          {guests[0].code, guests[1].code})
         self.assertEqual({event.payload["room_visit_response"] for event in response_events},
-                         {RoomVisitResponseActionName.ALLOW.value, RoomVisitResponseActionName.REFUSE.value})
+                         {RoomVisitResponseActionName.IGNORE.value, RoomVisitResponseActionName.REFUSE.value})
+        for event in response_events:
+            evidence = Evidence.objects.get(
+                event=event, owner__code=event.actors[0],
+                predicate=EvidencePredicate.ROOM_VISIT_RESPONSE.value,
+            )
+            self.assertEqual(evidence.value["action"], event.payload["room_visit_response"])
+            self.assertEqual(evidence.value["request_id"], visit.code)
+            self.assertFalse(Evidence.objects.filter(event=event).exclude(
+                owner__code=event.actors[0],
+            ).exists())
+        self.assertEqual({code: boundary.decisions.get(person__code=code).packet
+                          for code in frozen_packets}, frozen_packets)
+        result = Evidence.objects.get(
+            event__kind=RoomVisitEventName.REFUSED.value,
+            owner=housekeeper, predicate=EvidencePredicate.ROOM_VISIT_RESULT.value,
+        )
+        self.assertEqual(result.value, {
+            "request_id": visit.code,
+            "outcome": RoomVisitExperienceOutcome.PERMISSION_NOT_GRANTED.value,
+        })
+        self.assertFalse(Evidence.objects.filter(
+            event__kind=RoomVisitEventName.REFUSED.value, owner__in=guests,
+            predicate=EvidencePredicate.ROOM_VISIT_RESULT.value,
+        ).exists())
         visit.refresh_from_db()
         task.refresh_from_db()
         activity.refresh_from_db()
@@ -1146,6 +1485,78 @@ class StaffWorkOpportunityTests(TestCase):
                                                          deferred_until__gt=run.simulation_time).exists())
         refusal = run.events.get(kind=RoomVisitEventName.REFUSED.value)
         self.assertEqual(refusal.payload["outcome"], "access_refused")
+        retry_request = run.boundaries.order_by("sequence").last().decisions.get(person=housekeeper)
+        retry_packet = DecisionPacket.model_validate(retry_request.packet)
+        self.assertIn(refusal.sequence,
+                      {item.source_event_sequence for item in retry_packet.known_evidence})
+
+    def test_all_occupants_allowed_is_a_housekeeper_only_aggregate_result(self):
+        run = create_storm_hotel_run(person_count=20, seed=20261246, provider="scripted")
+        housekeeper = run.people.get(job_code="housekeeper")
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code")[:2])
+        task = run.staff_tasks.filter(
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+        ).order_by("code").first()
+        Person.objects.filter(role=Person.Role.GUEST).exclude(
+            pk__in=[guest.pk for guest in guests],
+        ).update(location=run.locations.exclude(pk=task.target_id).filter(code__startswith="room-").first())
+        Person.objects.filter(pk__in=[guest.pk for guest in guests]).update(location=task.target)
+        task.status = StaffTask.Status.CLAIMED
+        task.owner = housekeeper
+        task.save(update_fields=["status", "owner"])
+        activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=task.template_code, status=Activity.Status.WAITING_ACCESS,
+            origin=housekeeper.location, target=task.target, route=[], route_index=0,
+            stage=ActivityStageName.ACCESS_CHECK.value, created_sequence=1,
+            started_at=run.simulation_time, due_at=run.simulation_time + ROOM_VISIT_RESPONSE_WINDOW_SECONDS,
+            duration_seconds=600, remaining_seconds=600, open_token=housekeeper.code,
+            staff_task=task,
+        )
+        visit = create_room_visit_request(
+            run=run, requester=housekeeper, task=task, activity=activity,
+            requested_at=run.simulation_time,
+            arrival_event=WorldEvent.objects.create(
+                run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
+                simulation_time=run.simulation_time, kind=RoomVisitEventName.ARRIVED.value,
+                actors=[housekeeper.code], location=task.target,
+            ),
+        )
+        boundary = freeze_decisions(run, person_codes=[guest.code for guest in guests])
+        for decision in boundary.decisions.select_related("person"):
+            packet = DecisionPacket.model_validate(decision.packet)
+            option = next(item for item in packet.options
+                          if isinstance(item, RoomVisitResponseOption)
+                          and item.action == RoomVisitResponseActionName.ALLOW)
+            decision.answer = {"option_id": option.id}
+            decision.status = DecisionRequest.Status.ANSWERED
+            decision.save(update_fields=["answer", "status"])
+
+        with patch("world.services.Evidence.objects.create", side_effect=IntegrityError("simulated")):
+            with self.assertRaises(IntegrityError):
+                _apply_boundary(boundary.id)
+
+        boundary.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(boundary.status, Boundary.Status.FROZEN)
+        self.assertEqual(activity.status, Activity.Status.WAITING_ACCESS)
+        self.assertFalse(run.events.filter(kind=RoomVisitEventName.RESPONSE_RECORDED.value).exists())
+        self.assertEqual(visit.responses.filter(status=RoomVisitResponse.Status.PENDING).count(), 2)
+
+        _apply_boundary(boundary.id)
+
+        result = Evidence.objects.get(
+            event__kind=RoomVisitEventName.CLEANING_STARTED.value,
+            owner=housekeeper, predicate=EvidencePredicate.ROOM_VISIT_RESULT.value,
+        )
+        self.assertEqual(result.value, {
+            "request_id": visit.code,
+            "outcome": RoomVisitExperienceOutcome.ALL_OCCUPANTS_ALLOWED.value,
+        })
+        self.assertFalse(Evidence.objects.filter(
+            event=result.event, owner__in=guests,
+            predicate=EvidencePredicate.ROOM_VISIT_RESULT.value,
+        ).exists())
 
     def test_staff_task_rejects_a_person_from_another_run(self):
         run = create_run(person_count=12, seed=20261220, provider="scripted")
