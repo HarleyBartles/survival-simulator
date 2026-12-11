@@ -173,7 +173,8 @@ def interpretation_prompt(raw_text, reader_context):
 
 
 def _generate_with_fallback(prompt, validator, *, max_tokens, local_url=None, local_model=None,
-                             hosted_model=None, hosted_api_key=None, timeout=90, transport=None):
+                             hosted_model=None, hosted_api_key=None, timeout=90, transport=None,
+                             hosted_reasoning_effort=None):
     local_url = (local_url or os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")).rstrip("/")
     local_model = local_model or os.environ.get("NOTICE_TEXT_MODEL", LOCAL_NOTICE_MODEL)
     hosted_model = hosted_model or os.environ.get("NOTICE_HOSTED_MODEL", HOSTED_NOTICE_MODEL)
@@ -241,6 +242,8 @@ def _generate_with_fallback(prompt, validator, *, max_tokens, local_url=None, lo
             "temperature": 0.7,
             "max_tokens": max_tokens,
         }
+        if hosted_reasoning_effort is not None and hosted_model == HOSTED_NOTICE_MODEL:
+            body["reasoning_effort"] = hosted_reasoning_effort
         response = None
         started = time.perf_counter()
         try:
@@ -296,6 +299,9 @@ def generate_notice(claims, *, local_url=None, local_model=None, hosted_model=No
         prompt, _structural_error, max_tokens=MAX_NOTICE_OUTPUT_TOKENS,
         local_url=local_url, local_model=local_model, hosted_model=hosted_model,
         hosted_api_key=hosted_api_key, timeout=timeout, transport=transport,
+        # This short text task otherwise spends the small output budget on
+        # reasoning and can return finish_reason=length without notice text.
+        hosted_reasoning_effort="none",
     )
 
 

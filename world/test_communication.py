@@ -58,6 +58,54 @@ class NoticeGenerationTests(unittest.TestCase):
         self.assertEqual([attempt.status for attempt in result.attempts], ["failed", "success"])
         self.assertEqual(len(requests), 2)
 
+    def test_hosted_fallback_disables_reasoning_when_bounded_output_would_be_spent_on_thinking(self):
+        hosted_requests = []
+
+        def respond(request):
+            if request.url.host == "127.0.0.1":
+                return httpx.Response(503, json={"error": "unavailable"})
+            body = json.loads(request.content)
+            hosted_requests.append(body)
+            if body.get("reasoning_effort") == "none":
+                return httpx.Response(200, json={"choices": [{
+                    "finish_reason": "stop",
+                    "message": {"content": "Breakfast unavailable; no reopening time is known."},
+                }]})
+            return httpx.Response(200, json={"choices": [{
+                "finish_reason": "length",
+                "message": {"content": None},
+            }]})
+
+        result = generate_notice(self.claims, transport=httpx.MockTransport(respond),
+                                 hosted_api_key="test-key")
+
+        self.assertEqual(result.provider, "openrouter")
+        self.assertEqual(result.text, "Breakfast unavailable; no reopening time is known.")
+        self.assertEqual(hosted_requests[0]["max_tokens"], 80)
+        self.assertEqual(hosted_requests[0]["reasoning_effort"], "none")
+
+    def test_custom_hosted_model_does_not_receive_qwen_specific_reasoning_setting(self):
+        hosted_requests = []
+
+        def respond(request):
+            if request.url.host == "127.0.0.1":
+                return httpx.Response(503, json={"error": "unavailable"})
+            body = json.loads(request.content)
+            hosted_requests.append(body)
+            if "reasoning_effort" in body:
+                return httpx.Response(400, json={"error": "unsupported_parameter"})
+            return httpx.Response(200, json={"choices": [{"message": {
+                "content": "Breakfast unavailable; reopening time is unknown."
+            }}]})
+
+        result = generate_notice(self.claims, hosted_model="custom/model",
+                                 transport=httpx.MockTransport(respond), hosted_api_key="test-key")
+
+        self.assertEqual(result.provider, "openrouter")
+        self.assertEqual(result.model, "custom/model")
+        self.assertEqual(result.text, "Breakfast unavailable; reopening time is unknown.")
+        self.assertNotIn("reasoning_effort", hosted_requests[0])
+
     def test_over_limit_text_is_not_truncated_and_total_failure_is_auditable(self):
         oversized = " ".join(f"word{index}" for index in range(MAX_NOTICE_WORDS + 1))
         hosted_outputs = []
