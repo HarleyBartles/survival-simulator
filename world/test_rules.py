@@ -16,7 +16,7 @@ from world.codex import (ActivityName, ActivityInterruptionContext, ActivityStag
 from world.codex import meal_seat_wait_seconds
 from world.knowledge import EvidencePredicate, EvidenceRecord
 from world.rules import (build_options as evaluate_options, build_packet as freeze_packet,
-                         project_knowledge, project_understanding)
+                         activity_duration_seconds, project_knowledge, project_understanding)
 
 
 def build_options(person, locations, reachable_location_codes=None, **kwargs):
@@ -1088,6 +1088,48 @@ class DriveDrivenOptionsTests(SimpleTestCase):
                                if isinstance(option, DecisionOption)})
         self.assertIn("rest", {option.activity_code for option in build_options(above, locations)
                                if isinstance(option, DecisionOption)})
+
+    def test_sleep_requires_fatigue_and_the_guest_assigned_bedroom(self):
+        locations = hotel_locations()
+        locations[0]["activities"].append("sleep")
+        locations[0]["sleeping_capacity"] = 3
+        tired = guest(needs={"hunger": 0.0, "thirst": 0.0, "fatigue": 0.8,
+                             "recreation": 0.0, "danger": 0.0})
+        rested = tired.model_copy(update={"needs": {**tired.needs, "fatigue": 0.449}})
+        unassigned = tired.model_copy(update={"party_code": None, "location_id": "room-unassigned",
+                                              "known_location_codes": ["room-unassigned"]})
+        unassigned_location = {**locations[0], "id": "room-unassigned", "party_code": None}
+
+        tired_options = build_options(tired, locations)
+        rested_options = build_options(rested, locations)
+        unassigned_options = build_options(unassigned, [unassigned_location])
+
+        self.assertIn("sleep", {option.activity_code for option in tired_options
+                                 if isinstance(option, DecisionOption)})
+        self.assertNotIn("sleep", {option.activity_code for option in rested_options
+                                    if isinstance(option, DecisionOption)})
+        self.assertNotIn("sleep", {option.activity_code for option in unassigned_options
+                                    if isinstance(option, DecisionOption)})
+
+    def test_sleep_duration_is_frozen_by_run_person_and_choice_time(self):
+        person = guest(needs={"hunger": 0.0, "thirst": 0.0, "fatigue": 0.8,
+                              "recreation": 0.0, "danger": 0.0})
+        duration = activity_duration_seconds(ActivityName.SLEEP, person, 64_800, 61311)
+        repeated = activity_duration_seconds(ActivityName.SLEEP, person, 64_800, 61311)
+        other_run = activity_duration_seconds(ActivityName.SLEEP, person, 64_800, 61312)
+        other_time = activity_duration_seconds(ActivityName.SLEEP, person, 68_400, 61311)
+
+        self.assertEqual(duration, repeated)
+        self.assertNotEqual(duration, other_run)
+        self.assertNotEqual(duration, other_time)
+        self.assertGreaterEqual(duration, 6 * 3_600)
+        self.assertLessEqual(duration, 9 * 3_600)
+        locations = hotel_locations()
+        locations[0].update(activities=["sleep"], sleeping_capacity=3)
+        sleep_option = next(option for option in build_options(person, locations, simulation_time=64_800,
+                                                              run_seed=61311)
+                            if isinstance(option, DecisionOption) and option.activity_code == "sleep")
+        self.assertEqual(sleep_option.estimated_duration_seconds, duration)
 
     def test_shelter_requires_a_real_offering_and_perceived_danger_threshold(self):
         locations = hotel_locations() + [

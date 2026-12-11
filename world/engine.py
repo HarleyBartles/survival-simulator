@@ -215,6 +215,7 @@ def advance_to_next_boundary(snapshot):
                 destination = locations.get(segment["to"])
                 if (not staff_task and segment["to"] == activity["target_location_id"]
                         and destination is not None
+                        and destination.get("sleeping_capacity") is not None
                         and not personal_room_use_allowed(
                             role=person["role"], party_code=person.get("party_code"),
                             location=destination)):

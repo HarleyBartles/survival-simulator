@@ -1536,7 +1536,6 @@ class PersonalActivityExperienceTests(TestCase):
             "corrects_event_sequence": None,
         }, decision.packet["known_evidence"])
         self.assertFalse(DecisionRequest.objects.filter(boundary__run=run, person=bystander).exists())
-
         _record_activity_experiences(
             run=run, events=[event], activities_by_id={str(activity.pk): activity},
             people_by_id={owner.pk: owner},
@@ -1553,6 +1552,43 @@ class PersonalActivityExperienceTests(TestCase):
             )
         evidence.refresh_from_db()
         self.assertEqual(evidence.value, original_value)
+
+    def test_open_sleep_suppresses_routine_need_decisions_and_keeps_wake_time_on_snapshot(self):
+        run = create_storm_hotel_run(person_count=20, seed=20261211, provider="scripted")
+        owner = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        bedroom = run.locations.get(party_code=owner.party_code)
+        owner.location = bedroom
+        owner.fatigue = 0.8
+        owner.hunger = 0.299
+        owner.thirst = 0.249
+        owner.recreation = 0.449
+        owner.save(update_fields=["location", "fatigue", "hunger", "thirst", "recreation"])
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["status"])
+        wake_at = run.simulation_time + 7 * 3_600
+        activity = Activity.objects.create(
+            run=run, person=owner, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.SLEEP.value, status=Activity.Status.RUNNING,
+            origin=bedroom, target=bedroom, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=90,
+            started_at=run.simulation_time, due_at=wake_at,
+            duration_seconds=7 * 3_600, remaining_seconds=7 * 3_600, open_token=owner.code,
+        )
+
+        boundary = freeze_decisions(run, person_codes=[owner.code],
+                                    allow_open_activity_person_codes=[owner.code])
+        advance_run(run)
+        run.refresh_from_db()
+        activity.refresh_from_db()
+        snapshot = _snapshot(run)
+
+        self.assertIsNone(boundary)
+        self.assertGreater(run.simulation_time, LIVE_START)
+        self.assertEqual(activity.status, Activity.Status.RUNNING)
+        self.assertFalse(DecisionRequest.objects.filter(boundary__run=run, person=owner).exists())
+        saved = next(item for item in snapshot["activities"] if item["id"] == activity.pk)
+        self.assertEqual(saved["due_at"], wake_at)
+        self.assertEqual(saved["remaining_seconds"], wake_at - run.simulation_time)
 
     def test_failed_activity_records_the_owner_known_outcome(self):
         run, owner, _bystander, activity = self._run_with_activity(activity_code="not_offered")
