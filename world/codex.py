@@ -7,14 +7,15 @@ from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictInt, field
                       model_validator)
 
 from world.knowledge import KnownEvidence, KnownUnderstanding
-from world.scenario_contract import LIVE_START, MEAL_WINDOWS, SECONDS_PER_DAY
+from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
+                                     MEAL_SLOT_CAPACITY_VALUES, MEAL_WINDOWS, SECONDS_PER_DAY)
 
 
 CONTRACT_VERSION = 30
 CONTRACT_ID = "hotel-person-decision"
 
-STANDARD_MEAL_PORTION_CAP = 4
-MAX_EXPERIMENTAL_MEAL_PORTIONS = 5
+DEFAULT_MEAL_SLOT_CAPACITY = 4
+DEFAULT_MEAL_PREPARATION_SECONDS = 15 * 60
 
 
 class PressureName(StrEnum):
@@ -91,8 +92,7 @@ class MealRequestStatusName(StrEnum):
     CANCELLED = "cancelled"
 
 
-class MealBatchStatusName(StrEnum):
-    AVAILABLE = "available"
+class MealPreparationStatusName(StrEnum):
     PREPARING = "preparing"
     PAUSED = "paused"
     COMPLETE = "complete"
@@ -100,18 +100,13 @@ class MealBatchStatusName(StrEnum):
     CANCELLED = "cancelled"
 
 
-class MealBatchPolicyName(StrEnum):
-    FIXED_FOUR = "fixed_four"
-    SKILL_BROAD = "skill_broad"
-    SKILL_CENTERED = "skill_centered"
-
-
 class MealServiceEventName(StrEnum):
     ORDER_PLACED = "meal_order_placed"
     WINDOW_CLOSED = "meal_service_window_closed"
-    BATCH_CREATED = "meal_batch_created"
+    ORDER_ASSIGNED = "meal_order_assigned_to_cook"
     PREPARATION_STARTED = "meal_preparation_started"
-    PORTIONS_READY = "meal_portions_ready"
+    PREPARATION_PAUSED = "meal_preparation_paused"
+    ORDER_READY = "meal_order_ready"
     SERVED = "meal_served"
     REQUEST_CANCELLED = "meal_request_cancelled"
     SEAT_QUEUE_JOINED = "meal_seat_queue_joined"
@@ -458,11 +453,6 @@ class TraitDefinition(TypedModel):
     mechanical_effect: str
 
 
-class MealBatchPolicyDefinition(TypedModel):
-    meaning: str
-    portion_mapping: str
-
-
 class StaffJobDefinition(TypedModel):
     title: str
     department: DepartmentName
@@ -518,7 +508,6 @@ class StaffWorkDefinition(TypedModel):
     duration_seconds: int = Field(gt=0, strict=True)
     review_interval_seconds: int = Field(gt=0, strict=True)
     creation_mode: StaffWorkCreationModeName = StaffWorkCreationModeName.SCHEDULED
-    max_portions: int | None = Field(default=None, gt=0, strict=True)
     demand_expiry_seconds: int | None = Field(default=None, gt=0, strict=True)
     first_available_at: int = Field(default=LIVE_START, ge=0, strict=True)
     recurrence_interval_seconds: int | None = Field(default=None, gt=0, strict=True)
@@ -528,12 +517,10 @@ class StaffWorkDefinition(TypedModel):
     @model_validator(mode="after")
     def target_definition_matches_scope(self):
         if self.creation_mode == StaffWorkCreationModeName.DEMAND_DRIVEN:
-            if self.max_portions is None:
-                raise ValueError("demand-driven work requires a bounded portion capacity")
             if (self.demand_expiry_seconds is None or self.recurrence_interval_seconds is not None
                     or self.occurrence_count is not None):
                 raise ValueError("demand-driven work cannot declare recurring occurrences")
-        elif (self.demand_expiry_seconds is not None or self.max_portions is not None
+        elif (self.demand_expiry_seconds is not None
               or self.recurrence_interval_seconds is None or self.occurrence_count is None):
             raise ValueError("scheduled work requires recurrence and occurrence count")
         if (self.target_scope == StaffWorkTargetScopeName.FIXED_LOCATION
@@ -650,7 +637,9 @@ CODEX = {
     "remaining_shift_seconds": "Seconds remaining until this person's scheduled shift ends; absent while off duty.",
     "staff_work_commitment": "Shift duty is real, suitable work accepted during a scheduled shift; voluntary help is a choice to take outstanding work while off duty and does not count as scheduled coverage.",
     "may_precede_due_work": "A typed activity policy allowing one bounded pressure or safety action to happen before already-due shift work; the worker is reconsidered at that activity's expected completion.",
-    "staff_work_demand": "A person-scoped aggregate of the meal orders assigned to this cook task, including their count and oldest wait age; it contains no diner identities or private need values.",
+    "staff_work_demand": "A person-scoped aggregate of queued orders and current cook-slot capacity, including oldest wait age and preparation time; it contains no diner identities or private need values.",
+    "meal_slot_capacity": "Maximum number of separate meal orders one cook can prepare concurrently while committed to an accepted kitchen task.",
+    "meal_preparation_seconds": "Simulated seconds each separate meal order takes to prepare; this is independent of cook slot count and provider latency.",
     "staff_break_activity": "A fatigue or recreation activity in a staff-only setting that an on-shift employee may choose only while their break window is open; this does not interrupt active work.",
     "meal_service_window": "A half-open simulated-time period when guest meal service accepts new requests; staff meals use the person's own scheduled break window.",
     "job_code": "The stable identifier for a role in the canonical staff job catalog; its display title and department are derived from that catalog.",
@@ -804,27 +793,11 @@ TRAIT_DEFINITIONS = {
                                                  zero="Prefers solitude", one="Prefers company",
                                                  mechanical_effect="informs choice only"),
     TraitName.COOKING_SKILL: TraitDefinition(
-        meaning="Stable normalized ability to prepare meal portions in one cook task",
-        zero="Least modeled batch capacity",
-        one="Most modeled batch capacity",
-        mechanical_effect=("For an accepted cook task, determines its maximum meal portions under the "
-                           "current meal_batch_policy; it does not change cooking time, food quality or job eligibility."),
-    ),
-}
-MEAL_BATCH_POLICY_DEFINITIONS = {
-    MealBatchPolicyName.FIXED_FOUR: MealBatchPolicyDefinition(
-        meaning="Every accepted cook task claims up to four oldest pending meal requests.",
-        portion_mapping="Exactly four portions maximum, independent of cooking skill.",
-    ),
-    MealBatchPolicyName.SKILL_BROAD: MealBatchPolicyDefinition(
-        meaning="Cooking skill controls the maximum batch size using the broad experimental curve.",
-        portion_mapping=("For normalized skill s in [0,1], cap = 1 + floor(4s + 0.5), clamped to the "
-                         "task maximum; endpoints map 0 to 1 and 1 to 5, midpoint maps to 3."),
-    ),
-    MealBatchPolicyName.SKILL_CENTERED: MealBatchPolicyDefinition(
-        meaning="Cooking skill controls the maximum batch size using the fixed-four-centered experimental curve.",
-        portion_mapping=("For normalized skill s in [0,1], cap = 3 + floor(2s + 0.5), clamped to the "
-                         "task maximum; endpoints map 0 to 3 and 1 to 5, midpoint maps to 4."),
+        meaning="Stable normalized ability that may influence how many separate orders a cook can manage concurrently",
+        zero="Lowest candidate concurrent-order capacity",
+        one="Highest candidate concurrent-order capacity",
+        mechanical_effect=("Candidate input to per-cook order-slot capacity only after fixed-capacity evaluation; "
+                           "it does not change per-order preparation time, food quality or job eligibility."),
     ),
 }
 CONDITION_DEFINITIONS = {
@@ -937,12 +910,12 @@ def meal_service_windows_for(person):
 
 STAFF_WORK_DEFINITIONS = {
     StaffWorkName.KITCHEN_PREPARATION: StaffWorkDefinition(
-        meaning="Prepare a bounded batch of meals requested by diners.",
+        meaning="Prepare diner orders in the cook's independently timed open order slots.",
         eligible_jobs=(StaffJobName.COOK,), target_scope=StaffWorkTargetScopeName.FIXED_LOCATION,
-        location_code="kitchen", duration_seconds=1_800,
+        location_code="kitchen", duration_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
         review_interval_seconds=900, creation_mode=StaffWorkCreationModeName.DEMAND_DRIVEN,
-        max_portions=MAX_EXPERIMENTAL_MEAL_PORTIONS, demand_expiry_seconds=SECONDS_PER_DAY,
-        completion_outcome="Requested meal portions prepared for the linked diners.",
+        demand_expiry_seconds=SECONDS_PER_DAY,
+        completion_outcome="All currently assigned meal orders finished preparation.",
     ),
     StaffWorkName.GUEST_ROOM_CLEANING: StaffWorkDefinition(
         meaning="Clean this guest room.",
@@ -1137,8 +1110,12 @@ class DecisionOption(TypedModel):
 
 
 class StaffWorkDemandContext(TypedModel):
-    outstanding_meal_orders: StrictInt = Field(gt=0)
+    pending_orders: StrictInt = Field(ge=0)
+    orders_in_preparation: StrictInt = Field(ge=0)
     oldest_wait_seconds: StrictInt = Field(ge=0)
+    free_slots: StrictInt = Field(ge=0)
+    slot_capacity: StrictInt = Field(ge=1, le=6)
+    preparation_seconds: StrictInt = Field(gt=0)
 
 
 class StaffWorkOption(TypedModel):
@@ -1222,8 +1199,8 @@ class DecisionPacket(TypedModel):
     contract_id: str
     contract_version: StrictInt
     simulation_time: int = Field(ge=0)
-    meal_batch_policy: MealBatchPolicyName
-    meal_batch_policy_definitions: dict[MealBatchPolicyName, MealBatchPolicyDefinition]
+    meal_slot_capacity: StrictInt = Field(ge=1, le=6)
+    meal_preparation_seconds: StrictInt = Field(gt=0)
     terms: dict[str, str]
     person: PersonState
     active_activity: "ActivityInterruptionContext | None" = None
@@ -1448,6 +1425,20 @@ class DecisionPacket(TypedModel):
                 or set(direct_report_ids) != offer_target_ids):
             raise ValueError("direct-report context must match task offer choices")
         return self
+
+    @field_validator("meal_slot_capacity")
+    @classmethod
+    def meal_slot_capacity_is_declared(cls, value):
+        if value not in MEAL_SLOT_CAPACITY_VALUES:
+            raise ValueError("meal slot capacity must be a declared experiment value")
+        return value
+
+    @field_validator("meal_preparation_seconds")
+    @classmethod
+    def meal_preparation_duration_is_declared(cls, value):
+        if value not in MEAL_PREPARATION_DURATION_OPTIONS_SECONDS:
+            raise ValueError("meal preparation duration must be a declared experiment value")
+        return value
 
     @field_validator("contract_id")
     @classmethod

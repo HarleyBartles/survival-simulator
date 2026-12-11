@@ -1,6 +1,6 @@
 # ADR-0032: Assign meal batches after cook acceptance
 
-- Status: Accepted
+- Status: Amended by [ADR-0034](0034-independent-meal-preparation-slots.md); typed service-location and cook-ownership decisions remain active
 - Date: 2026-12-11
 - Supersedes: None
 - Amends: [ADR-0029](0029-durable-demand-backed-meal-service.md), [ADR-0031](0031-purposeful-meal-seat-waiting.md)

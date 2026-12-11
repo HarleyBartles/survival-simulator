@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          CONTRACT_VERSION, INTENTION_DEFINITIONS, MEAL_SERVICE_WINDOWS,
+                         DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
                          PRESSURE_DEFINITIONS, SETTING_DEFINITIONS,
                          PRESSURE_DEFERRAL_POLICY,
                          TRAIT_DEFINITIONS, serialize_catalog)
@@ -18,6 +19,8 @@ from world.middleware import pending_migrations
 from world.provider_catalog import (DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER,
                                     DecisionProviderCode)
 from world.provider_readiness import decision_provider_readiness
+from world.scenario_contract import (MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
+                                     MEAL_SLOT_CAPACITY_VALUES)
 from world.services import (advance_run, clock_label, create_run, resolve_decisions,
                             serialize_person, serialize_run)
 from world.scenario import MAX_PERSON_COUNT, MINIMUM_PERSON_COUNT
@@ -87,6 +90,16 @@ def decision_providers(request):
     return JsonResponse({"default_provider": DEFAULT_DECISION_PROVIDER.value, "providers": providers})
 
 
+@require_http_methods(["GET"])
+def scenario_configuration(request):
+    return JsonResponse({
+        "meal_slot_capacity_values": MEAL_SLOT_CAPACITY_VALUES,
+        "meal_preparation_duration_seconds": MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
+        "default_meal_slot_capacity": DEFAULT_MEAL_SLOT_CAPACITY,
+        "default_meal_preparation_seconds": DEFAULT_MEAL_PREPARATION_SECONDS,
+    })
+
+
 @csrf_exempt
 @require_http_methods(["GET", "POST"])
 def run_list(request):
@@ -94,22 +107,28 @@ def run_list(request):
         return JsonResponse({"runs": [{"id": item.pk, "scenario": item.scenario, "status": item.status,
                                        "simulation_time": item.simulation_time,
                                        "clock": clock_label(item.simulation_time), "provider": item.provider,
-                                       "seed": item.seed, "meal_batch_policy": item.meal_batch_policy}
+                                       "seed": item.seed, "meal_slot_capacity": item.meal_slot_capacity,
+                                       "meal_preparation_seconds": item.meal_preparation_seconds}
                               for item in Run.objects.order_by("-id")[:50]]})
     try:
         body = _body(request)
         provider = body.get("provider", DEFAULT_DECISION_PROVIDER.value)
         person_count = body.get("person_count", 12)
+        meal_slot_capacity = body.get("meal_slot_capacity", DEFAULT_MEAL_SLOT_CAPACITY)
+        meal_preparation_seconds = body.get("meal_preparation_seconds", DEFAULT_MEAL_PREPARATION_SECONDS)
         seed = body.get("seed")
         if not isinstance(provider, str) or provider not in {code.value for code in DECISION_PROVIDER_CATALOG}:
             raise DecisionError("invalid_provider", "Provider must be selected from the decision provider catalog")
-        if type(person_count) is not int or (seed is not None and type(seed) is not int):
-            raise ValueError("person_count must be an integer and a supplied seed must be an integer")
+        if (type(person_count) is not int or type(meal_slot_capacity) is not int
+                or type(meal_preparation_seconds) is not int or (seed is not None and type(seed) is not int)):
+            raise ValueError("person count, meal settings and any supplied seed must be integers")
         if not MINIMUM_PERSON_COUNT <= person_count <= MAX_PERSON_COUNT:
             raise ValueError(f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_PERSON_COUNT}")
         if seed is not None and not 0 <= seed < 2**31:
             raise ValueError("seed must be an integer from 0 through 2147483647")
-        run = create_run(person_count=person_count, seed=seed, provider=provider)
+        run = create_run(person_count=person_count, seed=seed, provider=provider,
+                         meal_slot_capacity=meal_slot_capacity,
+                         meal_preparation_seconds=meal_preparation_seconds)
         return JsonResponse(serialize_run(run), status=201)
     except (DecisionError, ValueError, DatabaseError) as error:
         return _error(error)

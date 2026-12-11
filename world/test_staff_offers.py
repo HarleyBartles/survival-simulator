@@ -13,7 +13,7 @@ from world.codex import (STAFF_WORK_DEFINITIONS, ActivityKindName, ActivityName,
                          StaffTaskOfferExpiryOutcomeName, StaffWorkActionName, StaffWorkEventName,
                          StaffWorkName)
 from world.decision import MAX_JEV_REQUEST_BYTES, DecisionError, JevProvider
-from world.models import Activity, Boundary, DecisionRequest, MealRequest, Person, StaffTask, WorldEvent
+from world.models import Activity, Boundary, DecisionRequest, MealPreparation, MealRequest, Person, StaffTask, WorldEvent
 from world.scenario import create_storm_hotel_run
 from world.services import _apply_boundary, _ensure_meal_work, advance_run, freeze_decisions
 from world.test_staff_fixtures import add_kitchen_work_fixture
@@ -308,7 +308,7 @@ class StaffTaskOfferPacketTests(TestCase):
             sequence=1, status=MealRequestStatusName.PENDING.value, causal_event=source_event,
         )
         self.assertIn("staff-cook-1", _ensure_meal_work(run))
-        self.assertIsNone(request.batch_id)
+        self.assertFalse(MealPreparation.objects.filter(request=request).exists())
         task = run.staff_tasks.get(template_code=StaffWorkName.KITCHEN_PREPARATION.value)
         chef = run.people.get(code="staff-head-chef")
 
@@ -333,16 +333,13 @@ class StaffTaskOfferPacketTests(TestCase):
 
         request.refresh_from_db()
         task.refresh_from_db()
-        batch = run.meal_batches.get()
         self.assertEqual(task.owner.code, "staff-cook-1")
         self.assertEqual(task.meal_service_location_id, restaurant.pk)
-        self.assertEqual(request.batch_id, batch.pk)
-        self.assertEqual(batch.task_id, task.pk)
-        self.assertEqual(batch.task.owner_id, task.owner_id)
-        batch_event = batch.causal_event
+        request.refresh_from_db()
+        self.assertEqual(request.status, MealRequestStatusName.PENDING.value)
+        self.assertFalse(MealPreparation.objects.filter(request=request).exists())
         accepted_event = run.events.get(kind=StaffWorkEventName.OFFER_ACCEPTED.value)
-        self.assertEqual(batch_event.causal_event_sequence, accepted_event.sequence)
-        self.assertEqual(batch_event.payload["cook_person_id"], "staff-cook-1")
+        self.assertEqual(task.causal_event_id, accepted_event.pk)
 
     def test_supervisor_offer_reserves_task_without_claim_and_notifies_idle_recipient(self):
         chef = self.run.people.get(code="staff-head-chef")

@@ -2,15 +2,18 @@ from django.db import models
 from django.db.models import F, Q
 
 from world.codex import (ActivityKindName, ActivityStageName, ActivityStatusName, ActivityWaitReasonName,
-                         MAX_EXPERIMENTAL_MEAL_PORTIONS, STANDARD_MEAL_PORTION_CAP,
-                         MealBatchPolicyName, MealBatchStatusName, MealRequestStatusName, MealWindowName, SettingName,
+                         DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
+                         MealPreparationStatusName,
+                         MealRequestStatusName, MealWindowName, SettingName,
                          RoomVisitResponseStatusName, RoomVisitStatusName,
                          StaffJobName, StaffScheduleName, StaffWorkName, StaffWorkStatusName,
                          STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS)
 from world.knowledge import EVIDENCE_KIND_CHOICES, EVIDENCE_SUBJECT_KIND_CHOICES
 from world.pressures import PRESSURE_DECIMAL_PLACES
 from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER
-from world.scenario_contract import BOOTSTRAP_RULESET_ID
+from world.scenario_contract import (BOOTSTRAP_RULESET_ID,
+                                     MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
+                                     MEAL_SLOT_CAPACITY_VALUES)
 
 
 def current_bootstrap_ruleset_id():
@@ -30,10 +33,13 @@ class Run(models.Model):
     revision = models.PositiveIntegerField(default=0)
     seed = models.PositiveIntegerField(default=1)
     bootstrap_ruleset = models.CharField(max_length=80, default=current_bootstrap_ruleset_id)
-    meal_batch_policy = models.CharField(
-        max_length=24,
-        choices=[(item.value, item.value.replace("_", " ").title()) for item in MealBatchPolicyName],
-        default=MealBatchPolicyName.FIXED_FOUR.value,
+    meal_slot_capacity = models.PositiveSmallIntegerField(
+        choices=[(value, str(value)) for value in MEAL_SLOT_CAPACITY_VALUES],
+        default=DEFAULT_MEAL_SLOT_CAPACITY,
+    )
+    meal_preparation_seconds = models.PositiveSmallIntegerField(
+        choices=[(value, str(value)) for value in MEAL_PREPARATION_DURATION_OPTIONS_SECONDS],
+        default=DEFAULT_MEAL_PREPARATION_SECONDS,
     )
     provider = models.CharField(
         max_length=16,
@@ -272,40 +278,6 @@ class StaffTask(models.Model):
         indexes = [models.Index(fields=["run", "status", "available_at"])]
 
 
-class MealBatch(models.Model):
-    class Status(models.TextChoices):
-        AVAILABLE = MealBatchStatusName.AVAILABLE.value, "Available"
-        PREPARING = MealBatchStatusName.PREPARING.value, "Preparing"
-        PAUSED = MealBatchStatusName.PAUSED.value, "Paused"
-        COMPLETE = MealBatchStatusName.COMPLETE.value, "Complete"
-        FAILED = MealBatchStatusName.FAILED.value, "Failed"
-        CANCELLED = MealBatchStatusName.CANCELLED.value, "Cancelled"
-
-    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="meal_batches")
-    code = models.CharField(max_length=100)
-    service_location = models.ForeignKey(Location, on_delete=models.PROTECT,
-                                         related_name="meal_batches")
-    sequence = models.PositiveIntegerField()
-    status = models.CharField(max_length=16, choices=Status.choices, default=Status.AVAILABLE)
-    created_at = models.PositiveBigIntegerField()
-    portion_cap = models.PositiveSmallIntegerField(default=STANDARD_MEAL_PORTION_CAP)
-    task = models.OneToOneField(StaffTask, on_delete=models.PROTECT, related_name="meal_batch")
-    causal_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT,
-                                     related_name="meal_batches")
-    prepared_at = models.PositiveBigIntegerField(null=True, blank=True)
-
-    class Meta:
-        constraints = [
-            models.UniqueConstraint(fields=["run", "code"], name="unique_run_meal_batch_code"),
-            models.UniqueConstraint(fields=["run", "sequence"], name="unique_run_meal_batch_sequence"),
-            models.CheckConstraint(
-                condition=Q(portion_cap__gte=1, portion_cap__lte=MAX_EXPERIMENTAL_MEAL_PORTIONS),
-                name="meal_batch_portion_cap_in_range",
-            ),
-        ]
-        indexes = [models.Index(fields=["run", "status", "sequence"])]
-
-
 class MealRequest(models.Model):
     class Status(models.TextChoices):
         PENDING = MealRequestStatusName.PENDING.value, "Pending"
@@ -326,8 +298,6 @@ class MealRequest(models.Model):
     requested_at = models.PositiveBigIntegerField()
     sequence = models.PositiveIntegerField()
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
-    batch = models.ForeignKey(MealBatch, on_delete=models.PROTECT, null=True, blank=True,
-                              related_name="requests")
     causal_decision = models.ForeignKey("DecisionRequest", on_delete=models.SET_NULL,
                                         null=True, blank=True, related_name="meal_requests")
     causal_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT,
@@ -354,19 +324,69 @@ class MealRequest(models.Model):
                                           MealRequestStatusName.CANCELLED.value], served_at__isnull=True)),
                 name="meal_request_served_time_matches_status",
             ),
-            models.CheckConstraint(
-                condition=(Q(status__in=[MealRequestStatusName.PREPARING.value,
-                                         MealRequestStatusName.READY.value,
-                                         MealRequestStatusName.SERVED.value], batch__isnull=False)
-                           | Q(status__in=[MealRequestStatusName.PENDING.value,
-                                          MealRequestStatusName.CANCELLED.value])),
-                name="meal_request_batch_matches_status",
-            ),
         ]
         indexes = [
             models.Index(fields=["run", "status", "requested_at", "sequence"]),
-            models.Index(fields=["batch", "status", "sequence"]),
         ]
+
+
+class MealCookSlot(models.Model):
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="meal_cook_slots")
+    cook = models.ForeignKey(Person, on_delete=models.PROTECT, related_name="meal_cook_slots")
+    slot_number = models.PositiveSmallIntegerField()
+    current_preparation = models.OneToOneField(
+        "MealPreparation", on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="occupied_slot",
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "cook", "slot_number"],
+                                    name="unique_run_cook_meal_slot"),
+            models.CheckConstraint(condition=Q(slot_number__gte=1, slot_number__lte=6),
+                                   name="meal_cook_slot_number_in_range"),
+        ]
+
+
+class MealPreparation(models.Model):
+    class Status(models.TextChoices):
+        PREPARING = MealPreparationStatusName.PREPARING.value, "Preparing"
+        PAUSED = MealPreparationStatusName.PAUSED.value, "Paused"
+        COMPLETE = MealPreparationStatusName.COMPLETE.value, "Complete"
+        FAILED = MealPreparationStatusName.FAILED.value, "Failed"
+        CANCELLED = MealPreparationStatusName.CANCELLED.value, "Cancelled"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="meal_preparations")
+    code = models.CharField(max_length=120)
+    sequence = models.PositiveIntegerField()
+    request = models.OneToOneField(MealRequest, on_delete=models.PROTECT, related_name="preparation")
+    task = models.ForeignKey(StaffTask, on_delete=models.PROTECT, related_name="meal_preparations")
+    slot = models.ForeignKey(MealCookSlot, on_delete=models.PROTECT, related_name="preparations")
+    status = models.CharField(max_length=16, choices=Status.choices)
+    started_at = models.PositiveBigIntegerField()
+    due_at = models.PositiveBigIntegerField(null=True, blank=True)
+    duration_seconds = models.PositiveSmallIntegerField()
+    remaining_seconds = models.PositiveSmallIntegerField()
+    completed_at = models.PositiveBigIntegerField(null=True, blank=True)
+    causal_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT,
+                                     related_name="meal_preparations")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_meal_preparation_code"),
+            models.UniqueConstraint(fields=["run", "sequence"], name="unique_run_meal_preparation_sequence"),
+            models.CheckConstraint(
+                condition=(Q(status=MealPreparationStatusName.COMPLETE.value, completed_at__isnull=False)
+                           | Q(status__in=[MealPreparationStatusName.PREPARING.value,
+                                           MealPreparationStatusName.PAUSED.value,
+                                           MealPreparationStatusName.FAILED.value,
+                                           MealPreparationStatusName.CANCELLED.value],
+                               completed_at__isnull=True)),
+                name="meal_preparation_completion_matches_status",
+            ),
+        ]
+        indexes = [models.Index(fields=["run", "status", "due_at", "sequence"]),
+                   models.Index(fields=["task", "status", "slot"])]
 
 
 class StaffTaskResponse(models.Model):

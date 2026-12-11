@@ -3,11 +3,10 @@
 from django.db.models import Max
 
 from world.codex import (ActivityKindName, ActivityName, ActivityStageName, ActivityWaitReasonName,
-                         MealBatchStatusName,
                          MealRequestStatusName, MealServiceEventName, MealWindowName,
                          StaffDutyStateName, StaffJobName, StaffWorkEventName,
                          StaffWorkName, STAFF_WORK_DEFINITIONS, staff_duty_context)
-from world.models import Activity, MealBatch, MealRequest, Person, StaffTask, WorldEvent
+from world.models import Activity, MealRequest, Person, StaffTask, WorldEvent
 from world.scenario import create_storm_hotel_run
 from world.services import freeze_decisions
 
@@ -49,36 +48,22 @@ def add_kitchen_work_fixture(run, *, code="kitchen_preparation:001"):
     actors = [person for person in actors if person.staff_schedule_code and
               staff_duty_context(person.staff_schedule_code, run.simulation_time)[1]
               != StaffDutyStateName.OFF_SHIFT]
-    batch_event = WorldEvent.objects.create(
-        run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
-        simulation_time=run.simulation_time, kind=MealServiceEventName.BATCH_CREATED.value,
-        actors=[], location=restaurant, causal_event_sequence=request_event.sequence,
-        payload={"batch_id": code.replace("kitchen_preparation", "meal-batch"),
-                 "request_ids": [request.pk], "portion_count": 1},
-    )
     task = StaffTask.objects.create(
         run=run, code=code, template_code=StaffWorkName.KITCHEN_PREPARATION.value,
         status=StaffTask.Status.AVAILABLE, target=run.locations.get(code=definition.location_code),
         meal_service_location=restaurant,
         available_at=run.simulation_time,
         expires_at=run.simulation_time + definition.demand_expiry_seconds,
-        causal_event=batch_event,
+        causal_event=request_event,
     )
-    batch = MealBatch.objects.create(
-        run=run, code=code.replace("kitchen_preparation", "meal-batch"),
-        service_location=restaurant, sequence=(run.meal_batches.aggregate(value=Max("sequence"))["value"] or 0) + 1,
-        status=MealBatchStatusName.AVAILABLE.value, created_at=run.simulation_time,
-        task=task, causal_event=batch_event,
-    )
-    request.batch = batch
-    request.save(update_fields=["batch"])
     available_event = WorldEvent.objects.create(
         run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
         simulation_time=run.simulation_time, kind=StaffWorkEventName.AVAILABLE.value,
         actors=[person.code for person in actors], location=task.target,
-        causal_event_sequence=batch_event.sequence,
+        causal_event_sequence=request_event.sequence,
         payload={"task_id": code, "task_code": StaffWorkName.KITCHEN_PREPARATION.value,
-                 "batch_id": batch.code, "available_at": run.simulation_time},
+                 "meal_service_location_id": restaurant.code,
+                 "available_at": run.simulation_time},
     )
     task.causal_event = available_event
     task.save(update_fields=["causal_event"])

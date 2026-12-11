@@ -1,6 +1,6 @@
 # ADR-0033: Record the meal-batch capacity policy on each run
 
-- Status: Accepted
+- Status: Superseded by [ADR-0034](0034-independent-meal-preparation-slots.md)
 - Date: 2026-12-11
 - Supersedes: None
 - Amends: [ADR-0032](0032-assign-meal-batches-after-cook-acceptance.md)

@@ -3,6 +3,7 @@
 import json
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
+                         DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
                          CONTRACT_VERSION, INTENTION_DEFINITIONS, INTENTION_FOR_PRESSURE,
                          PRESSURE_DEFINITIONS, SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS,
                          meal_window_at, meal_service_windows_for,
@@ -15,7 +16,6 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          activity_is_interruptible,
                          DecisionOption, SettingName,
                          DecisionPacket, PersonState, RoomVisitAccessActionName,
-                         MealBatchPolicyName, MEAL_BATCH_POLICY_DEFINITIONS,
                          RoomVisitAccessOption, StaffJobName, StaffWorkActionName,
                           StaffWorkCommitmentName,
                           RoomVisitResponseActionName, RoomVisitResponseOption, StaffWorkName,
@@ -350,8 +350,11 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                 )
                 meal_demand = task.get("meal_demand")
                 demand_reason = (
-                    f" It serves {meal_demand['outstanding_meal_orders']} outstanding meal orders; "
-                    f"the oldest has waited {meal_demand['oldest_wait_seconds']} simulation seconds."
+                    f" There are {meal_demand['pending_orders']} unassigned meal orders and "
+                    f"{meal_demand['orders_in_preparation']} already in preparation; this cook has "
+                    f"{meal_demand['free_slots']} of {meal_demand['slot_capacity']} slots free. "
+                    f"Each order takes {meal_demand['preparation_seconds']} simulated seconds, and the oldest "
+                    f"unassigned order has waited {meal_demand['oldest_wait_seconds']} seconds."
                     if meal_demand else ""
                 )
                 task_options.append(StaffWorkOption(
@@ -472,7 +475,8 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  reachable_location_codes, current_evidence=None, staff_tasks=None,
                  direct_reports=None, room_visit_requests=None, room_visit_access=None,
                  current_activity=None, meal_seat_wait=None,
-                 meal_batch_policy=MealBatchPolicyName.FIXED_FOUR):
+                 meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
+                 meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS):
     options = build_options(person, locations, reachable_location_codes=reachable_location_codes,
                             simulation_time=simulation_time,
                             staff_tasks=staff_tasks, direct_reports=direct_reports,
@@ -503,8 +507,8 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         meal_service_windows=meal_service_windows_for(person),
         trait_definitions=TRAIT_DEFINITIONS,
-        meal_batch_policy=MealBatchPolicyName(meal_batch_policy),
-        meal_batch_policy_definitions=MEAL_BATCH_POLICY_DEFINITIONS,
+        meal_slot_capacity=meal_slot_capacity,
+        meal_preparation_seconds=meal_preparation_seconds,
         condition_definitions=CONDITION_DEFINITIONS,
         intention_definitions={option.intention_code: INTENTION_DEFINITIONS[option.intention_code]
                                for option in options if isinstance(option, DecisionOption)},
