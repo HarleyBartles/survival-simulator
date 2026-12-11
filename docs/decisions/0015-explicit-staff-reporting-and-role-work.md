@@ -1,6 +1,6 @@
 # ADR-0015: Represent staff reporting lines and duties explicitly
 
-- Status: Accepted
+- Status: Superseded by [ADR-0030](0030-active-role-obligations-for-demand-backed-work.md)
 - Date: 2026-12-09
 - Supersedes: None
 - Amends: [ADR-0010](0010-shared-staff-tasks-and-housekeeping-entry.md)

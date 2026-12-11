@@ -266,6 +266,7 @@ function PersonPanel({ person, detail, onClose }) {
         <span className={`activity-state ${activity.stage}`}>{activity.kind === 'staff_task' ? 'Staff work' : activity.stage === 'travel' ? 'Moving' : activity.status}</span>
         <span>{activity.stage === 'travel' ? `At ${person.location_name} · planned for ${activity.target}` : activity.target}</span>
         <span>{activity.remaining_seconds}s left in this step</span>
+        {activity.wait_reason && <span>Waiting for {activity.wait_reason.replaceAll('_', ' ')}</span>}
       </div>}
       {roomVisit && <div className="work-task-card room-visit-card">
         <div className="eyebrow">{roomVisit.role === 'requester' ? 'Housekeeping room visit' : 'Housekeeping request'}</div>
@@ -277,6 +278,20 @@ function PersonPanel({ person, detail, onClose }) {
       </div>}
     </div>
     <div className="detail-scroll">
+      <h3>Recent meal history</h3>
+      {!detail ? <p className="muted">Loading meal history…</p>
+        : !detail.meal_history?.length ? <p className="muted">No meal orders recorded.</p>
+          : <div className="fact-list">{[...detail.meal_history].reverse().map((meal, index) =>
+            <article className="fact-card" key={`meal-${index}`}>
+              <div className="fact-main"><strong>{meal.service_window.replaceAll('_', ' ')} · {meal.status.replaceAll('_', ' ')}</strong>
+                <span>{meal.service_location}</span></div>
+              <div className="fact-source">Order / seat {formatSimulationTime(meal.requested_at)}
+                {meal.ready_at != null && ` · ready ${formatSimulationTime(meal.ready_at)}`}
+                {meal.served_at != null && ` · finished ${formatSimulationTime(meal.served_at)}`}</div>
+              <div className="fact-source">Activity {meal.activity_status.replaceAll('_', ' ')}
+                {meal.causal_decision_id ? ` · decision ${meal.causal_decision_id}` : ''}
+                {meal.causal_event_sequence ? ` · event ${meal.causal_event_sequence}` : ''}</div>
+            </article>)}</div>}
       <h3>Current understanding</h3>
       {!detail ? <p className="muted">Loading personal understanding…</p>
         : !detail.known_understanding?.length ? <p className="muted">No current claims are recorded.</p>
@@ -664,6 +679,28 @@ export default function App() {
               </div>
             </section>
             <section className="panel tasks-panel">
+              <div className="section-head"><div><div className="eyebrow">SERVICE STATE</div><h2>Meal service</h2></div>
+                <span className="count-pill">{run.meal_service?.unresolved_orders || 0} active orders</span></div>
+              {!run.meal_service ? <p className="muted">No meal service data.</p> : <>
+                <div className="meal-status-grid">
+                  <div><strong>{run.meal_service.orders.served}</strong><span>completed</span></div>
+                  <div><strong>{run.meal_service.orders.cancelled}</strong><span>cancelled</span></div>
+                  <div><strong>{run.meal_service.batches.preparing}</strong><span>batches cooking</span></div>
+                </div>
+                <div className="meal-seat-list" aria-label="Restaurant and staff room occupancy and seat use">
+                  {run.meal_service.seats.map((seat) => <div className="meal-seat-row" key={seat.location_code}>
+                    <strong>{seat.location_name}</strong><span>{seat.occupants} present</span>
+                    <span>{seat.in_use} / {seat.capacity} seats in use</span>
+                  </div>)}
+                </div>
+                {run.meal_service.active_batches.length > 0 && <div className="meal-batch-list">
+                  {run.meal_service.active_batches.map((batch) => <div className="meal-seat-row" key={batch.code}>
+                    <strong>{batch.location} · {batch.status.replaceAll('_', ' ')}</strong>
+                    <span>{batch.owner_name ? `Cook: ${batch.owner_name}` : `Task: ${batch.task_status}`}</span>
+                    <span>{batch.request_count} portions</span>
+                  </div>)}
+                </div>}
+              </>}
               <div className="section-head"><div><div className="eyebrow">WORK QUEUE</div><h2>Staff tasks</h2></div>
                 <span className="count-pill">{run.staff_tasks?.length || 0}</span></div>
               {!run.staff_tasks?.length ? <p className="muted">No scheduled work.</p> :

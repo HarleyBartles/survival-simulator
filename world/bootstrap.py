@@ -13,10 +13,10 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          SETTING_DEFINITIONS, IntentionName, PersonState, PressureName, SettingName,
                          StaffJobName, StaffProfile, StaffScheduleEventName, StaffScheduleName, StaffSupervisor,
                          STAFF_JOB_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
-                         staff_duty_context)
+                         STAFF_WORK_DEFINITIONS, StaffWorkName, staff_duty_context)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.rules import build_options
-from world.scenario_contract import (BOOTSTRAP_START, LIVE_START, MEAL_WINDOWS, SECONDS_PER_DAY,
+from world.scenario_contract import (BOOTSTRAP_MEAL_WINDOWS, BOOTSTRAP_START, LIVE_START, SECONDS_PER_DAY,
                                     STORM_START, STORM_START_EVENT_KEY)
 
 
@@ -34,6 +34,13 @@ class BootstrapOpportunityName(StrEnum):
 
 class BootstrapMealWindowName(StrEnum):
     PRE_SHIFT = "pre_shift"
+
+
+class BootstrapMealEventName(StrEnum):
+    REQUESTED = "bootstrap_meal_requested"
+    BATCH_CREATED = "bootstrap_meal_batch_created"
+    WORK_STARTED = "bootstrap_staff_work_started"
+    WORK_COMPLETED = "bootstrap_staff_work_completed"
 
 
 class BootstrapChoiceBasisName(StrEnum):
@@ -64,6 +71,10 @@ EVENT = {
     "STAFF_ARRIVED": "staff_arrived_for_shift",
     "STAFF_SHIFT_STARTED": StaffScheduleEventName.SHIFT_STARTED.value,
     "STAFF_SHIFT_ENDED": StaffScheduleEventName.SHIFT_ENDED.value,
+    "MEAL_REQUESTED": BootstrapMealEventName.REQUESTED.value,
+    "MEAL_BATCH_CREATED": BootstrapMealEventName.BATCH_CREATED.value,
+    "STAFF_WORK_STARTED": BootstrapMealEventName.WORK_STARTED.value,
+    "STAFF_WORK_COMPLETED": BootstrapMealEventName.WORK_COMPLETED.value,
     "WOKE": "person_woke_for_day",
     "MOVED": "person_moved_during_bootstrap",
 }
@@ -213,6 +224,8 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
     storm_event = None
     storm_start_key = None
     resources = {}
+    meal_orders = None
+    next_meal_batch_sequence = 1
 
     for profile in people.values():
         rng = rngs[profile["code"]]
@@ -427,7 +440,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
 
     def offsite_meal(profile, meal_window, latest_completion_at, decision_parent):
         """Roll a need-weighted meal choice while the person is outside the hotel."""
-        window_start, window_end = dict(MEAL_WINDOWS)[meal_window]
+        window_start, window_end = dict(BOOTSTRAP_MEAL_WINDOWS)[meal_window]
         duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds
         earliest = max(env.now, window_start)
         latest = min(window_end - duration, latest_completion_at - duration)
@@ -543,7 +556,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             seconds = seconds_to_threshold(value, threshold, _RATES_PER_HOUR.get(need, 0))
             if seconds is not None:
                 waits.append(seconds)
-        waits.extend(start - env.now for _, (start, _) in MEAL_WINDOWS if start > env.now)
+        waits.extend(start - env.now for _, (start, _) in BOOTSTRAP_MEAL_WINDOWS if start > env.now)
         return min(waits, default=LIVE_START - env.now)
 
     def meal_window_for(profile, option):
@@ -562,7 +575,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
         queue_delay = (occupied // capacity) * duration
         service_start = env.now + travel_seconds + queue_delay
         service_end = service_start + duration
-        return next((name for name, (start, end) in MEAL_WINDOWS
+        return next((name for name, (start, end) in BOOTSTRAP_MEAL_WINDOWS
                      if start <= service_start and service_end <= end), None)
 
     def sleep_until_waking(profile, wake_at=None):
@@ -627,6 +640,23 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                 start_payload["last_water_reference"] = profile.get("_last_water_reference")
             start_key = emit(env.now, EVENT["ACTIVITY_STARTED"], [code], target,
                              causal_key=choice_key, payload=start_payload)
+            meal_request_key = None
+            preparation_completion_key = None
+            preparation_request_keys = []
+            if meal_window is not None:
+                meal_request_key = f"bootstrap-meal-request:{len(events) + 1:08}"
+                meal_request_key = emit(
+                    env.now, EVENT["MEAL_REQUESTED"], [code], target, causal_key=start_key,
+                    key=meal_request_key,
+                    payload={"request_id": meal_request_key, "meal_window": meal_window,
+                             "activity_started_key": start_key, "requested_at": int(env.now)},
+                )
+                request = {"person_code": code, "meal_window": meal_window,
+                           "requested_at": int(env.now), "request_key": meal_request_key,
+                           "ready": env.event()}
+                yield meal_orders.put(request)
+                preparation_completion_key, preparation_request_keys = yield request["ready"]
+                accrue(code, env.now)
             resource_key = (target, option.activity_code)
             if resource_key not in resources:
                 capacity = max(1, location_by_code[target].get("capacities", {}).get(option.activity_code, 1))
@@ -634,18 +664,6 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             with resources[resource_key].request() as request:
                 yield request
                 accrue(code, env.now)
-                if meal_window is not None:
-                    window_end = dict(MEAL_WINDOWS)[meal_window][1]
-                    if env.now + option.estimated_duration_seconds > window_end:
-                        skipped_key = emit(
-                            env.now, EVENT["ACTIVITY_SKIPPED"], [code], target,
-                            causal_key=start_key,
-                            payload={"activity_code": option.activity_code,
-                                     "meal_window": meal_window,
-                                     "reason": "meal_window_closes_before_service_can_finish",
-                                     "window_closes_at": window_end})
-                        decision_parent = skipped_key
-                        continue
                 meal_time = int(env.now)
                 yield env.timeout(option.estimated_duration_seconds)
             accrue(code, env.now, _ONGOING_EFFECTS_PER_HOUR.get(option.activity_code))
@@ -664,7 +682,12 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             elif option.activity_code == ActivityName.DRINK_WATER.value:
                 completion_payload["last_water_reference"] = profile.get("_last_water_reference")
             completion_key = emit(env.now, EVENT["ACTIVITY_COMPLETED"], [code], target,
-                                  causal_key=start_key, payload=completion_payload)
+                                  causal_key=(preparation_completion_key or start_key),
+                                  payload={**completion_payload,
+                                           **({"meal_request_key": meal_request_key,
+                                               "preparation_request_keys": preparation_request_keys,
+                                               "preparation_completion_key": preparation_completion_key}
+                                              if meal_window is not None else {})})
             if meal_window is not None:
                 profile["_last_meal_reference"] = completion_key
             elif option.activity_code == ActivityName.DRINK_WATER.value:
@@ -693,7 +716,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             travel = rng.randint(12 * 60, 35 * 60)
             departure = max(env.now, completion - travel - 8 * 60)
             departure_parent = wake_key
-            for meal_window, _ in MEAL_WINDOWS:
+            for meal_window, _ in BOOTSTRAP_MEAL_WINDOWS:
                 meal_key = yield from offsite_meal(profile, meal_window, departure, departure_parent)
                 if meal_key is not None:
                     departure_parent = meal_key
@@ -778,7 +801,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                                        "planned_return_at": planned_return})
             outside_cause[code] = return_key
             meal_parent = return_key
-            for meal_window, (window_start, window_end) in MEAL_WINDOWS:
+            for meal_window, (window_start, window_end) in BOOTSTRAP_MEAL_WINDOWS:
                 if planned_return <= window_start or env.now >= window_end:
                     continue
                 meal_key = yield from offsite_meal(profile, meal_window, planned_return, meal_parent)
@@ -823,6 +846,85 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
                 wait_seconds = remaining
             yield env.timeout(wait_seconds)
             accrue(code, env.now)
+        return decision_parent
+
+    def day_cook_post_until(profile, decision_parent, until):
+        """Serve seeded bootstrap meal demand with the live typed cook-task limits."""
+        nonlocal next_meal_batch_sequence
+        code = profile["code"]
+        schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(profile["schedule_code"])]
+        work = STAFF_WORK_DEFINITIONS[StaffWorkName.KITCHEN_PREPARATION]
+        while env.now < until:
+            clock_time = int(env.now % SECONDS_PER_DAY)
+            if schedule.break_start_seconds <= clock_time < schedule.break_end_seconds:
+                wait = schedule.break_end_seconds - clock_time
+                yield env.timeout(min(wait, until - env.now))
+                accrue(code, env.now)
+                continue
+            thirst = profile["needs"][PressureName.THIRST.value]
+            next_water = seconds_to_threshold(
+                thirst, PRESSURE_DEFINITIONS[PressureName.THIRST].offers_at,
+                _RATES_PER_HOUR[PressureName.THIRST.value],
+            )
+            wait_seconds = until - env.now if next_water is None else min(until - env.now, next_water)
+            if wait_seconds <= 0:
+                water_key = yield from local_hydration(
+                    profile, decision_parent, "local_hydration_during_day_kitchen_work",
+                    finish_before=until,
+                )
+                if water_key is not None:
+                    decision_parent = water_key
+                continue
+            request_event = meal_orders.get()
+            timer = env.timeout(wait_seconds)
+            result = yield request_event | timer
+            if request_event not in result:
+                request_event.cancel()
+                accrue(code, env.now)
+                if next_water is not None and env.now < until:
+                    water_key = yield from local_hydration(
+                        profile, decision_parent, "local_hydration_during_day_kitchen_work",
+                        finish_before=until,
+                    )
+                    if water_key is not None:
+                        decision_parent = water_key
+                continue
+
+            orders = [request_event.value]
+            while len(orders) < work.max_portions and meal_orders.items:
+                queued = yield meal_orders.get()
+                orders.append(queued)
+            if env.now + work.duration_seconds > until:
+                for order in orders:
+                    yield meal_orders.put(order)
+                return decision_parent
+
+            batch_code = f"bootstrap-meal-batch:{next_meal_batch_sequence:04}"
+            next_meal_batch_sequence += 1
+            order_keys = [order["request_key"] for order in orders]
+            batch_key = emit(
+                env.now, EVENT["MEAL_BATCH_CREATED"], [code], "kitchen",
+                causal_key=order_keys[0],
+                payload={"batch_id": batch_code, "task_code": StaffWorkName.KITCHEN_PREPARATION.value,
+                         "meal_request_keys": order_keys, "portion_count": len(orders)},
+            )
+            started_key = emit(
+                env.now, EVENT["STAFF_WORK_STARTED"], [code], "kitchen", causal_key=batch_key,
+                payload={"batch_id": batch_code, "task_code": StaffWorkName.KITCHEN_PREPARATION.value,
+                         "duration_seconds": work.duration_seconds,
+                         "meal_request_keys": order_keys},
+            )
+            yield env.timeout(work.duration_seconds)
+            accrue(code, env.now)
+            completed_key = emit(
+                env.now, EVENT["STAFF_WORK_COMPLETED"], [code], "kitchen", causal_key=started_key,
+                payload={"batch_id": batch_code, "task_code": StaffWorkName.KITCHEN_PREPARATION.value,
+                         "duration_seconds": work.duration_seconds,
+                         "meal_request_keys": order_keys, "portion_count": len(orders)},
+            )
+            for order in orders:
+                order["ready"].succeed((completed_key, order_keys))
+            decision_parent = completed_key
         return decision_parent
 
     def staff_shift_transition_process():
@@ -1080,10 +1182,14 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             accrue(code, env.now)
         shift_start_key = profile.get("_bootstrap_shift_start_key")
         if shift_start_key is not None:
-            yield from staff_post_until(profile, shift_start_key, STORM_START,
-                                    "local_hydration_while_on_shift")
+            if profile["job_code"] == StaffJobName.COOK.value:
+                yield from day_cook_post_until(profile, shift_start_key, shift.end_seconds)
+            else:
+                yield from staff_post_until(profile, shift_start_key, shift.end_seconds,
+                                            "local_hydration_while_on_shift")
 
     env = simpy.Environment(initial_time=BOOTSTRAP_START)
+    meal_orders = simpy.Store(env)
     storm_event = env.event()
     env.process(storm_process())
     env.process(staff_shift_transition_process())

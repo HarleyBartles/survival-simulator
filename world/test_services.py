@@ -8,29 +8,587 @@ from django.test import TestCase
 from django.utils import timezone
 
 from world.codex import (ActivityEventName, ActivityFailureReason, ActivityKindName, ActivityName,
-                         ActivityStageName, ChoiceAnswer,
+                         ActivityStageName, ActivityWaitReasonName, ChoiceAnswer, MealBatchStatusName,
+                         MealRequestStatusName, MealServiceEventName, MealWindowName,
                          DecisionOption, DecisionPacket, PressureDeferralOption, StaffDutyStateName,
-                         StaffJobName, StaffScheduleName,
+                         StaffJobName, StaffScheduleName, StaffWorkCommitmentName,
                          RoomVisitAccessActionName, RoomVisitAccessOption, RoomVisitEventName,
                          RoomVisitResponseActionName, RoomVisitResponseOption,
                          StaffWorkActionName, StaffWorkName, StaffTaskOfferConflictName,
                          StaffScheduleEventName, StaffWorkEventName, StaffWorkOption,
                          StaffWorkStatusName,
                          STAFF_WORK_DEFINITIONS)
+from world.codex import staff_duty_context
 from world.decision import DecisionError, ScriptedProvider, SystemOneWithJevFallback
 from world.engine import advance_to_next_boundary
 from world.knowledge import (ActivityExperienceOutcome, EvidenceKind, EvidencePredicate,
                              RoomVisitExperienceOutcome)
-from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence, Location, Person,
-                          RoomVisitRequest, RoomVisitResponse, Run, StaffTask, StaffTaskResponse, WorldEvent)
+from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence, Location, MealBatch,
+                          MealRequest, Person, RoomVisitRequest, RoomVisitResponse, Run, StaffTask,
+                          StaffTaskResponse, WorldEvent)
 from world.provider_catalog import ProviderAttemptOutcome
 from world.services import (_apply_boundary, _snapshot, advance_run, create_run,
                              create_room_visit_request, freeze_decisions, resolve_decisions,
-                             DECISION_CLAIM_LEASE,
+                             DECISION_CLAIM_LEASE, OPEN_ACTIVITY_STATUSES,
                              route_between, serialize_person, _adjacency,
-                             _record_activity_experiences, _resolve_one, _validate_staff_task_scope)
+                             _eligible_staff_codes, _record_activity_experiences, _resolve_one,
+                             _validate_staff_task_scope)
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import LIVE_START, ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY
+from world.test_staff_fixtures import add_kitchen_work_fixture, create_staff_work_run
+
+
+class MealServicePersistenceTests(TestCase):
+    def setUp(self):
+        self.run = create_storm_hotel_run(person_count=20, seed=202612110, provider="scripted")
+        self.person = self.run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        self.location = self.run.locations.get(code="restaurant")
+        self.event = self.run.events.order_by("sequence").first()
+        self.decision = None
+        self.activity = Activity.objects.create(
+            run=self.run, person=self.person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
+            origin=self.person.location, target=self.location, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=90,
+            started_at=self.run.simulation_time, due_at=self.run.simulation_time + 600,
+            duration_seconds=600, remaining_seconds=600, causal_decision=self.decision,
+        )
+
+    def test_selected_meal_keeps_its_window_on_the_travelling_activity(self):
+        run = create_storm_hotel_run(person_count=12, seed=202612111, provider="scripted")
+        person = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        person.hunger = 0.9
+        person.thirst = person.fatigue = person.recreation = person.perceived_danger = 0
+        person.known_location_codes = list(dict.fromkeys([*person.known_location_codes, "restaurant"]))
+        person.save(update_fields=["hunger", "thirst", "fatigue", "recreation", "perceived_danger",
+                                   "known_location_codes"])
+        boundary = freeze_decisions(run, person_codes=[person.code])
+        decision = boundary.decisions.get(person=person)
+        packet = DecisionPacket.model_validate(decision.packet)
+        meal = next(option for option in packet.options
+                    if isinstance(option, DecisionOption) and option.activity_code == ActivityName.EAT.value)
+        self.assertEqual(meal.service_window, MealWindowName.DINNER)
+
+        decision.answer = {"option_id": meal.id}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        _apply_boundary(boundary.id)
+
+        activity = person.activities.get(open_token=person.code)
+        self.assertEqual(activity.activity_code, ActivityName.EAT.value)
+        self.assertEqual(activity.service_window_code, MealWindowName.DINNER.value)
+        self.assertFalse(MealRequest.objects.filter(activity=activity).exists())
+
+    def test_service_entry_atomically_records_one_owner_scoped_meal_request(self):
+        self.person.location = self.location
+        self.person.save(update_fields=["location"])
+        self.activity.origin = self.location
+        self.activity.status = Activity.Status.RUNNING
+        self.activity.service_window_code = MealWindowName.DINNER.value
+        self.activity.wait_reason = ""
+        self.activity.save(update_fields=["origin", "status", "service_window_code", "wait_reason"])
+
+        advance_run(self.run)
+
+        request = MealRequest.objects.get(activity=self.activity)
+        self.assertEqual(request.run_id, self.run.id)
+        self.assertEqual(request.person_id, self.person.id)
+        self.assertEqual(request.service_location_id, self.location.id)
+        self.assertEqual(request.service_window, MealWindowName.DINNER.value)
+        self.assertEqual(request.status, MealRequestStatusName.PENDING.value)
+        self.assertEqual(request.requested_at, request.causal_event.simulation_time)
+        self.assertEqual(request.causal_decision_id, self.activity.causal_decision_id)
+        self.assertEqual(request.causal_event.kind, MealServiceEventName.ORDER_PLACED.value)
+        self.assertEqual(str(request.causal_event.payload["activity_id"]), str(self.activity.id))
+        self.assertEqual(self.run.meal_requests.filter(activity=self.activity).count(), 1)
+
+    def test_cook_work_exists_only_for_bounded_pending_meal_demand(self):
+        from world.services import _ensure_meal_batches
+
+        self.person.location = self.location
+        self.person.save(update_fields=["location"])
+        self.activity.origin = self.location
+        self.activity.service_window_code = MealWindowName.DINNER.value
+        self.activity.save(update_fields=["origin", "service_window_code"])
+        request = MealRequest.objects.create(
+            run=self.run, person=self.person, activity=self.activity,
+            service_location=self.location, service_window=MealWindowName.DINNER.value,
+            requested_at=self.run.simulation_time, sequence=1,
+            status=MealRequestStatusName.PENDING.value, causal_event=self.event,
+        )
+
+        actors = _ensure_meal_batches(self.run)
+
+        request.refresh_from_db()
+        self.assertIsNotNone(request.batch_id)
+        self.assertEqual(request.batch.requests.count(), 1)
+        self.assertLessEqual(request.batch.requests.count(),
+                             STAFF_WORK_DEFINITIONS[StaffWorkName.KITCHEN_PREPARATION].max_portions)
+        self.assertEqual(request.batch.task.target.code, "kitchen")
+        self.assertEqual(request.batch.task.status, StaffTask.Status.AVAILABLE)
+        self.assertGreater(request.batch.task.expires_at, self.run.simulation_time)
+        self.assertTrue(actors)
+        self.assertFalse(self.run.staff_tasks.filter(
+            template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+        ).exclude(pk=request.batch.task_id).exists())
+
+        cook = self.run.people.filter(code__in=actors, job_code=StaffJobName.COOK.value).order_by("code").first()
+        self.assertIsNotNone(cook)
+        boundary = freeze_decisions(self.run, person_codes=[cook.code])
+        decision = boundary.decisions.get(person=cook)
+        packet = DecisionPacket.model_validate(decision.packet)
+        accept = next(option for option in packet.options
+                      if isinstance(option, StaffWorkOption)
+                      and option.task_id == request.batch.task.code
+                      and option.action == StaffWorkActionName.ACCEPT)
+        decision.answer = {"option_id": accept.id}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        _apply_boundary(boundary.id)
+
+        request.refresh_from_db()
+        request.batch.refresh_from_db()
+        self.assertEqual(request.status, MealRequestStatusName.PENDING.value)
+        self.assertEqual(request.batch.status, MealBatchStatusName.AVAILABLE.value)
+        self.assertFalse(self.run.events.filter(kind=MealServiceEventName.PREPARATION_STARTED.value).exists())
+
+    def test_pending_meal_waits_without_duplicate_batch_when_all_on_shift_cooks_are_busy(self):
+        from world.services import _ensure_meal_batches
+
+        self.person.location = self.location
+        self.person.save(update_fields=["location"])
+        self.activity.origin = self.location
+        self.activity.service_window_code = MealWindowName.DINNER.value
+        self.activity.save(update_fields=["origin", "service_window_code"])
+        request = MealRequest.objects.create(
+            run=self.run, person=self.person, activity=self.activity,
+            service_location=self.location, service_window=MealWindowName.DINNER.value,
+            requested_at=self.run.simulation_time, sequence=1,
+            status=MealRequestStatusName.PENDING.value, causal_event=self.event,
+        )
+        cooks = [person for person in self.run.people.filter(
+            job_code=StaffJobName.COOK.value,
+        ).order_by("code") if staff_duty_context(person.staff_schedule_code, self.run.simulation_time)[1]
+                          != StaffDutyStateName.OFF_SHIFT]
+        self.assertTrue(cooks)
+        kitchen = self.run.locations.get(code="kitchen")
+        existing_task_count = self.run.staff_tasks.count()
+        busy_tasks = [StaffTask.objects.create(
+            run=self.run, code=f"busy-cook:{cook.code}",
+            template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+            status=StaffTask.Status.CLAIMED, target=kitchen,
+            available_at=self.run.simulation_time, expires_at=self.run.simulation_time + 3600,
+            owner=cook, causal_event=self.event,
+        ) for cook in cooks]
+
+        actors = _ensure_meal_batches(self.run)
+
+        request.refresh_from_db()
+        self.assertEqual(actors, set())
+        self.assertIsNone(request.batch_id)
+        self.assertEqual(self.run.meal_batches.count(), 0)
+        self.assertEqual(self.run.staff_tasks.count(), existing_task_count + len(busy_tasks))
+
+        busy_tasks[0].status = StaffTask.Status.COMPLETE
+        busy_tasks[0].owner = None
+        busy_tasks[0].save(update_fields=["status", "owner"])
+        actors = _ensure_meal_batches(self.run)
+
+        request.refresh_from_db()
+        self.assertTrue(actors)
+        self.assertIsNotNone(request.batch_id)
+        self.assertEqual(request.batch.requests.count(), 1)
+        self.assertEqual(self.run.meal_batches.count(), 1)
+
+    def test_meal_batch_waits_until_qualified_cooks_return_from_break(self):
+        from world.services import _ensure_meal_batches
+
+        run = self.run
+        run.simulation_time = SECONDS_PER_DAY + 10 * 3_600 + 30 * 60
+        run.save(update_fields=["simulation_time"])
+        Person.objects.filter(run=run, job_code__in=[StaffJobName.COOK.value,
+                                                      StaffJobName.HEAD_CHEF.value]).update(
+            staff_schedule_code=StaffScheduleName.DAY_COOK_EARLY.value,
+        )
+        self.activity.service_window_code = MealWindowName.DINNER.value
+        self.activity.save(update_fields=["service_window_code"])
+        MealRequest.objects.create(
+            run=run, person=self.person, activity=self.activity,
+            service_location=self.location, service_window=MealWindowName.DINNER.value,
+            requested_at=run.simulation_time, sequence=1,
+            status=MealRequestStatusName.PENDING.value, causal_event=self.event,
+        )
+
+        self.assertEqual(_ensure_meal_batches(run), set())
+        self.assertEqual(run.meal_batches.count(), 0)
+
+        run.simulation_time = SECONDS_PER_DAY + 11 * 3_600
+        run.save(update_fields=["simulation_time"])
+        actors = _ensure_meal_batches(run)
+
+        self.assertTrue(actors)
+        self.assertEqual(run.meal_batches.count(), 1)
+        self.assertEqual(run.meal_requests.get().batch.status, MealBatchStatusName.AVAILABLE.value)
+
+    def test_batch_creation_preserves_fifo_and_does_not_exceed_free_cook_slots(self):
+        from world.services import _ensure_meal_batches
+
+        guests = list(self.run.people.filter(role=Person.Role.GUEST).order_by("code")[:5])
+        restaurant = self.run.locations.get(code="restaurant")
+        MealRequest.objects.filter(activity=self.activity).delete()
+        Activity.objects.filter(pk=self.activity.pk).delete()
+        requests = []
+        for sequence, guest in enumerate(guests, start=1):
+            guest.location = restaurant
+            guest.save(update_fields=["location"])
+            activity = Activity.objects.create(
+                run=self.run, person=guest, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+                activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
+                origin=restaurant, target=restaurant, route=[], route_index=0,
+                stage=ActivityStageName.SERVICE.value, created_sequence=100 + sequence,
+                started_at=self.run.simulation_time, due_at=self.run.simulation_time + 600,
+                duration_seconds=600, remaining_seconds=600,
+                service_window_code=MealWindowName.DINNER.value,
+            )
+            requests.append(MealRequest.objects.create(
+                run=self.run, person=guest, activity=activity, service_location=restaurant,
+                service_window=MealWindowName.DINNER.value, requested_at=self.run.simulation_time,
+                sequence=sequence, status=MealRequestStatusName.PENDING.value,
+                causal_event=self.event,
+            ))
+        on_shift_cooks = [person for person in self.run.people.filter(
+            job_code=StaffJobName.COOK.value,
+        ).order_by("code") if staff_duty_context(person.staff_schedule_code, self.run.simulation_time)[1]
+                          != StaffDutyStateName.OFF_SHIFT]
+        self.assertGreaterEqual(len(on_shift_cooks), 2)
+        self.assertEqual(self.run.meal_batches.count(), 0)
+        self.assertEqual(MealRequest.objects.filter(run=self.run, batch__isnull=True,
+                                                     status=MealRequestStatusName.PENDING.value).count(), 5,
+                         msg=list(MealRequest.objects.filter(run=self.run).values_list(
+                             "sequence", "status", "batch_id", "activity_id")))
+        actors = _ensure_meal_batches(self.run)
+        free_cook_count = self.run.people.filter(
+            code__in=actors, job_code=StaffJobName.COOK.value,
+        ).count()
+
+        batches = list(self.run.meal_batches.order_by("sequence"))
+        self.assertEqual(len(batches), min(free_cook_count, 2))
+        self.assertLessEqual(len(batches), len(on_shift_cooks))
+        batched_sequences = []
+        for batch in batches:
+            sequences = list(batch.requests.order_by("sequence").values_list("sequence", flat=True))
+            self.assertLessEqual(len(sequences), 4)
+            batched_sequences.extend(sequences)
+        self.assertEqual(batched_sequences, list(range(1, min(5, free_cook_count * 4) + 1)))
+        self.assertEqual(list(MealRequest.objects.filter(
+            run=self.run, batch__isnull=True,
+        ).order_by("sequence").values_list("sequence", flat=True)),
+                         list(range(len(batched_sequences) + 1, 6)))
+        _ensure_meal_batches(self.run)
+        self.assertEqual(self.run.meal_batches.count(), len(batches))
+        self.assertEqual(self.run.staff_tasks.filter(
+            template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+        ).count(), len(batches))
+
+    def test_pending_meal_creates_work_for_on_shift_cooks_in_interruptible_leisure(self):
+        from world.services import _ensure_meal_batches
+
+        self.person.location = self.location
+        self.person.save(update_fields=["location"])
+        self.activity.origin = self.location
+        self.activity.service_window_code = MealWindowName.DINNER.value
+        self.activity.save(update_fields=["origin", "service_window_code"])
+        MealRequest.objects.create(
+            run=self.run, person=self.person, activity=self.activity,
+            service_location=self.location, service_window=MealWindowName.DINNER.value,
+            requested_at=self.run.simulation_time, sequence=1,
+            status=MealRequestStatusName.PENDING.value, causal_event=self.event,
+        )
+        on_shift_cooks = [person for person in self.run.people.filter(
+            job_code=StaffJobName.COOK.value,
+        ) if staff_duty_context(person.staff_schedule_code, self.run.simulation_time)[1]
+             != StaffDutyStateName.OFF_SHIFT]
+        kitchen = self.run.locations.get(code="kitchen")
+        Activity.objects.bulk_create([
+            Activity(run=self.run, person=cook, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+                     activity_code=ActivityName.READ.value, status=Activity.Status.RUNNING,
+                     origin=kitchen, target=kitchen, route=[], route_index=0,
+                     stage=ActivityStageName.SERVICE.value, created_sequence=100 + index,
+                     started_at=self.run.simulation_time, due_at=self.run.simulation_time + 600,
+                     duration_seconds=600, remaining_seconds=600, open_token=cook.code)
+            for index, cook in enumerate(on_shift_cooks)
+        ])
+
+        actors = _ensure_meal_batches(self.run)
+
+        self.assertEqual(self.run.meal_batches.count(), 1)
+        self.assertEqual(self.run.meal_batches.get().requests.get().pk,
+                         self.run.meal_requests.get().pk)
+        self.assertTrue({cook.code for cook in on_shift_cooks}.issubset(actors))
+
+        cook = on_shift_cooks[0]
+        boundary = freeze_decisions(
+            self.run, person_codes=actors, allow_open_activity_person_codes=actors,
+        )
+        decision = boundary.decisions.get(person=cook)
+        packet = DecisionPacket.model_validate(decision.packet)
+        self.assertEqual(packet.active_activity.activity_code, ActivityName.READ)
+        self.assertTrue(any(isinstance(option, StaffWorkOption)
+                            and option.task_id == self.run.meal_batches.get().task.code
+                            and option.action == StaffWorkActionName.ACCEPT
+                            for option in packet.options))
+
+    def test_new_scenario_does_not_seed_recurring_kitchen_preparation(self):
+        self.assertFalse(self.run.staff_tasks.filter(
+            template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+        ).exists())
+
+    def test_cook_completion_releases_only_batch_orders_and_eating_serves_once(self):
+        guest = self.person
+        guest.location = self.location
+        guest.hunger = 0.9
+        guest.save(update_fields=["location", "hunger"])
+        self.activity.origin = self.location
+        self.activity.target = self.location
+        self.activity.status = Activity.Status.WAITING_RESOURCE
+        self.activity.stage = ActivityStageName.SERVICE.value
+        self.activity.service_window_code = MealWindowName.DINNER.value
+        self.activity.wait_reason = ActivityWaitReasonName.MEAL_PREPARATION.value
+        self.activity.duration_seconds = 1
+        self.activity.remaining_seconds = 1
+        self.activity.save(update_fields=["origin", "target", "status", "stage", "service_window_code",
+                                          "wait_reason", "duration_seconds", "remaining_seconds"])
+        request = MealRequest.objects.create(
+            run=self.run, person=guest, activity=self.activity, service_location=self.location,
+            service_window=MealWindowName.DINNER.value, requested_at=self.run.simulation_time,
+            sequence=1, status=MealRequestStatusName.PENDING.value, causal_event=self.event,
+        )
+        cook = self.run.people.filter(job_code=StaffJobName.COOK.value).order_by("code").first()
+        kitchen = self.run.locations.get(code="kitchen")
+        cook.location = kitchen
+        cook.save(update_fields=["location"])
+        task = StaffTask.objects.create(
+            run=self.run, code="meal-task-completion-test",
+            template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+            status=StaffTask.Status.CLAIMED, target=kitchen,
+            available_at=self.run.simulation_time, expires_at=self.run.simulation_time + 3600,
+            owner=cook, causal_event=self.event,
+        )
+        batch = MealBatch.objects.create(
+            run=self.run, code="meal-batch-completion-test", service_location=self.location,
+            sequence=1, status=MealBatchStatusName.AVAILABLE.value,
+            created_at=self.run.simulation_time, task=task, causal_event=self.event,
+        )
+        request.batch = batch
+        request.save(update_fields=["batch"])
+        Activity.objects.create(
+            run=self.run, person=cook, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.KITCHEN_PREPARATION.value,
+            staff_task=task, status=Activity.Status.RUNNING, origin=kitchen, target=kitchen,
+            route=[], route_index=0, stage=ActivityStageName.SERVICE.value,
+            created_sequence=91, started_at=self.run.simulation_time,
+            due_at=self.run.simulation_time + 1, duration_seconds=1, remaining_seconds=1,
+            open_token=cook.code,
+        )
+
+        advance_run(self.run)
+
+        request.refresh_from_db()
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, MealBatchStatusName.COMPLETE.value)
+        self.assertEqual(request.status, MealRequestStatusName.READY.value)
+        self.assertEqual(request.ready_at, self.run.simulation_time + 1)
+        self.assertTrue(self.run.events.filter(kind=MealServiceEventName.PORTIONS_READY.value).exists())
+        self.assertGreaterEqual(float(guest.__class__.objects.get(pk=guest.pk).hunger), 0.9)
+
+        resolve_decisions(self.run)
+        advance_run(self.run)
+
+        request.refresh_from_db()
+        guest.refresh_from_db()
+        self.assertEqual(request.status, MealRequestStatusName.SERVED.value)
+        self.assertLess(float(guest.hunger), 0.9)
+        self.assertEqual(self.run.events.filter(kind=MealServiceEventName.SERVED.value).count(), 1)
+
+    def test_preparing_meal_survives_database_boundary_reconstruction(self):
+        guest = self.person
+        guest.location = self.location
+        guest.hunger = 0.9
+        guest.save(update_fields=["location", "hunger"])
+        self.activity.origin = self.location
+        self.activity.target = self.location
+        self.activity.status = Activity.Status.WAITING_RESOURCE
+        self.activity.stage = ActivityStageName.SERVICE.value
+        self.activity.service_window_code = MealWindowName.DINNER.value
+        self.activity.wait_reason = ActivityWaitReasonName.MEAL_PREPARATION.value
+        self.activity.duration_seconds = 600
+        self.activity.remaining_seconds = 600
+        self.activity.save(update_fields=["origin", "target", "status", "stage", "service_window_code",
+                                          "wait_reason", "duration_seconds", "remaining_seconds"])
+        cook = next(person for person in self.run.people.filter(
+            job_code=StaffJobName.COOK.value,
+        ).order_by("code") if staff_duty_context(person.staff_schedule_code, self.run.simulation_time)[1]
+                    != StaffDutyStateName.OFF_SHIFT)
+        kitchen = self.run.locations.get(code="kitchen")
+        cook.location = kitchen
+        cook.save(update_fields=["location"])
+        task = StaffTask.objects.create(
+            run=self.run, code="meal-task-reconstruction-test",
+            template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+            status=StaffTask.Status.CLAIMED, target=kitchen,
+            available_at=self.run.simulation_time, expires_at=self.run.simulation_time + 3600,
+            owner=cook, causal_event=self.event,
+        )
+        batch = MealBatch.objects.create(
+            run=self.run, code="meal-batch-reconstruction-test", service_location=self.location,
+            sequence=1, status=MealBatchStatusName.PREPARING.value,
+            created_at=self.run.simulation_time, task=task, causal_event=self.event,
+        )
+        request = MealRequest.objects.create(
+            run=self.run, person=guest, activity=self.activity, service_location=self.location,
+            service_window=MealWindowName.DINNER.value, requested_at=self.run.simulation_time,
+            sequence=1, status=MealRequestStatusName.PREPARING.value, batch=batch,
+            causal_event=self.event,
+        )
+        Activity.objects.create(
+            run=self.run, person=cook, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.KITCHEN_PREPARATION.value,
+            staff_task=task, status=Activity.Status.RUNNING, origin=kitchen, target=kitchen,
+            route=[], route_index=0, stage=ActivityStageName.SERVICE.value,
+            created_sequence=91, started_at=self.run.simulation_time,
+            due_at=self.run.simulation_time + 1800, duration_seconds=1800, remaining_seconds=1800,
+            open_token=cook.code,
+        )
+        other_guest = self.run.people.filter(role=Person.Role.GUEST).exclude(pk=guest.pk).order_by("code").first()
+        lounge = self.run.locations.get(code="lounge")
+        other_guest.location = lounge
+        other_guest.save(update_fields=["location"])
+        Activity.objects.create(
+            run=self.run, person=other_guest, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.WATCH_TV.value, status=Activity.Status.RUNNING,
+            origin=lounge, target=lounge, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=92,
+            started_at=self.run.simulation_time, due_at=self.run.simulation_time + 5,
+            duration_seconds=5, remaining_seconds=5, open_token=other_guest.code,
+        )
+
+        advance_run(self.run)
+
+        self.run.refresh_from_db()
+        request.refresh_from_db()
+        batch.refresh_from_db()
+        cook_activity = Activity.objects.get(staff_task=task)
+        self.assertEqual(self.run.simulation_time, self.activity.started_at + 5)
+        self.assertEqual(request.status, MealRequestStatusName.PREPARING.value)
+        self.assertEqual(batch.status, MealBatchStatusName.PREPARING.value)
+        self.assertEqual(cook_activity.status, Activity.Status.RUNNING)
+        self.assertEqual(cook_activity.remaining_seconds, 1795)
+        self.assertGreaterEqual(float(Person.objects.get(pk=guest.pk).hunger), 0.9)
+
+        boundary = Boundary.objects.filter(run=self.run).order_by("-sequence").first()
+        if boundary and boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+            resolve_decisions(self.run)
+        for _ in range(120):
+            advance_run(self.run)
+            self.run.refresh_from_db()
+            request.refresh_from_db()
+            if request.status == MealRequestStatusName.SERVED.value:
+                break
+            boundary = Boundary.objects.filter(run=self.run).order_by("-sequence").first()
+            if boundary and boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+                resolve_decisions(self.run)
+        else:
+            self.fail("meal did not complete within 120 persisted event boundaries")
+
+        self.run.refresh_from_db()
+        request.refresh_from_db()
+        batch.refresh_from_db()
+        task.refresh_from_db()
+        guest.refresh_from_db()
+        self.assertEqual(request.status, MealRequestStatusName.SERVED.value)
+        self.assertEqual(batch.status, MealBatchStatusName.COMPLETE.value)
+        self.assertEqual(task.status, StaffTask.Status.COMPLETE)
+        self.assertEqual(self.activity.__class__.objects.get(pk=self.activity.pk).status, Activity.Status.COMPLETE)
+        self.assertLess(float(guest.hunger), 0.9)
+        self.assertEqual(self.run.events.filter(
+            kind=MealServiceEventName.PORTIONS_READY.value, payload__batch_id=batch.code,
+        ).count(), 1)
+        self.assertEqual(self.run.events.filter(
+            kind=MealServiceEventName.SERVED.value, payload__batch_id=batch.code,
+        ).count(), 1)
+
+    def test_meal_orders_are_unique_by_activity_and_run_sequence(self):
+        request = MealRequest.objects.create(
+            run=self.run, person=self.person, activity=self.activity,
+            service_location=self.location, service_window=MealWindowName.DINNER.value,
+            requested_at=self.run.simulation_time, sequence=1, status=MealRequestStatusName.PENDING.value,
+            causal_decision=self.decision, causal_event=self.event,
+        )
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            MealRequest.objects.create(
+                run=self.run, person=self.person, activity=self.activity,
+                service_location=self.location, service_window=MealWindowName.DINNER.value,
+                requested_at=self.run.simulation_time, sequence=2, status=MealRequestStatusName.PENDING.value,
+                causal_decision=self.decision, causal_event=self.event,
+            )
+
+        other_activity = Activity.objects.create(
+            run=self.run, person=self.person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, origin=self.person.location, target=self.location,
+            route=[], created_sequence=91, stage=ActivityStageName.SERVICE.value,
+            started_at=self.run.simulation_time, due_at=self.run.simulation_time + 600,
+            duration_seconds=600, remaining_seconds=600,
+        )
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            MealRequest.objects.create(
+                run=self.run, person=self.person, activity=other_activity,
+                service_location=self.location, service_window=MealWindowName.DINNER.value,
+                requested_at=self.run.simulation_time, sequence=1, status=MealRequestStatusName.PENDING.value,
+                causal_decision=self.decision, causal_event=self.event,
+            )
+
+        request.refresh_from_db()
+        self.assertEqual(request.activity_id, self.activity.id)
+        self.assertEqual(request.person_id, self.person.id)
+
+    def test_meal_request_status_requires_matching_durable_milestones(self):
+        invalid_states = [
+            (MealRequestStatusName.READY.value, None, None),
+            (MealRequestStatusName.PENDING.value, self.run.simulation_time, None),
+            (MealRequestStatusName.PREPARING.value, None, None),
+            (MealRequestStatusName.SERVED.value, self.run.simulation_time, None),
+        ]
+        for sequence, (status, ready_at, served_at) in enumerate(invalid_states, start=1):
+            with self.subTest(status=status, ready_at=ready_at, served_at=served_at):
+                with self.assertRaises(IntegrityError), transaction.atomic():
+                    MealRequest.objects.create(
+                        run=self.run, person=self.person, activity=self.activity,
+                        service_location=self.location, service_window=MealWindowName.DINNER.value,
+                        requested_at=self.run.simulation_time, sequence=sequence,
+                        status=status, ready_at=ready_at, served_at=served_at,
+                        causal_decision=self.decision, causal_event=self.event,
+                    )
+
+    def test_one_production_batch_owns_one_cook_task(self):
+        task = StaffTask.objects.create(
+            run=self.run, code="kitchen-task-for-batch-test",
+            template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+            status=StaffTask.Status.AVAILABLE, target=self.run.locations.get(code="kitchen"),
+            available_at=self.run.simulation_time, expires_at=self.run.simulation_time + 60,
+        )
+        MealBatch.objects.create(
+            run=self.run, code="dinner-batch-001", service_location=self.location,
+            sequence=1, status=MealBatchStatusName.AVAILABLE.value, created_at=self.run.simulation_time,
+            task=task, causal_event=self.event,
+        )
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            MealBatch.objects.create(
+                run=self.run, code="dinner-batch-002", service_location=self.location,
+                sequence=2, status=MealBatchStatusName.AVAILABLE.value, created_at=self.run.simulation_time,
+                task=task, causal_event=self.event,
+            )
 
 
 class EventEvidenceIdentityTests(TestCase):
@@ -299,7 +857,7 @@ class BoundaryRecoveryTests(TestCase):
         staff = run.people.get(code="staff-cook-3")
         run.simulation_time = 18 * 3_600 - 1
         run.save(update_fields=["simulation_time"])
-        task = run.staff_tasks.filter(template_code=StaffWorkName.KITCHEN_PREPARATION.value).first()
+        task = add_kitchen_work_fixture(run)
         task.status = StaffTask.Status.SCHEDULED
         task.available_at = 18 * 3_600
         task.expires_at = 22 * 3_600
@@ -387,6 +945,61 @@ class BoundaryRecoveryTests(TestCase):
 
         self.assertFalse(run.boundaries.filter(decisions__person=staff).exists())
 
+    def test_meal_work_waits_for_break_end_then_wakes_the_returning_cook(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261279, provider="scripted")
+        Person.objects.filter(run=run, job_code__in=[StaffJobName.COOK.value,
+                                                      StaffJobName.HEAD_CHEF.value]).update(
+            staff_schedule_code=StaffScheduleName.DAY_COOK_EARLY.value,
+        )
+        cook = run.people.get(code="staff-cook-1")
+        for person in run.people.all():
+            person.hunger = person.thirst = person.fatigue = person.recreation = person.perceived_danger = 0
+            person.save(update_fields=["hunger", "thirst", "fatigue", "recreation", "perceived_danger"])
+
+        definition = STAFF_WORK_DEFINITIONS[StaffWorkName.KITCHEN_PREPARATION]
+        run.simulation_time = SECONDS_PER_DAY + 10 * 3_600 - 1
+        run.save(update_fields=["simulation_time"])
+        task = add_kitchen_work_fixture(run)
+        self.assertEqual(run.meal_batches.count(), 1)
+
+        run.simulation_time += 3_600
+        run.save(update_fields=["simulation_time"])
+        self.assertEqual(_eligible_staff_codes(run, definition), [])
+        Activity.objects.filter(run=run, person=cook, status__in=OPEN_ACTIVITY_STATUSES).update(
+            status=Activity.Status.CANCELLED, open_token=None,
+        )
+        lounge = run.locations.get(code="lounge")
+        cook.location = lounge
+        cook.save(update_fields=["location"])
+        Activity.objects.create(
+            run=run, person=cook, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.READ.value, status=Activity.Status.RUNNING,
+            origin=lounge, target=lounge, route=[], route_index=0, stage=ActivityStageName.SERVICE.value,
+            created_sequence=999, started_at=run.simulation_time, due_at=run.simulation_time + 600,
+            duration_seconds=600, remaining_seconds=600, open_token=cook.code,
+        )
+        result = _snapshot(run)
+        result["simulation_time"] += 1
+        result["events"] = [{
+            "kind": StaffScheduleEventName.BREAK_CLOSED.value,
+            "time": result["simulation_time"],
+            "person_id": cook.code,
+            "schedule_code": cook.staff_schedule_code,
+        }]
+
+        with patch("world.services.advance_to_next_boundary", return_value=result):
+            advance_run(run)
+
+        boundary = run.boundaries.order_by("-sequence").first()
+        self.assertIsNotNone(boundary)
+        request = boundary.decisions.get(person=cook)
+        packet = DecisionPacket.model_validate(request.packet)
+        self.assertEqual(packet.person.staff_profile.duty_state, StaffDutyStateName.ON_SHIFT)
+        self.assertTrue(any(isinstance(option, StaffWorkOption)
+                            and option.task_id == task.code
+                            and option.action == StaffWorkActionName.ACCEPT
+                            for option in packet.options))
+
     def test_break_window_opening_wakes_free_staff_with_a_grounded_pressure(self):
         run = create_storm_hotel_run(person_count=12, seed=20261274, provider="scripted")
         staff = run.people.get(code="staff-reception")
@@ -420,7 +1033,7 @@ class BoundaryRecoveryTests(TestCase):
         staff.fatigue = 0.8
         staff.recreation = 0.8
         staff.save(update_fields=["fatigue", "recreation"])
-        task = run.staff_tasks.filter(template_code=StaffWorkName.KITCHEN_PREPARATION.value).first()
+        task = add_kitchen_work_fixture(run)
         task.status = StaffTask.Status.CLAIMED
         task.owner = staff
         task.save(update_fields=["status", "owner"])
@@ -452,6 +1065,17 @@ class BoundaryRecoveryTests(TestCase):
         resolve_decisions(run)
         run.refresh_from_db()
         Activity.objects.filter(run=run).update(status=Activity.Status.CANCELLED, open_token=None)
+        fixture_task = add_kitchen_work_fixture(run)
+        fixture_request = fixture_task.meal_batch.requests.get()
+        fixture_activity = fixture_request.activity
+        fixture_request.delete()
+        fixture_activity.delete()
+        fixture_task.status = StaffTask.Status.COMPLETE
+        fixture_task.save(update_fields=["status"])
+        fixture_batch = fixture_task.meal_batch
+        fixture_batch.status = MealBatchStatusName.COMPLETE.value
+        fixture_batch.prepared_at = run.simulation_time
+        fixture_batch.save(update_fields=["status", "prepared_at"])
         location = run.locations.get(code="restaurant")
         location.capacities = {**location.capacities, "eat": 1}
         location.save(update_fields=["capacities"])
@@ -467,6 +1091,7 @@ class BoundaryRecoveryTests(TestCase):
             created_sequence=900, resource_requested_at=waiter_requested_at,
             started_at=run.simulation_time - 30, due_at=run.simulation_time + 10,
             duration_seconds=10, remaining_seconds=10, open_token=waiter_person.code,
+            service_window_code=MealWindowName.DINNER.value,
         )
         holder = Activity.objects.create(
             run=run, person=holder_person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
@@ -475,7 +1100,21 @@ class BoundaryRecoveryTests(TestCase):
             created_sequence=901, resource_requested_at=holder_requested_at,
             started_at=run.simulation_time - 24, due_at=run.simulation_time + 4,
             duration_seconds=10, remaining_seconds=4, open_token=holder_person.code,
+            service_window_code=MealWindowName.DINNER.value,
         )
+        for sequence, activity, person in ((1, waiter, waiter_person), (2, holder, holder_person)):
+            source = WorldEvent.objects.create(
+                run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+                simulation_time=run.simulation_time, kind=MealServiceEventName.ORDER_PLACED.value,
+                actors=[person.code], location=location,
+                payload={"activity_id": str(activity.pk), "service_window": MealWindowName.DINNER.value},
+            )
+            MealRequest.objects.create(
+                run=run, person=person, activity=activity, service_location=location,
+                service_window=MealWindowName.DINNER.value, requested_at=run.simulation_time,
+                sequence=sequence, status=MealRequestStatusName.READY.value,
+                batch=fixture_batch, ready_at=run.simulation_time, causal_event=source,
+            )
 
         snapshot = _snapshot(run)
         snapshot_activities = {item["id"]: item for item in snapshot["activities"]}
@@ -969,30 +1608,166 @@ class StaffWorkOpportunityTests(TestCase):
             request.save(update_fields=["answer", "status"])
 
     def test_due_work_is_only_offered_to_eligible_cooks_and_has_a_stable_schedule(self):
-        run = create_run(person_count=12, seed=20261217, provider="scripted")
-        boundary = run.boundaries.get(sequence=1)
+        run = create_storm_hotel_run(person_count=12, seed=20261217, provider="scripted")
+        boundary = freeze_decisions(run)
         kitchen_tasks = run.staff_tasks.filter(template_code=StaffWorkName.KITCHEN_PREPARATION.value)
-        initial_task = kitchen_tasks.get(status=StaffTask.Status.AVAILABLE)
-        future_tasks = list(kitchen_tasks.filter(status=StaffTask.Status.SCHEDULED).order_by("available_at"))
-
-        self.assertEqual(kitchen_tasks.count(), 7)
-        self.assertEqual(initial_task.available_at, run.simulation_time)
-        self.assertTrue(future_tasks)
+        self.assertEqual(kitchen_tasks.count(), 0)
         packets = {request.person.code: DecisionPacket.model_validate(request.packet)
                    for request in boundary.decisions.select_related("person")}
-        cook_packet = packets["staff-cook-3"]
-        self.assertNotIn("staff-cook-4", cook_packet.model_dump_json())
-        self.assertTrue(any(isinstance(option, StaffWorkOption)
-                            and option.action == StaffWorkActionName.ACCEPT
-                            for option in cook_packet.options))
-        for code, typed in packets.items():
-            if code.startswith("staff-") and not code.startswith("staff-cook-"):
-                self.assertFalse(any(isinstance(option, StaffWorkOption) for option in typed.options))
+        self.assertTrue(all(not any(isinstance(option, StaffWorkOption) for option in packet.options)
+                            for packet in packets.values()))
 
-        replay = create_run(person_count=12, seed=20261217, provider="scripted")
-        self.assertEqual(list(kitchen_tasks.values_list("code", "available_at", "expires_at")),
-                         list(replay.staff_tasks.filter(template_code=StaffWorkName.KITCHEN_PREPARATION.value)
-                              .values_list("code", "available_at", "expires_at")))
+    def test_due_cook_work_wakes_during_leisure_and_acceptance_interrupts_without_losing_time(self):
+        run = create_storm_hotel_run(person_count=12, seed=202612120, provider="scripted")
+        run.people.update(hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0)
+        cook = run.people.get(staff_schedule_code="overnight_cook_early")
+        lounge = run.locations.get(code="lounge")
+        cook.location = lounge
+        cook.known_location_codes = list(dict.fromkeys([*cook.known_location_codes, "kitchen", "lounge"]))
+        cook.save(update_fields=["location", "known_location_codes"])
+        task = add_kitchen_work_fixture(run)
+        leisure = Activity.objects.create(
+            run=run, person=cook, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.READ.value, status=Activity.Status.WAITING_RESOURCE,
+            origin=lounge, target=lounge, route=[], route_index=0, stage=ActivityStageName.SERVICE.value,
+            created_sequence=(run.activities.aggregate(value=Max("created_sequence"))["value"] or 0) + 1,
+            resource_requested_at=run.simulation_time, started_at=run.simulation_time,
+            due_at=run.simulation_time + 1_200, duration_seconds=1_200, remaining_seconds=1_200,
+            open_token=cook.code,
+        )
+        StaffTaskResponse.objects.create(
+            task=task, person=cook, deferred_until=run.simulation_time + 60,
+        )
+
+        advance_run(run)
+
+        run.refresh_from_db()
+        boundary = run.boundaries.order_by("-sequence").first()
+        self.assertIsNotNone(boundary)
+        decision = boundary.decisions.get(person=cook)
+        packet = DecisionPacket.model_validate(decision.packet)
+        self.assertEqual(packet.active_activity.activity_id, str(leisure.pk))
+        work = next(option for option in packet.options
+                    if isinstance(option, StaffWorkOption) and option.task_id == task.code
+                    and option.action == StaffWorkActionName.ACCEPT)
+        self.assertEqual(work.meal_demand.outstanding_meal_orders, 1)
+        self.assertEqual(work.meal_demand.oldest_wait_seconds, 60)
+        self.assertEqual(work.remaining_shift_seconds, 43_140)
+        self.assertNotIn(run.people.filter(role=Person.Role.GUEST).first().code,
+                         packet.model_dump_json())
+        self.assertEqual(work.interrupts_activity.activity_id, str(leisure.pk))
+        self.assertEqual(work.interrupts_activity.activity_code, ActivityName.READ)
+
+        decision.answer = {"option_id": work.id}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        _apply_boundary(boundary.id)
+
+        leisure.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual(leisure.status, Activity.Status.INTERRUPTED)
+        self.assertEqual(leisure.open_token, None)
+        self.assertEqual(leisure.resource_requested_at, None)
+        self.assertGreater(leisure.remaining_seconds, 0)
+        self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(task.owner_id, cook.pk)
+        self.assertEqual(cook.activities.filter(open_token=cook.code).count(), 1)
+        interrupted = run.events.get(kind=ActivityEventName.INTERRUPTED.value,
+                                     payload__activity_id=str(leisure.pk))
+        self.assertEqual(interrupted.causal_decision_id, decision.pk)
+        self.assertEqual(interrupted.payload["remaining_seconds"], leisure.remaining_seconds)
+
+    def test_duty_allows_brief_water_then_reoffers_work_after_thirst_is_cleared(self):
+        run = create_storm_hotel_run(person_count=12, seed=202612122, provider="scripted")
+        run.people.update(hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0)
+        cook = run.people.get(staff_schedule_code="overnight_cook_early")
+        cook.thirst = 0.8
+        cook.save(update_fields=["thirst"])
+        task = add_kitchen_work_fixture(run)
+
+        first = freeze_decisions(run, person_codes=[cook.code])
+        request = first.decisions.get(person=cook)
+        packet = DecisionPacket.model_validate(request.packet)
+        water = next(option for option in packet.options
+                     if isinstance(option, DecisionOption)
+                     and option.activity_code == ActivityName.DRINK_WATER.value)
+        self.assertTrue(any(isinstance(option, StaffWorkOption)
+                            and option.action == StaffWorkActionName.ACCEPT for option in packet.options))
+        self.assertFalse(any(isinstance(option, DecisionOption)
+                             and option.activity_code in {ActivityName.READ.value, ActivityName.REST.value}
+                             for option in packet.options))
+        request.answer = {"option_id": water.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+        _apply_boundary(first.id)
+
+        response = StaffTaskResponse.objects.get(task=task, person=cook)
+        self.assertEqual(response.deferred_until, run.simulation_time + water.estimated_duration_seconds)
+        self.assertTrue(run.events.filter(kind=StaffWorkEventName.DEFERRED.value,
+                                          causal_decision=request,
+                                          payload__deferred_until=response.deferred_until).exists())
+
+        result = advance_run(run)
+        run.refresh_from_db()
+        self.assertEqual(result["simulation_time"], response.deferred_until)
+        second = run.boundaries.order_by("-sequence").first()
+        next_packet = DecisionPacket.model_validate(second.decisions.get(person=cook).packet)
+        self.assertFalse(any(isinstance(option, DecisionOption)
+                             and option.activity_code == ActivityName.DRINK_WATER.value
+                             for option in next_packet.options))
+        self.assertTrue(any(isinstance(option, StaffWorkOption)
+                            and option.task_id == task.code
+                            and option.action == StaffWorkActionName.ACCEPT
+                            for option in next_packet.options))
+
+    def test_off_shift_cook_can_volunteer_for_due_work_without_losing_reading_option(self):
+        run = create_storm_hotel_run(person_count=12, seed=202612121, provider="scripted")
+        run.people.update(hunger=0, thirst=0, fatigue=0, recreation=0.8, perceived_danger=0)
+        cook = run.people.get(staff_schedule_code="day_cook_early")
+        lounge = run.locations.get(code="lounge")
+        cook.location = lounge
+        cook.known_location_codes = list(dict.fromkeys([*cook.known_location_codes, "kitchen", "lounge"]))
+        cook.save(update_fields=["location", "known_location_codes"])
+        task = add_kitchen_work_fixture(run)
+        leisure = Activity.objects.create(
+            run=run, person=cook, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.READ.value, status=Activity.Status.WAITING_RESOURCE,
+            origin=lounge, target=lounge, route=[], route_index=0, stage=ActivityStageName.SERVICE.value,
+            created_sequence=(run.activities.aggregate(value=Max("created_sequence"))["value"] or 0) + 1,
+            resource_requested_at=run.simulation_time, started_at=run.simulation_time,
+            due_at=run.simulation_time + 1_200, duration_seconds=1_200, remaining_seconds=1_200,
+            open_token=cook.code,
+        )
+        StaffTaskResponse.objects.create(
+            task=task, person=cook, deferred_until=run.simulation_time + 60,
+        )
+
+        advance_run(run)
+
+        run.refresh_from_db()
+        boundary = run.boundaries.order_by("-sequence").first()
+        decision = boundary.decisions.get(person=cook)
+        packet = DecisionPacket.model_validate(decision.packet)
+        self.assertTrue(any(isinstance(option, DecisionOption)
+                            and option.activity_code == ActivityName.READ.value for option in packet.options))
+        volunteer = next(option for option in packet.options
+                         if isinstance(option, StaffWorkOption)
+                         and option.task_id == task.code and option.action == StaffWorkActionName.ACCEPT)
+        self.assertEqual(volunteer.commitment, StaffWorkCommitmentName.VOLUNTARY)
+        self.assertEqual(volunteer.meal_demand.outstanding_meal_orders, 1)
+        self.assertEqual(volunteer.meal_demand.oldest_wait_seconds, 60)
+
+        decision.answer = {"option_id": volunteer.id}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        _apply_boundary(boundary.id)
+
+        leisure.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual(leisure.status, Activity.Status.INTERRUPTED)
+        self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+        accepted = run.events.get(kind=StaffWorkEventName.ACCEPTED.value)
+        self.assertEqual(accepted.payload["commitment"], StaffWorkCommitmentName.VOLUNTARY.value)
 
     def test_housekeeping_round_creates_one_deterministic_task_per_guest_room(self):
         run = create_run(person_count=20, seed=20261230, provider="scripted")
@@ -1629,8 +2404,8 @@ class StaffWorkOpportunityTests(TestCase):
         ).exists())
 
     def test_staff_task_rejects_a_person_from_another_run(self):
-        run = create_run(person_count=12, seed=20261220, provider="scripted")
-        other_run = create_run(person_count=12, seed=20261221, provider="scripted")
+        run = create_staff_work_run(person_count=12, seed=20261220, provider="scripted")
+        other_run = create_staff_work_run(person_count=12, seed=20261221, provider="scripted")
         task = run.staff_tasks.get(status=StaffTask.Status.AVAILABLE)
         person = other_run.people.get(code="staff-cook-1")
 
@@ -1641,6 +2416,7 @@ class StaffWorkOpportunityTests(TestCase):
         run = create_storm_hotel_run(person_count=12, seed=20261226, provider="scripted")
         run.simulation_time = 18 * 3_600 - 1
         run.save(update_fields=["simulation_time"])
+        add_kitchen_work_fixture(run)
         person = run.people.get(code="staff-cook-1")
         available = run.staff_tasks.get(status=StaffTask.Status.AVAILABLE)
         available.available_at = run.simulation_time
@@ -1669,6 +2445,8 @@ class StaffWorkOpportunityTests(TestCase):
             id=f"task:{available.code}:accept", kind="task", action=StaffWorkActionName.ACCEPT,
             task_id=available.code, task_code=StaffWorkName.KITCHEN_PREPARATION,
             task_status=StaffTask.Status.AVAILABLE, owner_person_id=None,
+            commitment=StaffWorkCommitmentName.SHIFT_DUTY,
+            remaining_shift_seconds=packet.person.staff_profile.remaining_shift_seconds,
             reason="Stale frozen task choice", label="Accept the stale task", estimated_duration_seconds=1_800,
         )
         raw_packet["options"].append(stale_accept.model_dump(mode="json"))
@@ -1698,10 +2476,10 @@ class StaffWorkOpportunityTests(TestCase):
         run = create_storm_hotel_run(person_count=12, seed=20261271, provider="scripted")
         run.simulation_time = 18 * 3_600 - 1
         run.save(update_fields=["simulation_time"])
+        task = add_kitchen_work_fixture(run)
         person = run.people.get(code="staff-cook-1")
         person.hunger = 0.9
         person.save(update_fields=["hunger"])
-        task = run.staff_tasks.get(status=StaffTask.Status.AVAILABLE)
         task.available_at = run.simulation_time
         task.save(update_fields=["available_at"])
         boundary = freeze_decisions(run, person_codes=[person.code])
@@ -1713,6 +2491,8 @@ class StaffWorkOpportunityTests(TestCase):
             id=f"task:{task.code}:accept", kind="task", action=StaffWorkActionName.ACCEPT,
             task_id=task.code, task_code=StaffWorkName(task.template_code),
             task_status=StaffTask.Status.AVAILABLE, owner_person_id=None,
+            commitment=StaffWorkCommitmentName.SHIFT_DUTY,
+            remaining_shift_seconds=packet["person"]["staff_profile"]["remaining_shift_seconds"],
             reason="This frozen task choice was valid before the shift ended.",
             label="Accept the task", estimated_duration_seconds=1_800,
         )
@@ -1734,7 +2514,7 @@ class StaffWorkOpportunityTests(TestCase):
         self.assertEqual(conflict.payload["conflict_reason"], StaffTaskOfferConflictName.STAFF_OFF_SHIFT.value)
 
     def test_deferred_task_response_is_included_in_engine_state_with_its_cause(self):
-        run = create_run(person_count=12, seed=20261222, provider="scripted")
+        run = create_staff_work_run(person_count=12, seed=20261222, provider="scripted")
         task = run.staff_tasks.get(status=StaffTask.Status.AVAILABLE)
         person = run.people.get(code="staff-cook-1")
         decision = person.decisions.first()
@@ -1750,7 +2530,7 @@ class StaffWorkOpportunityTests(TestCase):
         }])
 
     def test_paused_task_choice_resumes_the_same_activity_and_work_remaining(self):
-        run = create_run(person_count=12, seed=20261223, provider="scripted")
+        run = create_staff_work_run(person_count=12, seed=20261223, provider="scripted")
         first_boundary = run.boundaries.get(sequence=1)
         self._answer_boundary(first_boundary, {"staff-cook-3"})
         _apply_boundary(first_boundary.pk)
@@ -1787,6 +2567,7 @@ class StaffWorkOpportunityTests(TestCase):
 
     def test_releasing_paused_work_respects_personal_review_times_before_reoffering(self):
         run = create_storm_hotel_run(person_count=12, seed=20261225, provider="scripted")
+        add_kitchen_work_fixture(run)
         other_cooks = list(run.people.filter(code__in=["staff-cook-1", "staff-cook-2", "staff-cook-4"])
                            .select_related("location").order_by("code"))
         Activity.objects.bulk_create([
@@ -1836,7 +2617,8 @@ class StaffWorkOpportunityTests(TestCase):
         self.assertEqual(release_event.causal_event_sequence, prior_availability_sequence)
         self.assertEqual(set(release_event.actors), {"staff-cook-3", "staff-cook-4"})
         self.assertEqual(task.responses.get(person=owner).deferred_until,
-                         run.simulation_time + 3_600)
+                         run.simulation_time + STAFF_WORK_DEFINITIONS[
+                             StaffWorkName.KITCHEN_PREPARATION].review_interval_seconds)
         reoffer = run.boundaries.order_by("-sequence").first()
         cook_packets = {item.person.code: DecisionPacket.model_validate(item.packet)
                         for item in reoffer.decisions.select_related("person")}
@@ -1852,7 +2634,7 @@ class StaffWorkOpportunityTests(TestCase):
                                 for option in cook_packets[cook.code].options))
 
     def test_simultaneous_acceptance_has_one_owner_and_reopens_the_losing_choice(self):
-        run = create_run(person_count=12, seed=20261218, provider="scripted")
+        run = create_staff_work_run(person_count=12, seed=20261218, provider="scripted")
         boundary = run.boundaries.get(sequence=1)
         self._answer_boundary(boundary, {"staff-cook-3", "staff-cook-4"})
 
@@ -1874,7 +2656,7 @@ class StaffWorkOpportunityTests(TestCase):
                                 for option in retry_packet.options))
 
     def test_timed_kitchen_work_completes_once_and_records_its_decision_cause(self):
-        run = create_run(person_count=12, seed=20261219, provider="scripted")
+        run = create_staff_work_run(person_count=12, seed=20261219, provider="scripted")
         boundary = run.boundaries.get(sequence=1)
         self._answer_boundary(boundary, {"staff-cook-3"})
         _apply_boundary(boundary.pk)
@@ -1895,7 +2677,7 @@ class StaffWorkOpportunityTests(TestCase):
         self.assertEqual(completion.actors, ["staff-cook-3"])
         self.assertEqual(completion.causal_decision_id, activity.causal_decision_id)
         self.assertEqual(completion.payload["task_id"], task.code)
-        self.assertIn("does not create meal inventory", completion.payload["outcome"])
+        self.assertIn("Requested meal portions prepared", completion.payload["outcome"])
         self.assertEqual(WorldEvent.objects.filter(run=run, kind=StaffWorkEventName.COMPLETED.value).count(), 1)
 
     def test_failed_activity_is_persisted_and_reopens_only_its_owner_for_choice(self):

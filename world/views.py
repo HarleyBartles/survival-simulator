@@ -8,7 +8,8 @@ from django.views.decorators.http import require_http_methods
 from pydantic import ValidationError
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
-                         CONTRACT_VERSION, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS, SETTING_DEFINITIONS,
+                         CONTRACT_VERSION, INTENTION_DEFINITIONS, MEAL_SERVICE_WINDOWS,
+                         PRESSURE_DEFINITIONS, SETTING_DEFINITIONS,
                          PRESSURE_DEFERRAL_POLICY,
                          TRAIT_DEFINITIONS, serialize_catalog)
 from world.decision import DecisionError
@@ -62,6 +63,7 @@ def codex(request):
                          "conditions": serialize_catalog(CONDITION_DEFINITIONS),
                          "intentions": serialize_catalog(INTENTION_DEFINITIONS),
                          "activities": serialize_catalog(ACTIVITY_DEFINITIONS),
+                         "meal_service_windows": serialize_catalog(MEAL_SERVICE_WINDOWS),
                          "settings": serialize_catalog(SETTING_DEFINITIONS)})
 
 

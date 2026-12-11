@@ -14,6 +14,7 @@ from world.decision import MAX_JEV_REQUEST_BYTES, DecisionError, JevProvider
 from world.models import Activity, Boundary, DecisionRequest, Person, StaffTask, WorldEvent
 from world.scenario import create_storm_hotel_run
 from world.services import _apply_boundary, advance_run, freeze_decisions
+from world.test_staff_fixtures import add_kitchen_work_fixture
 
 
 def httpx_transport(handler):
@@ -27,7 +28,7 @@ def httpx_transport(handler):
 class StaffTaskOfferConstraintTests(TestCase):
     def setUp(self):
         self.run = create_storm_hotel_run(person_count=12, seed=20261210, provider="scripted")
-        self.task = self.run.staff_tasks.get(status=StaffTask.Status.AVAILABLE)
+        self.task = add_kitchen_work_fixture(self.run)
         self.supervisor = self.run.people.get(code="staff-head-chef")
         self.recipient = self.run.people.get(code="staff-cook-1")
 
@@ -66,6 +67,7 @@ class StaffTaskOfferPacketTests(TestCase):
         self.run = create_storm_hotel_run(person_count=20, seed=20261211, provider="scripted")
         self.run.simulation_time = 17 * 3_600
         self.run.save(update_fields=["simulation_time"])
+        add_kitchen_work_fixture(self.run)
         self.run.staff_tasks.filter(status=StaffTask.Status.AVAILABLE).update(
             available_at=self.run.simulation_time,
         )
@@ -101,6 +103,7 @@ class StaffTaskOfferPacketTests(TestCase):
         for index, run in enumerate(runs):
             run.simulation_time = 17 * 3_600
             run.save(update_fields=["simulation_time"])
+            add_kitchen_work_fixture(run)
             run.staff_tasks.filter(status=StaffTask.Status.AVAILABLE).update(
                 available_at=run.simulation_time,
             )
@@ -125,8 +128,8 @@ class StaffTaskOfferPacketTests(TestCase):
 
     def test_manager_with_no_due_task_keeps_personal_choices_without_task_offers(self):
         manager = self.run.people.get(code="staff-manager")
-        manager.hunger = 0.9
-        manager.save(update_fields=["hunger"])
+        manager.recreation = 0.9
+        manager.save(update_fields=["recreation"])
 
         boundary = freeze_decisions(self.run, person_codes=[manager.code])
         packet = boundary.decisions.get(person=manager).packet
@@ -469,12 +472,16 @@ class StaffTaskOfferPacketTests(TestCase):
         manager = self.run.people.get(code="staff-manager")
         cook = self.run.people.get(code="staff-cook-1")
         task = self.run.staff_tasks.get(code="kitchen_preparation:001")
-        manager.hunger = 0.9
-        manager.thirst = 0.9
+        manager.hunger = 0
+        manager.thirst = 0
+        manager.fatigue = 0
+        manager.recreation = 0.9
+        manager.pressure_deferrals = {}
         restaurant = self.run.locations.get(code="restaurant")
         manager.location = restaurant
         manager.known_location_codes = sorted(set(manager.known_location_codes + [restaurant.code]))
-        manager.save(update_fields=["hunger", "thirst", "location", "known_location_codes"])
+        manager.save(update_fields=["hunger", "thirst", "fatigue", "recreation", "pressure_deferrals",
+                                    "location", "known_location_codes"])
         boundary = freeze_decisions(self.run, person_codes=[manager.code])
         decision = boundary.decisions.get(person=manager)
         packet = decision.packet

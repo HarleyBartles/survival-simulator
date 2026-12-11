@@ -1,24 +1,25 @@
 from django.test import SimpleTestCase
 from pydantic import ValidationError
 
-from world.codex import (ActivityName, DecisionOption, PressureDeferralOption, PersonState,
+from world.codex import (ActivityName, DecisionOption, MealWindowName, PressureDeferralOption, PersonState,
                          RoomVisitAccessActionName,
                          RoomVisitAccessOption, RoomVisitResponseActionName,
                          RoomVisitResponseOption, StaffJobName, StaffScheduleDefinition,
                          StaffScheduleName, StaffShiftDefinition, StaffShiftName,
                          StaffDutyStateName, staff_duty_context, staff_work_fits_shift,
-                         StaffWorkName, StaffWorkOption, STAFF_SCHEDULE_DEFINITIONS,
+                         StaffWorkName, StaffWorkActionName, StaffWorkOption, StaffWorkCommitmentName,
+                         STAFF_SCHEDULE_DEFINITIONS,
                          STAFF_SHIFT_DEFINITIONS, CODEX, pressure_deferral_review_interval)
 from world.knowledge import EvidencePredicate, EvidenceRecord
 from world.rules import (build_options as evaluate_options, build_packet as freeze_packet,
                          project_knowledge, project_understanding)
 
 
-def build_options(person, locations, reachable_location_codes=None):
+def build_options(person, locations, reachable_location_codes=None, **kwargs):
     """Treat unqualified test fixtures as connected; route tests specify the set explicitly."""
     reachable = ({location["id"] for location in locations}
                  if reachable_location_codes is None else reachable_location_codes)
-    return evaluate_options(person, locations, reachable_location_codes=reachable)
+    return evaluate_options(person, locations, reachable_location_codes=reachable, **kwargs)
 
 
 def build_packet(request_id, simulation_time, person, locations, evidence, current_evidence=None):
@@ -136,6 +137,56 @@ class StaffBreakOptionEligibilityTests(SimpleTestCase):
                                    simulation_time=17 * 3_600 + 30 * 60, staff_tasks=[task])
 
         self.assertFalse(any(isinstance(option, StaffWorkOption) for option in options))
+
+
+class MealWindowEligibilityTests(SimpleTestCase):
+    def test_guest_meal_choice_exists_only_inside_declared_restaurant_windows(self):
+        person = guest({"hunger": 0.8, "thirst": 0.1, "fatigue": 0.1,
+                        "recreation": 0.1, "danger": 0.0}).model_copy(update={
+            "known_location_codes": ["restaurant"],
+        })
+        restaurant = [{"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
+                       "access_roles": ["guest", "staff"], "setting": "dining"}]
+
+        offered_at = [
+            simulation_time for simulation_time in (
+                7 * 3_600 - 1, 7 * 3_600, 10 * 3_600 - 1, 10 * 3_600,
+                12 * 3_600 - 1, 12 * 3_600, 20 * 3_600 - 1, 20 * 3_600,
+            )
+            if any(isinstance(option, DecisionOption) and option.activity_code == "eat"
+                   for option in build_options(person, restaurant, simulation_time=simulation_time))
+        ]
+
+        self.assertEqual(offered_at, [7 * 3_600, 10 * 3_600 - 1,
+                                      12 * 3_600, 20 * 3_600 - 1])
+
+    def test_staff_meal_choice_is_only_in_staff_room_during_their_break(self):
+        person = StaffBreakOptionEligibilityTests()._cook(
+            StaffDutyStateName.BREAK_AVAILABLE, fatigue=0.1, recreation=0.1,
+        ).model_copy(update={
+            "needs": {"hunger": 0.8, "thirst": 0.1, "fatigue": 0.1,
+                      "recreation": 0.1, "danger": 0.0},
+            "known_location_codes": ["staff-room", "restaurant"],
+        })
+        locations = [
+            {"id": "staff-room", "name": "Staff room", "activities": ["eat"],
+             "access_roles": ["staff"], "setting": "staff_only"},
+            {"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
+             "access_roles": ["guest", "staff"], "setting": "dining"},
+        ]
+
+        options = build_options(person, locations, simulation_time=10 * 3_600)
+        meal_options = [option for option in options
+                        if isinstance(option, DecisionOption) and option.activity_code == "eat"]
+
+        self.assertEqual([option.service_location_code for option in meal_options], ["staff-room"])
+
+        packet = build_packet("staff-meal", 10 * 3_600, person, locations, [])
+        schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName.DAY_COOK_EARLY]
+        self.assertEqual(packet.meal_service_windows[MealWindowName.STAFF_BREAK].start_seconds,
+                         schedule.break_start_seconds)
+        self.assertEqual(packet.meal_service_windows[MealWindowName.STAFF_BREAK].end_seconds,
+                         schedule.break_end_seconds)
 
 
 def guest(needs=None):
@@ -273,6 +324,84 @@ class PersonalUnderstandingTests(SimpleTestCase):
 
 
 class DriveDrivenOptionsTests(SimpleTestCase):
+    def test_on_shift_staff_prioritize_available_role_work_over_reading(self):
+        cook = PersonState(
+            id="cook-1", name="Morgan Cook", role="staff", age=31, gender="male",
+            location_id="lounge", known_location_codes=["lounge", "kitchen"],
+            needs={"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0.9, "danger": 0},
+            traits={"composure": 0.6, "risk_tolerance": 0.5, "social_preference": 0.4},
+            staff_profile={"job_code": "cook", "title": "Cook", "department": "kitchen",
+                           "reports_to": {"id": "head-chef", "name": "Taylor Chef",
+                                           "job_code": "head_chef"},
+                           "schedule_code": "day_cook_early", "shift_code": "day",
+                           "duty_state": "on_shift", "remaining_shift_seconds": 28_800},
+        )
+        locations = [
+            {"id": "lounge", "name": "Lounge", "activities": ["read"],
+             "access_roles": ["staff"], "setting": "communal"},
+            {"id": "kitchen", "name": "Kitchen", "activities": [],
+             "access_roles": ["staff"], "setting": "staff_only"},
+        ]
+        task = {"code": "kitchen-preparation:day-1",
+                "template_code": StaffWorkName.KITCHEN_PREPARATION.value,
+                "status": "available", "target_location_id": "kitchen",
+                "target_location_name": "Kitchen", "owner_person_id": None,
+                "travel_seconds": 120, "service_seconds": 1_800,
+                "meal_demand": {"outstanding_meal_orders": 3, "oldest_wait_seconds": 720}}
+
+        options = evaluate_options(
+            cook, locations, reachable_location_codes={"lounge", "kitchen"},
+            simulation_time=10 * 3_600, staff_tasks=[task],
+        )
+
+        self.assertTrue(any(isinstance(option, StaffWorkOption)
+                            and option.action.value == "accept" for option in options))
+        work = next(option for option in options if isinstance(option, StaffWorkOption)
+                    and option.action.value == "accept")
+        self.assertEqual(work.meal_demand.outstanding_meal_orders, 3)
+        self.assertEqual(work.meal_demand.oldest_wait_seconds, 720)
+        self.assertEqual(work.remaining_shift_seconds, 28_800)
+        self.assertFalse(any(isinstance(option, DecisionOption)
+                             and option.activity_code == ActivityName.READ.value for option in options))
+
+    def test_off_shift_staff_can_read_or_volunteer_for_outstanding_work(self):
+        cook = PersonState(
+            id="cook-1", name="Morgan Cook", role="staff", age=31, gender="male",
+            location_id="lounge", known_location_codes=["lounge", "kitchen"],
+            needs={"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0.9, "danger": 0},
+            traits={"composure": 0.6, "risk_tolerance": 0.5, "social_preference": 0.4},
+            staff_profile={"job_code": "cook", "title": "Cook", "department": "kitchen",
+                           "reports_to": {"id": "head-chef", "name": "Taylor Chef",
+                                           "job_code": "head_chef"},
+                           "schedule_code": "day_cook_early", "shift_code": "day",
+                           "duty_state": "off_shift", "remaining_shift_seconds": 0},
+        )
+        locations = [
+            {"id": "lounge", "name": "Lounge", "activities": ["read"],
+             "access_roles": ["staff"], "setting": "communal"},
+            {"id": "kitchen", "name": "Kitchen", "activities": [],
+             "access_roles": ["staff"], "setting": "staff_only"},
+        ]
+        task = {"code": "kitchen-preparation:day-1",
+                "template_code": StaffWorkName.KITCHEN_PREPARATION.value,
+                "status": "available", "target_location_id": "kitchen",
+                "target_location_name": "Kitchen", "owner_person_id": None,
+                "travel_seconds": 120, "service_seconds": 1_800,
+                "expires_at": 24 * 3_600}
+
+        options = evaluate_options(
+            cook, locations, reachable_location_codes={"lounge", "kitchen"},
+            simulation_time=19 * 3_600, staff_tasks=[task],
+        )
+
+        volunteer = next(option for option in options if isinstance(option, StaffWorkOption)
+                         and option.action.value == "accept")
+        self.assertEqual(volunteer.commitment, StaffWorkCommitmentName.VOLUNTARY)
+        self.assertTrue(volunteer.label.startswith("Volunteer:"))
+        self.assertIn("does not count toward scheduled coverage", volunteer.reason)
+        self.assertTrue(any(isinstance(option, DecisionOption)
+                            and option.activity_code == ActivityName.READ.value for option in options))
+
     def test_pressure_deferral_review_backoff_is_monotonic_and_bounded(self):
         self.assertEqual(pressure_deferral_review_interval(0), 900)
         self.assertEqual(pressure_deferral_review_interval(1), 1_800)
@@ -344,7 +473,9 @@ class DriveDrivenOptionsTests(SimpleTestCase):
             traits={"composure": 0.6, "risk_tolerance": 0.5, "social_preference": 0.4},
             staff_profile={"job_code": "cook", "title": "Cook", "department": "kitchen",
                            "reports_to": {"id": "head-chef", "name": "Taylor Chef",
-                                           "job_code": "head_chef"}},
+                                           "job_code": "head_chef"},
+                           "schedule_code": "overnight_cook_early", "shift_code": "overnight",
+                           "duty_state": "on_shift", "remaining_shift_seconds": 43_200},
         )
         locations = [
             {"id": "staff-room", "name": "Staff room", "activities": [],
@@ -380,7 +511,9 @@ class DriveDrivenOptionsTests(SimpleTestCase):
             traits={"composure": 0.6, "risk_tolerance": 0.5, "social_preference": 0.4},
             staff_profile={"job_code": "cook", "title": "Cook", "department": "kitchen",
                            "reports_to": {"id": "head-chef", "name": "Taylor Chef",
-                                           "job_code": "head_chef"}},
+                                           "job_code": "head_chef"},
+                           "schedule_code": "overnight_cook_early", "shift_code": "overnight",
+                           "duty_state": "on_shift", "remaining_shift_seconds": 43_200},
         )
         kitchen = {"id": "kitchen", "name": "Kitchen", "activities": [],
                    "access_roles": ["staff"], "setting": "staff_only"}
@@ -415,6 +548,17 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         self.assertEqual(len(water), 1)
         self.assertEqual(water[0].activity_code, "drink_water")
         self.assertIsNone(water[0].target_location_id)
+
+    def test_water_option_is_suppressed_after_the_drink_clears_thirst(self):
+        person = guest({"hunger": 0.1, "thirst": 0.0, "fatigue": 0.1,
+                        "recreation": 0.1, "danger": 0.0})
+        room = {"id": "room-a", "name": "Room A", "activities": ["drink_water"],
+                "access_roles": ["guest", "staff"], "party_code": "party-a", "setting": "private"}
+
+        options = build_options(person, [room])
+
+        self.assertFalse(any(isinstance(option, DecisionOption) and option.activity_code == "drink_water"
+                             for option in options))
 
     def test_single_pressure_activity_gets_a_grounded_defer_until_review_choice(self):
         person = guest({"hunger": 0.1, "thirst": 0.4, "fatigue": 0.1,
@@ -452,7 +596,9 @@ class DriveDrivenOptionsTests(SimpleTestCase):
             traits={"composure": 0.6, "risk_tolerance": 0.5, "social_preference": 0.4},
             staff_profile={"job_code": "cook", "title": "Cook", "department": "kitchen",
                            "reports_to": {"id": "head-chef", "name": "Taylor Chef",
-                                           "job_code": "head_chef"}},
+                                           "job_code": "head_chef"},
+                           "schedule_code": "overnight_cook_early", "shift_code": "overnight",
+                           "duty_state": "on_shift", "remaining_shift_seconds": 43_200},
         )
         task = {"code": "kitchen-preparation:day-1", "template_code": "kitchen_preparation",
                 "status": "available", "target_location_id": "kitchen", "owner_person_id": None}
@@ -525,18 +671,22 @@ class DriveDrivenOptionsTests(SimpleTestCase):
     def test_lounge_drink_is_not_a_thirst_option(self):
         self.assertNotIn("drink", {activity.value for activity in ActivityName})
 
-    def test_frozen_packet_can_compete_between_a_need_and_an_eligible_duty(self):
+    def test_staff_break_keeps_meal_available_without_offering_new_work(self):
         person = PersonState(
             id="cook-1", name="Casey Cook", role="staff", age=30, gender="female",
             location_id="staff-room", known_location_codes=["staff-room", "restaurant", "kitchen"],
             needs={"hunger": 0.9, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0},
             traits={"composure": 0.5, "risk_tolerance": 0.5, "social_preference": 0.5},
             staff_profile={"job_code": "cook", "title": "Cook", "department": "kitchen",
-                           "reports_to": {"id": "head-chef", "name": "Chef", "job_code": "head_chef"}},
+                           "reports_to": {"id": "head-chef", "name": "Chef", "job_code": "head_chef"},
+                           "schedule_code": "day_cook_early", "shift_code": "day",
+                           "duty_state": "break_available", "remaining_shift_seconds": 8 * 3_600},
         )
         locations = [
             {"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
              "access_roles": ["guest", "staff"], "setting": "dining"},
+            {"id": "staff-room", "name": "Staff room", "activities": ["eat"],
+             "access_roles": ["staff"], "setting": "staff_only"},
             {"id": "kitchen", "name": "Kitchen", "activities": [],
              "access_roles": ["staff"], "setting": "staff_only"},
         ]
@@ -544,13 +694,13 @@ class DriveDrivenOptionsTests(SimpleTestCase):
                 "status": "available", "target_location_id": "kitchen", "owner_person_id": None}
 
         packet = freeze_packet(
-            "request-1", 64_800, person, locations, [],
-            reachable_location_codes={"restaurant", "kitchen"}, staff_tasks=[task],
+            "request-1", 10 * 3_600, person, locations, [],
+            reachable_location_codes={"restaurant", "staff-room", "kitchen"}, staff_tasks=[task],
         )
 
         self.assertTrue(any(isinstance(option, DecisionOption) and option.activity_code == "eat"
                             for option in packet.options))
-        self.assertTrue(any(isinstance(option, StaffWorkOption) for option in packet.options))
+        self.assertFalse(any(isinstance(option, StaffWorkOption) for option in packet.options))
 
     def test_staff_work_is_not_offered_when_its_target_is_not_known(self):
         person = PersonState(
@@ -578,40 +728,49 @@ class DriveDrivenOptionsTests(SimpleTestCase):
              "access_roles": ["guest", "staff"], "setting": "quiet_public"},
             {"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
              "access_roles": ["guest", "staff"], "setting": "dining"},
+            {"id": "staff-room", "name": "Staff room", "activities": ["eat"],
+             "access_roles": ["staff"], "setting": "staff_only"},
             {"id": "room-001", "name": "Room 1", "activities": ["rest"],
              "access_roles": ["guest", "staff"], "party_code": "party-001", "setting": "private"},
         ]
         housekeeper = PersonState(
             id="housekeeper-1", name="Casey", role="staff", age=30, gender="female",
-            location_id="corridor", known_location_codes=["corridor", "restaurant", "room-001"],
+            location_id="corridor", known_location_codes=["corridor", "restaurant", "staff-room", "room-001"],
             needs={"hunger": 0.9, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0},
             traits={"composure": 0.5, "risk_tolerance": 0.5, "patience": 0.5,
                     "social_preference": 0.5},
             staff_profile={"job_code": "housekeeper", "title": "Housekeeper",
                            "department": "housekeeping",
                            "reports_to": {"id": "manager", "name": "Manager",
-                                           "job_code": "hotel_manager"}},
+                                           "job_code": "hotel_manager"},
+                           "schedule_code": "day_housekeeper", "shift_code": "day",
+                           "duty_state": "on_shift", "remaining_shift_seconds": 25_200},
         )
         cook = PersonState.model_validate({
             **housekeeper.model_dump(mode="python"),
             "id": "cook-1",
             "staff_profile": {"job_code": "cook", "title": "Cook", "department": "kitchen",
                               "reports_to": {"id": "head-chef", "name": "Chef",
-                                              "job_code": "head_chef"}},
+                                              "job_code": "head_chef"},
+                              "schedule_code": "day_cook_late", "shift_code": "day",
+                              "duty_state": "on_shift", "remaining_shift_seconds": 25_200},
         })
         tasks = [{"code": f"guest_room_cleaning:room-{index:03}:001",
                   "template_code": StaffWorkName.GUEST_ROOM_CLEANING.value,
                   "status": "available", "target_location_id": "room-001",
                   "owner_person_id": None} for index in range(1, 90)]
 
-        packet = work_packet("housekeeper-request", 64_800, housekeeper, locations, tasks)
-        cook_packet = work_packet("cook-request", 64_800, cook, locations, tasks)
+        packet = work_packet("housekeeper-request", 11 * 3_600, housekeeper, locations, tasks)
+        cook_options = evaluate_options(
+            cook, locations, reachable_location_codes={location["id"] for location in locations},
+            simulation_time=11 * 3_600, staff_tasks=tasks,
+        )
 
-        self.assertTrue(any(isinstance(option, DecisionOption) and option.activity_code == "eat"
-                            for option in packet.options))
+        self.assertFalse(any(isinstance(option, DecisionOption) and option.activity_code == "eat"
+                             for option in packet.options))
         self.assertEqual(sum(isinstance(option, StaffWorkOption) for option in packet.options), 89)
         self.assertLessEqual(len(packet.options), 255)
-        self.assertFalse(any(isinstance(option, StaffWorkOption) for option in cook_packet.options))
+        self.assertFalse(any(isinstance(option, StaffWorkOption) for option in cook_options))
 
     def test_guest_room_cleaning_is_suppressed_when_the_room_is_unknown_or_unreachable(self):
         housekeeper = PersonState(
@@ -795,6 +954,35 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         self.assertEqual(len(shelter), 1)
         self.assertIn("danger", shelter[0].reason)
         self.assertIn("0.20", shelter[0].reason)
+
+    def test_due_shift_work_keeps_perceived_danger_shelter_but_suppresses_other_activities(self):
+        person = StaffBreakOptionEligibilityTests()._cook(StaffDutyStateName.ON_SHIFT)
+        person = PersonState.model_validate({**person.model_dump(),
+            "location_id": "lobby",
+            "known_location_codes": ["lobby", "kitchen"],
+            "needs": {"hunger": 0, "thirst": 0, "fatigue": 0.8,
+                      "recreation": 0.8, "danger": 0.2},
+            "staff_profile": {**person.staff_profile.model_dump(),
+                              "schedule_code": "overnight_cook_early",
+                              "shift_code": "overnight", "remaining_shift_seconds": 43_200},
+        })
+        locations = [
+            {"id": "lobby", "name": "Lobby", "activities": ["shelter", "read", "rest"],
+             "access_roles": ["staff"], "setting": "quiet_public"},
+            {"id": "kitchen", "name": "Kitchen", "activities": [],
+             "access_roles": ["staff"], "setting": "staff_only"},
+        ]
+        work = {"code": "meal-batch:1", "template_code": "kitchen_preparation",
+                "status": "available", "target_location_id": "kitchen",
+                "target_location_name": "Kitchen", "owner_person_id": None,
+                "travel_seconds": 10, "service_seconds": 1_800, "expires_at": 100_000}
+
+        options = build_options(person, locations, simulation_time=64_800, staff_tasks=[work])
+
+        activities = {option.activity_code for option in options if isinstance(option, DecisionOption)}
+        self.assertEqual(activities, {"shelter"})
+        self.assertTrue(any(isinstance(option, StaffWorkOption)
+                            and option.action == StaffWorkActionName.ACCEPT for option in options))
 
     def test_option_reason_explains_pressure_threshold_and_offering_setting(self):
         person = guest(needs={"hunger": 0.0, "thirst": 0.0, "fatigue": 0.45,

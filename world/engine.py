@@ -1,17 +1,20 @@
 """SimPy advancement over JSON-serializable semantic activities."""
 
 from copy import deepcopy
+from collections import defaultdict
 
 import simpy
 
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
-                         ActivityEventName, ActivityFailureReason, ActivityStageName,
-                         ActivityStatusName, PressureName, PressureDeferralEventName,
+                         ActivityEventName, ActivityName, ActivityFailureReason, ActivityStageName,
+                         ActivityStatusName, ActivityWaitReasonName, MealRequestStatusName,
+                         MealBatchStatusName, MealServiceEventName, MealWindowName, PressureName, PressureDeferralEventName,
                          StaffWorkEventName,
                          RoomVisitEventName, StaffTaskOfferExpiryOutcomeName,
                          StaffScheduleEventName, StaffScheduleName, StaffWorkName,
                          StaffWorkStatusName, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
-                         STAFF_WORK_DEFINITIONS, staff_duty_context, StaffDutyStateName)
+                         STAFF_WORK_DEFINITIONS, MEAL_SERVICE_WINDOWS, staff_duty_context,
+                         StaffDutyStateName)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.scenario_contract import SECONDS_PER_DAY
 
@@ -35,7 +38,33 @@ NEED_THRESHOLDS = {
 
 
 def _resource_key(activity):
-    return f"{activity['target_location_id']}:{activity['activity_code']}"
+    try:
+        definition = ACTIVITY_DEFINITIONS.get(ActivityName(activity["activity_code"]))
+    except ValueError:
+        return None
+    if definition is None:
+        return None
+    resource = definition.shared_resource
+    return f"{activity['target_location_id']}:{resource.value}" if resource is not None else None
+
+
+def _meal_window_close_at(person, activity):
+    started_at = activity.get("started_at")
+    if started_at is None:
+        started_at = activity.get("_engine_now", 0)
+    day_start = started_at - started_at % SECONDS_PER_DAY
+    window_name = MealWindowName(activity["service_window_code"])
+    if window_name == MealWindowName.STAFF_BREAK:
+        schedule_code = person.get("staff_schedule_code")
+        if not schedule_code:
+            raise ValueError("a staff meal must retain its owner's break schedule")
+        window_end = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(schedule_code)].break_end_seconds
+    else:
+        window_end = MEAL_SERVICE_WINDOWS[window_name].end_seconds
+    close_at = day_start + window_end
+    if close_at <= started_at:
+        close_at += SECONDS_PER_DAY
+    return close_at
 
 
 def _staff_schedule_transitions(people, now):
@@ -82,18 +111,45 @@ def advance_to_next_boundary(snapshot):
     locations = {location["id"]: location for location in state["locations"]}
     work_tasks = {task["id"]: task for task in state.get("staff_tasks", [])}
     room_visits = state.get("room_visit_requests", [])
+    meal_requests = {str(item["activity_id"]): item for item in state.get("meal_requests", [])}
     state["events"] = []
     resources = {}
     for location in state["locations"]:
         for activity_code in location.get("activities", []):
-            key = f"{location['id']}:{activity_code}"
-            resources[key] = simpy.Resource(env, capacity=max(1, location.get("capacities", {}).get(activity_code, 1)))
+            definition = ACTIVITY_DEFINITIONS[ActivityName(activity_code)]
+            if definition.shared_resource is None:
+                continue
+            capacity = location.get("capacities", {}).get(activity_code)
+            if type(capacity) is not int or capacity < 1:
+                raise ValueError(
+                    f"Location {location['id']!r} offers {activity_code!r}, which requires a positive declared capacity"
+                )
+            key = f"{location['id']}:{definition.shared_resource.value}"
+            if key in resources and resources[key].capacity != capacity:
+                raise ValueError(f"Location {location['id']!r} declares conflicting capacities for {key!r}")
+            resources[key] = simpy.Resource(env, capacity=capacity)
 
     active = [activity for activity in state["activities"]
               if activity["status"] in (ActivityStatusName.RUNNING.value,
                                          ActivityStatusName.WAITING_RESOURCE.value)]
     processes = {}
     completed_activities = []
+    meal_ready_events = {
+        str(activity_id): env.event()
+        for activity_id, meal_request in meal_requests.items()
+        if meal_request["status"] != MealRequestStatusName.READY.value
+    }
+    meal_window_closes = {}
+    for activity in active:
+        if (activity.get("staff_task_id") is None
+                and activity["activity_code"] == ActivityName.EAT.value
+                and str(activity["id"]) not in meal_requests):
+            activity["_engine_now"] = now
+            target = locations.get(activity["target_location_id"])
+            if target and activity["activity_code"] in target.get("activities", []):
+                meal_window_closes[activity["id"]] = _meal_window_close_at(
+                    people[activity["person_id"]], activity,
+                )
 
     def work(activity):
         person = people[activity["person_id"]]
@@ -132,6 +188,7 @@ def advance_to_next_boundary(snapshot):
                                               and target.get("party_code"))
                                           else ActivityStageName.SERVICE.value)
 
+
             if (staff_task and staff_task["template_code"] == StaffWorkName.GUEST_ROOM_CLEANING.value
                     and activity["stage"] == ActivityStageName.ACCESS_CHECK.value):
                 activity["status"] = ActivityStatusName.WAITING_ACCESS.value
@@ -155,6 +212,23 @@ def advance_to_next_boundary(snapshot):
                 })
                 return
 
+            meal_request = (meal_requests.get(str(activity["id"]))
+                            if not staff_task and activity["activity_code"] == ActivityName.EAT.value else None)
+            if meal_request is None and activity["id"] in meal_window_closes:
+                if env.now >= meal_window_closes[activity["id"]]:
+                    activity["status"] = ActivityStatusName.FAILED.value
+                    activity["remaining_seconds"] = 0
+                    activity["resource_requested_at"] = None
+                    activity["wait_reason"] = ""
+                    state["events"].append({
+                        "kind": ActivityEventName.FAILED.value, "time": env.now,
+                        "person_id": person["id"], "activity_id": activity["id"],
+                        "activity_code": activity["activity_code"],
+                        "location_id": activity["target_location_id"],
+                        "reason_code": ActivityFailureReason.MEAL_WINDOW_CLOSED.value,
+                    })
+                    return
+
             resource = None if staff_task else resources.get(_resource_key(activity))
             if resource is not None:
                 if activity.get("resource_requested_at") is None:
@@ -162,9 +236,78 @@ def advance_to_next_boundary(snapshot):
                 request = resource.request()
                 if not request.triggered:
                     activity["status"] = ActivityStatusName.WAITING_RESOURCE.value
+                    if activity["activity_code"] == ActivityName.EAT.value:
+                        activity["wait_reason"] = ActivityWaitReasonName.SEATING.value
                 yield request
 
+            if (meal_request is None and not staff_task
+                    and activity["activity_code"] == ActivityName.EAT.value):
+                if env.now >= meal_window_closes[activity["id"]]:
+                    activity["status"] = ActivityStatusName.FAILED.value
+                    activity["remaining_seconds"] = 0
+                    activity["resource_requested_at"] = None
+                    activity["wait_reason"] = ""
+                    state["events"].append({
+                        "kind": ActivityEventName.FAILED.value, "time": env.now,
+                        "person_id": person["id"], "activity_id": activity["id"],
+                        "activity_code": activity["activity_code"],
+                        "location_id": activity["target_location_id"],
+                        "reason_code": ActivityFailureReason.MEAL_WINDOW_CLOSED.value,
+                    })
+                    return
+                service_window = activity.get("service_window_code")
+                if service_window not in {item.value for item in MealWindowName}:
+                    raise ValueError("an eating activity must retain its selected meal service window")
+                queue_entered_at = activity.get("resource_requested_at")
+                activity["resource_requested_at"] = env.now
+                activity["status"] = ActivityStatusName.WAITING_RESOURCE.value
+                activity["wait_reason"] = ActivityWaitReasonName.MEAL_PREPARATION.value
+                activity["remaining_seconds"] = activity["duration_seconds"]
+                order_event = {
+                    "kind": MealServiceEventName.ORDER_PLACED.value,
+                    "time": env.now, "person_id": person["id"],
+                    "activity_id": activity["id"], "service_window": service_window,
+                    "service_location_code": activity["target_location_id"],
+                    "seat_claimed_at": env.now, "queue_entered_at": queue_entered_at,
+                    "location_id": activity["target_location_id"],
+                }
+                state["events"].append(order_event)
+                meal_request = {
+                    "activity_id": str(activity["id"]),
+                    "status": MealRequestStatusName.PENDING.value,
+                    "service_window": service_window,
+                    "service_location_code": activity["target_location_id"],
+                    "seat_claimed_at": env.now,
+                }
+                meal_requests[str(activity["id"])] = meal_request
+                state.setdefault("meal_requests", []).append(meal_request)
+                ready_event = env.event()
+                meal_ready_events[str(activity["id"])] = ready_event
+
+            if meal_request is not None and meal_request["status"] != MealRequestStatusName.READY.value:
+                activity["status"] = ActivityStatusName.WAITING_RESOURCE.value
+                activity["wait_reason"] = ActivityWaitReasonName.MEAL_PREPARATION.value
+                activity["remaining_seconds"] = activity.get("remaining_seconds") or activity["duration_seconds"]
+                ready_event = meal_ready_events.get(str(activity["id"]))
+                if ready_event is None:
+                    raise ValueError("A seated meal waiting for preparation requires a ready event")
+                yield ready_event
+                meal_request["status"] = MealRequestStatusName.READY.value
+
             activity["status"] = ActivityStatusName.RUNNING.value
+            activity["wait_reason"] = ""
+            if (staff_task and staff_task.get("meal_batch_id")
+                    and staff_task.get("meal_batch_status") in (
+                        MealBatchStatusName.AVAILABLE.value, MealBatchStatusName.PAUSED.value)):
+                state["events"].append({
+                    "kind": MealServiceEventName.PREPARATION_STARTED.value, "time": env.now,
+                    "person_id": person["id"], "task_id": staff_task["id"],
+                    "task_code": staff_task["template_code"],
+                    "batch_id": staff_task["meal_batch_id"],
+                    "activity_id": activity["id"],
+                    "location_id": activity["target_location_id"],
+                    "causal_event_sequence": staff_task.get("causal_event_sequence"),
+                })
             duration = activity.get("remaining_seconds") or activity["duration_seconds"]
             activity["remaining_seconds"] = duration
             activity["_stage_started_at"] = env.now
@@ -174,6 +317,7 @@ def advance_to_next_boundary(snapshot):
             activity["remaining_seconds"] = 0
             activity["completed_at"] = env.now
             activity["resource_requested_at"] = None
+            activity["wait_reason"] = ""
             person["location_id"] = activity["target_location_id"]
             completed_activities.append(activity)
             if staff_task:
@@ -188,6 +332,13 @@ def advance_to_next_boundary(snapshot):
                                         "task_code": staff_task["template_code"],
                                         "outcome": work_definition.completion_outcome,
                                         "location_id": activity["target_location_id"]})
+                if staff_task.get("meal_batch_id"):
+                    for meal_request in meal_requests.values():
+                        if meal_request.get("batch_id") != staff_task["meal_batch_id"]:
+                            continue
+                        ready_event = meal_ready_events.get(str(meal_request["activity_id"]))
+                        if ready_event is not None and not ready_event.triggered:
+                            ready_event.succeed()
             else:
                 state["events"].append({"kind": ActivityEventName.COMPLETED.value, "time": env.now,
                                         "person_id": person["id"], "activity_id": activity["id"],
@@ -195,21 +346,36 @@ def advance_to_next_boundary(snapshot):
                                         "location_id": activity["target_location_id"]})
         except simpy.Interrupt as interrupted:
             activity["resource_requested_at"] = None
-            if activity["status"] == ActivityStatusName.WAITING_RESOURCE.value:
+            activity["wait_reason"] = ""
+            if interrupted.cause == ActivityFailureReason.MEAL_WINDOW_CLOSED.value:
+                activity["status"] = ActivityStatusName.FAILED.value
+                activity["remaining_seconds"] = 0
+                state["events"].append({
+                    "kind": ActivityEventName.FAILED.value, "time": env.now,
+                    "person_id": person["id"], "activity_id": activity["id"],
+                    "activity_code": activity["activity_code"],
+                    "location_id": person["location_id"],
+                    "reason_code": ActivityFailureReason.MEAL_WINDOW_CLOSED.value,
+                })
+            elif activity["status"] == ActivityStatusName.WAITING_RESOURCE.value:
                 activity["remaining_seconds"] = activity["duration_seconds"]
+                activity["status"] = ActivityStatusName.INTERRUPTED.value
+                activity["interrupted_at"] = env.now
+                state["events"].append({"kind": ActivityEventName.INTERRUPTED.value, "time": env.now,
+                                        "person_id": person["id"], "activity_id": activity["id"],
+                                        "reason": str(interrupted.cause)})
             else:
                 due_at = activity.get("_stage_due_at", env.now)
                 activity["remaining_seconds"] = max(0, due_at - env.now)
-            activity["status"] = ActivityStatusName.INTERRUPTED.value
-            activity["interrupted_at"] = env.now
+                activity["status"] = ActivityStatusName.INTERRUPTED.value
+                activity["interrupted_at"] = env.now
+                state["events"].append({"kind": ActivityEventName.INTERRUPTED.value, "time": env.now,
+                                        "person_id": person["id"], "activity_id": activity["id"],
+                                        "reason": str(interrupted.cause)})
             if staff_task:
                 staff_task["status"] = StaffWorkStatusName.PAUSED.value
                 staff_task["review_at"] = None
                 staff_task["review_decision_id"] = None
-            state["events"].append({"kind": ActivityEventName.INTERRUPTED.value, "time": env.now,
-                                    "person_id": person["id"], "activity_id": activity["id"],
-                                    "reason": str(interrupted.cause)})
-            if staff_task:
                 state["events"].append({"kind": StaffWorkEventName.PAUSED.value, "time": env.now,
                                         "person_id": person["id"], "activity_id": activity["id"],
                                         "task_id": staff_task["id"],
@@ -227,10 +393,12 @@ def advance_to_next_boundary(snapshot):
         activity for activity in active
         if activity["stage"] == ActivityStageName.SERVICE.value
         and activity.get("staff_task_id") is None
+        and _resource_key(activity) is not None
         and _resource_key(activity) in resources
     ]
     active_resource_request_ids = {activity["id"] for activity in active_resource_requests}
     active_resource_requests.sort(key=lambda item: (
+        str(item["id"]) not in meal_requests,
         item.get("resource_requested_at") is None,
         item.get("resource_requested_at") if item.get("resource_requested_at") is not None else now,
         item["created_sequence"], item["id"],
@@ -248,10 +416,38 @@ def advance_to_next_boundary(snapshot):
                 process.interrupt(item["reason"])
         env.process(interrupt_at())
 
+    close_groups = defaultdict(list)
+    active_by_id = {item["id"]: item for item in active}
+    for activity_id, close_at in meal_window_closes.items():
+        if close_at > now:
+            activity = active_by_id[activity_id]
+            close_groups[(close_at, activity["service_window_code"])].append(activity_id)
+
+    for (close_at, service_window), activity_ids in sorted(close_groups.items()):
+        def close_meal_window(due=close_at, window=service_window, ids=tuple(sorted(activity_ids))):
+            yield env.timeout(due - now)
+            waiting_people = [people[active_by_id[activity_id]["person_id"]]["id"]
+                              for activity_id in ids
+                              if str(activity_id) not in meal_requests]
+            if not waiting_people:
+                return
+            state["events"].append({
+                "kind": MealServiceEventName.WINDOW_CLOSED.value, "time": env.now,
+                "actor_ids": sorted(waiting_people), "service_window": window,
+            })
+            for activity_id in ids:
+                if str(activity_id) in meal_requests:
+                    continue
+                process = processes.get(people[active_by_id[activity_id]["person_id"]]["id"])
+                if process is not None and process.is_alive:
+                    process.interrupt(ActivityFailureReason.MEAL_WINDOW_CLOSED.value)
+        env.process(close_meal_window())
+
     while env.peek() == now:
         env.step()
 
-    if any(event["kind"] == RoomVisitEventName.ARRIVED.value and event["time"] == now
+    if any(event["kind"] in (RoomVisitEventName.ARRIVED.value,
+                              MealServiceEventName.ORDER_PLACED.value) and event["time"] == now
            for event in state["events"]):
         for activity in active:
             if activity["status"] == ActivityStatusName.RUNNING.value:
@@ -464,10 +660,12 @@ def advance_to_next_boundary(snapshot):
             task["status"] = StaffWorkStatusName.AVAILABLE.value
             definition = STAFF_WORK_DEFINITIONS[StaffWorkName(task["template_code"])]
             eligible = [person["id"] for person in state["people"]
-                        if _staff_is_on_shift(person, next_time)
+                        if person.get("role") == "staff"
                         and person.get("job_code") in {job.value for job in definition.eligible_jobs}]
+            on_shift = {person["id"] for person in state["people"]
+                        if person["id"] in eligible and _staff_is_on_shift(person, next_time)}
             supervisors = [person["supervisor_id"] for person in state["people"]
-                           if person["id"] in eligible and person.get("supervisor_id") in people
+                           if person["id"] in on_shift and person.get("supervisor_id") in people
                            and _staff_is_on_shift(people[person["supervisor_id"]], next_time)]
             state["events"].append({"kind": StaffWorkEventName.AVAILABLE.value, "time": next_time,
                                     "task_id": task["id"], "task_code": task["template_code"],

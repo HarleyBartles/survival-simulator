@@ -7,17 +7,19 @@ from django.test import TestCase
 from django.utils import timezone
 from django.urls import reverse
 
-from world.codex import (ActivityKindName, ActivityStageName, CONTRACT_ID, CONTRACT_VERSION,
+from world.codex import (ActivityKindName, ActivityName, ActivityStageName, CONTRACT_ID, CONTRACT_VERSION,
+                         ActivityWaitReasonName, MealRequestStatusName, MealServiceEventName, MealWindowName,
                          RoomVisitEventName, StaffWorkEventName, StaffWorkName)
 from world.map_layout import SELECTED_MARKER_RADIUS, grid_capacity, marker_grid_for
-from world.models import (Activity, Boundary, DecisionRequest, Evidence, Person,
+from world.models import (Activity, Boundary, DecisionRequest, Evidence, MealRequest, Person,
                           RoomVisitRequest, RoomVisitResponse, Run,
                           StaffTask, WorldEvent)
 from world.knowledge import EvidenceKind, EvidencePredicate
 from world.services import (_current_evidence_for_people, _knowledge_for_people,
-                            create_room_visit_request, create_run, record_corrective_evidence,
+                            create_room_visit_request, create_run, freeze_decisions, record_corrective_evidence,
                             route_between, DECISION_CLAIM_LEASE)
 from world.scenario import create_storm_hotel_run
+from world.test_staff_fixtures import add_kitchen_work_fixture
 from world.scenario_contract import ROOM_VISIT_RESPONSE_WINDOW_SECONDS
 
 
@@ -25,6 +27,55 @@ MINIMUM_MARKER_CLEARANCE = 2
 
 
 class HotelRunApiTests(TestCase):
+    def test_run_and_person_meal_projections_show_seats_orders_and_private_history(self):
+        run = create_run(person_count=20, seed=20261243, provider="scripted")
+        person = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        other_guest = run.people.filter(role=Person.Role.GUEST).exclude(pk=person.pk).order_by("code").first()
+        restaurant = run.locations.get(code="restaurant")
+        person.location = restaurant
+        person.save(update_fields=["location"])
+        activity = Activity.objects.create(
+            run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
+            origin=person.location, target=restaurant, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=999,
+            started_at=run.simulation_time, due_at=run.simulation_time + 600,
+            duration_seconds=600, remaining_seconds=600, service_window_code=MealWindowName.DINNER.value,
+            wait_reason=ActivityWaitReasonName.MEAL_PREPARATION.value,
+        )
+        event = WorldEvent.objects.create(
+            run=run,
+            sequence=run.events.order_by("-sequence").first().sequence + 1,
+            simulation_time=run.simulation_time,
+            kind=MealServiceEventName.ORDER_PLACED.value,
+            actors=[person.code],
+            location=restaurant,
+            payload={"activity_id": str(activity.pk), "seat_claimed_at": run.simulation_time},
+        )
+        MealRequest.objects.create(
+            run=run, person=person, activity=activity, service_location=restaurant,
+            service_window=MealWindowName.DINNER.value, requested_at=run.simulation_time,
+            sequence=1, status=MealRequestStatusName.PENDING.value, causal_event=event,
+        )
+
+        run_detail = self.client.get(reverse("run-detail", args=[run.pk])).json()
+        person_detail = self.client.get(reverse("person-detail", args=[run.pk, person.code])).json()
+        other_detail = self.client.get(reverse("person-detail", args=[run.pk, other_guest.code])).json()
+
+        self.assertEqual(run_detail["meal_service"]["orders"][MealRequestStatusName.PENDING.value], 1)
+        restaurant_seats = next(item for item in run_detail["meal_service"]["seats"]
+                                if item["location_code"] == restaurant.code)
+        self.assertEqual(restaurant_seats["in_use"], 1)
+        self.assertEqual(restaurant_seats["capacity"], restaurant.capacities[ActivityName.EAT.value])
+        self.assertEqual(restaurant_seats["occupants"], 1)
+        run_person = next(item for item in run_detail["people"] if item["id"] == person.code)
+        self.assertEqual(run_person["activity"]["wait_reason"],
+                         ActivityWaitReasonName.MEAL_PREPARATION.value)
+        self.assertEqual(len(person_detail["meal_history"]), 1)
+        self.assertEqual(person_detail["meal_history"][0]["status"], MealRequestStatusName.PENDING.value)
+        self.assertEqual(person_detail["meal_history"][0]["causal_event_sequence"], event.sequence)
+        self.assertEqual(other_detail["meal_history"], [])
+
     def test_run_detail_explains_fresh_and_expired_decision_claims(self):
         run = create_run(person_count=12, seed=20261233, provider="scripted")
         boundary = run.boundaries.get(status=Boundary.Status.FROZEN)
@@ -137,7 +188,7 @@ class HotelRunApiTests(TestCase):
 
     def test_run_projection_shows_work_schedule_and_only_owners_task_in_person_detail(self):
         run = create_run(person_count=12, seed=20261224, provider="scripted")
-        task = run.staff_tasks.get(status=StaffTask.Status.AVAILABLE)
+        task = add_kitchen_work_fixture(run)
         cook = run.people.get(code="staff-cook-1")
         task.owner = cook
         task.status = StaffTask.Status.CLAIMED
@@ -203,14 +254,12 @@ class HotelRunApiTests(TestCase):
                 self.assertEqual(night["next_break_end"], 90_000)
 
     def test_staff_offer_projection_is_visible_to_operators_and_only_its_recipient(self):
-        run = create_run(person_count=20, seed=20261243, provider="scripted")
+        run = create_storm_hotel_run(person_count=20, seed=20261243, provider="scripted")
+        task = add_kitchen_work_fixture(run)
+        freeze_decisions(run, person_codes=["staff-head-chef"])
         head_chef = run.people.get(job_code="head_chef")
         recipient = run.people.filter(job_code="cook", supervisor=head_chef).order_by("code").first()
         other_cook = run.people.filter(job_code="cook").exclude(pk=recipient.pk).first()
-        task = run.staff_tasks.filter(
-            template_code=StaffWorkName.KITCHEN_PREPARATION.value,
-            status=StaffTask.Status.AVAILABLE,
-        ).first()
         expiry = run.simulation_time + 600
         due_event = WorldEvent.objects.create(
             run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,

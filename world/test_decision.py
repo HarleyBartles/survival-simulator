@@ -8,7 +8,8 @@ from pydantic import ValidationError
 from asgiref.sync import async_to_sync
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
-                         CONTRACT_VERSION, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
+                         CONTRACT_VERSION, INTENTION_DEFINITIONS, MEAL_SERVICE_WINDOWS,
+                         MealWindowName, PRESSURE_DEFINITIONS,
                          PressureDeferralOption,
                          PRESSURE_DEFERRAL_POLICY,
                          SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS, TRAIT_DEFINITIONS, DecisionOption,
@@ -33,6 +34,7 @@ def packet():
                                   "danger": 0.0}, traits={"composure": 0.5}),
         pressure_definitions=PRESSURE_DEFINITIONS,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
+        meal_service_windows=MEAL_SERVICE_WINDOWS,
         trait_definitions=TRAIT_DEFINITIONS,
         condition_definitions=CONDITION_DEFINITIONS,
         intention_definitions={IntentionName.OBTAIN_FOOD: INTENTION_DEFINITIONS[IntentionName.OBTAIN_FOOD],
@@ -49,12 +51,14 @@ def packet():
                                             "source_event_sequence": 1,
                                             "corrects_event_sequence": None}]}],
         options=[
-            DecisionOption(id="eat", kind="eat", activity_code="eat", intention_code="obtain_food",
-                           setting="dining", reason="hungry",
+            DecisionOption(id="eat", kind="go_to_activity", target_location_id="restaurant",
+                           service_window=MealWindowName.DINNER,
+                           service_location_code="restaurant", activity_code="eat",
+                           intention_code="obtain_food", setting="dining", reason="hungry",
                            label="Eat at the restaurant", estimated_duration_seconds=300),
             DecisionOption(id="drink_water", kind="drink_water", target_location_id=None,
                            activity_code="drink_water", intention_code="quench_thirst", setting="private",
-                           reason="thirsty", label="Drink water here", estimated_duration_seconds=60),
+                           reason="thirsty", label="Drink water here", estimated_duration_seconds=5),
         ],
     )
 
@@ -71,6 +75,8 @@ def task_packet(*, action="accept", status="available", owner=None):
     raw["person"]["staff_profile"] = {
         "job_code": "cook", "title": "Cook", "department": "kitchen",
         "reports_to": {"id": "staff-head-chef", "name": "Taylor Chef", "job_code": "head_chef"},
+        "schedule_code": "overnight_cook_early", "shift_code": "overnight",
+        "duty_state": "on_shift", "remaining_shift_seconds": 43_200,
     }
     raw["options"] = [{
         "id": "task:kitchen-prep:day-1",
@@ -80,6 +86,8 @@ def task_packet(*, action="accept", status="available", owner=None):
         "task_code": "kitchen_preparation",
         "task_status": status,
         "owner_person_id": owner,
+        "commitment": "shift_duty" if action == "accept" else None,
+        "remaining_shift_seconds": 43_200 if action == "accept" else None,
         "reason": "A kitchen-preparation task is available and this person's job is cook.",
         "label": "Prepare the kitchen meal",
         "estimated_duration_seconds": 1800,
@@ -718,8 +726,8 @@ class DecisionProviderTests(SimpleTestCase):
         water = raw["activity_definitions"].get("drink_water")
         self.assertIsNotNone(water)
         self.assertEqual(water["local_only"], True)
-        self.assertEqual(water["duration_seconds"], 60)
-        self.assertEqual(water["effect"], {"thirst": -0.3})
+        self.assertEqual(water["duration_seconds"], 5)
+        self.assertEqual(water["effect"], {"thirst": -1.0})
         self.assertIn("quench_thirst", raw["intention_definitions"])
         self.assertNotIn("obtain_drink", raw["intention_definitions"])
 
