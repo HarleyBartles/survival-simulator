@@ -1016,6 +1016,44 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertAlmostEqual(result["people"][0]["needs"]["fatigue"], 0.465, places=9)
         self.assertEqual(result["people"][0]["intention"], "rest")
 
+    def test_sleep_accumulates_other_needs_and_completes_at_its_frozen_wake_time(self):
+        duration = 6 * 3_600
+        state = {
+            "simulation_time": 0,
+            "people": [{"id": "p1", "role": "guest", "party_code": "party-a",
+                        "location_id": "room", "intention": "rest", "needs": {
+                            "hunger": 0.29, "thirst": 0.24, "fatigue": 0.8,
+                            "recreation": 0.44}}],
+            "locations": [{"id": "room", "activities": ["sleep"], "capacities": {"sleep": 3},
+                           "party_code": "party-a", "sleeping_capacity": 3}],
+            "connections": [],
+            "activities": [{"id": 1, "person_id": "p1", "activity_code": "sleep",
+                            "target_location_id": "room", "route": [], "route_index": 0,
+                            "stage": "service", "status": "running", "remaining_seconds": duration,
+                            "duration_seconds": duration, "created_sequence": 1}],
+        }
+
+        result = state
+        boundaries = 0
+        elapsed_events = []
+        while result["activities"][0]["status"] == "running":
+            result = advance_to_next_boundary(result)
+            elapsed_events.extend(result["events"])
+            boundaries += 1
+            self.assertLess(boundaries, 20)
+
+        self.assertEqual(result["simulation_time"], duration)
+        self.assertEqual(result["activities"][0]["status"], "complete")
+        self.assertAlmostEqual(result["people"][0]["needs"]["fatigue"], 0.578, places=9)
+        for pressure in ("hunger", "thirst", "recreation"):
+            self.assertGreater(result["people"][0]["needs"][pressure], state["people"][0]["needs"][pressure])
+        self.assertTrue(any(event["kind"] == "pressure_threshold_reached"
+                            for event in elapsed_events))
+        self.assertFalse(any(event["kind"] == "activity_interrupted" for event in result["events"]))
+        completion = next(event for event in result["events"] if event["kind"] == "activity_completed")
+        self.assertEqual(completion["person_id"], "p1")
+        self.assertEqual(completion["activity_code"], "sleep")
+
     def test_rest_has_no_shared_queue_without_a_declared_scarce_resource(self):
         state = shared_resource_snapshot()
         state["people"][0]["needs"]["fatigue"] = 0.8

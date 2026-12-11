@@ -1,6 +1,7 @@
 """Deterministic eligibility and person-understanding projections."""
 
 import json
+from hashlib import sha256
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          CONTRACT_VERSION, INTENTION_DEFINITIONS, INTENTION_FOR_PRESSURE,
@@ -102,6 +103,18 @@ def json_value(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
+def activity_duration_seconds(activity_name, person, simulation_time, run_seed=0):
+    """Freeze a ranged duration from a stable key without advancing shared RNG state."""
+    definition = ACTIVITY_DEFINITIONS[activity_name]
+    if definition.duration_min_seconds is None:
+        return definition.duration_seconds
+    key = f"live-activity-duration-v1:{run_seed}:{person.id}:{simulation_time}:{activity_name.value}"
+    sample = int.from_bytes(sha256(key.encode("utf-8")).digest()[:8], "big")
+    return definition.duration_min_seconds + sample % (
+        definition.duration_max_seconds - definition.duration_min_seconds + 1
+    )
+
+
 def _value(item, key):
     return getattr(item, key) if hasattr(item, key) else item[key]
 
@@ -109,7 +122,7 @@ def _value(item, key):
 def build_options(person: PersonState, locations: list[dict], *, reachable_location_codes,
                   simulation_time=LIVE_START, staff_tasks=None, direct_reports=None,
                   room_visit_requests=None, room_visit_access=None, include_pressure_deferral=True,
-                  current_activity=None, meal_seat_wait=None,
+                  current_activity=None, meal_seat_wait=None, run_seed=0,
                   ) -> list[DecisionOption | StaffWorkOption | StaffTaskOfferOption |
                             RoomVisitResponseOption | RoomVisitAccessOption | MealSeatWaitOption]:
     """Match pressures to catalogued activities in accessible, reachable spaces."""
@@ -184,6 +197,9 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                     and activity_name == ActivityName.EAT):
                 continue
             definition = ACTIVITY_DEFINITIONS[activity_name]
+            if activity_name == ActivityName.SLEEP and (
+                    person.role != "guest" or location.get("sleeping_capacity") is None):
+                continue
             if active_role_work_obligation and not definition.may_precede_due_work:
                 continue
             meal_service = definition.meal_service
@@ -258,6 +274,7 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                     meal_reason = (f"; the {window.label.lower()} window is open until "
                                    f"{window.end_seconds // 3600:02}:"
                                    f"{window.end_seconds % 3600 // 60:02}")
+            exact_duration = activity_duration_seconds(activity_name, person, simulation_time, run_seed)
             options.append(DecisionOption(
                 id=(f"continue:{interruption.activity_id}" if continuing else
                     f"{activity_name.value}:{target or location['id']}"),
@@ -274,9 +291,13 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                         f"which this person knows and can reach and access; it pursues "
                         f"{intention.label.lower()}"
                         + meal_reason
-                        + interruption_reason),
+                        + interruption_reason
+                        + (f"; sleep duration is {exact_duration // 3600} hours, sampled from the defined "
+                           f"{definition.duration_min_seconds // 3600}- to "
+                           f"{definition.duration_max_seconds // 3600}-hour range"
+                           if activity_name == ActivityName.SLEEP else "")),
                 label=label,
-                estimated_duration_seconds=definition.duration_seconds,
+                estimated_duration_seconds=exact_duration,
             ))
     task_options = []
     if person.role == "staff" and person.staff_profile is not None:
@@ -474,13 +495,13 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
 def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  reachable_location_codes, current_evidence=None, staff_tasks=None,
                  direct_reports=None, room_visit_requests=None, room_visit_access=None,
-                 current_activity=None, meal_seat_wait=None):
+                 current_activity=None, meal_seat_wait=None, run_seed=0):
     options = build_options(person, locations, reachable_location_codes=reachable_location_codes,
                             simulation_time=simulation_time,
                             staff_tasks=staff_tasks, direct_reports=direct_reports,
                             room_visit_requests=room_visit_requests,
                             room_visit_access=room_visit_access, current_activity=current_activity,
-                            meal_seat_wait=meal_seat_wait)
+                            meal_seat_wait=meal_seat_wait, run_seed=run_seed)
     if not options:
         raise ValueError("a person without an eligible opportunity has no decision packet")
     offered_report_ids = {

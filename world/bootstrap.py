@@ -22,7 +22,8 @@ from world.scenario_contract import (BOOTSTRAP_MEAL_WINDOWS, BOOTSTRAP_START, LI
 
 DAY_SECONDS = SECONDS_PER_DAY
 OUTSIDE = "offsite"
-SLEEP_RECOVERY_PER_HOUR = 0.072
+SLEEP_RECOVERY_PER_HOUR = ACTIVITY_DEFINITIONS[ActivityName.SLEEP].ongoing_effects_per_hour[
+    PressureName.FATIGUE]
 
 
 class BootstrapOpportunityName(StrEnum):

@@ -770,7 +770,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                                 room_visit_requests=person_room_visits,
                                 room_visit_access=person_room_access,
                                 current_activity=current_activity,
-                                meal_seat_wait=meal_seat_wait)
+                                meal_seat_wait=meal_seat_wait, run_seed=run.seed)
         if not options:
             continue
         if len(options) == 1 and isinstance(options[0], MealSeatWaitOption):
@@ -805,6 +805,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         room_visit_access=person_room_access,
         current_activity=current_activity,
         meal_seat_wait=meal_seat_wait,
+        run_seed=run.seed,
     )) for person, state, visible_locations, reachable_codes, person_tasks, direct_reports,
            person_room_visits, person_room_access, current_activity, meal_seat_wait, request_id in candidate_contexts]
 

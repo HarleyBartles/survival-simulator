@@ -10,7 +10,7 @@ from world.knowledge import KnownEvidence, KnownUnderstanding
 from world.scenario_contract import LIVE_START, MEAL_WINDOWS, SECONDS_PER_DAY
 
 
-CONTRACT_VERSION = 29
+CONTRACT_VERSION = 30
 CONTRACT_ID = "hotel-person-decision"
 
 
@@ -26,6 +26,7 @@ class ActivityName(StrEnum):
     EAT = "eat"
     DRINK_WATER = "drink_water"
     REST = "rest"
+    SLEEP = "sleep"
     WATCH_TV = "watch_tv"
     READ = "read"
     PLAY_GAMES = "play_games"
@@ -390,6 +391,8 @@ class MealServiceRequirement(TypedModel):
 class ActivityDefinition(TypedModel):
     pressure: PressureName
     duration_seconds: int = Field(gt=0, strict=True)
+    duration_min_seconds: int | None = Field(default=None, gt=0, strict=True)
+    duration_max_seconds: int | None = Field(default=None, gt=0, strict=True)
     effect: dict[PressureName, SignedPressureEffect]
     shared_resource: ActivityResourceName | None = None
     may_precede_due_work: StrictBool = False
@@ -404,6 +407,15 @@ class ActivityDefinition(TypedModel):
     verb: str
     local_label: str
     remote_label: str
+
+    @model_validator(mode="after")
+    def valid_duration_range(self):
+        if (self.duration_min_seconds is None) != (self.duration_max_seconds is None):
+            raise ValueError("activity duration range must define both bounds")
+        if (self.duration_min_seconds is not None
+                and self.duration_min_seconds > self.duration_max_seconds):
+            raise ValueError("activity duration range minimum must not exceed its maximum")
+        return self
 
 
 class MealServiceWindowDefinition(TypedModel):
@@ -602,6 +614,7 @@ CODEX = {
     "activity_outcome": "A person's own completed, failed, or interrupted timed activity; its value identifies the activity and outcome and includes a target or reason only when the source event establishes it.",
     "activity_interruption": "The person's currently open activity, including its status, stage and remaining time, when a newly selected eligible action will interrupt it.",
     "activity_outcome_value": "A JSON object with activity_code, outcome (completed, failed, or interrupted), and target_location_code; reason_code is included only when the source event identifies a reason the owner experienced. A meal-seat patience expiry also includes the elapsed wait in wait_duration_seconds and the originating service_window_code.",
+    "sleep": "A guest activity in the guest's assigned bedroom that lasts a seeded 6-9 simulated hours, restores fatigue at 0.072 per hour, and is not interrupted by ordinary need thresholds.",
     "meal_seat_patience_expired": "This person's bounded wait for a meal seat ended before a seat opened. The wait did not create a meal order or satisfy hunger; its duration and service window come from the source event.",
     "room_visit_request": "A time-bounded housekeeping request to enter a named guest room for a stated purpose; it is delivered only to its requester and each actual occupant and does not imply permission or establish occupancy.",
     "room_visit_response": "This person's private allow, refuse, or ignore choice for a delivered room-entry request; silence or an unanswered timeout is not a response and reveals no other occupant's choice.",
@@ -703,6 +716,15 @@ ACTIVITY_DEFINITIONS = {
                                               ActivityContextEligibility(role="staff", settings=[SettingName.STAFF_ONLY]),
                                           ],
                                           local_label="Rest here", remote_label="Rest at {location}"),
+    ActivityName.SLEEP: ActivityDefinition(pressure=PressureName.FATIGUE, duration_seconds=7 * 3_600,
+                                           duration_min_seconds=6 * 3_600,
+                                           duration_max_seconds=9 * 3_600,
+                                           effect={},
+                                           ongoing_effects_per_hour={PressureName.FATIGUE: -0.072},
+                                           verb="Sleep",
+                                           eligible_contexts=[ActivityContextEligibility(
+                                               role="guest", settings=[SettingName.PRIVATE])],
+                                           local_label="Sleep here", remote_label="Sleep at {location}"),
     ActivityName.WATCH_TV: ActivityDefinition(pressure=PressureName.RECREATION, duration_seconds=1_800,
                                               effect={PressureName.RECREATION: -0.3}, verb="Watch TV",
                                               interruptible_by_decision=True,
