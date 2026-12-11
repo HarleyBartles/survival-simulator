@@ -135,7 +135,7 @@ Run 184 is a negative acceptance trace, not completion evidence: by 19:00 it had
 
 ### Task 10: Close and publish the slice.
 
-- [ ] **10. Close and publish the slice.** Update this plan, ADR index, roadmap and feature map with exact merged commit, fresh exact-head review and run evidence. Apply the migration and current-schema runbook; clear incompatible disposable runs as needed and create fresh acceptance runs. Run backend suite, Django and migration drift checks, frontend lint/build and `git diff --check`; respect the repository pre-commit gate. Request fresh independent Luna review of the exact PR head, resolve findings, merge into `codex/version-2-simpy`, then fast-forward the destination checkout and confirm dashboard-derived plan status.
+- [x] **10. Close and publish the slice.** PR #78 merged into `codex/version-2-simpy` as `52b7ca91b198fc0f53bfd68c5bf1e8da36e87c5c`. The independent exact-head review of `2ce3fd2780e7053982bd7bd0cf268b1ec9297d4b` was green with no findings. It found and helped close three break-related gaps: break workers no longer count as production capacity, break close wakes a worker with an existing task, and the wake opens an interruptible-leisure review. Tests for each path were mutation-checked. The focused backend suite passed 280 tests; migration drift and Django checks passed; frontend lint/build passed; `git diff --check` passed. After merge, the v2 checkout was fast-forwarded to the merge commit and `/api/health/` reported `schema: current`. Fresh scripted runs 186-188 and real-provider run 185 remain bounded evidence as described above; no full-day or overnight claim is made. The live dashboard responds on port 8876 and derives the plan status from its checkboxes.
 
 
 ## Acceptance
