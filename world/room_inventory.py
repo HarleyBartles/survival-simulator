@@ -1,0 +1,62 @@
+"""Deterministic generation of guest bedroom inventory and party assignments."""
+
+from __future__ import annotations
+
+import hashlib
+import random
+
+
+def make_room_inventory(
+    *, party_codes: list[str], rooms_per_floor: int, seed: int
+) -> list[tuple[int, int, str | None]]:
+    """Return every room slot and its party assignment, or ``None`` when vacant.
+
+    Guest floors always have the same number of rooms. A spare floor is added
+    when party count is an exact multiple so that generated hotels retain some
+    initially vacant stock. Vacancies are distributed as evenly as possible.
+    """
+    if (not isinstance(party_codes, list) or not party_codes
+            or any(not isinstance(code, str) or not code.strip() for code in party_codes)):
+        raise ValueError("party_codes must contain at least one nonempty string")
+    if len(set(party_codes)) != len(party_codes):
+        raise ValueError("party_codes must be unique")
+    if type(rooms_per_floor) is not int or rooms_per_floor <= 0:
+        raise ValueError("rooms_per_floor must be a positive integer")
+    if type(seed) is not int or not 0 <= seed < 2**31:
+        raise ValueError("seed must be an integer from 0 through 2147483647")
+
+    party_count = len(party_codes)
+    floor_count = party_count // rooms_per_floor + 1
+    total_rooms = floor_count * rooms_per_floor
+    vacancy_count = total_rooms - party_count
+    vacancies_per_floor, extra_vacancy_floors = divmod(vacancy_count, floor_count)
+
+    # Use a namespaced digest instead of Python's randomized hash() or the
+    # scenario's shared RNG so unrelated population draws cannot move rooms.
+    stream_seed = int.from_bytes(
+        hashlib.sha256(f"survival-simulator:room-inventory:v1:{seed}".encode("ascii")).digest(),
+        byteorder="big",
+    )
+    rng = random.Random(stream_seed)
+
+    floor_order = list(range(1, floor_count + 1))
+    rng.shuffle(floor_order)
+    vacancies_by_floor = {
+        floor: vacancies_per_floor for floor in range(1, floor_count + 1)
+    }
+    for floor in floor_order[:extra_vacancy_floors]:
+        vacancies_by_floor[floor] += 1
+
+    assigned_parties = list(party_codes)
+    rng.shuffle(assigned_parties)
+    next_party = iter(assigned_parties)
+    inventory = []
+    for floor in range(1, floor_count + 1):
+        positions = list(range(1, rooms_per_floor + 1))
+        rng.shuffle(positions)
+        vacant_positions = set(positions[:vacancies_by_floor[floor]])
+        inventory.extend(
+            (floor, position, None if position in vacant_positions else next(next_party))
+            for position in range(1, rooms_per_floor + 1)
+        )
+    return inventory
