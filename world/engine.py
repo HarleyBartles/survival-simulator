@@ -6,7 +6,8 @@ import simpy
 
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityEventName, ActivityFailureReason, ActivityStageName,
-                         ActivityStatusName, PressureName, StaffWorkEventName,
+                         ActivityStatusName, PressureName, PressureDeferralEventName,
+                         StaffWorkEventName,
                          RoomVisitEventName, StaffTaskOfferExpiryOutcomeName,
                          StaffScheduleEventName, StaffScheduleName, StaffWorkName,
                          StaffWorkStatusName, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
@@ -301,6 +302,7 @@ def advance_to_next_boundary(snapshot):
             task_deadlines.extend(response["deferred_until"] for response in task.get("responses", [])
                                   if response["deferred_until"] > now)
     threshold_deadlines = []
+    pressure_deferral_deadlines = []
     for person in state["people"]:
         for need, threshold in NEED_THRESHOLDS.items():
             deadline = seconds_to_threshold(
@@ -309,12 +311,19 @@ def advance_to_next_boundary(snapshot):
             )
             if deadline is not None:
                 threshold_deadlines.append((now + deadline, person["id"], need))
+        for pressure, deferral in person.get("pressure_deferrals", {}).items():
+            review_at = deferral.get("review_at")
+            if review_at is not None and review_at > now:
+                pressure_deferral_deadlines.append((review_at, person["id"], pressure,
+                                                    deferral.get("causal_decision_id")))
     earliest_threshold = min((item[0] for item in threshold_deadlines), default=float("inf"))
+    earliest_deferral = min((item[0] for item in pressure_deferral_deadlines), default=float("inf"))
     earliest_task_time = min(task_deadlines, default=float("inf"))
     visit_deadlines = [(request["deadline_at"], request) for request in room_visits
                        if request["status"] == "pending" and request["deadline_at"] >= now]
     earliest_visit_time = min((item[0] for item in visit_deadlines), default=float("inf"))
-    next_time = min(physical_next_time, earliest_threshold, earliest_task_time, earliest_visit_time)
+    next_time = min(physical_next_time, earliest_threshold, earliest_deferral,
+                    earliest_task_time, earliest_visit_time)
     staff_transitions = _staff_schedule_transitions(state["people"], now)
     earliest_staff_transition = min((item[0] for item in staff_transitions), default=float("inf"))
     next_time = min(next_time, earliest_staff_transition)
@@ -409,6 +418,25 @@ def advance_to_next_boundary(snapshot):
         if people[person_id]["needs"].get(pressure, 0) >= threshold:
             state["events"].append({"kind": "pressure_threshold_reached", "time": next_time,
                                     "person_id": person_id, "pressure": pressure})
+    for _, person_id, pressure, causal_decision_id in sorted(
+            item for item in pressure_deferral_deadlines if item[0] == next_time):
+        person = people[person_id]
+        deferral = person.get("pressure_deferrals", {}).get(pressure)
+        if deferral is None or deferral.get("review_at") != next_time:
+            continue
+        threshold = NEED_THRESHOLDS[pressure]
+        if person["needs"].get(pressure, 0) >= threshold:
+            deferral["review_at"] = None
+            state["events"].append({"kind": PressureDeferralEventName.REVIEW_DUE.value,
+                                    "time": next_time, "person_id": person_id, "pressure": pressure,
+                                    "repeat_count": deferral.get("repeat_count", 0),
+                                    "causal_decision_id": causal_decision_id})
+        else:
+            person["pressure_deferrals"].pop(pressure, None)
+            state["events"].append({"kind": PressureDeferralEventName.CLEARED.value,
+                                    "time": next_time, "person_id": person_id, "pressure": pressure,
+                                    "cleared_because": "pressure_below_offer_threshold",
+                                    "causal_decision_id": causal_decision_id})
     for deadline, request in sorted(visit_deadlines, key=lambda item: (item[0], item[1]["id"])):
         if deadline == next_time:
             state["events"].append({

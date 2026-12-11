@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from world.codex import (ActivityEventName, ActivityFailureReason, ActivityKindName, ActivityName,
                          ActivityStageName, ChoiceAnswer,
-                         DecisionOption, DecisionPacket, StaffDutyStateName,
+                         DecisionOption, DecisionPacket, PressureDeferralOption, StaffDutyStateName,
                          StaffJobName, StaffScheduleName,
                          RoomVisitAccessActionName, RoomVisitAccessOption, RoomVisitEventName,
                          RoomVisitResponseActionName, RoomVisitResponseOption,
@@ -74,6 +74,76 @@ class EventEvidenceIdentityTests(TestCase):
 
 
 class BoundaryRecoveryTests(TestCase):
+    def test_pressure_deferral_is_saved_with_its_review_event_cause_and_visible_option(self):
+        run = create_storm_hotel_run(person_count=12, seed=202612120, provider="scripted")
+        Person.objects.filter(run=run).update(hunger=0, thirst=0, fatigue=0, recreation=0,
+                                              perceived_danger=0, pressure_deferrals={})
+        person = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        room = run.locations.filter(party_code=person.party_code).order_by("code").first()
+        room.activities = [ActivityName.DRINK_WATER.value]
+        room.save(update_fields=["activities"])
+        person.location = room
+        person.known_location_codes = [room.code]
+        person.thirst = 0.4
+        person.save(update_fields=["location", "known_location_codes", "thirst"])
+        boundary = freeze_decisions(run, person_codes=[person.code])
+        decision = boundary.decisions.get(person=person)
+        packet = DecisionPacket.model_validate(decision.packet)
+        self.assertEqual(len(packet.options), 2)
+        deferral = next(option for option in packet.options if isinstance(option, PressureDeferralOption))
+
+        class DeferringProvider:
+            name = "scripted"
+            calls = 0
+
+            def choose(self, frozen_packet):
+                type(self).calls += 1
+                selected = next(option for option in frozen_packet.options
+                                if isinstance(option, DecisionOption)) if type(self).calls > 1 else next(
+                                    option for option in frozen_packet.options
+                                    if isinstance(option, PressureDeferralOption))
+                return (ChoiceAnswer(request_id=frozen_packet.request_id, option_id=selected.id,
+                                     provider=self.name), {"selected_option": selected.id})
+
+        with patch("world.services.provider_for", return_value=DeferringProvider()):
+            result = resolve_decisions(run)
+
+        self.assertTrue(result["applied"])
+        person.refresh_from_db()
+        self.assertEqual(person.pressure_deferrals["thirst"]["review_at"], deferral.review_at)
+        self.assertEqual(person.pressure_deferrals["thirst"]["repeat_count"], 1)
+        self.assertFalse(person.activities.filter(status__in=(Activity.Status.QUEUED,
+                                                               Activity.Status.RUNNING,
+                                                               Activity.Status.WAITING_RESOURCE,
+                                                               Activity.Status.WAITING_ACCESS)).exists())
+        applied = run.events.get(causal_decision=decision)
+        self.assertEqual(applied.payload["deferred_pressure"], "thirst")
+        self.assertEqual(applied.payload["review_at"], deferral.review_at)
+        person_detail = serialize_person(run, person.code)
+        self.assertEqual(person_detail["pressure_deferrals"]["thirst"]["review_at"], deferral.review_at)
+        self.assertEqual(person_detail["decision_history"][-1]["selected_option"]["label"], deferral.label)
+
+        advance_run(run)
+        run.refresh_from_db()
+        person.refresh_from_db()
+        self.assertEqual(run.simulation_time, deferral.review_at)
+        self.assertIsNone(person.pressure_deferrals["thirst"]["review_at"])
+        review_event = run.events.get(kind="pressure_deferral_review_due")
+        self.assertEqual(review_event.actors, [person.code])
+        self.assertEqual(review_event.causal_decision_id, decision.pk)
+        review_boundary = run.boundaries.order_by("-sequence").first()
+        review_decision = review_boundary.decisions.get(person=person)
+        review_packet = DecisionPacket.model_validate(review_decision.packet)
+        self.assertEqual(len(review_packet.options), 2)
+        self.assertEqual(review_packet.person.pressure_deferrals["thirst"].repeat_count, 1)
+
+        with patch("world.services.provider_for", return_value=DeferringProvider()):
+            resolve_decisions(run)
+        person.refresh_from_db()
+        self.assertEqual(person.pressure_deferrals, {})
+        self.assertTrue(person.activities.filter(activity_code=ActivityName.DRINK_WATER.value).exists())
+        self.assertEqual(DeferringProvider.calls, 2)
+
     def test_local_fallback_answer_and_provider_attempts_persist_together(self):
         run = create_run(person_count=12, seed=20261296, provider="scripted")
         decision = run.boundaries.get(status=Boundary.Status.FROZEN).decisions.order_by("id").first()

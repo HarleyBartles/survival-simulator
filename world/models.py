@@ -106,6 +106,7 @@ class Person(models.Model):
     traits = models.JSONField(default=dict)
     intention = models.CharField(max_length=120, blank=True)
     known_location_codes = models.JSONField(default=list)
+    pressure_deferrals = models.JSONField(default=dict)
 
     class Meta:
         constraints = [

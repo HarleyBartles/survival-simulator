@@ -332,7 +332,8 @@ def simulate_bootstrap_day(profiles, locations, connections, seed):
             needs=profile["needs"], traits=profile["traits"],
         )
         return build_options(state, reachable, simulation_time=int(env.now),
-                             reachable_location_codes={item["id"] for item in reachable})
+                             reachable_location_codes={item["id"] for item in reachable},
+                             include_pressure_deferral=False)
 
     def choose_option(profile, options, *, extra=None):
         rng = rngs[profile["code"]]

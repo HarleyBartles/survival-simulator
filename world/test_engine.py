@@ -5,7 +5,7 @@ from unittest.mock import patch
 import simpy
 from django.test import SimpleTestCase
 
-from world.codex import (ActivityFailureReason, RoomVisitEventName,
+from world.codex import (ActivityFailureReason, PressureDeferralEventName, RoomVisitEventName,
                          StaffScheduleEventName, StaffScheduleName, StaffTaskOfferExpiryOutcomeName,
                          StaffWorkEventName, StaffWorkName, STAFF_SCHEDULE_DEFINITIONS)
 from world.engine import advance_to_next_boundary
@@ -49,6 +49,48 @@ def staff_schedule_snapshot(now, schedule_codes, staff_tasks=None):
 
 
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_pressure_deferral_review_is_a_due_simulation_event_for_only_its_owner(self):
+        state = {
+            "simulation_time": 10_000,
+            "people": [
+                {"id": "p1", "location_id": "room-1",
+                 "needs": {"hunger": 0.8, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0},
+                 "pressure_deferrals": {"hunger": {"review_at": 10_600, "repeat_count": 2,
+                                                     "causal_decision_id": 123}}},
+                {"id": "p2", "location_id": "room-2",
+                 "needs": {"hunger": 0.1, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0}},
+            ],
+            "locations": [], "connections": [], "activities": [], "staff_tasks": [],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 10_600)
+        due = [event for event in result["events"]
+               if event["kind"] == PressureDeferralEventName.REVIEW_DUE.value]
+        self.assertEqual([(event["person_id"], event["pressure"], event["repeat_count"])
+                          for event in due], [("p1", "hunger", 2)])
+        self.assertIsNone(result["people"][0]["pressure_deferrals"]["hunger"]["review_at"])
+
+    def test_pressure_deferral_clears_at_review_when_need_is_no_longer_eligible(self):
+        state = {
+            "simulation_time": 10_000,
+            "people": [{"id": "p1", "location_id": "room-1",
+                        "needs": {"hunger": 0, "thirst": 0.1, "fatigue": 0, "recreation": 0, "danger": 0},
+                        "pressure_deferrals": {"thirst": {"review_at": 10_600, "repeat_count": 1,
+                                                            "causal_decision_id": 456}}}],
+            "locations": [], "connections": [], "activities": [], "staff_tasks": [],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 10_600)
+        cleared = [event for event in result["events"]
+                   if event["kind"] == PressureDeferralEventName.CLEARED.value]
+        self.assertEqual(len(cleared), 1)
+        self.assertEqual(cleared[0]["cleared_because"], "pressure_below_offer_threshold")
+        self.assertEqual(result["people"][0]["pressure_deferrals"], {})
+
     def test_simultaneous_shift_transition_precedes_task_publication_and_wakes_only_on_shift_cook(self):
         task = {"id": "kitchen-preparation:night", "template_code": StaffWorkName.KITCHEN_PREPARATION.value,
                 "status": "scheduled", "target_location_id": "kitchen", "available_at": 18 * 3_600,

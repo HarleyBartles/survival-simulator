@@ -8,7 +8,8 @@ import time
 
 from pydantic import ValidationError
 
-from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, RoomVisitAccessOption,
+from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, PressureDeferralOption,
+                         RoomVisitAccessOption,
                          RoomVisitResponseOption, StaffTaskOfferOption, StaffWorkOption)
 from world.provider_catalog import (DECISION_PROVIDER_CATALOG,
                                     DECISION_PROVIDER_CHAIN_DEADLINE_SECONDS,
@@ -48,6 +49,15 @@ def build_decision_body(packet, model):
                            f"Task action: {option.action.value}",
                            f"Eligible because: {option.reason}",
                            f"Estimated duration: {option.estimated_duration_seconds} simulated seconds"]
+        elif isinstance(option, PressureDeferralOption):
+            pressure = packet.pressure_definitions[option.pressure]
+            description = [
+                f"Pressure: {pressure.meaning}.",
+                option.label,
+                f"Eligible because: {option.reason}",
+                f"This postpones this pressure only until simulated second {option.review_at}; "
+                "the person stays where they are and their current activity is unchanged.",
+            ]
         elif isinstance(option, StaffTaskOfferOption):
             definition = packet.staff_work_definitions[option.task_code]
             recipient = next((item for item in packet.direct_reports

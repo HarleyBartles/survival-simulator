@@ -512,6 +512,9 @@ class HotelRunApiTests(TestCase):
         self.assertIn("0 means no privacy", codex["terms"]["privacy"])
         self.assertIn("1 means full privacy", codex["terms"]["privacy"])
         self.assertIn("0 means no social opportunity", codex["terms"]["social_opportunity"])
+        self.assertEqual(codex["pressure_deferral_policy"]["first_review_seconds"], 900)
+        self.assertEqual(codex["pressure_deferral_policy"]["maximum_review_seconds"], 14_400)
+        self.assertIn("scheduled review", codex["terms"]["pressure_deferral"])
         self.assertIn("1 means the highest modeled opportunity", codex["terms"]["social_opportunity"])
         self.assertIn("source-attributed", codex["terms"]["evidence"])
         self.assertIn("Observed, reported, experienced, or generated", codex["terms"]["evidence_kind"])
@@ -697,7 +700,7 @@ class HotelRunApiTests(TestCase):
         self.assertNotIn("staff-room", guest_packet["person"]["known_location_codes"])
         self.assertNotIn("reachable_location_codes", guest_packet["person"])
         self.assertNotIn("staff-room", {
-            option["target_location_id"] for option in guest_packet["options"]
+            option.get("target_location_id") for option in guest_packet["options"]
         })
         staff_packet = next(request["packet"] for request in detail["pending_decisions"]
                             if request["packet"]["person"]["role"] == "staff")

@@ -10,7 +10,7 @@ from world.knowledge import KnownEvidence, KnownUnderstanding
 from world.scenario_contract import LIVE_START, SECONDS_PER_DAY
 
 
-CONTRACT_VERSION = 17
+CONTRACT_VERSION = 18
 CONTRACT_ID = "hotel-person-decision"
 
 
@@ -66,6 +66,11 @@ class ActivityEventName(StrEnum):
 
 class DecisionEventName(StrEnum):
     APPLIED = "decision_applied"
+
+
+class PressureDeferralEventName(StrEnum):
+    REVIEW_DUE = "pressure_deferral_review_due"
+    CLEARED = "pressure_deferral_cleared"
 
 
 class SettingName(StrEnum):
@@ -268,6 +273,45 @@ class PressureDefinition(TypedModel):
     model_field: str
 
 
+class PressureDeferralPolicy(TypedModel):
+    first_review_seconds: int = Field(gt=0, strict=True)
+    repeated_review_multiplier: int = Field(ge=1, strict=True)
+    maximum_review_seconds: int = Field(gt=0, strict=True)
+
+
+class PressureDeferralState(TypedModel):
+    review_at: int | None = Field(default=None, ge=0, strict=True)
+    repeat_count: int = Field(default=0, ge=0, strict=True)
+    causal_decision_id: int | None = Field(default=None, gt=0, strict=True)
+
+
+class PressureDeferralOption(TypedModel):
+    id: str
+    kind: Literal["pressure_deferral"]
+    pressure: PressureName
+    review_at: int = Field(gt=0, strict=True)
+    review_interval_seconds: int = Field(gt=0, strict=True)
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[0] = 0
+
+
+PRESSURE_DEFERRAL_POLICY = PressureDeferralPolicy(
+    first_review_seconds=900,
+    repeated_review_multiplier=2,
+    maximum_review_seconds=14_400,
+)
+
+
+def pressure_deferral_review_interval(repeat_count):
+    interval = PRESSURE_DEFERRAL_POLICY.first_review_seconds
+    while repeat_count > 0 and interval < PRESSURE_DEFERRAL_POLICY.maximum_review_seconds:
+        interval = min(interval * PRESSURE_DEFERRAL_POLICY.repeated_review_multiplier,
+                       PRESSURE_DEFERRAL_POLICY.maximum_review_seconds)
+        repeat_count -= 1
+    return interval
+
+
 class ActivityContextEligibility(TypedModel):
     role: Literal["guest", "staff"]
     settings: list[SettingName] = Field(min_length=1)
@@ -423,6 +467,7 @@ CODEX = {
     "need": "A changing condition that can create pressure for an action.",
     "pressure": "A normalized urgency scalar from 0 (no current pressure) to 1 (highest defined urgency); intermediate values are model intensity, not probability.",
     "pressure_rate": "A signed pressure change per simulated hour. While an activity is running, its ongoing effect is added to the pressure's baseline growth rate.",
+    "pressure_deferral": "A person's purposeful choice to postpone one eligible pressure activity until a scheduled review; it does not move the person, interrupt current activity, satisfy the pressure, or imply a generic wait.",
     "trait": "A normalized, stable profile scalar whose zero and one meanings are defined per trait; it informs choice and is not a probability.",
     "setting_scalar": "A normalized model value from 0 (none) to 1 (highest defined level); it describes a setting, not a probability.",
     "privacy": "A normalized setting scalar: 0 means no privacy and 1 means full privacy.",
@@ -741,6 +786,7 @@ class PersonState(TypedModel):
     traits: dict[str, NormalizedScalar]
     intention: IntentionName | None = None
     activity_id: str | None = None
+    pressure_deferrals: dict[PressureName, PressureDeferralState] = Field(default_factory=dict)
 
     @field_validator("needs")
     @classmethod
@@ -900,6 +946,7 @@ class DecisionPacket(TypedModel):
     person: PersonState
     direct_reports: list[StaffDirectReportContext] = Field(default_factory=list, max_length=20)
     pressure_definitions: dict[PressureName, PressureDefinition]
+    pressure_deferral_policy: PressureDeferralPolicy
     trait_definitions: dict[TraitName, TraitDefinition] = Field(default_factory=dict)
     condition_definitions: dict[ConditionName, ConditionDefinition] = Field(default_factory=dict)
     intention_definitions: dict[IntentionName, IntentionDefinition] = Field(default_factory=dict)
@@ -910,7 +957,7 @@ class DecisionPacket(TypedModel):
     staff_work_definitions: dict[StaffWorkName, StaffWorkDefinition] = Field(default_factory=dict)
     room_visit_requests: list[RoomVisitPrompt] = Field(default_factory=list, max_length=255)
     room_visit_access: list[RoomVisitAccessPrompt] = Field(default_factory=list, max_length=255)
-    options: list[DecisionOption | StaffWorkOption | StaffTaskOfferOption |
+    options: list[DecisionOption | PressureDeferralOption | StaffWorkOption | StaffTaskOfferOption |
                   RoomVisitResponseOption | RoomVisitAccessOption] = Field(
         min_length=1, max_length=255,
     )
@@ -921,6 +968,26 @@ class DecisionPacket(TypedModel):
         if len(visit_request_ids) != len(self.room_visit_requests):
             raise ValueError("room visit prompt identifiers must be unique within one packet")
         for option in self.options:
+            if isinstance(option, PressureDeferralOption):
+                activity_options = [candidate for candidate in self.options
+                                    if isinstance(candidate, DecisionOption)]
+                deferral_options = [candidate for candidate in self.options
+                                    if isinstance(candidate, PressureDeferralOption)]
+                if (len(deferral_options) != 1 or len(activity_options) != 1
+                        or self.person.needs.get(option.pressure.value, 0)
+                        < self.pressure_definitions[option.pressure].offers_at
+                        or self.person.pressure_deferrals.get(option.pressure, PressureDeferralState()).review_at
+                        not in (None, self.simulation_time)):
+                    raise ValueError("pressure deferral requires one eligible activity at a review boundary")
+                definition = self.activity_definitions[ActivityName(activity_options[0].activity_code)]
+                if definition.pressure != option.pressure:
+                    raise ValueError("pressure deferral must match the sole offered activity")
+                if option.review_interval_seconds != pressure_deferral_review_interval(
+                        self.person.pressure_deferrals.get(option.pressure, PressureDeferralState()).repeat_count):
+                    raise ValueError("pressure deferral review interval does not match the codex policy")
+                if option.review_at != self.simulation_time + option.review_interval_seconds:
+                    raise ValueError("pressure deferral review must follow the frozen decision time")
+                continue
             if isinstance(option, RoomVisitAccessOption):
                 access_ids = {request.request_id for request in self.room_visit_access}
                 if (self.person.role != "staff"
