@@ -3,6 +3,7 @@
 import random
 import secrets
 from collections import defaultdict
+from hashlib import sha256
 from heapq import heappop, heappush
 from dataclasses import dataclass
 
@@ -20,14 +21,22 @@ from world.models import Connection, Evidence, Location, Person, Run, StaffTask,
 from world.map_layout import doorway_between, grid_capacity
 from world.knowledge import EvidenceKind
 from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER, DecisionProviderCode
+from world.room_inventory import make_room_inventory
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START, STAFF_SERVICE_COVERAGE_WINDOWS,
                                     STORM_START, STORM_START_EVENT_KEY)
 
 
 START_TIME = LIVE_START
 STORM_TIME = STORM_START
-FLOOR_COUNT = 3
 MAX_PERSON_COUNT = 100
+ROOMS_PER_GUEST_FLOOR = 20
+BEDROOM_SLEEPING_CAPACITY = 3
+BEDROOM_OCCUPANT_CAPACITY = 6
+
+
+def _scenario_rng(seed, namespace):
+    digest = sha256(f"survival-simulator:storm-hotel:{namespace}:v1:{seed}".encode("ascii")).digest()
+    return random.Random(int.from_bytes(digest, byteorder="big"))
 
 
 @dataclass(frozen=True)
@@ -234,9 +243,33 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None):
         raise ValueError("provider must be selected from the decision provider catalog")
     run = Run.objects.create(seed=seed, provider=provider, simulation_time=START_TIME,
                              bootstrap_ruleset=BOOTSTRAP_RULESET_ID)
-    rng = random.Random(seed)
+    party_rng = _scenario_rng(seed, "party-sizes")
+    route_rng = _scenario_rng(seed, "route-durations")
+    profile_rng = _scenario_rng(seed, "person-profiles")
     fake = Faker("en_US")
-    fake.seed_instance(seed)
+    name_seed = int.from_bytes(sha256(
+        f"survival-simulator:storm-hotel:names:v1:{seed}".encode("ascii")
+    ).digest(), byteorder="big")
+    fake.seed_instance(name_seed)
+
+    guest_count = person_count - STAFF_COUNT
+    parties = []
+    remaining = guest_count
+    while remaining:
+        size = min(remaining, party_rng.choices([1, 2, 3], [5, 4, 1])[0])
+        party_code = f"party-{len(parties) + 1:03}"
+        surname = fake.last_name()
+        while any(party["surname"] == surname for party in parties):
+            surname = f"{fake.last_name()}-{len(parties) + 1}"
+        parties.append({"code": party_code, "surname": surname, "size": size})
+        remaining -= size
+    room_inventory = make_room_inventory(
+        party_codes=[party["code"] for party in parties],
+        rooms_per_floor=ROOMS_PER_GUEST_FLOOR,
+        seed=seed,
+    )
+    guest_floor_count = max(floor for floor, _, _ in room_inventory)
+    party_by_code = {party["code"]: party for party in parties}
 
     location_specs = [
         ("lobby", "Lobby", 0, 800, 400, 300, 200, 100, ["read"], {}, ["guest", "staff"], "", "quiet_public"),
@@ -260,7 +293,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None):
          ["guest", "staff"], "", "communal"),
         ("stairs-f0", "Ground floor stairs", 0, 0, 400, 220, 244, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
     ]
-    for floor in range(1, FLOOR_COUNT):
+    for floor in range(1, guest_floor_count + 1):
         location_specs.extend([
             (f"stairs-f{floor}", f"Floor {floor} stairs", floor, 0, 400, 220, 244, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
             (f"corridor-f{floor}", f"Floor {floor} corridor", floor, 220, 400, 100, 140, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
@@ -287,47 +320,41 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None):
         ("corridor-f0", "restaurant", 50), ("corridor-f0", "lounge", 55),
         ("corridor-f0", "stairs-f0", 35),
     ]
-    for floor in range(1, FLOOR_COUNT):
+    for floor in range(1, guest_floor_count + 1):
         edges.extend([(f"stairs-f{floor - 1}", f"stairs-f{floor}", 75),
                       (f"stairs-f{floor}", f"corridor-f{floor}", 35)])
 
-    guest_count = person_count - STAFF_COUNT
-    parties = []
-    room_geometries_by_floor = {floor: [] for floor in range(1, FLOOR_COUNT)}
-    remaining = guest_count
-    room_index = 0
-    while remaining:
-        size = min(remaining, rng.choices([1, 2, 3], [5, 4, 1])[0])
-        party_code = f"party-{len(parties) + 1:03}"
-        surname = fake.last_name()
-        while any(party["surname"] == surname for party in parties):
-            surname = f"{fake.last_name()}-{len(parties) + 1}"
-        floor = 1 + room_index % (FLOOR_COUNT - 1)
-        room_code = f"room-{room_index + 1:03}"
-        floor_room_index = room_index // 2
-        column = floor_room_index // 2
-        is_upper = floor_room_index % 2 == 0
+    room_geometries_by_floor = {floor: [] for floor in range(1, guest_floor_count + 1)}
+    for floor, position, party_code in room_inventory:
+        room_index = (floor - 1) * ROOMS_PER_GUEST_FLOOR + position
+        party = party_by_code.get(party_code)
+        room_code = f"room-{room_index:03}"
+        column = (position - 1) // 2
+        is_upper = (position - 1) % 2 == 0
         room_x = 220 + column * 105
         room_y = 245 if is_upper else 540
         room_geometry = {"x": room_x, "y": room_y, "width": 105, "height": 155}
-        if size > grid_capacity(room_geometry):
-            raise ValueError("A guest room footprint is too small for its party")
+        if grid_capacity(room_geometry) < BEDROOM_OCCUPANT_CAPACITY:
+            raise ValueError("A guest room footprint is too small for its physical occupancy")
         room_geometries_by_floor[floor].append(room_geometry)
         locations[room_code] = Location.objects.create(
-            run=run, code=room_code, name=f"Room {room_index + 1}", floor=floor,
+            run=run, code=room_code, name=f"Room {room_index}", floor=floor,
             x=room_x + 52.5, y=room_y + 77.5,
             map_geometry=room_geometry,
-            occupant_capacity=size,
+            occupant_capacity=BEDROOM_OCCUPANT_CAPACITY,
+            sleeping_capacity=BEDROOM_SLEEPING_CAPACITY,
             activities=["rest", "watch_tv", "read", ActivityName.DRINK_WATER.value],
-            capacities={"rest": size, "watch_tv": size, "read": size,
-                        ActivityName.DRINK_WATER.value: size},
+            capacities={"rest": BEDROOM_SLEEPING_CAPACITY, "watch_tv": BEDROOM_SLEEPING_CAPACITY,
+                        "read": BEDROOM_SLEEPING_CAPACITY,
+                        ActivityName.DRINK_WATER.value: BEDROOM_OCCUPANT_CAPACITY},
             access_roles=["guest", "staff"], known_to_roles=[Person.Role.STAFF],
-            party_code=party_code, setting="private",
+            party_code=party_code or "", setting="private",
         )
-        edges.append((room_code, f"corridor-f{floor}", 25 + rng.randrange(20)))
-        parties.append({"code": party_code, "surname": surname, "room": room_code, "size": size})
-        room_index += 1
-        remaining -= size
+        if party:
+            if party["size"] > BEDROOM_SLEEPING_CAPACITY:
+                raise ValueError("A guest party is larger than the bedroom sleeping capacity")
+            party["room"] = room_code
+        edges.append((room_code, f"corridor-f{floor}", 25 + route_rng.randrange(20)))
 
     for floor, room_geometries in room_geometries_by_floor.items():
         corridor = locations[f"corridor-f{floor}"]
@@ -355,15 +382,15 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None):
     guest_number = 1
     for party in parties:
         for _ in range(party["size"]):
-            gender = rng.choice(["female", "male", "nonbinary"])
+            gender = profile_rng.choice(["female", "male", "nonbinary"])
             first_name = (fake.first_name_female() if gender == "female" else
                           fake.first_name_male() if gender == "male" else fake.first_name())
-            traits = {name: round(rng.uniform(0.1, 0.95), 3)
+            traits = {name: round(profile_rng.uniform(0.1, 0.95), 3)
                       for name in ("composure", "risk_tolerance", "patience", "social_preference")}
             profiles.append({"code": f"guest-{guest_number:03}", "party_code": party["code"],
                              "name": f"{first_name} {party['surname']}", "role": Person.Role.GUEST,
                              "job_code": None, "supervisor_code": None,
-                             "age": rng.randint(18, 78), "gender": gender,
+                             "age": profile_rng.randint(18, 78), "gender": gender,
                              "room_code": party["room"], "traits": traits,
                              "known_location_codes": sorted(
                                  {location.code for location in locations.values()
@@ -374,12 +401,12 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None):
 
     for member in STAFF_ROSTER:
         name = fake.name_female() if member.gender == "female" else fake.name_male()
-        traits = {trait: round(rng.uniform(0.1, 0.95), 3)
+        traits = {trait: round(profile_rng.uniform(0.1, 0.95), 3)
                   for trait in ("composure", "risk_tolerance", "patience", "social_preference")}
         profiles.append({"code": member.code, "party_code": "", "name": name, "role": Person.Role.STAFF,
                          "job_code": member.job_code.value, "schedule_code": member.schedule_code.value,
                          "supervisor_code": member.supervisor_code,
-                         "age": rng.randint(24, 62), "gender": member.gender,
+                         "age": profile_rng.randint(24, 62), "gender": member.gender,
                          "post_code": member.post_code, "traits": traits,
                          "known_location_codes": sorted(
                              {location.code for location in locations.values()
@@ -393,7 +420,8 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None):
         [{"code": location.code, "name": location.name, "activities": location.activities,
           "capacities": location.capacities, "access_roles": location.access_roles,
           "known_to_roles": location.known_to_roles,
-          "party_code": location.party_code or None, "setting": location.setting}
+          "party_code": location.party_code or None, "setting": location.setting,
+          "sleeping_capacity": location.sleeping_capacity}
          for location in locations.values()],
         [{"origin": origin, "destination": destination, "travel_seconds": duration}
          for origin, destination, duration in edges]

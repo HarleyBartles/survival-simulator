@@ -53,9 +53,16 @@ class Location(models.Model):
                                default=SettingName.QUIET_PUBLIC.value)
     map_geometry = models.JSONField(default=dict)
     occupant_capacity = models.PositiveSmallIntegerField(default=1)
+    sleeping_capacity = models.PositiveSmallIntegerField(null=True, blank=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["run", "code"], name="unique_run_location_code")]
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_location_code"),
+            models.CheckConstraint(
+                condition=Q(sleeping_capacity__isnull=True) | Q(sleeping_capacity__gt=0),
+                name="location_sleeping_capacity_positive",
+            ),
+        ]
 
 
 class Connection(models.Model):

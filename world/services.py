@@ -53,8 +53,10 @@ from world.models import (Activity, Boundary, Connection, DecisionRequest, Evide
                           Run, StaffTask, StaffTaskResponse, WorldEvent)
 from world.pressures import pressure_decimal
 from world.rules import build_options, build_packet, project_understanding
+from world.room_use import personal_room_use_allowed
 from world.scenario import create_storm_hotel_run
-from world.scenario_contract import LIVE_START, ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY
+from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START,
+                                     ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY)
 
 
 OPEN_ACTIVITY_STATUSES = (Activity.Status.QUEUED, Activity.Status.RUNNING, Activity.Status.WAITING_RESOURCE,
@@ -68,6 +70,12 @@ STAFF_TASK_OFFER_EVENT_NAMES = frozenset({
     StaffWorkEventName.OFFER_EXPIRED.value,
 })
 DECISION_CLAIM_LEASE = timedelta(seconds=DECISION_CLAIM_LEASE_SECONDS)
+
+
+def _require_current_ruleset(run):
+    if run.bootstrap_ruleset != BOOTSTRAP_RULESET_ID:
+        raise DecisionError("incompatible_ruleset",
+                            "This run uses an older ruleset and cannot be advanced or changed safely")
 
 
 def clock_label(simulation_time):
@@ -444,7 +452,8 @@ def _location_state(location):
             "activities": location.activities, "capacities": location.capacities,
             "access_roles": location.access_roles or [Person.Role.GUEST, Person.Role.STAFF],
             "known_to_roles": location.known_to_roles,
-            "party_code": location.party_code or None, "setting": location.setting}
+            "party_code": location.party_code or None, "setting": location.setting,
+            "sleeping_capacity": location.sleeping_capacity}
 
 
 def _reachable_locations(person, locations, graph):
@@ -575,8 +584,9 @@ def create_room_visit_request(*, run, requester, task, activity, requested_at, a
 def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                      allow_open_activity_person_codes=(), meal_seat_observations=None):
     run = Run.objects.select_for_update().get(pk=run.pk)
+    _require_current_ruleset(run)
     current = Boundary.objects.filter(run=run).order_by("-sequence").first()
-    if current and current.status != Boundary.Status.APPLIED:
+    if current and current.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
         return current
 
     locations = list(run.locations.order_by("id"))
@@ -832,6 +842,7 @@ def _snapshot(run):
     return {
         "simulation_time": run.simulation_time,
         "people": [{"id": person.code, "role": person.role, "job_code": person.job_code,
+                    "party_code": person.party_code or None,
                     "staff_schedule_code": person.staff_schedule_code,
                     "supervisor_id": person.supervisor.code if person.supervisor_id else None,
                     "location_id": person.location.code,
@@ -1257,16 +1268,36 @@ def _apply_boundary(boundary_id):
     with transaction.atomic():
         boundary = Boundary.objects.select_for_update().select_related("run").get(pk=boundary_id)
         run = Run.objects.select_for_update().get(pk=boundary.run_id)
+        _require_current_ruleset(run)
         if boundary.status == Boundary.Status.APPLIED:
             raise DecisionError("already_applied", "This decision boundary was already applied")
-        if boundary.base_revision != run.revision:
-            boundary.status = Boundary.Status.STALE
-            boundary.save(update_fields=["status"])
-            raise DecisionError("stale_boundary", "The frozen state changed before its choices were applied")
         decisions = list(boundary.decisions.select_related(
             "person", "person__location", "person__supervisor").order_by("person_id"))
         if not decisions or any(item.status != DecisionRequest.Status.ANSWERED for item in decisions):
             return 0
+        room_conflicts = []
+        for request in decisions:
+            packet = DecisionPacket.model_validate(request.packet)
+            selected = next((option for option in packet.options
+                             if option.id == request.answer.get("option_id")), None)
+            if not isinstance(selected, DecisionOption):
+                continue
+            target_code = selected.target_location_id or request.person.location.code
+            target = Location.objects.filter(run=run, code=target_code).first()
+            if target and not personal_room_use_allowed(
+                    role=request.person.role, party_code=request.person.party_code or None,
+                    location=_location_state(target)):
+                room_conflicts.append(request.person.code)
+        if room_conflicts:
+            boundary.status = Boundary.Status.STALE
+            boundary.save(update_fields=["status"])
+            freeze_decisions(run, person_codes=room_conflicts)
+            return -1
+        if boundary.base_revision != run.revision:
+            boundary.status = Boundary.Status.STALE
+            boundary.save(update_fields=["status"])
+            freeze_decisions(run, person_codes=[item.person.code for item in decisions])
+            return -2
         graph = _adjacency(run)
         next_activity_sequence = (run.activities.aggregate(value=Max("created_sequence"))["value"] or 0) + 1
         next_event_sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
@@ -1972,23 +2003,33 @@ def _apply_boundary(boundary_id):
 
 
 def resolve_decisions(run):
+    run.refresh_from_db()
+    _require_current_ruleset(run)
     boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
     if boundary is None or boundary.status == Boundary.Status.APPLIED:
         raise DecisionError("no_pending_boundary", "There is no unapplied decision boundary")
-    provider = provider_for(run.provider)
+    provider = None
     for decision in boundary.decisions.order_by("id"):
         if decision.status not in (DecisionRequest.Status.ANSWERED, DecisionRequest.Status.APPLIED):
+            if provider is None:
+                provider = provider_for(run.provider)
             _resolve_one(decision.id, provider)
     boundary.refresh_from_db()
     if boundary.decisions.exclude(status=DecisionRequest.Status.ANSWERED).exclude(
             status=DecisionRequest.Status.APPLIED).exists():
         return {"applied": False, "waiting_for_provider": True, "activities_started": 0}
     started = _apply_boundary(boundary.id)
+    if started < 0:
+        if started == -1:
+            raise DecisionError("room_use_conflict",
+                                "The room's current assignment no longer permits this personal activity")
+        raise DecisionError("stale_boundary", "The frozen state changed before its choices were applied")
     return {"applied": True, "waiting_for_provider": False, "activities_started": started}
 
 
 def advance_run(run):
     run.refresh_from_db()
+    _require_current_ruleset(run)
     if run.status == Run.Status.PAUSED:
         raise DecisionError("run_paused", "Resume the run before advancing it")
     boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()

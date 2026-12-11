@@ -1004,6 +1004,45 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         self.assertNotIn("room-b", targets)
         self.assertNotIn("staff-room", targets)
 
+    def test_personal_bedroom_amenities_require_the_guest_party_assignment(self):
+        owner = guest().model_copy(update={
+            "known_location_codes": ["room-a", "empty-room", "room-b"],
+            "needs": {"hunger": 0, "thirst": 0.9, "fatigue": 0.9,
+                      "recreation": 0.9, "danger": 0},
+        })
+        rooms = [
+            {"id": "room-a", "name": "Own room", "activities": ["rest", "read", "watch_tv", "drink_water"],
+             "access_roles": ["guest", "staff"], "setting": "private", "party_code": owner.party_code,
+             "sleeping_capacity": 3},
+            {"id": "empty-room", "name": "Empty room", "activities": ["rest", "read", "watch_tv", "drink_water"],
+             "access_roles": ["guest", "staff"], "setting": "private", "party_code": None,
+             "sleeping_capacity": 3},
+            {"id": "room-b", "name": "Other room", "activities": ["rest", "read", "watch_tv", "drink_water"],
+             "access_roles": ["guest", "staff"], "setting": "private", "party_code": "party-other",
+             "sleeping_capacity": 3},
+        ]
+
+        options = build_options(owner, rooms)
+
+        self.assertEqual({option.activity_code for option in options
+                          if option.target_location_id is None},
+                         {"rest", "read", "watch_tv", "drink_water"})
+        self.assertNotIn("empty-room", {option.target_location_id for option in options})
+        self.assertNotIn("room-b", {option.target_location_id for option in options})
+
+    def test_staff_housekeeping_access_does_not_grant_personal_bedroom_use(self):
+        staff = guest().model_copy(update={
+            "id": "staff-1", "role": "staff", "party_code": None,
+            "known_location_codes": ["room-a"],
+        })
+        room = {"id": "room-a", "name": "Guest room", "activities": ["rest", "read", "watch_tv", "drink_water"],
+                "access_roles": ["guest", "staff"], "setting": "staff_only", "party_code": "party-1",
+                "sleeping_capacity": 3}
+
+        options = build_options(staff, [room])
+
+        self.assertFalse(any(isinstance(option, DecisionOption) for option in options))
+
     def test_staff_room_access_does_not_grant_personal_use_of_guest_room_amenities(self):
         person = guest().model_copy(update={"id": "staff-1", "role": "staff", "party_code": None,
                                             "known_location_codes": ["room-a", "room-b", "lounge", "staff-room"]})

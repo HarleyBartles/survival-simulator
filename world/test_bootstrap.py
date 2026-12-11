@@ -26,7 +26,8 @@ def bootstrap_fixture():
     profiles = [
         {"code": "guest-1", "name": "Alex Example", "role": "guest", "party_code": "party-1",
          "age": 37, "gender": "nonbinary", "room_code": "room-1", "traits": traits.copy(),
-         "known_location_codes": ["room-1", "corridor-f1", "lobby", "restaurant", "lounge"],
+         "known_location_codes": ["room-1", "room-empty", "room-other", "corridor-f1", "lobby",
+                                  "restaurant", "lounge"],
          "bootstrap_public_locations": public},
         {"code": "staff-manager", "name": "Casey Example", "role": "staff", "party_code": "",
          "age": 52, "gender": "male", "job_code": "hotel_manager", "schedule_code": "day_manager",
@@ -51,7 +52,15 @@ def bootstrap_fixture():
          "capacities": {"rest": 2, "watch_tv": 2, "read": 2, "drink_water": 2},
          "access_roles": ["guest", "staff"],
          "known_to_roles": ["staff"],
-         "party_code": "party-1", "setting": "private"},
+         "party_code": "party-1", "setting": "private", "sleeping_capacity": 3},
+        {"code": "room-empty", "name": "Empty room", "activities": ["rest", "watch_tv", "read", "drink_water"],
+         "capacities": {"rest": 2, "watch_tv": 2, "read": 2, "drink_water": 2},
+         "access_roles": ["guest", "staff"], "known_to_roles": ["staff"],
+         "party_code": "", "setting": "private", "sleeping_capacity": 3},
+        {"code": "room-other", "name": "Other party room", "activities": ["rest", "watch_tv", "read", "drink_water"],
+         "capacities": {"rest": 2, "watch_tv": 2, "read": 2, "drink_water": 2},
+         "access_roles": ["guest", "staff"], "known_to_roles": ["staff"],
+         "party_code": "party-other", "setting": "private", "sleeping_capacity": 3},
         {"code": "corridor-f1", "name": "Floor 1 corridor", "activities": ["drink_water"],
          "capacities": {"drink_water": 100},
          "access_roles": ["guest", "staff"], "known_to_roles": ["guest", "staff"],
@@ -79,6 +88,7 @@ def bootstrap_fixture():
     pairs = [("room-1", "corridor-f1", 25), ("corridor-f1", "lobby", 30),
              ("lobby", "restaurant", 35), ("lobby", "lounge", 35),
              ("security-post", "corridor-f1", 30), ("staff-room", "corridor-f1", 30)]
+    pairs.extend([("room-empty", "corridor-f1", 25), ("room-other", "corridor-f1", 25)])
     connections = [{"origin": origin, "destination": destination, "travel_seconds": seconds}
                    for origin, destination, seconds in pairs]
     connections.extend({"origin": edge["destination"], "destination": edge["origin"],
@@ -740,6 +750,11 @@ class HotelBootstrapKnowledgeTests(TestCase):
         self.assertEqual(baseline["events"], renamed["events"])
         self.assertTrue(any(event["kind"] == "bootstrap_choice_made"
                             and event["payload"].get("eligible_pairs") for event in baseline["events"]))
+        for event in baseline["events"]:
+            if event["kind"] != "bootstrap_choice_made" or not event["payload"].get("eligible_pairs"):
+                continue
+            for option in event["payload"]["eligible_pairs"]:
+                self.assertNotIn(option.get("target_location_id"), {"room-empty", "room-other"})
         for code, original in baseline["people"].items():
             original = original.copy()
             changed = renamed["people"][code].copy()
@@ -772,8 +787,18 @@ class HotelBootstrapKnowledgeTests(TestCase):
 
         choices = [event for event in events if event.kind == "bootstrap_choice_made"]
         self.assertTrue(choices)
+        party_by_person = dict(run.people.values_list("code", "party_code"))
+        bedroom_by_code = dict(run.locations.filter(sleeping_capacity__isnull=False)
+                               .values_list("code", "party_code"))
         for event in choices:
             payload = event.payload
+            if "eligible_pairs" in payload:
+                owner_party = party_by_person[event.actors[0]]
+                for option in payload["eligible_pairs"]:
+                    target = option.get("target_location_id")
+                    if target in bedroom_by_code:
+                        self.assertTrue(owner_party)
+                        self.assertEqual(bedroom_by_code[target], owner_party)
             if "selected_bootstrap_opportunity" in payload:
                 opportunity = payload["selected_bootstrap_opportunity"]
                 self.assertEqual(payload["selected"], BootstrapOpportunityName.DAY_OUTING.value)
@@ -839,11 +864,12 @@ class HotelBootstrapKnowledgeTests(TestCase):
                 "guest_checkin_scheduled", "guest_day_outing_started", "guest_travel_to_hotel_started",
                 "staff_shift_scheduled", "staff_commute_started", "staff_arrived_offsite_after_shift",
             } for cause in presence_causes), presence_causes)
+            max_floor = run.locations.order_by("-floor").values_list("floor", flat=True).first()
             for person in run.people.select_related("location"):
                 if person.conditions.get("wet", False):
                     self.assertIn(person.code, exposed_codes)
                 self.assertGreaterEqual(person.location.floor, 0)
-                self.assertLessEqual(person.location.floor, 2)
+                self.assertLessEqual(person.location.floor, max_floor)
             self.assertTrue(exposed_codes)
 
     def test_same_seed_replays_bootstrap_events_and_state(self):

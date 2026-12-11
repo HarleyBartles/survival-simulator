@@ -24,6 +24,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
 from world.knowledge import (CLAIM_POLICIES, ClaimPredicate, ClaimResolution,
                              EvidenceCitation, EvidenceRecord,
                              KnownEvidence, KnownUnderstanding, UnderstandingStatus)
+from world.room_use import personal_room_use_allowed
 
 
 def project_knowledge(owner_id, evidence, as_of):
@@ -170,6 +171,9 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
         if location["id"] not in reachable_location_codes:
             continue
         if person.role not in location.get("access_roles", ["guest", "staff"]):
+            continue
+        if not personal_room_use_allowed(role=person.role, party_code=person.party_code,
+                                         location=location):
             continue
         if (person.role == "guest" and location.get("party_code")
                 and location["party_code"] != person.party_code):

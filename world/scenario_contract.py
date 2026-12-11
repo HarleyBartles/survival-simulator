@@ -13,4 +13,4 @@ BOOTSTRAP_MEAL_WINDOWS = tuple((name, window) for name, window in MEAL_WINDOWS
                                if window[1] <= LIVE_START)
 STAFF_SERVICE_COVERAGE_WINDOWS = MEAL_WINDOWS
 ROOM_VISIT_RESPONSE_WINDOW_SECONDS = 60
-BOOTSTRAP_RULESET_ID = "storm-hotel-bootstrap-v13"
+BOOTSTRAP_RULESET_ID = "storm-hotel-bootstrap-v14"

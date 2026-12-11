@@ -1996,7 +1996,7 @@ class StaffWorkOpportunityTests(TestCase):
 
     def test_housekeeping_round_creates_one_deterministic_task_per_guest_room(self):
         run = create_run(person_count=20, seed=20261230, provider="scripted")
-        rooms = set(Location.objects.filter(run=run, code__startswith="room-")
+        rooms = set(Location.objects.filter(run=run, code__startswith="room-").exclude(party_code="")
                     .values_list("code", flat=True))
         tasks = list(run.staff_tasks.filter(template_code=StaffWorkName.GUEST_ROOM_CLEANING.value)
                      .values_list("code", "target__code", "available_at", "expires_at"))
@@ -2229,10 +2229,10 @@ class StaffWorkOpportunityTests(TestCase):
         run = create_storm_hotel_run(person_count=20, seed=20261241, provider="scripted")
         run.people.update(hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0)
         housekeeper = run.people.get(job_code="housekeeper")
-        guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
         task = run.staff_tasks.filter(
             template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
         ).order_by("code").first()
+        guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
         guest.location = task.target
         guest.save(update_fields=["location"])
         task.status = StaffTask.Status.CLAIMED
@@ -2257,15 +2257,16 @@ class StaffWorkOpportunityTests(TestCase):
             run=run, requester=housekeeper, task=task, activity=activity,
             requested_at=run.simulation_time, arrival_event=arrival,
         )
-        boundary = freeze_decisions(run, person_codes=[guest.code])
-        decision = boundary.decisions.get(person=guest)
-        packet = DecisionPacket.model_validate(decision.packet)
-        allow = next(option for option in packet.options
-                     if isinstance(option, RoomVisitResponseOption)
-                     and option.action == RoomVisitResponseActionName.ALLOW)
-        decision.answer = {"option_id": allow.id}
-        decision.status = DecisionRequest.Status.ANSWERED
-        decision.save(update_fields=["answer", "status"])
+        occupants = list(run.people.filter(role=Person.Role.GUEST, location=task.target).order_by("code"))
+        boundary = freeze_decisions(run, person_codes=[person.code for person in occupants])
+        for decision in boundary.decisions.all():
+            packet = DecisionPacket.model_validate(decision.packet)
+            allow = next(option for option in packet.options
+                         if isinstance(option, RoomVisitResponseOption)
+                         and option.action == RoomVisitResponseActionName.ALLOW)
+            decision.answer = {"option_id": allow.id}
+            decision.status = DecisionRequest.Status.ANSWERED
+            decision.save(update_fields=["answer", "status"])
 
         _apply_boundary(boundary.id)
 
