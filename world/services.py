@@ -908,7 +908,7 @@ def _eligible_staff_codes(run, definition):
     ).order_by("code").values_list("code", "staff_schedule_code")
     return [code for code, schedule_code in candidates
             if schedule_code and staff_duty_context(schedule_code, run.simulation_time)[1]
-            != StaffDutyStateName.OFF_SHIFT]
+            == StaffDutyStateName.ON_SHIFT]
 
 
 def _ensure_meal_batches(run):
@@ -919,7 +919,7 @@ def _ensure_meal_batches(run):
     ).order_by("code"))
     eligible = [person for person in all_qualified if person.staff_schedule_code and
                 staff_duty_context(person.staff_schedule_code, run.simulation_time)[1]
-                != StaffDutyStateName.OFF_SHIFT]
+                == StaffDutyStateName.ON_SHIFT]
     occupied = set(StaffTask.objects.filter(
         run=run, owner__isnull=False,
         status__in=(StaffTask.Status.CLAIMED, StaffTask.Status.PAUSED),
@@ -2031,7 +2031,8 @@ def advance_run(run):
                     affected.add(person.code)
                     independently_affected.add(person.code)
             if (item["kind"] in (StaffScheduleEventName.SHIFT_STARTED.value,
-                                  StaffScheduleEventName.SHIFT_ENDED.value)
+                                  StaffScheduleEventName.SHIFT_ENDED.value,
+                                  StaffScheduleEventName.BREAK_CLOSED.value)
                     and person is not None):
                 affected.add(person.code)
                 independently_affected.add(person.code)

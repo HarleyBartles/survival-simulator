@@ -31,7 +31,8 @@ from world.services import (_apply_boundary, _snapshot, advance_run, create_run,
                              create_room_visit_request, freeze_decisions, resolve_decisions,
                              DECISION_CLAIM_LEASE, OPEN_ACTIVITY_STATUSES,
                              route_between, serialize_person, _adjacency,
-                             _record_activity_experiences, _resolve_one, _validate_staff_task_scope)
+                             _eligible_staff_codes, _record_activity_experiences, _resolve_one,
+                             _validate_staff_task_scope)
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import LIVE_START, ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY
 from world.test_staff_fixtures import add_kitchen_work_fixture, create_staff_work_run
@@ -198,6 +199,36 @@ class MealServicePersistenceTests(TestCase):
         self.assertIsNotNone(request.batch_id)
         self.assertEqual(request.batch.requests.count(), 1)
         self.assertEqual(self.run.meal_batches.count(), 1)
+
+    def test_meal_batch_waits_until_qualified_cooks_return_from_break(self):
+        from world.services import _ensure_meal_batches
+
+        run = self.run
+        run.simulation_time = SECONDS_PER_DAY + 10 * 3_600 + 30 * 60
+        run.save(update_fields=["simulation_time"])
+        Person.objects.filter(run=run, job_code__in=[StaffJobName.COOK.value,
+                                                      StaffJobName.HEAD_CHEF.value]).update(
+            staff_schedule_code=StaffScheduleName.DAY_COOK_EARLY.value,
+        )
+        self.activity.service_window_code = MealWindowName.DINNER.value
+        self.activity.save(update_fields=["service_window_code"])
+        MealRequest.objects.create(
+            run=run, person=self.person, activity=self.activity,
+            service_location=self.location, service_window=MealWindowName.DINNER.value,
+            requested_at=run.simulation_time, sequence=1,
+            status=MealRequestStatusName.PENDING.value, causal_event=self.event,
+        )
+
+        self.assertEqual(_ensure_meal_batches(run), set())
+        self.assertEqual(run.meal_batches.count(), 0)
+
+        run.simulation_time = SECONDS_PER_DAY + 11 * 3_600
+        run.save(update_fields=["simulation_time"])
+        actors = _ensure_meal_batches(run)
+
+        self.assertTrue(actors)
+        self.assertEqual(run.meal_batches.count(), 1)
+        self.assertEqual(run.meal_requests.get().batch.status, MealBatchStatusName.AVAILABLE.value)
 
     def test_batch_creation_preserves_fifo_and_does_not_exceed_free_cook_slots(self):
         from world.services import _ensure_meal_batches
@@ -913,6 +944,48 @@ class BoundaryRecoveryTests(TestCase):
         advance_run(run)
 
         self.assertFalse(run.boundaries.filter(decisions__person=staff).exists())
+
+    def test_meal_work_waits_for_break_end_then_wakes_the_returning_cook(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261279, provider="scripted")
+        Person.objects.filter(run=run, job_code__in=[StaffJobName.COOK.value,
+                                                      StaffJobName.HEAD_CHEF.value]).update(
+            staff_schedule_code=StaffScheduleName.DAY_COOK_EARLY.value,
+        )
+        cook = run.people.get(code="staff-cook-1")
+        for person in run.people.all():
+            person.hunger = person.thirst = person.fatigue = person.recreation = person.perceived_danger = 0
+            person.save(update_fields=["hunger", "thirst", "fatigue", "recreation", "perceived_danger"])
+
+        definition = STAFF_WORK_DEFINITIONS[StaffWorkName.KITCHEN_PREPARATION]
+        run.simulation_time = SECONDS_PER_DAY + 10 * 3_600 - 1
+        run.save(update_fields=["simulation_time"])
+        task = add_kitchen_work_fixture(run)
+        self.assertEqual(run.meal_batches.count(), 1)
+
+        run.simulation_time += 3_600
+        run.save(update_fields=["simulation_time"])
+        self.assertEqual(_eligible_staff_codes(run, definition), [])
+        result = _snapshot(run)
+        result["simulation_time"] += 1
+        result["events"] = [{
+            "kind": StaffScheduleEventName.BREAK_CLOSED.value,
+            "time": result["simulation_time"],
+            "person_id": cook.code,
+            "schedule_code": cook.staff_schedule_code,
+        }]
+
+        with patch("world.services.advance_to_next_boundary", return_value=result):
+            advance_run(run)
+
+        boundary = run.boundaries.order_by("-sequence").first()
+        self.assertIsNotNone(boundary)
+        request = boundary.decisions.get(person=cook)
+        packet = DecisionPacket.model_validate(request.packet)
+        self.assertEqual(packet.person.staff_profile.duty_state, StaffDutyStateName.ON_SHIFT)
+        self.assertTrue(any(isinstance(option, StaffWorkOption)
+                            and option.task_id == task.code
+                            and option.action == StaffWorkActionName.ACCEPT
+                            for option in packet.options))
 
     def test_break_window_opening_wakes_free_staff_with_a_grounded_pressure(self):
         run = create_storm_hotel_run(person_count=12, seed=20261274, provider="scripted")

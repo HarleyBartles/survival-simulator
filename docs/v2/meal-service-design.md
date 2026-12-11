@@ -14,6 +14,7 @@ The service windows are breakfast 07:00-10:00, lunch 12:00-14:00 and dinner 18:0
 
 - A guest's restaurant meal option requires sufficient hunger under the existing pressure definition, an open service window, known/reachable restaurant access and an eligible first activity.
 - An on-shift employee's meal option targets the staff room and is eligible only during that employee's typed break window. It cannot send a worker to the restaurant or interrupt current work. If the worker is already occupied with work, existing work eligibility rules continue to apply.
+- Scheduled breaks are not active cook capacity. Pending demand remains unbatched if all qualified cooks are on break or off shift. Break close wakes that worker to reconsider existing due tasks; batches already available before the break remain durable and visible when duty resumes.
 - Staff outside shift are outside this hotel simulation; bootstrap's pre-shift meal remains a separate seeded lead-up choice.
 - Meal choices compete with other eligible pressure and duty choices in the same frozen decision. A window by itself does not create hunger, a meal request or a decision.
 - Bootstrap remains Jev-free and seeded. Its meal events, timing, need effects and conditions must use the same window meaning as live service. Do not force a meal at handoff.
