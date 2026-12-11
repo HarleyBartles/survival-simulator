@@ -125,7 +125,7 @@ Status: JIT plan refreshed against merged v2 commit `00563f4ac00697ffb07c0b53864
 
 **Interfaces:**
 - Consumes: committed activity/participant evidence, provider admission and person inspection.
-- Produces: finite evidence-backed 7a.2a disposition and a reviewed PR ready for the 7a.3 meal-service plan.
+- Produces: finite evidence-backed 7a.2a disposition, and a reviewed PR that unblocks the JIT plan for 7a.2b singleton handling.
 
 - [x] Run three fresh 100-person scripted seeds from 18:00 through 19:00. Runs 174-176 reached target; decisions, outcomes, owner Evidence counts, packet size, max history/person, engine/advance time and duplicate/foreign-owner audits are recorded in the off-repo acceptance report. This is diagnostic, not calibration.
 - [x] Run real local-System-One acceptance through a completed activity and the owner's next decision using that evidence. Run 178 showed Andrea Tyler's completed water activity in her next frozen packet and person panel. Record provider/fallback counts, exact token measurements, context proximity and a causal chain in the off-repo report. No live failure/interruption/room-visit case occurred; targeted engine/API coverage exercises those paths. Do not claim full-day behavior or provider quality.
