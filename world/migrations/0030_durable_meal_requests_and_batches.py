@@ -27,7 +27,7 @@ class Migration(migrations.Migration):
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
                 ('code', models.CharField(max_length=100)),
                 ('sequence', models.PositiveIntegerField()),
-                ('status', models.CharField(choices=[('available', 'Available'), ('preparing', 'Preparing'), ('complete', 'Complete'), ('failed', 'Failed'), ('cancelled', 'Cancelled')], default='available', max_length=16)),
+                ('status', models.CharField(choices=[('available', 'Available'), ('preparing', 'Preparing'), ('paused', 'Paused'), ('complete', 'Complete'), ('failed', 'Failed'), ('cancelled', 'Cancelled')], default='available', max_length=16)),
                 ('created_at', models.PositiveBigIntegerField()),
                 ('prepared_at', models.PositiveBigIntegerField(blank=True, null=True)),
                 ('causal_event', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='meal_batches', to='world.worldevent')),

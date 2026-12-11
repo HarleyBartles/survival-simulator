@@ -9,9 +9,11 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          PRESSURE_DEFERRAL_POLICY, PressureDeferralOption, PressureDeferralState,
                          pressure_deferral_review_interval,
                          LIVE_START,
-                         TRAIT_DEFINITIONS, ActivityName, DecisionOption, SettingName,
+                         TRAIT_DEFINITIONS, ActivityInterruptionContext, ActivityName,
+                         DecisionOption, SettingName,
                          DecisionPacket, PersonState, RoomVisitAccessActionName,
                          RoomVisitAccessOption, StaffJobName, StaffWorkActionName,
+                          StaffWorkCommitmentName,
                           RoomVisitResponseActionName, RoomVisitResponseOption, StaffWorkName,
                           StaffTaskOfferActionName, StaffTaskOfferOption, StaffWorkOption,
                           StaffWorkStatusName, SettingName, StaffDutyStateName,
@@ -102,11 +104,38 @@ def _value(item, key):
 
 def build_options(person: PersonState, locations: list[dict], *, reachable_location_codes,
                   simulation_time=LIVE_START, staff_tasks=None, direct_reports=None,
-                  room_visit_requests=None, room_visit_access=None, include_pressure_deferral=True
+                  room_visit_requests=None, room_visit_access=None, include_pressure_deferral=True,
+                  current_activity=None,
                   ) -> list[DecisionOption | StaffWorkOption | StaffTaskOfferOption |
                             RoomVisitResponseOption | RoomVisitAccessOption]:
     """Match pressures to catalogued activities in accessible, reachable spaces."""
     options = []
+    interruption = (ActivityInterruptionContext.model_validate(current_activity)
+                    if current_activity is not None else None)
+    current_activity_definition = (ACTIVITY_DEFINITIONS.get(interruption.activity_code)
+                                   if interruption is not None else None)
+    current_activity_interruptible = bool(current_activity_definition
+                                          and current_activity_definition.interruptible_by_decision)
+    staff_profile = person.staff_profile
+    active_role_work_obligation = bool(
+        person.role == "staff" and staff_profile is not None
+        and staff_profile.duty_state == StaffDutyStateName.ON_SHIFT
+        and any(
+            task.get("status") == StaffWorkStatusName.AVAILABLE.value
+            and task.get("owner_person_id") is None
+            and StaffJobName(staff_profile.job_code) in STAFF_WORK_DEFINITIONS[
+                StaffWorkName(task["template_code"])
+            ].eligible_jobs
+            and staff_profile.schedule_code is not None
+            and staff_work_fits_shift(
+                staff_profile.schedule_code, simulation_time,
+                task.get("travel_seconds", 0),
+                task.get("service_seconds",
+                         STAFF_WORK_DEFINITIONS[StaffWorkName(task["template_code"])].duration_seconds),
+            )
+            for task in staff_tasks or []
+        )
+    )
     for location in sorted(locations, key=lambda item: item["id"]):
         try:
             setting_name = SettingName(location.get("setting"))
@@ -134,6 +163,8 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             continue
         for activity_code, activity_name in declared_activities:
             definition = ACTIVITY_DEFINITIONS[activity_name]
+            if active_role_work_obligation and not definition.may_precede_due_work:
+                continue
             meal_service = definition.meal_service
             service_window = None
             service_location_code = None
@@ -186,13 +217,24 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             setting = setting_name.value
             setting_definition = SETTING_DEFINITIONS[setting_name]
             label = f"{label} ({setting_definition.meaning})"
+            continuing = (interruption is not None and current_activity_interruptible
+                          and interruption.activity_code == activity_name
+                          and same_location)
+            if continuing:
+                option_kind = "continue"
+            interrupts_activity = interruption if interruption is not None and not continuing else None
+            interruption_reason = (f" Selecting this interrupts your current {interruption.activity_code.value} "
+                                   f"activity and preserves {interruption.remaining_seconds} seconds remaining."
+                                   if interrupts_activity is not None else "")
             options.append(DecisionOption(
-                id=f"{activity_name.value}:{target or location['id']}",
+                id=(f"continue:{interruption.activity_id}" if continuing else
+                    f"{activity_name.value}:{target or location['id']}"),
                 kind=option_kind,
                 target_location_id=target,
                 service_window=service_window,
                 service_location_code=service_location_code,
                 activity_code=activity_name.value,
+                interrupts_activity=interrupts_activity,
                 intention_code=intention_name,
                 setting=setting,
                 reason=(f"{pressure_name.value} pressure is {pressure:.2f}, meeting threshold {threshold:.2f}; "
@@ -203,7 +245,8 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                            f"until {MEAL_SERVICE_WINDOWS[service_window].end_seconds // 3600:02}:"
                            f"{MEAL_SERVICE_WINDOWS[service_window].end_seconds % 3600 // 60:02}"
                            if service_window in MEAL_SERVICE_WINDOWS else
-                           "; this is the person's scheduled staff break")),
+                           "; this is the person's scheduled staff break")
+                        + interruption_reason),
                 label=label,
                 estimated_duration_seconds=definition.duration_seconds,
             ))
@@ -230,13 +273,21 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             actions = []
             task_service_seconds = task.get("service_seconds", definition.duration_seconds)
             task_travel_seconds = task.get("travel_seconds", 0)
-            can_fit_shift = (
-                person.staff_profile.schedule_code is None
-                or staff_work_fits_shift(person.staff_profile.schedule_code, simulation_time,
-                                         task_travel_seconds, task_service_seconds)
+            duty_state = person.staff_profile.duty_state
+            task_fits_shift = (
+                duty_state == StaffDutyStateName.ON_SHIFT
+                and person.staff_profile.schedule_code is not None
+                and staff_work_fits_shift(person.staff_profile.schedule_code, simulation_time,
+                                          task_travel_seconds, task_service_seconds)
             )
+            can_volunteer = (
+                duty_state == StaffDutyStateName.OFF_SHIFT
+                and task.get("expires_at", simulation_time) > simulation_time
+            )
+            can_fit_shift = task_fits_shift or can_volunteer
+            can_interrupt = interruption is None or current_activity_interruptible
             if (status == StaffWorkStatusName.AVAILABLE and owner_id is None and not owns_paused_task
-                    and can_fit_shift):
+                    and can_fit_shift and can_interrupt):
                 actions = [StaffWorkActionName.ACCEPT]
             elif status == StaffWorkStatusName.PAUSED and owner_id == person.id:
                 actions = ([StaffWorkActionName.RESUME] if can_fit_shift else [])
@@ -247,7 +298,8 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                   and task.get("offered_to_person_id") == person.id
                   and task.get("offer_expires_at") is not None
                   and task["offer_expires_at"] > 0):
-                actions = ([StaffTaskOfferActionName.DECLINE] if owns_paused_task or not can_fit_shift else
+                actions = ([StaffTaskOfferActionName.DECLINE] if owns_paused_task or not can_fit_shift
+                           or interruption is not None else
                            [StaffTaskOfferActionName.ACCEPT, StaffTaskOfferActionName.DECLINE])
             for action in actions:
                 if isinstance(action, StaffTaskOfferActionName):
@@ -267,13 +319,43 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                         estimated_duration_seconds=task_travel_seconds + task_service_seconds,
                     ))
                     continue
+                duty_reason = (
+                    " You are on shift and this suitable work is currently due, so it takes priority over leisure."
+                    if active_role_work_obligation and action == StaffWorkActionName.ACCEPT else ""
+                )
+                meal_demand = task.get("meal_demand")
+                demand_reason = (
+                    f" It serves {meal_demand['outstanding_meal_orders']} outstanding meal orders; "
+                    f"the oldest has waited {meal_demand['oldest_wait_seconds']} simulation seconds."
+                    if meal_demand else ""
+                )
                 task_options.append(StaffWorkOption(
                     id=f"task:{task['code']}:{action.value}", kind="task", action=action,
                     task_id=task["code"], task_code=task_code, task_status=status,
                     owner_person_id=owner_id,
+                    commitment=(StaffWorkCommitmentName.SHIFT_DUTY
+                                if action == StaffWorkActionName.ACCEPT
+                                and duty_state == StaffDutyStateName.ON_SHIFT else
+                                StaffWorkCommitmentName.VOLUNTARY
+                                if action == StaffWorkActionName.ACCEPT and can_volunteer else None),
+                    meal_demand=meal_demand,
+                    remaining_shift_seconds=(person.staff_profile.remaining_shift_seconds
+                                             if person.staff_profile.duty_state == StaffDutyStateName.ON_SHIFT
+                                             else None),
+                    interrupts_activity=(interruption if action == StaffWorkActionName.ACCEPT
+                                         and interruption is not None else None),
                     reason=(f"{definition.meaning} This task is {status.value}, targets the "
-                            f"{task['target_location_id']}, and is eligible for the {task_code.value} job group."),
-                    label={StaffWorkActionName.ACCEPT: f"Accept: {definition.meaning}",
+                            f"{task['target_location_id']}, and is eligible for the {task_code.value} job group."
+                            + demand_reason
+                            + (" Accepting is voluntary and does not count toward scheduled coverage."
+                               if action == StaffWorkActionName.ACCEPT and can_volunteer else "")
+                            + duty_reason
+                            + (f" Accepting it interrupts your current {interruption.activity_code.value} "
+                               f"activity and preserves {interruption.remaining_seconds} seconds remaining."
+                               if action == StaffWorkActionName.ACCEPT and interruption is not None else "")),
+                    label={StaffWorkActionName.ACCEPT: (
+                              f"Volunteer: {definition.meaning}" if can_volunteer
+                              else f"Accept: {definition.meaning}"),
                            StaffWorkActionName.RESUME: f"Resume: {definition.meaning}",
                            StaffWorkActionName.RELEASE: f"Release: {definition.meaning}",
                            StaffWorkActionName.DEFER: f"Defer: {definition.meaning}"}[action],
@@ -363,12 +445,13 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
 
 def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  reachable_location_codes, current_evidence=None, staff_tasks=None,
-                 direct_reports=None, room_visit_requests=None, room_visit_access=None):
+                 direct_reports=None, room_visit_requests=None, room_visit_access=None,
+                 current_activity=None):
     options = build_options(person, locations, reachable_location_codes=reachable_location_codes,
                             simulation_time=simulation_time,
                             staff_tasks=staff_tasks, direct_reports=direct_reports,
                             room_visit_requests=room_visit_requests,
-                            room_visit_access=room_visit_access)
+                            room_visit_access=room_visit_access, current_activity=current_activity)
     if not options:
         raise ValueError("a person without an eligible opportunity has no decision packet")
     offered_report_ids = {
@@ -385,6 +468,8 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
         simulation_time=simulation_time,
         terms=CODEX,
         person=person,
+        active_activity=(ActivityInterruptionContext.model_validate(current_activity)
+                         if current_activity is not None else None),
         pressure_definitions=PRESSURE_DEFINITIONS,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         meal_service_windows=meal_service_windows_for(person),
@@ -392,8 +477,13 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
         condition_definitions=CONDITION_DEFINITIONS,
         intention_definitions={option.intention_code: INTENTION_DEFINITIONS[option.intention_code]
                                for option in options if isinstance(option, DecisionOption)},
-        activity_definitions={ActivityName(option.activity_code): ACTIVITY_DEFINITIONS[ActivityName(option.activity_code)]
-                              for option in options if isinstance(option, DecisionOption)},
+        activity_definitions={
+            activity: ACTIVITY_DEFINITIONS[activity]
+            for activity in ({ActivityName(option.activity_code) for option in options
+                              if isinstance(option, DecisionOption)}
+                             | ({ActivityInterruptionContext.model_validate(current_activity).activity_code}
+                                if current_activity is not None else set()))
+        },
         setting_definitions={SettingName(option.setting): SETTING_DEFINITIONS[SettingName(option.setting)]
                              for option in options if isinstance(option, DecisionOption)},
         staff_work_definitions={option.task_code: STAFF_WORK_DEFINITIONS[option.task_code]

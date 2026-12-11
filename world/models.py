@@ -266,6 +266,7 @@ class MealBatch(models.Model):
     class Status(models.TextChoices):
         AVAILABLE = MealBatchStatusName.AVAILABLE.value, "Available"
         PREPARING = MealBatchStatusName.PREPARING.value, "Preparing"
+        PAUSED = MealBatchStatusName.PAUSED.value, "Paused"
         COMPLETE = MealBatchStatusName.COMPLETE.value, "Complete"
         FAILED = MealBatchStatusName.FAILED.value, "Failed"
         CANCELLED = MealBatchStatusName.CANCELLED.value, "Cancelled"

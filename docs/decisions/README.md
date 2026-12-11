@@ -22,7 +22,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0012](0012-record-observed-co-presence-as-causal-events.md) | Record visible co-presence as person-specific event observations | Accepted |
 | [0013](0013-use-exclusively-owned-run-state.md) | Use exclusively owned mutable state within a simulation run | Accepted |
 | [0014](0014-bound-local-mysql-logs-and-run-history.md) | Bound disposable local MySQL and simulation history | Accepted |
-| [0015](0015-explicit-staff-reporting-and-role-work.md) | Represent staff reporting lines and duties explicitly | Accepted |
+| [0015](0015-explicit-staff-reporting-and-role-work.md) | Represent staff reporting lines and duties explicitly | Superseded by 0030 |
 | [0016](0016-rules-driven-hotel-lead-up.md) | Generate a rules-driven hotel lead-up | Accepted |
 | [0017](0017-structured-jev-state-and-grounded-option-criteria.md) | Send structured state and grounded option criteria to Jev | Accepted |
 | [0018](0018-typed-codex-catalog.md) | Validate shared simulation vocabulary with Pydantic catalog models | Accepted |
@@ -37,6 +37,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0027](0027-event-scoped-personal-evidence-identity.md) | Enforce event-scoped personal evidence identity | Accepted |
 | [0028](0028-purposeful-pressure-deferral-for-singleton-choices.md) | Offer purposeful pressure deferral for singleton choices | Accepted |
 | [0029](0029-durable-demand-backed-meal-service.md) | Persist meal demand and batch work as run state | Accepted |
+| [0030](0030-active-role-obligations-for-demand-backed-work.md) | Keep demand-backed role obligations active during a shift | Accepted |
 
 ## Writing and changing decisions
 

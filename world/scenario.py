@@ -2,6 +2,8 @@
 
 import random
 import secrets
+from collections import defaultdict
+from heapq import heappop, heappush
 from dataclasses import dataclass
 
 from django.db import transaction
@@ -11,6 +13,7 @@ from world.bootstrap import EVENT as BOOTSTRAP_EVENT, simulate_bootstrap_day
 from world.codex import (ActivityName, StaffDutyStateName, StaffJobName, StaffScheduleName, StaffShiftName,
                          STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
                          StaffWorkEventName, StaffWorkName,
+                         StaffWorkCreationModeName,
                          STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS, StaffWorkStatusName,
                          StaffWorkTargetScopeName, staff_duty_context)
 from world.models import Connection, Evidence, Location, Person, Run, StaffTask, WorldEvent
@@ -139,6 +142,20 @@ def _event(run, spec, sequence_by_key, locations):
     presence_cause_key = payload.pop("presence_cause_key", None)
     if presence_cause_key is not None:
         payload["presence_cause_event_sequence"] = sequence_by_key[presence_cause_key]
+    for key_name, sequence_name in (
+            ("request_id", "request_event_sequence"),
+            ("activity_started_key", "activity_started_event_sequence"),
+            ("meal_request_key", "meal_request_event_sequence"),
+            ("preparation_completion_key", "preparation_completion_event_sequence")):
+        event_key = payload.pop(key_name, None)
+        if event_key is not None:
+            payload[sequence_name] = sequence_by_key[event_key]
+    for key_name, sequence_name in (
+            ("meal_request_keys", "meal_request_event_sequences"),
+            ("preparation_request_keys", "preparation_request_event_sequences")):
+        event_keys = payload.pop(key_name, None)
+        if event_keys is not None:
+            payload[sequence_name] = [sequence_by_key[event_key] for event_key in event_keys]
     return WorldEvent(
         run=run,
         sequence=sequence_by_key[spec["key"]],
@@ -149,6 +166,51 @@ def _event(run, spec, sequence_by_key, locations):
         causal_event_sequence=sequence_by_key.get(spec.get("causal_key")),
         payload=payload,
     )
+
+
+def _ordered_event_specs(event_specs):
+    """Order events by time, preserving causal parents before same-time children."""
+    by_key = {item["key"]: item for item in event_specs}
+    if len(by_key) != len(event_specs):
+        raise ValueError("Bootstrap event keys must be unique")
+    for item in event_specs:
+        causal_key = item.get("causal_key")
+        if causal_key is not None and causal_key not in by_key:
+            raise ValueError(f"Bootstrap event {item['key']!r} has unknown cause {causal_key!r}")
+
+    by_time = defaultdict(list)
+    for item in event_specs:
+        by_time[item["time"]].append(item)
+
+    ordered = []
+    event_time = {item["key"]: item["time"] for item in event_specs}
+    for item in event_specs:
+        causal_key = item.get("causal_key")
+        if causal_key is not None and event_time[causal_key] > item["time"]:
+            raise ValueError(f"Bootstrap event {item['key']!r} precedes its cause {causal_key!r}")
+
+    for time_at in sorted(by_time):
+        group = by_time[time_at]
+        group_keys = {item["key"] for item in group}
+        remaining = {item["key"]: item for item in group}
+        children = defaultdict(list)
+        ready = []
+        for item in group:
+            causal_key = item.get("causal_key")
+            if causal_key in group_keys:
+                children[causal_key].append(item["key"])
+            else:
+                heappush(ready, (item.get("priority", 2), item["key"]))
+        while ready:
+            _, item_key = heappop(ready)
+            item = remaining.pop(item_key)
+            ordered.append(item)
+            for child_key in children[item_key]:
+                child = remaining[child_key]
+                heappush(ready, (child.get("priority", 2), child_key))
+        if remaining:
+            raise ValueError(f"Bootstrap events at {time_at} contain a causal cycle")
+    return ordered
 
 
 @transaction.atomic
@@ -388,6 +450,8 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None):
     staff = [person for person in people_by_code.values() if person.role == Person.Role.STAFF and person != manager]
     task_specs = []
     for template_code, definition in STAFF_WORK_DEFINITIONS.items():
+        if definition.creation_mode == StaffWorkCreationModeName.DEMAND_DRIVEN:
+            continue
         eligible_people = [person for person in people_by_code.values()
                            if person.job_code in {job.value for job in definition.eligible_jobs}]
         eligible_people.sort(key=lambda person: person.code)
@@ -461,7 +525,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None):
                         "payload": {"clock": "18:00:00", "storm_shelter": True,
                                     "bootstrap_ruleset": BOOTSTRAP_RULESET_ID}})
 
-    event_specs.sort(key=lambda item: (item["time"], item.get("priority", 2), item["key"]))
+    event_specs = _ordered_event_specs(event_specs)
     sequence_by_key = {item["key"]: sequence for sequence, item in enumerate(event_specs, start=1)}
     WorldEvent.objects.bulk_create([_event(run, item, sequence_by_key, locations) for item in event_specs])
     persisted_events = {event.sequence: event for event in run.events.all()}

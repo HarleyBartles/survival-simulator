@@ -8,13 +8,15 @@ from datetime import timedelta
 
 from asgiref.sync import async_to_sync
 from django.db import transaction
-from django.db.models import Exists, F, Max, OuterRef, Prefetch, Window
+from django.db.models import Count, Exists, F, Max, Min, OuterRef, Prefetch, Window
 from django.db.models.functions import DenseRank, RowNumber
 from django.utils import timezone
 from pydantic import ValidationError
 
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, ActivityEventName,
+                         ActivityInterruptionContext,
                          ActivityKindName, ActivityStageName, ActivityName,
+                         MealBatchStatusName, MealRequestStatusName, MealServiceEventName, MealWindowName,
                          DecisionEventName,
                          DecisionOption, DecisionPacket, NEED_MODEL_FIELDS, PersonState,
                          PressureDeferralOption, PressureDeferralState, PressureDeferralEventName,
@@ -27,6 +29,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, ActivityEv
                          StaffTaskOfferActionName, StaffTaskOfferConflictName,
                          StaffTaskOfferExpiryOutcomeName, StaffTaskOfferOption,
                          StaffWorkActionName, StaffWorkEventName, StaffWorkName,
+                         StaffWorkCommitmentName,
                          StaffScheduleEventName, StaffWorkStatusName, STAFF_WORK_DEFINITIONS,
                          StaffWorkOption, StaffDutyStateName, StaffScheduleName,
                          STAFF_SHIFT_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS,
@@ -40,7 +43,7 @@ from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, Evidence
                              EvidencePredicate, EvidenceRecord, EvidenceSubjectKind,
                              RoomVisitExperienceOutcome)
 from world.map_layout import marker_grid_for
-from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence,
+from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence, MealBatch, MealRequest,
                           Location, Person, RoomVisitRequest, RoomVisitResponse,
                           Run, StaffTask, StaffTaskResponse, WorldEvent)
 from world.pressures import pressure_decimal
@@ -294,6 +297,37 @@ def _record_activity_experiences(*, run, events, activities_by_id, people_by_id)
         Evidence.objects.bulk_create(to_create)
 
 
+def _interrupt_for_decision(*, run, person, request, context, sequence):
+    activity = Activity.objects.select_for_update().select_related("target").filter(
+        run=run, person=person, pk=context.activity_id, open_token=person.code,
+        status__in=OPEN_ACTIVITY_STATUSES,
+    ).first()
+    if (activity is None or activity.activity_code != context.activity_code.value
+            or activity.status != context.status.value or activity.stage != context.stage.value
+            or activity.remaining_seconds != context.remaining_seconds
+            or not ACTIVITY_DEFINITIONS[ActivityName(activity.activity_code)].interruptible_by_decision):
+        raise DecisionError("stale_activity", "The activity selected for interruption has changed")
+    activity.status = Activity.Status.INTERRUPTED
+    activity.interrupted_at = run.simulation_time
+    activity.due_at = run.simulation_time
+    activity.open_token = None
+    activity.resource_requested_at = None
+    activity.save(update_fields=["status", "interrupted_at", "due_at", "open_token",
+                                 "resource_requested_at"])
+    event = WorldEvent.objects.create(
+        run=run, sequence=sequence, simulation_time=run.simulation_time,
+        kind=ActivityEventName.INTERRUPTED.value, actors=[person.code], location=person.location,
+        causal_decision=request,
+        payload={"activity_id": str(activity.pk), "activity_code": activity.activity_code,
+                 "reason_code": "accepted_role_work", "remaining_seconds": activity.remaining_seconds},
+    )
+    _record_activity_experiences(
+        run=run, events=[event], activities_by_id={str(activity.pk): activity},
+        people_by_id={person.pk: person},
+    )
+    return event
+
+
 def _record_room_visit_experience(*, event, owner, visit, predicate, value):
     """Append one participant-scoped room-visit fact from its delivered event."""
     if event.run_id != visit.run_id or owner.run_id != visit.run_id:
@@ -521,7 +555,8 @@ def create_room_visit_request(*, run, requester, task, activity, requested_at, a
 
 
 @transaction.atomic
-def freeze_decisions(run, person_codes=None, break_only_person_codes=()):
+def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
+                     allow_open_activity_person_codes=()):
     run = Run.objects.select_for_update().get(pk=run.pk)
     current = Boundary.objects.filter(run=run).order_by("-sequence").first()
     if current and current.status != Boundary.Status.APPLIED:
@@ -530,9 +565,13 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=()):
     locations = list(run.locations.order_by("id"))
     location_states = [_location_state(location) for location in locations]
     graph = _adjacency(run)
-    open_people = set(Activity.objects.filter(run=run, status__in=OPEN_ACTIVITY_STATUSES)
-                      .values_list("person_id", flat=True))
-    people_query = run.people.exclude(pk__in=open_people).select_related("location", "supervisor").order_by("id")
+    open_activities_by_person = {
+        activity.person_id: activity
+        for activity in Activity.objects.filter(run=run, status__in=OPEN_ACTIVITY_STATUSES)
+        .select_related("target").order_by("id")
+    }
+    allow_open_activity_person_codes = set(allow_open_activity_person_codes)
+    people_query = run.people.select_related("location", "supervisor").order_by("id")
     if person_codes is not None:
         people_query = people_query.filter(code__in=person_codes)
     candidate_contexts = []
@@ -540,6 +579,20 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=()):
                                                     StaffTask.Status.OFFERED))
                  .select_related("target", "owner", "offered_by", "offered_to")
                  .order_by("available_at", "code"))
+    meal_task_ids = [task.pk for task in tasks
+                     if task.template_code == StaffWorkName.KITCHEN_PREPARATION.value
+                     and task.status == StaffTask.Status.AVAILABLE]
+    meal_demand_by_task = {}
+    if meal_task_ids:
+        for demand in MealRequest.objects.filter(
+                batch__task_id__in=meal_task_ids,
+                status__in=(MealRequestStatusName.PENDING.value, MealRequestStatusName.PREPARING.value),
+        ).values("batch__task_id").annotate(
+                outstanding=Count("id"), oldest=Min("requested_at")):
+            meal_demand_by_task[demand["batch__task_id"]] = {
+                "outstanding_meal_orders": demand["outstanding"],
+                "oldest_wait_seconds": max(0, run.simulation_time - demand["oldest"]),
+            }
     reports_by_supervisor = {}
     for report in run.people.filter(role=Person.Role.STAFF, supervisor__isnull=False).order_by(
             "supervisor_id", "code").values("supervisor_id", "code", "name", "job_code",
@@ -580,9 +633,25 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=()):
             "permission_granted": False,
         })
     for person in people_query:
+        active_activity = open_activities_by_person.get(person.pk)
+        current_activity = None
+        if active_activity is not None:
+            if (person.code not in allow_open_activity_person_codes
+                    or active_activity.staff_task_id is not None
+                    or active_activity.activity_code not in {item.value for item in ActivityName}
+                    or not ACTIVITY_DEFINITIONS[ActivityName(active_activity.activity_code)]
+                    .interruptible_by_decision):
+                continue
+            current_activity = ActivityInterruptionContext(
+                activity_id=str(active_activity.pk),
+                activity_code=ActivityName(active_activity.activity_code),
+                status=Activity.Status(active_activity.status),
+                stage=ActivityStageName(active_activity.stage),
+                remaining_seconds=active_activity.remaining_seconds,
+            )
         visible_locations = _reachable_locations(person, locations, graph)
         reachable_codes = {location.code for location in visible_locations}
-        state = _person_state(person, simulation_time=run.simulation_time)
+        state = _person_state(person, activity=active_activity, simulation_time=run.simulation_time)
         person_room_visits = room_responses_by_person.get(person.pk, [])
         person_room_access = room_access_by_person.get(person.pk, [])
         access_task_codes = {visit["task_id"] for visit in person_room_access}
@@ -620,6 +689,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=()):
                 "offer_expires_at": task.offer_expires_at,
                 "travel_seconds": travel_seconds,
                 "service_seconds": service_seconds,
+                "expires_at": task.expires_at,
+                "meal_demand": meal_demand_by_task.get(task.pk),
             })
         direct_reports = []
         for report in reports_by_supervisor.get(person.pk, []):
@@ -652,7 +723,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=()):
                                 simulation_time=run.simulation_time, staff_tasks=person_tasks,
                                 direct_reports=direct_reports,
                                 room_visit_requests=person_room_visits,
-                                room_visit_access=person_room_access)
+                                room_visit_access=person_room_access,
+                                current_activity=current_activity)
         if not options:
             continue
         if person.code in break_only_person_codes and not any(
@@ -663,15 +735,16 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=()):
             continue
         request_id = str(uuid.uuid4())
         candidate_contexts.append((person, state, visible_locations, reachable_codes, person_tasks,
-                                   direct_reports, person_room_visits, person_room_access, request_id))
+                                   direct_reports, person_room_visits, person_room_access,
+                                   current_activity, request_id))
     if not candidate_contexts:
         return None
 
     knowledge_by_person = _knowledge_for_people(
-        run, [person for person, _, _, _, _, _, _, _, _ in candidate_contexts], run.simulation_time,
+        run, [person for person, _, _, _, _, _, _, _, _, _ in candidate_contexts], run.simulation_time,
     )
     understanding_evidence_by_person = _current_evidence_for_people(
-        run, [person for person, _, _, _, _, _, _, _, _ in candidate_contexts], run.simulation_time,
+        run, [person for person, _, _, _, _, _, _, _, _, _ in candidate_contexts], run.simulation_time,
     )
     candidates = [(person, build_packet(
         request_id, run.simulation_time, state,
@@ -682,8 +755,9 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=()):
         direct_reports=direct_reports,
         room_visit_requests=person_room_visits,
         room_visit_access=person_room_access,
+        current_activity=current_activity,
     )) for person, state, visible_locations, reachable_codes, person_tasks, direct_reports,
-           person_room_visits, person_room_access, request_id in candidate_contexts]
+           person_room_visits, person_room_access, current_activity, request_id in candidate_contexts]
 
     sequence = (current.sequence + 1) if current else 1
     boundary = Boundary.objects.create(run=run, sequence=sequence,
@@ -715,6 +789,7 @@ def _snapshot(run):
             "deferred_until": response.deferred_until,
             "causal_decision_id": response.causal_decision_id,
         })
+    meal_batches_by_task = {batch.task_id: batch for batch in run.meal_batches.all()}
     return {
         "simulation_time": run.simulation_time,
         "people": [{"id": person.code, "role": person.role, "job_code": person.job_code,
@@ -730,7 +805,10 @@ def _snapshot(run):
                          "travel_seconds": edge.travel_seconds}
                         for edge in run.connections.select_related("origin", "destination").order_by("id")],
         "activities": [{"id": item.id, "person_id": item.person.code,
-                        "activity_code": item.activity_code, "target_location_id": item.target.code,
+                        "activity_code": item.activity_code,
+                        "service_window_code": item.service_window_code,
+                        "wait_reason": item.wait_reason,
+                        "target_location_id": item.target.code,
                         "staff_task_id": item.staff_task.code if item.staff_task_id else None,
                         "route": item.route, "route_index": item.route_index,
                         "stage": item.stage, "status": item.status,
@@ -740,6 +818,14 @@ def _snapshot(run):
                         "created_sequence": item.created_sequence,
                         "started_at": item.started_at, "due_at": item.due_at}
                        for item in active],
+        "meal_requests": [{"activity_id": item.activity_id,
+                           "status": item.status,
+                           "service_window": item.service_window,
+                           "service_location_code": item.service_location.code,
+                           "batch_id": item.batch_id}
+                          for item in run.meal_requests.filter(
+                              activity_id__in=[activity.id for activity in active],
+                          ).select_related("service_location").order_by("sequence")],
         "staff_tasks": [{"id": item.code, "template_code": item.template_code,
                          "status": item.status, "target_location_id": item.target.code,
                          "available_at": item.available_at, "expires_at": item.expires_at,
@@ -754,6 +840,9 @@ def _snapshot(run):
                          "causal_decision_id": item.causal_decision_id,
                          "completed_at": item.completed_at, "review_at": item.review_at,
                          "review_decision_id": item.review_decision_id,
+                         "meal_batch_id": meal_batches_by_task[item.pk].code if item.pk in meal_batches_by_task else None,
+                         "meal_batch_status": (meal_batches_by_task[item.pk].status
+                                               if item.pk in meal_batches_by_task else None),
                          "responses": task_responses.get(item.pk, [])}
                         for item in run.staff_tasks.filter(status__in=(StaffTask.Status.SCHEDULED,
                                                                       StaffTask.Status.AVAILABLE,
@@ -820,6 +909,145 @@ def _eligible_staff_codes(run, definition):
     return [code for code, schedule_code in candidates
             if schedule_code and staff_duty_context(schedule_code, run.simulation_time)[1]
             != StaffDutyStateName.OFF_SHIFT]
+
+
+def _ensure_meal_batches(run):
+    """Create FIFO cook tasks only when pending orders and free cooks justify them."""
+    definition = STAFF_WORK_DEFINITIONS[StaffWorkName.KITCHEN_PREPARATION]
+    all_qualified = list(run.people.select_related("supervisor", "location").filter(
+        role=Person.Role.STAFF, job_code__in=[job.value for job in definition.eligible_jobs],
+    ).order_by("code"))
+    eligible = [person for person in all_qualified if person.staff_schedule_code and
+                staff_duty_context(person.staff_schedule_code, run.simulation_time)[1]
+                != StaffDutyStateName.OFF_SHIFT]
+    occupied = set(StaffTask.objects.filter(
+        run=run, owner__isnull=False,
+        status__in=(StaffTask.Status.CLAIMED, StaffTask.Status.PAUSED),
+    ).values_list("owner_id", flat=True))
+    active_personal_activities = Activity.objects.filter(
+        run=run, person__role=Person.Role.STAFF, status__in=OPEN_ACTIVITY_STATUSES,
+    ).exclude(staff_task__isnull=False).only("person_id", "activity_code")
+    for activity in active_personal_activities:
+        try:
+            can_interrupt = (activity.activity_code in {item.value for item in ActivityName}
+                             and ACTIVITY_DEFINITIONS[ActivityName(activity.activity_code)]
+                             .interruptible_by_decision)
+        except (KeyError, ValueError):
+            can_interrupt = False
+        if not can_interrupt:
+            occupied.add(activity.person_id)
+    free_cooks = [person for person in eligible if person.pk not in occupied]
+    available_batch_count = MealBatch.objects.filter(
+        run=run, status=MealBatchStatusName.AVAILABLE.value,
+    ).count()
+    slots = max(0, len(free_cooks) - available_batch_count)
+    if slots == 0:
+        return set()
+
+    next_batch_sequence = (run.meal_batches.aggregate(value=Max("sequence"))["value"] or 0) + 1
+    next_task_sequence = (run.staff_tasks.count() + 1)
+    next_event_sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
+    graph = _adjacency(run)
+    newly_affected = set()
+    locations = list(Location.objects.filter(
+        meal_requests__run=run, meal_requests__status=MealRequestStatusName.PENDING.value,
+        meal_requests__batch__isnull=True,
+    ).distinct().order_by("code"))
+    for service_location in locations:
+        if slots <= 0:
+            break
+        requests = list(MealRequest.objects.filter(
+            run=run, service_location=service_location,
+            status=MealRequestStatusName.PENDING.value, batch__isnull=True,
+        ).order_by("sequence", "id")[:definition.max_portions * slots])
+        for offset in range(0, len(requests), definition.max_portions):
+            if slots <= 0:
+                break
+            batch_requests = requests[offset:offset + definition.max_portions]
+            if not batch_requests:
+                continue
+            batch_code = f"meal-batch:{next_batch_sequence:06}"
+            task_code = f"{StaffWorkName.KITCHEN_PREPARATION.value}:{next_task_sequence:06}"
+            now = run.simulation_time
+            batch_event = WorldEvent.objects.create(
+                run=run, sequence=next_event_sequence, simulation_time=now,
+                kind=MealServiceEventName.BATCH_CREATED.value, actors=[],
+                location=service_location,
+                causal_event_sequence=batch_requests[0].causal_event.sequence,
+                causal_decision=batch_requests[0].causal_decision,
+                payload={"batch_id": batch_code, "task_id": task_code,
+                         "service_location_id": service_location.code,
+                         "request_ids": [item.pk for item in batch_requests],
+                         "portion_count": len(batch_requests)},
+            )
+            task = StaffTask.objects.create(
+                run=run, code=task_code, template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+                status=StaffTask.Status.AVAILABLE,
+                target=Location.objects.get(run=run, code=definition.location_code),
+                available_at=now, expires_at=now + definition.demand_expiry_seconds,
+                causal_event=batch_event,
+            )
+            batch = MealBatch.objects.create(
+                run=run, code=batch_code, service_location=service_location,
+                sequence=next_batch_sequence, status=MealBatchStatusName.AVAILABLE.value,
+                created_at=now, task=task, causal_event=batch_event,
+            )
+            MealRequest.objects.filter(pk__in=[item.pk for item in batch_requests]).update(batch=batch)
+            actors = set()
+            for cook in free_cooks:
+                actors.add(cook.code)
+                if (cook.supervisor_id and cook.supervisor.staff_schedule_code
+                        and staff_duty_context(cook.supervisor.staff_schedule_code, now)[1]
+                        != StaffDutyStateName.OFF_SHIFT):
+                    actors.add(cook.supervisor.code)
+            for cook in all_qualified:
+                if (cook.staff_schedule_code
+                        and staff_duty_context(cook.staff_schedule_code, now)[1]
+                        == StaffDutyStateName.OFF_SHIFT
+                        and task.target.code in cook.known_location_codes
+                        and Person.Role.STAFF in (task.target.access_roles or
+                                                  [Person.Role.GUEST, Person.Role.STAFF])
+                        and route_between(graph, cook.location.code, task.target.code) is not None):
+                    actors.add(cook.code)
+            available_event = WorldEvent.objects.create(
+                run=run, sequence=next_event_sequence + 1, simulation_time=now,
+                kind=StaffWorkEventName.AVAILABLE.value, actors=sorted(actors),
+                location=task.target, causal_event_sequence=batch_event.sequence,
+                causal_decision=batch_requests[0].causal_decision,
+                payload={"task_id": task.code, "task_code": task.template_code,
+                         "batch_id": batch.code, "available_at": now},
+            )
+            task.causal_event = available_event
+            task.save(update_fields=["causal_event"])
+            newly_affected.update(actors)
+            next_batch_sequence += 1
+            next_task_sequence += 1
+            next_event_sequence += 2
+            slots -= 1
+    return newly_affected
+
+
+def _apply_meal_preparation_started(run, task, source_event):
+    if task.template_code != StaffWorkName.KITCHEN_PREPARATION.value:
+        return None
+    batch = MealBatch.objects.select_for_update().filter(task=task).first()
+    if batch is None or batch.status not in (MealBatchStatusName.AVAILABLE.value,
+                                              MealBatchStatusName.PAUSED.value):
+        return None
+    if (source_event.run_id != run.pk or source_event.kind != MealServiceEventName.PREPARATION_STARTED.value
+            or source_event.payload.get("batch_id") != batch.code):
+        raise DecisionError("invalid_meal_start", "Cook work must start its linked meal batch")
+    requests = list(batch.requests.filter(status__in=(MealRequestStatusName.PENDING.value,
+                                                      MealRequestStatusName.PREPARING.value))
+                    .order_by("sequence", "id"))
+    if not requests:
+        raise DecisionError("empty_meal_batch", "A cook task must have at least one pending meal request")
+    batch.status = MealBatchStatusName.PREPARING.value
+    batch.save(update_fields=["status"])
+    batch.requests.filter(status=MealRequestStatusName.PENDING.value).update(
+        status=MealRequestStatusName.PREPARING.value,
+    )
+    return True
 
 
 def _claim_decision(decision_id):
@@ -1377,6 +1605,15 @@ def _apply_boundary(boundary_id):
                     already_owns_task = StaffTask.objects.filter(
                         owner_id=person.pk).exclude(pk=task.pk).exists()
                     conflict = None
+                    _, current_duty_state, _ = staff_duty_context(
+                        person.staff_schedule_code, run.simulation_time,
+                    ) if person.staff_schedule_code else (None, None, 0)
+                    expected_commitment = (
+                        StaffWorkCommitmentName.SHIFT_DUTY
+                        if current_duty_state == StaffDutyStateName.ON_SHIFT else
+                        StaffWorkCommitmentName.VOLUNTARY
+                        if current_duty_state == StaffDutyStateName.OFF_SHIFT else None
+                    )
                     route = route_between(graph, person.location.code, task.target.code)
                     if task.status != StaffTask.Status.AVAILABLE or task.owner_id is not None:
                         conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
@@ -1386,10 +1623,16 @@ def _apply_boundary(boundary_id):
                           or Person.Role.STAFF not in (task.target.access_roles or
                                                        [Person.Role.GUEST, Person.Role.STAFF])):
                         conflict = StaffTaskOfferConflictName.TASK_UNREACHABLE
+                    elif selected.commitment != expected_commitment or expected_commitment is None:
+                        conflict = (StaffTaskOfferConflictName.STAFF_OFF_SHIFT
+                                    if selected.commitment == StaffWorkCommitmentName.SHIFT_DUTY
+                                    and current_duty_state == StaffDutyStateName.OFF_SHIFT
+                                    else StaffTaskOfferConflictName.WORK_COMMITMENT_CHANGED)
                     else:
-                        conflict = _staff_task_shift_conflict(
-                            person, run.simulation_time, route, definition.duration_seconds,
-                        )
+                        conflict = (None if selected.commitment == StaffWorkCommitmentName.VOLUNTARY
+                                    else _staff_task_shift_conflict(
+                                        person, run.simulation_time, route, definition.duration_seconds,
+                                    ))
                     if conflict is not None:
                         option_payload.update({"task_id": task.code, "task_code": task.template_code,
                                                "task_action": selected.action.value,
@@ -1397,6 +1640,14 @@ def _apply_boundary(boundary_id):
                         event_kind = StaffWorkEventName.CLAIM_CONFLICT.value
                         retry_person_codes.add(person.code)
                     else:
+                        if selected.interrupts_activity is not None:
+                            _interrupt_for_decision(
+                                run=run, person=person, request=request,
+                                context=selected.interrupts_activity, sequence=next_event_sequence,
+                            )
+                            next_event_sequence += 1
+                            person.intention = ""
+                            person.save(update_fields=["intention"])
                         task.status = StaffTask.Status.CLAIMED
                         task.owner = person
                         task.causal_decision = request
@@ -1478,6 +1729,8 @@ def _apply_boundary(boundary_id):
                 option_payload.update({"task_id": task.code, "task_code": task.template_code,
                                        "task_action": selected.action.value,
                                        "task_status": task.status})
+                if selected.commitment is not None:
+                    option_payload["commitment"] = selected.commitment.value
                 task_event = WorldEvent.objects.create(
                     run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
                     kind=event_kind, actors=event_actors, location=task.target,
@@ -1500,22 +1753,60 @@ def _apply_boundary(boundary_id):
                                     if isinstance(option, StaffWorkOption)
                                     and option.action == StaffWorkActionName.ACCEPT):
                     if task_option.task_id != getattr(selected, "task_id", None):
+                        if task_option.commitment != StaffWorkCommitmentName.SHIFT_DUTY:
+                            continue
+                        if not isinstance(selected, DecisionOption):
+                            retry_person_codes.add(person.code)
+                            continue
+                        activity_definition = ACTIVITY_DEFINITIONS[ActivityName(selected.activity_code)]
+                        if not activity_definition.may_precede_due_work:
+                            raise DecisionError(
+                                "duty_option_conflict",
+                                "A personal activity cannot postpone suitable work during this shift",
+                            )
                         task = StaffTask.objects.select_related("target").get(
                             run=run, code=task_option.task_id)
                         _validate_staff_task_scope(run, person, task)
                         definition = STAFF_WORK_DEFINITIONS[task_option.task_code]
-                        review_at = min(run.simulation_time + definition.review_interval_seconds,
+                        target_code = selected.target_location_id or person.location.code
+                        route = route_between(graph, person.location.code, target_code)
+                        if route is None:
+                            raise DecisionError("infeasible_choice", "The selected activity is unreachable")
+                        elapsed_before_reconsideration = (
+                            sum(leg["seconds"] for leg in route) + selected.estimated_duration_seconds
+                        )
+                        review_at = min(run.simulation_time + max(1, elapsed_before_reconsideration),
                                         task.expires_at)
                         StaffTaskResponse.objects.update_or_create(
                             task=task, person=person,
                             defaults={"deferred_until": review_at, "causal_decision": request},
                         )
+                        WorldEvent.objects.create(
+                            run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
+                            kind=StaffWorkEventName.DEFERRED.value, actors=[person.code],
+                            location=task.target,
+                            causal_event_sequence=(task.causal_event.sequence
+                                                   if task.causal_event_id else None),
+                            causal_decision=request,
+                            payload={"task_id": task.code, "task_code": task.template_code,
+                                     "task_action": StaffWorkActionName.DEFER.value,
+                                     "deferred_until": review_at,
+                                     "activity_code": selected.activity_code,
+                                     "activity_and_travel_seconds": elapsed_before_reconsideration},
+                        )
+                        next_event_sequence += 1
                 if selected.kind != "continue":
                     target_code = selected.target_location_id or person.location.code
                     target = Location.objects.get(run=run, code=target_code)
                     route = route_between(graph, person.location.code, target.code)
                     if route is None:
                         raise DecisionError("infeasible_choice", "The frozen target is no longer reachable")
+                    if selected.interrupts_activity is not None:
+                        _interrupt_for_decision(
+                            run=run, person=person, request=request,
+                            context=selected.interrupts_activity, sequence=next_event_sequence,
+                        )
+                        next_event_sequence += 1
                     stage = ActivityStageName.TRAVEL.value if route else ActivityStageName.SERVICE.value
                     remaining = route[0]["seconds"] if route else selected.estimated_duration_seconds
                     Activity.objects.create(
@@ -1689,6 +1980,7 @@ def advance_run(run):
             activity.route_index = item["route_index"]
             activity.remaining_seconds = item["remaining_seconds"]
             activity.resource_requested_at = item.get("resource_requested_at")
+            activity.wait_reason = item.get("wait_reason", "")
             activity.due_at = result["simulation_time"] + item["remaining_seconds"]
             if item["status"] == Activity.Status.COMPLETE:
                 activity.completed_at = result["simulation_time"]
@@ -1700,8 +1992,8 @@ def advance_run(run):
                 activity.open_token = None
         Activity.objects.bulk_update(
             activities.values(),
-            ["status", "stage", "route_index", "resource_requested_at", "remaining_seconds", "due_at",
-             "completed_at", "interrupted_at", "open_token"],
+            ["status", "stage", "route_index", "resource_requested_at", "wait_reason", "remaining_seconds",
+             "due_at", "completed_at", "interrupted_at", "open_token"],
         )
         current_run.save(update_fields=["simulation_time", "revision"])
 
@@ -1808,6 +2100,133 @@ def advance_run(run):
                     next_event_sequence += 1
             next_event_sequence += 1
         WorldEvent.objects.bulk_create(event_rows)
+        meal_order_items = [item for item in result["events"]
+                            if item["kind"] == MealServiceEventName.ORDER_PLACED.value]
+        if meal_order_items:
+            meal_event_sequences = [event.sequence for event in event_rows
+                                    if event.kind == MealServiceEventName.ORDER_PLACED.value]
+            meal_events = {str(event.payload["activity_id"]): event for event in current_run.events.filter(
+                sequence__in=meal_event_sequences,
+            )}
+            next_request_sequence = (current_run.meal_requests.aggregate(value=Max("sequence"))["value"] or 0) + 1
+            for item in meal_order_items:
+                activity = activities[item["activity_id"]]
+                person = people_by_code[item["person_id"]]
+                service_location = locations_by_code[item["service_location_code"]]
+                service_window = MealWindowName(item["service_window"])
+                if (activity.run_id != current_run.pk or activity.person_id != person.pk
+                        or service_location.run_id != current_run.pk
+                        or activity.activity_code != ActivityName.EAT.value
+                        or activity.target_id != service_location.pk
+                        or activity.service_window_code != service_window.value
+                        or person.location_id != service_location.pk
+                        or (person.role == Person.Role.GUEST) != (service_window != MealWindowName.STAFF_BREAK)):
+                    raise DecisionError("invalid_meal_request", "Meal demand must match its accepted activity and owner")
+                causal_event = meal_events.get(str(activity.pk))
+                if causal_event is None:
+                    raise ValueError("A meal request must have its persisted service-entry event")
+                request, created_request = MealRequest.objects.get_or_create(
+                    activity=activity,
+                    defaults={
+                        "run": current_run, "person": person,
+                        "service_location": service_location,
+                        "service_window": service_window.value,
+                        "requested_at": item["seat_claimed_at"], "sequence": next_request_sequence,
+                        "status": MealRequestStatusName.PENDING.value,
+                        "causal_decision": activity.causal_decision,
+                        "causal_event": causal_event,
+                    },
+                )
+                if created_request:
+                    next_request_sequence += 1
+                elif (request.run_id != current_run.pk or request.person_id != person.pk
+                      or request.service_location_id != service_location.pk
+                      or request.service_window != service_window.value):
+                    raise DecisionError("meal_request_conflict", "A service-entry retry conflicts with its saved request")
+
+        persisted_boundary_events = {event.sequence: event for event in current_run.events.filter(
+            sequence__gte=boundary_first_event_sequence,
+        )}
+        for item in result["events"]:
+            if item["kind"] != MealServiceEventName.PREPARATION_STARTED.value:
+                continue
+            task = current_run.staff_tasks.filter(code=item.get("task_id")).first()
+            source_event = next((event for event in persisted_boundary_events.values()
+                                 if event.kind == MealServiceEventName.PREPARATION_STARTED.value
+                                 and event.payload.get("task_id") == item.get("task_id")), None)
+            if task is None or source_event is None:
+                raise ValueError("Meal preparation must start from a persisted cook task event")
+            _apply_meal_preparation_started(current_run, task, source_event)
+        for item in result["events"]:
+            if item["kind"] == StaffWorkEventName.PAUSED.value:
+                task = current_run.staff_tasks.filter(code=item.get("task_id")).first()
+                if task is not None:
+                    batch = MealBatch.objects.filter(task=task).first()
+                    if batch is not None and batch.status == MealBatchStatusName.PREPARING.value:
+                        batch.status = MealBatchStatusName.PAUSED.value
+                        batch.save(update_fields=["status"])
+            elif item["kind"] == StaffWorkEventName.EXPIRED.value:
+                task = current_run.staff_tasks.filter(code=item.get("task_id")).first()
+                batch = MealBatch.objects.select_for_update().filter(task=task).first() if task else None
+                if batch is not None and batch.status == MealBatchStatusName.AVAILABLE.value:
+                    batch.status = MealBatchStatusName.FAILED.value
+                    batch.save(update_fields=["status"])
+                    batch.requests.filter(status=MealRequestStatusName.PENDING.value).update(batch=None)
+            elif item["kind"] == StaffWorkEventName.COMPLETED.value:
+                task = current_run.staff_tasks.filter(code=item.get("task_id")).first()
+                batch = MealBatch.objects.select_for_update().filter(task=task).first() if task else None
+                if batch is not None and batch.status == MealBatchStatusName.PREPARING.value:
+                    requests = list(batch.requests.filter(
+                        status=MealRequestStatusName.PREPARING.value,
+                    ).select_related("person").order_by("sequence", "id"))
+                    if not requests:
+                        raise DecisionError("empty_meal_batch", "A completed cook task has no linked orders")
+                    batch.status = MealBatchStatusName.COMPLETE.value
+                    batch.prepared_at = item["time"]
+                    batch.save(update_fields=["status", "prepared_at"])
+                    batch.requests.filter(status=MealRequestStatusName.PREPARING.value).update(
+                        status=MealRequestStatusName.READY.value, ready_at=item["time"],
+                    )
+                    source = next((event for event in persisted_boundary_events.values()
+                                   if event.kind == StaffWorkEventName.COMPLETED.value
+                                   and event.payload.get("task_id") == task.code), None)
+                    if source is None:
+                        raise ValueError("Meal portions must link to their persisted cook completion")
+                    completion_event = WorldEvent.objects.create(
+                        run=current_run,
+                        sequence=(current_run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+                        simulation_time=item["time"], kind=MealServiceEventName.PORTIONS_READY.value,
+                        actors=sorted({*source.actors, *(request.person.code for request in requests)}),
+                        location=batch.service_location,
+                        causal_event_sequence=source.sequence, causal_decision=source.causal_decision,
+                        payload={"batch_id": batch.code, "task_id": task.code,
+                                 "request_ids": [request.pk for request in requests],
+                                 "portion_count": len(requests)},
+                    )
+                    persisted_boundary_events[completion_event.sequence] = completion_event
+            elif item["kind"] == ActivityEventName.COMPLETED.value:
+                activity = activities.get(item.get("activity_id"))
+                if activity is not None and activity.activity_code == ActivityName.EAT.value:
+                    meal_request = MealRequest.objects.select_for_update().filter(activity=activity).first()
+                    if meal_request is not None and meal_request.status == MealRequestStatusName.READY.value:
+                        meal_request.status = MealRequestStatusName.SERVED.value
+                        meal_request.served_at = item["time"]
+                        meal_request.save(update_fields=["status", "served_at"])
+                        source = next((event for event in persisted_boundary_events.values()
+                                       if event.kind == ActivityEventName.COMPLETED.value
+                                       and str(event.payload.get("activity_id")) == str(activity.pk)), None)
+                        if source is None:
+                            raise ValueError("A served meal must link to its persisted eating completion")
+                        served_event = WorldEvent.objects.create(
+                            run=current_run,
+                            sequence=(current_run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+                            simulation_time=item["time"], kind=MealServiceEventName.SERVED.value,
+                            actors=[meal_request.person.code], location=meal_request.service_location,
+                            causal_event_sequence=source.sequence, causal_decision=activity.causal_decision,
+                            payload={"request_id": meal_request.pk,
+                                     "batch_id": meal_request.batch.code if meal_request.batch_id else None},
+                        )
+                        persisted_boundary_events[served_event.sequence] = served_event
         arrival_events = {str(event.payload["activity_id"]): event for event in event_rows
                           if event.kind == RoomVisitEventName.ARRIVED.value}
         deadline_events = {event.payload["request_id"]: event for event in current_run.events.filter(
@@ -1877,10 +2296,21 @@ def advance_run(run):
                                       ["status", "owner", "review_at", "review_decision",
                                        "completed_at", "causal_event", "offered_by", "offered_to",
                                        "offer_expires_at"])
+        new_cook_actors = _ensure_meal_batches(current_run)
+        affected.update(new_cook_actors)
+        independently_affected.update(new_cook_actors)
         break_only = break_opened - independently_affected
         affected.update(break_opened)
+        open_activity_work_reviews = set()
+        for item in result["events"]:
+            if item.get("kind") == StaffWorkEventName.REVIEW_DUE.value and item.get("person_id"):
+                open_activity_work_reviews.add(item["person_id"])
+            elif item.get("kind") == StaffWorkEventName.AVAILABLE.value:
+                open_activity_work_reviews.update(item.get("actor_ids", []))
+        open_activity_work_reviews.update(new_cook_actors)
         new_boundary = freeze_decisions(current_run, person_codes=affected,
-                                        break_only_person_codes=break_only)
+                                        break_only_person_codes=break_only,
+                                        allow_open_activity_person_codes=open_activity_work_reviews)
         if not result["events"] and not new_boundary:
             current_run.status = Run.Status.COMPLETE
             current_run.save(update_fields=["status"])
@@ -1978,6 +2408,24 @@ def serialize_run(run):
                "causal_event_sequence": event.causal_event_sequence,
                "causal_decision_id": event.causal_decision_id, "payload": event.payload}
               for event in run.events.select_related("location").order_by("-sequence")[:150]][::-1]
+    order_counts = {row["status"]: row["count"] for row in run.meal_requests.values("status").annotate(
+        count=Count("pk"),
+    )}
+    batch_counts = {row["status"]: row["count"] for row in run.meal_batches.values("status").annotate(
+        count=Count("pk"),
+    )}
+    active_request_statuses = (MealRequestStatusName.PENDING.value,
+                               MealRequestStatusName.PREPARING.value,
+                               MealRequestStatusName.READY.value)
+    seats_in_use = {row["service_location_id"]: row["count"] for row in run.meal_requests.filter(
+        status__in=active_request_statuses,
+    ).values("service_location_id").annotate(count=Count("pk"))}
+    active_batches = list(run.meal_batches.filter(
+        status__in=(MealBatchStatusName.AVAILABLE.value, MealBatchStatusName.PREPARING.value,
+                    MealBatchStatusName.PAUSED.value),
+    ).select_related("service_location", "task", "task__owner").annotate(
+        request_count=Count("requests"),
+    ).order_by("sequence"))
     return {
         "id": run.pk, "scenario": run.scenario, "status": run.status,
         "simulation_time": run.simulation_time, "clock": clock_label(run.simulation_time),
@@ -2008,6 +2456,8 @@ def serialize_run(run):
                                                     if person.open_activities[0].staff_task_id else None),
                                   "status": person.open_activities[0].status,
                                   "stage": person.open_activities[0].stage,
+                                  "wait_reason": person.open_activities[0].wait_reason,
+                                  "service_window": person.open_activities[0].service_window_code,
                                   "origin_id": person.open_activities[0].origin.code,
                                   "target_id": person.open_activities[0].target.code,
                                   "target": person.open_activities[0].target.name,
@@ -2038,6 +2488,22 @@ def serialize_run(run):
                              "simulation_time": latest_boundary.simulation_time}
                             if latest_boundary else None),
         "events": events,
+        "meal_service": {
+            "orders": {status.value: order_counts.get(status.value, 0) for status in MealRequestStatusName},
+            "unresolved_orders": sum(order_counts.get(status, 0) for status in active_request_statuses),
+            "batches": {status.value: batch_counts.get(status.value, 0) for status in MealBatchStatusName},
+            "seats": [{"location_code": location.code, "location_name": location.name,
+                       "occupants": occupants_by_location.get(location.code, 0),
+                       "in_use": seats_in_use.get(location.pk, 0),
+                       "capacity": location.capacities.get(ActivityName.EAT.value, 0)}
+                      for location in locations if ActivityName.EAT.value in location.activities],
+            "active_batches": [{"code": batch.code, "status": batch.status,
+                                "location": batch.service_location.name,
+                                "task_status": batch.task.status,
+                                "owner_name": batch.task.owner.name if batch.task.owner_id else None,
+                                "request_count": batch.request_count}
+                               for batch in active_batches],
+        },
         "counts": {"people": len(people), "events": run.events.count(),
                    "evidence": run.evidence.count(), "activities": run.activities.count()},
     }
@@ -2068,11 +2534,23 @@ def serialize_person(run, code):
         for visit in sent_room_visits
     ] + [_room_visit_occupant_payload(response) for response in received_room_visits]
     room_visit_history.sort(key=lambda item: (item["requested_at"], item["id"]))
+    recent_meal_requests = list(person.meal_requests.select_related(
+        "activity", "service_location", "causal_event",
+    ).order_by("-sequence")[:12])
+    recent_meal_requests.reverse()
+    meal_history = [{"status": request.status, "service_window": request.service_window,
+                     "service_location": request.service_location.name,
+                     "requested_at": request.requested_at, "ready_at": request.ready_at,
+                     "served_at": request.served_at, "activity_status": request.activity.status,
+                     "causal_event_sequence": request.causal_event.sequence,
+                     "causal_decision_id": request.causal_decision_id}
+                    for request in recent_meal_requests]
     return {"id": person.code, "name": person.name, "role": person.role,
             "staff_profile": _staff_profile_payload(person),
             "staff_schedule": _staff_schedule_projection(person, run.simulation_time),
             "party_code": person.party_code, "age": person.age, "gender": person.gender,
             "conditions": person.conditions, "location": person.location.name,
+            "meal_history": meal_history,
             "room_visits": room_visit_history,
             "intention": person.intention or None,
             "intention_label": (INTENTION_DEFINITIONS[person.intention].label if person.intention else None),
