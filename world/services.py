@@ -444,7 +444,8 @@ def _location_state(location):
             "activities": location.activities, "capacities": location.capacities,
             "access_roles": location.access_roles or [Person.Role.GUEST, Person.Role.STAFF],
             "known_to_roles": location.known_to_roles,
-            "party_code": location.party_code or None, "setting": location.setting}
+            "party_code": location.party_code or None, "setting": location.setting,
+            "sleeping_capacity": location.sleeping_capacity}
 
 
 def _reachable_locations(person, locations, graph):

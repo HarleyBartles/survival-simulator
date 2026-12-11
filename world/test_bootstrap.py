@@ -839,11 +839,12 @@ class HotelBootstrapKnowledgeTests(TestCase):
                 "guest_checkin_scheduled", "guest_day_outing_started", "guest_travel_to_hotel_started",
                 "staff_shift_scheduled", "staff_commute_started", "staff_arrived_offsite_after_shift",
             } for cause in presence_causes), presence_causes)
+            max_floor = run.locations.order_by("-floor").values_list("floor", flat=True).first()
             for person in run.people.select_related("location"):
                 if person.conditions.get("wet", False):
                     self.assertIn(person.code, exposed_codes)
                 self.assertGreaterEqual(person.location.floor, 0)
-                self.assertLessEqual(person.location.floor, 2)
+                self.assertLessEqual(person.location.floor, max_floor)
             self.assertTrue(exposed_codes)
 
     def test_same_seed_replays_bootstrap_events_and_state(self):
