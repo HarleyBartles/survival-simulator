@@ -7,7 +7,7 @@
 
 ## Context
 
-ADR-0029 made meal service durable and explicitly deferred queue perception and leave/return choices. The 7a.3a diagnostics now show that actual seat queues and multi-thousand-second food-preparation waits occur under the configured capacities. The current engine records a wait reason but does not let the owner choose whether to remain in a pre-order seat queue. People also must not gain omniscient access to the restaurant's other diners or kitchen state.
+ADR-0029 made meal service durable and explicitly deferred queue perception and leave/return choices. The 7a.3a diagnostics show restaurant seats reached their configured capacity and food-preparation waits were measured in thousands of seconds; they do not establish how often or how long anyone waited for a seat. The current engine records a seat-wait reason when one occurs but does not let the owner choose whether to remain in a pre-order seat queue. People also must not gain omniscient access to the restaurant's other diners or kitchen state.
 
 ## Options considered
 
