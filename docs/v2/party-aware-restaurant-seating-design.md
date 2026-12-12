@@ -1,6 +1,6 @@
 # Party-aware restaurant seating design
 
-Status: proposed design for Stage 7a.3d. This is not an implementation plan or a decision to change production capacity. Refresh the design and write a just-in-time plan after the 7a.3c meal-slot evaluation completes.
+Status: proposed design for Stage 7a.3d, refreshed after the 7a.3c closeout. The user selected opt-in invitations with individual acceptance or refusal on 12 December 2026. A fresh just-in-time implementation plan is in `.agents/plans/version-two/07a3d-party-aware-restaurant-seating.md`. This does not select a production table inventory or claim capacity calibration.
 
 ## Purpose
 
@@ -32,15 +32,19 @@ The arrival profile should include a rush at opening, a variable mix of busy and
 
 ## Party plan and decision boundary
 
-This is the key unresolved design choice. Current decisions are person-centred, while the requested behavior includes a party-level plan. Before implementation, decide whether a shared meal plan is:
+The selected policy is an explicit, opt-in invitation with a separate acceptance or refusal from every invited member. One guest's choice may express that guest's own interest in dining together and send invitations; it cannot choose another person's meal, create another person's order, reserve a table, satisfy hunger, or guarantee that they attend. Invitation and response are durable, attributable facts distinct from individual meal choices and table claims.
 
-- a seeded/bootstrap fact plus a live invitation and acceptance by each attending member;
-- a single explicit party plan chosen by one member with feasible participation constraints for others; or
-- a shared intention created only when multiple members independently select the restaurant and have a common arrival cohort.
+The implementation must preserve these boundaries:
 
-The first option preserves individual agency and makes refusal visible, but needs a small interaction record. The second is compact but risks one person's Jev call making choices for others. The third avoids a new group-decision mechanism but may not produce reliable shared arrivals. In every case, same-time arrivals from the same guest party are seated together when a fitting table is available; party membership must not combine people who arrive at separate times. Do not use a generic party code as proof of an earlier agreement to travel together. Keep private drives private; decision packets should contain only the owner's relevant known party facts and explicit plan/response state.
+- Initiation is offered only alongside the initiating person's own eligible restaurant-meal choice. It targets the current service window; this slice does not create a plan for a future day or meal period.
+- Invitations go only to party members the initiator is known to share a party with. A `party_code` alone is not proof of consent or personal knowledge; suppress the option if an owner-scoped basis for knowing the party roster is absent.
+- Each invitee receives only their own invitation and the task facts needed to answer. The initiator is not told about an invitee's private hunger, health, current activity or location. Unavailable people are omitted without exposing the reason.
+- Acceptance establishes an intended shared meal in the named service window. It does not create a restaurant activity or order. When the meal choice is next eligible, every participant still chooses independently whether to travel and eat.
+- A recipient may refuse. A participant who later changes their mind may leave the plan through their own decision. The initiator may cancel; cancellation and its source are delivered only to affected participants. Invitations, responses, cancellation and expiry remain separately inspectable.
+- Pending invitations expire at the selected window's close. Acceptance, refusal, cancellation or expiry never overrides an individual's eligibility, need pressure, competing activity, access or choice.
+- Only participants who independently choose the restaurant and arrive as one cohort are allocated together. Allocate the cohort atomically to one fitting table. Never add a later arrival to an occupied table or split the cohort across tables. If a member declines or leaves before allocation, the remaining willing arrivals may form the cohort only if they still fit one table.
 
-For the first implementation, prefer the smallest model that can represent both an agreed shared plan and independent dining times, without adding generalized social coordination. The design must state who may initiate the plan, what makes another member eligible to join, how a member declines or is unavailable, and when the plan expires or is reconsidered.
+This is a narrow interaction for coordinating one current-window meal, not a generalized family or social-planning system. Same-time arrivals without a shared plan may still be handled as a cohort only when each person independently chose the restaurant and a source supports that they are dining-party members. Do not infer attendance or consent from room assignment alone. Preserve the source-linked party roster and owner-scoped invitation/response evidence for replay and later explanation.
 
 ## Capacity calibration
 
