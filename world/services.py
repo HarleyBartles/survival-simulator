@@ -1627,7 +1627,10 @@ def _apply_boundary(boundary_id):
                                     status=MealRequestStatusName.PENDING.value,
                                 ).exists()):
                             task.status = StaffTask.Status.EXPIRED
-                            task.save(update_fields=["status"])
+                            task.offered_by = None
+                            task.offered_to = None
+                            task.offer_expires_at = None
+                            task.save(update_fields=["status", "offered_by", "offered_to", "offer_expires_at"])
                             conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
                     if conflict is not None:
                         _record_staff_task_offer_conflict(
