@@ -254,9 +254,9 @@ NOTICE_READING_SECONDS = 60
 
 NOTICE_INTENT_LABELS = {
     NoticeIntentName.STATUS_ONLY: "Service status only",
-    NoticeIntentName.STATUS_AND_SOURCE: "Service status and the Head Chef's report",
+    NoticeIntentName.STATUS_AND_SOURCE: "Service status and the kitchen food shortage",
     NoticeIntentName.STATUS_SOURCE_AND_UNKNOWN_REOPENING: (
-        "Service status, the Head Chef's report, and no known reopening time"
+        "Service status, the kitchen food shortage, and no known reopening time"
     ),
 }
 NOTICE_CLAIM_BUNDLES = {
@@ -276,7 +276,7 @@ NOTICE_CLAIM_TEXT = {
         "The restaurant cannot serve breakfast."
     ),
     NoticeClaimName.HEAD_CHEF_REPORTED_FOOD_SHORTAGE: (
-        "The Head Chef reports the kitchen has run out of food."
+        "The kitchen has run out of food."
     ),
     NoticeClaimName.REOPENING_TIME_UNKNOWN: "No restock or reopening time is known.",
 }

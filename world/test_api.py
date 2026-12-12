@@ -959,7 +959,7 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(run.simulation_time, before_generation_time)
         self.assertEqual(generate.call_args.args[0], [
             "The restaurant cannot serve breakfast.",
-            "The Head Chef reports the kitchen has run out of food.",
+            "The kitchen has run out of food.",
         ])
         self.assertEqual(generated_result["events"][0]["notice_result"]["model"], "qwen3.5:4b")
 
