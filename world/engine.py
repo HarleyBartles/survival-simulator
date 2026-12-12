@@ -14,6 +14,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          RoomVisitEventName, StaffTaskOfferExpiryOutcomeName,
                          StaffScheduleEventName, StaffScheduleName, StaffWorkName,
                          StaffWorkStatusName, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
+                         ScenarioEventName,
                          STAFF_WORK_DEFINITIONS, MEAL_SERVICE_WINDOWS, staff_duty_context,
                          StaffDutyStateName, meal_seat_wait_seconds)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
@@ -154,6 +155,20 @@ def advance_to_next_boundary(snapshot):
     meal_requests = {str(item["activity_id"]): item for item in state.get("meal_requests", [])}
     meal_preparations = state.setdefault("meal_preparations", [])
     state["events"] = []
+
+    def inject_scenario_event(event_spec):
+        yield env.timeout(max(0, event_spec["time"] - now))
+        state["events"].append({
+            "kind": event_spec["kind"], "time": event_spec["time"],
+            "actor_ids": event_spec.get("actor_ids", []),
+            "location_id": event_spec.get("location_id"),
+            "causal_event_sequence": event_spec.get("causal_event_sequence"),
+            **event_spec.get("payload", {}),
+        })
+
+    for event_spec in state.get("scenario_events", []):
+        env.process(inject_scenario_event(event_spec))
+
     resources = {}
     for location in state["locations"]:
         for activity_code in location.get("activities", []):
@@ -274,6 +289,24 @@ def advance_to_next_boundary(snapshot):
 
             meal_request = (meal_requests.get(str(activity["id"]))
                             if not staff_task and activity["activity_code"] == ActivityName.EAT.value else None)
+            outage_at = state.get("restaurant_meal_service_unavailable_at")
+            if (meal_request is None and not staff_task
+                    and activity["activity_code"] == ActivityName.EAT.value
+                    and person.get("role") == "guest"
+                    and activity["target_location_id"] == "restaurant"
+                    and outage_at is not None and env.now >= outage_at):
+                activity["status"] = ActivityStatusName.FAILED.value
+                activity["remaining_seconds"] = 0
+                activity["resource_requested_at"] = None
+                activity["wait_reason"] = ""
+                state["events"].append({
+                    "kind": ActivityEventName.FAILED.value, "time": env.now,
+                    "person_id": person["id"], "activity_id": activity["id"],
+                    "activity_code": activity["activity_code"],
+                    "location_id": activity["target_location_id"],
+                    "reason_code": ActivityFailureReason.MEAL_SERVICE_UNAVAILABLE.value,
+                })
+                return
             if meal_request is None and activity["id"] in meal_window_closes:
                 if env.now >= meal_window_closes[activity["id"]]:
                     activity["status"] = ActivityStatusName.FAILED.value
@@ -440,12 +473,16 @@ def advance_to_next_boundary(snapshot):
                 staff_task["completed_at"] = env.now
                 staff_task["review_at"] = None
                 staff_task["review_decision_id"] = None
-                state["events"].append({"kind": StaffWorkEventName.COMPLETED.value, "time": env.now,
-                                        "person_id": person["id"], "activity_id": activity["id"],
-                                        "task_id": staff_task["id"],
-                                        "task_code": staff_task["template_code"],
-                                        "outcome": work_definition.completion_outcome,
-                                        "location_id": activity["target_location_id"]})
+                completion_event = {
+                    "kind": StaffWorkEventName.COMPLETED.value, "time": env.now,
+                    "person_id": person["id"], "activity_id": activity["id"],
+                    "task_id": staff_task["id"], "task_code": staff_task["template_code"],
+                    "outcome": work_definition.completion_outcome,
+                    "location_id": activity["target_location_id"],
+                }
+                if staff_task.get("communication_intent") is not None:
+                    completion_event["communication_intent"] = staff_task["communication_intent"]
+                state["events"].append(completion_event)
             else:
                 state["events"].append({"kind": ActivityEventName.COMPLETED.value, "time": env.now,
                                         "person_id": person["id"], "activity_id": activity["id"],
@@ -590,15 +627,22 @@ def advance_to_next_boundary(snapshot):
     while env.peek() == now:
         env.step()
 
-    _record_seat_queue_observations(state, active, now)
+    scenario_event_kinds = {item.value for item in ScenarioEventName}
+    scenario_event_at_current_time = any(
+        event["kind"] in scenario_event_kinds and event["time"] == now for event in state["events"]
+    )
 
-    if any(event["kind"] in (RoomVisitEventName.ARRIVED.value,
+    if not scenario_event_at_current_time:
+        _record_seat_queue_observations(state, active, now)
+
+    if (not scenario_event_at_current_time
+            and any(event["kind"] in (RoomVisitEventName.ARRIVED.value,
                               MealServiceEventName.ORDER_PLACED.value,
                               MealServiceEventName.PREPARATION_STARTED.value,
                               MealServiceEventName.ORDER_READY.value,
                               MealServiceEventName.SEAT_QUEUE_JOINED.value,
                               MealServiceEventName.SEAT_WAIT_EXPIRED.value) and event["time"] == now
-           for event in state["events"]):
+                    for event in state["events"])):
         for activity in active:
             if activity["status"] == ActivityStatusName.RUNNING.value:
                 activity["remaining_seconds"] = max(0, activity.get("_stage_due_at", now) - now)
@@ -607,8 +651,9 @@ def advance_to_next_boundary(snapshot):
         _retain_future_interruptions(state, now)
         return state
 
-    if any(event["kind"] == ActivityEventName.FAILED.value and event["time"] == now
-           for event in state["events"]):
+    if (not scenario_event_at_current_time
+            and any(event["kind"] == ActivityEventName.FAILED.value and event["time"] == now
+                    for event in state["events"])):
         for activity in active:
             if activity["status"] == ActivityStatusName.RUNNING.value:
                 activity["remaining_seconds"] = max(0, activity.get("_stage_due_at", now) - now)
@@ -673,6 +718,9 @@ def advance_to_next_boundary(snapshot):
     staff_transitions = _staff_schedule_transitions(state["people"], now)
     earliest_staff_transition = min((item[0] for item in staff_transitions), default=float("inf"))
     next_time = min(next_time, earliest_staff_transition)
+    if scenario_event_at_current_time:
+        # Run same-time pressure, task, threshold, and schedule finalization with the injected event.
+        next_time = now
     if next_time == float("inf"):
         state["no_future_work"] = True
         return state

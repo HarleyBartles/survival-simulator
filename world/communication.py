@@ -1,0 +1,322 @@
+"""Bounded text generation for source-grounded simulation notices."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from dataclasses import asdict, dataclass, field
+
+import httpx
+
+
+MAX_NOTICE_WORDS = 24
+MAX_NOTICE_OUTPUT_TOKENS = 80
+LOCAL_NOTICE_MODEL = "qwen3.5:4b"
+HOSTED_NOTICE_MODEL = "qwen/qwen3.5-9b"
+HOSTED_NOTICE_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+
+@dataclass(frozen=True)
+class NoticeGenerationAttempt:
+    provider: str
+    model: str
+    status: str
+    raw_response: str = ""
+    text: str = ""
+    error_code: str = ""
+    elapsed_ms: int = 0
+    usage: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class NoticeGenerationResult:
+    text: str
+    provider: str
+    model: str
+    prompt: str
+    fallback_reason: str
+    attempts: tuple[NoticeGenerationAttempt, ...]
+
+    def as_payload(self):
+        return {
+            "text": self.text,
+            "provider": self.provider,
+            "model": self.model,
+            "prompt": self.prompt,
+            "fallback_reason": self.fallback_reason,
+            "attempts": [asdict(attempt) for attempt in self.attempts],
+            "word_count": len(self.text.split()),
+        }
+
+
+@dataclass(frozen=True)
+class NoticeInterpretationResult:
+    best_understanding: str
+    uncertainty: float
+    provider: str
+    model: str
+    prompt: str
+    fallback_reason: str
+    attempts: tuple[NoticeGenerationAttempt, ...]
+
+    def as_payload(self):
+        return {
+            "best_understanding": self.best_understanding,
+            "uncertainty": self.uncertainty,
+            "provider": self.provider,
+            "model": self.model,
+            "prompt": self.prompt,
+            "fallback_reason": self.fallback_reason,
+            "attempts": [asdict(attempt) for attempt in self.attempts],
+        }
+
+
+class NoticeGenerationError(Exception):
+    def __init__(self, *, prompt, fallback_reason, attempts):
+        super().__init__("No provider produced a structurally valid notice")
+        self.prompt = prompt
+        self.fallback_reason = fallback_reason
+        self.attempts = tuple(attempts)
+
+    def as_payload(self):
+        return {
+            "prompt": self.prompt,
+            "fallback_reason": self.fallback_reason,
+            "attempts": [asdict(attempt) for attempt in self.attempts],
+        }
+
+
+def notice_prompt(claims):
+    if not claims or any(not isinstance(claim, str) or not claim.strip() for claim in claims):
+        raise ValueError("Notice wording requires at least one explicit source-grounded claim")
+    claim_lines = "\n".join(f"- {claim}" for claim in claims)
+    return (
+        "Write one short notice for hotel guests using only the claims below. "
+        f"Use no more than {MAX_NOTICE_WORDS} whitespace-delimited words. "
+        "Do not add advice, causes, promises, times, or facts that are not in the claims. "
+        "Return the notice wording only.\n\nClaims:\n" + claim_lines
+    )
+
+
+def _read_local_response(response):
+    payload = response.json()
+    text = payload.get("response") if isinstance(payload, dict) else None
+    if not isinstance(text, str):
+        raise ValueError("missing_text")
+    return text
+
+
+def _read_hosted_response(response):
+    payload = response.json()
+    try:
+        text = payload["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as error:
+        raise ValueError("missing_text") from error
+    if not isinstance(text, str):
+        raise ValueError("missing_text")
+    return text
+
+
+def _usage(provider, response):
+    try:
+        payload = response.json()
+    except (ValueError, json.JSONDecodeError):
+        return {}
+    if provider == "ollama":
+        fields = ("prompt_eval_count", "eval_count", "total_duration", "load_duration",
+                  "prompt_eval_duration", "eval_duration")
+        return {field: payload[field] for field in fields if field in payload}
+    value = payload.get("usage", {}) if isinstance(payload, dict) else {}
+    return value if isinstance(value, dict) else {}
+
+
+def _structural_error(text):
+    if not text.strip():
+        return "empty_output"
+    if len(text.split()) > MAX_NOTICE_WORDS:
+        return "word_limit_exceeded"
+    return ""
+
+
+def _interpretation_error(text):
+    try:
+        value = json.loads(text)
+    except (ValueError, json.JSONDecodeError):
+        return "invalid_interpretation_json"
+    if not isinstance(value, dict) or set(value) != {"best_understanding", "uncertainty"}:
+        return "invalid_interpretation_shape"
+    understanding = value["best_understanding"]
+    uncertainty = value["uncertainty"]
+    if not isinstance(understanding, str) or not understanding.strip():
+        return "empty_understanding"
+    if (isinstance(uncertainty, bool) or not isinstance(uncertainty, (int, float))
+            or not 0 <= uncertainty <= 1):
+        return "invalid_uncertainty"
+    return ""
+
+
+def interpretation_prompt(raw_text, reader_context):
+    if not isinstance(raw_text, str) or not raw_text.strip():
+        raise ValueError("Notice interpretation requires the text the reader actually saw")
+    if any(not isinstance(item, str) or not item.strip() for item in reader_context):
+        raise ValueError("Reader context must contain only non-empty known facts")
+    facts = "\n".join(f"- {fact}" for fact in reader_context) or "- No relevant facts are known."
+    return (
+        "You are a hotel guest reading a notice. Interpret only its wording together with the reader's "
+        "own facts below. Do not assume an author's hidden intention or unseen report. Return exactly one "
+        "JSON object with keys best_understanding (one concise plain-language interpretation) and "
+        "uncertainty (a number from 0 to 1, where 0 is certain and 1 is highly uncertain). "
+        "Do not add claims unsupported by the wording or reader facts.\n\n"
+        f"Reader's known facts:\n{facts}\n\nNotice wording:\n{raw_text}"
+    )
+
+
+def _generate_with_fallback(prompt, validator, *, max_tokens, local_url=None, local_model=None,
+                             hosted_model=None, hosted_api_key=None, timeout=90, transport=None,
+                             hosted_reasoning_effort=None):
+    local_url = (local_url or os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")).rstrip("/")
+    local_model = local_model or os.environ.get("NOTICE_TEXT_MODEL", LOCAL_NOTICE_MODEL)
+    hosted_model = hosted_model or os.environ.get("NOTICE_HOSTED_MODEL", HOSTED_NOTICE_MODEL)
+    if hosted_api_key is None:
+        hosted_api_key = os.environ.get("OPENROUTER_API_KEY", "")
+    attempts = []
+    fallback_reason = ""
+
+    with httpx.Client(transport=transport, follow_redirects=False, timeout=timeout) as client:
+        response = None
+        started = time.perf_counter()
+        try:
+            response = client.post(
+                f"{local_url}/api/generate",
+                json={"model": local_model, "prompt": prompt, "stream": False,
+                      "think": False,
+                      "options": {"temperature": 0.7, "num_predict": max_tokens}},
+            )
+            response.raise_for_status()
+            text = _read_local_response(response)
+            raw_response = response.content.decode("utf-8", errors="replace")
+            error_code = validator(text)
+            attempts.append(NoticeGenerationAttempt(
+                provider="ollama", model=local_model,
+                status="invalid" if error_code else "success",
+                raw_response=raw_response, text=text, error_code=error_code,
+                elapsed_ms=max(0, int((time.perf_counter() - started) * 1000)),
+                usage=_usage("ollama", response),
+            ))
+            if not error_code:
+                return NoticeGenerationResult(text=text.strip(), provider="ollama", model=local_model,
+                                              prompt=prompt, fallback_reason="", attempts=tuple(attempts))
+            fallback_reason = f"local_{error_code}"
+        except httpx.HTTPStatusError as error:
+            code = f"http_{error.response.status_code}"
+            attempts.append(NoticeGenerationAttempt(
+                provider="ollama", model=local_model, status="failed",
+                raw_response=error.response.content.decode("utf-8", errors="replace"), error_code=code,
+                elapsed_ms=max(0, int((time.perf_counter() - started) * 1000)),
+                usage=_usage("ollama", error.response),
+            ))
+            fallback_reason = f"local_{code}"
+        except (httpx.HTTPError, ValueError, json.JSONDecodeError) as error:
+            code = str(error) if isinstance(error, ValueError) else "provider_error"
+            attempts.append(NoticeGenerationAttempt(
+                provider="ollama", model=local_model, status="failed",
+                raw_response=(response.content.decode("utf-8", errors="replace") if response else ""),
+                error_code=code,
+                elapsed_ms=max(0, int((time.perf_counter() - started) * 1000)),
+                usage=_usage("ollama", response) if response else {},
+            ))
+            fallback_reason = f"local_{code}"
+
+        if not hosted_api_key:
+            attempts.append(NoticeGenerationAttempt(
+                provider="openrouter", model=hosted_model, status="failed",
+                error_code="missing_api_key",
+            ))
+            raise NoticeGenerationError(prompt=prompt, fallback_reason=fallback_reason,
+                                        attempts=attempts)
+
+        body = {
+            "model": hosted_model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.7,
+            "max_tokens": max_tokens,
+        }
+        if hosted_reasoning_effort is not None and hosted_model == HOSTED_NOTICE_MODEL:
+            body["reasoning_effort"] = hosted_reasoning_effort
+        response = None
+        started = time.perf_counter()
+        try:
+            response = client.post(
+                HOSTED_NOTICE_URL, json=body,
+                headers={"Authorization": f"Bearer {hosted_api_key}",
+                         "Content-Type": "application/json"},
+            )
+            response.raise_for_status()
+            text = _read_hosted_response(response)
+            raw_response = response.content.decode("utf-8", errors="replace")
+            error_code = validator(text)
+            attempts.append(NoticeGenerationAttempt(
+                provider="openrouter", model=hosted_model,
+                status="invalid" if error_code else "success",
+                raw_response=raw_response, text=text, error_code=error_code,
+                elapsed_ms=max(0, int((time.perf_counter() - started) * 1000)),
+                usage=_usage("openrouter", response),
+            ))
+            if not error_code:
+                return NoticeGenerationResult(text=text.strip(), provider="openrouter", model=hosted_model,
+                                              prompt=prompt, fallback_reason=fallback_reason,
+                                              attempts=tuple(attempts))
+            fallback_reason = f"{fallback_reason};hosted_{error_code}"
+        except httpx.HTTPStatusError as error:
+            code = f"http_{error.response.status_code}"
+            attempts.append(NoticeGenerationAttempt(
+                provider="openrouter", model=hosted_model, status="failed",
+                raw_response=error.response.content.decode("utf-8", errors="replace"), error_code=code,
+                elapsed_ms=max(0, int((time.perf_counter() - started) * 1000)),
+                usage=_usage("openrouter", error.response),
+            ))
+            fallback_reason = f"{fallback_reason};hosted_{code}"
+        except (httpx.HTTPError, ValueError, json.JSONDecodeError) as error:
+            code = str(error) if isinstance(error, ValueError) else "provider_error"
+            attempts.append(NoticeGenerationAttempt(
+                provider="openrouter", model=hosted_model, status="failed",
+                raw_response=(response.content.decode("utf-8", errors="replace") if response else ""),
+                error_code=code,
+                elapsed_ms=max(0, int((time.perf_counter() - started) * 1000)),
+                usage=_usage("openrouter", response) if response else {},
+            ))
+            fallback_reason = f"{fallback_reason};hosted_{code}"
+
+    raise NoticeGenerationError(prompt=prompt, fallback_reason=fallback_reason, attempts=attempts)
+
+
+def generate_notice(claims, *, local_url=None, local_model=None, hosted_model=None,
+                    hosted_api_key=None, timeout=90, transport=None):
+    """Try local Qwen once, then the configured hosted Qwen once on failure."""
+    prompt = notice_prompt(claims)
+    return _generate_with_fallback(
+        prompt, _structural_error, max_tokens=MAX_NOTICE_OUTPUT_TOKENS,
+        local_url=local_url, local_model=local_model, hosted_model=hosted_model,
+        hosted_api_key=hosted_api_key, timeout=timeout, transport=transport,
+        # This short text task otherwise spends the small output budget on
+        # reasoning and can return finish_reason=length without notice text.
+        hosted_reasoning_effort="none",
+    )
+
+
+def interpret_notice(raw_text, reader_context, *, local_url=None, local_model=None, hosted_model=None,
+                     hosted_api_key=None, timeout=90, transport=None):
+    prompt = interpretation_prompt(raw_text, reader_context)
+    generated = _generate_with_fallback(
+        prompt, _interpretation_error, max_tokens=180,
+        local_url=local_url, local_model=local_model, hosted_model=hosted_model,
+        hosted_api_key=hosted_api_key, timeout=timeout, transport=transport,
+    )
+    interpretation = json.loads(generated.text)
+    return NoticeInterpretationResult(
+        best_understanding=interpretation["best_understanding"].strip(),
+        uncertainty=float(interpretation["uncertainty"]), provider=generated.provider,
+        model=generated.model, prompt=generated.prompt,
+        fallback_reason=generated.fallback_reason, attempts=generated.attempts,
+    )

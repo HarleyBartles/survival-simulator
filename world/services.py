@@ -17,7 +17,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          DEFAULT_MEAL_SLOT_CAPACITY, INTENTION_DEFINITIONS, ActivityEventName,
                          ActivityInterruptionReasonName,
                          ActivityInterruptionContext,
-                         ActivityKindName, ActivityStageName, ActivityName,
+                         ActivityKindName, ActivityStageName, ActivityStatusName, ActivityName,
                          ActivityWaitReasonName,
                          TraitName,
                          MealPreparationStatusName, MealRequestStatusName,
@@ -37,11 +37,16 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          StaffTaskOfferExpiryOutcomeName, StaffTaskOfferOption,
                          StaffWorkActionName, StaffWorkEventName, StaffWorkName,
                          StaffWorkCommitmentName,
-                         StaffScheduleEventName, STAFF_WORK_DEFINITIONS,
-                         StaffWorkOption, StaffDutyStateName, StaffScheduleName,
-                         STAFF_SHIFT_DEFINITIONS,
+                         StaffScheduleEventName, StaffWorkStatusName, STAFF_WORK_DEFINITIONS,
+                         StaffWorkOption, StaffDutyStateName, StaffScheduleName, ScenarioEventName,
+                         NOTICE_CLAIM_BUNDLES, NOTICE_CLAIM_TEXT, NoticeEventName,
+                         NoticeIntentName, NoticeReadReasonName, NOTICE_BOARD_ID,
+                         NOTICE_READING_SECONDS, NoticeReadOption, PressureName,
+                         STAFF_SHIFT_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS,
+                         PRESSURE_DEFINITIONS,
                          staff_duty_context, staff_work_fits_shift)
 from world.decision import DecisionError, provider_for
+from world.communication import NoticeGenerationError, generate_notice, interpret_notice
 from world.provider_catalog import (DECISION_CLAIM_LEASE_SECONDS, DecisionProviderCode,
                                     DecisionProviderEvidence, ProviderAttempt,
                                     ProviderAttemptOutcome, ProviderUsage, ProviderWinner)
@@ -57,8 +62,10 @@ from world.models import (Activity, Boundary, Connection, DecisionRequest, Evide
 from world.pressures import pressure_decimal
 from world.rules import build_options, build_packet, project_understanding
 from world.room_use import personal_room_use_allowed
-from world.scenario import create_storm_hotel_run
+from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO, STORM_HOTEL_SCENARIO,
+                            create_storm_hotel_run)
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START,
+                                     INJECTED_BREAKFAST_REPORT_AT, INJECTED_BREAKFAST_STOCKOUT_AT,
                                      ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY)
 
 
@@ -459,18 +466,111 @@ def _location_state(location):
             "sleeping_capacity": location.sleeping_capacity}
 
 
+def _scenario_event_schedule(run):
+    if run.scenario != INJECTED_BREAKFAST_REPORT_SCENARIO:
+        return [], None
+
+    persisted = list(run.events.filter(kind__in=(
+        ScenarioEventName.RESTAURANT_MEAL_SERVICE_CLOSED.value,
+        ScenarioEventName.RESTAURANT_MEAL_SERVICE_REOPENED.value,
+        ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
+    )).order_by("simulation_time", "sequence"))
+    closed_at = None
+    closed_event = None
+    active_outage_at = None
+    report_exists = False
+    for event in persisted:
+        if event.kind == ScenarioEventName.RESTAURANT_MEAL_SERVICE_CLOSED.value:
+            closed_at = event.simulation_time
+            closed_event = event
+            active_outage_at = event.simulation_time
+        elif event.kind == ScenarioEventName.RESTAURANT_MEAL_SERVICE_REOPENED.value:
+            active_outage_at = None
+        elif event.kind == ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value:
+            report_exists = True
+
+    scheduled = []
+    if closed_event is None:
+        if run.simulation_time > INJECTED_BREAKFAST_STOCKOUT_AT:
+            raise DecisionError("missing_scenario_event",
+                                "The injected breakfast scenario passed its outage time without recording it")
+        closed_at = INJECTED_BREAKFAST_STOCKOUT_AT
+        scheduled.append({
+            "time": INJECTED_BREAKFAST_STOCKOUT_AT,
+            "kind": ScenarioEventName.RESTAURANT_MEAL_SERVICE_CLOSED.value,
+            "actor_ids": [], "location_id": "restaurant", "causal_event_sequence": None,
+            "payload": {"service_code": "restaurant_guest_meals", "effective_at": closed_at,
+                        "source": "scenario_injection"},
+        })
+    if closed_event is not None and not report_exists:
+        if run.simulation_time > INJECTED_BREAKFAST_REPORT_AT:
+            raise DecisionError("missing_scenario_event",
+                                "The injected breakfast scenario passed its report time without recording it")
+        scheduled.append({
+            "time": INJECTED_BREAKFAST_REPORT_AT,
+            "kind": ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
+            "actor_ids": ["staff-head-chef", "staff-manager"],
+            "location_id": "manager-office",
+            "causal_event_sequence": closed_event.sequence,
+            "payload": {
+                "reporter_code": "staff-head-chef", "recipient_code": "staff-manager",
+                "source": "head_chef_report", "reported_at": INJECTED_BREAKFAST_REPORT_AT,
+                "effective_at": closed_at,
+                "claims": {
+                    "restaurant_meal_service_unavailable": True,
+                    "head_chef_reported_food_shortage": True,
+                    "reopening_time_unknown": True,
+                },
+            },
+        })
+    return scheduled, active_outage_at
+
+
+def _guest_notice_read_reason(run, person, latest_notice):
+    if person.role != Person.Role.GUEST:
+        return None
+    latest_read = next((event for event in run.events.filter(kind=NoticeEventName.READ.value)
+                        .order_by("-sequence")
+                        if event.payload.get("reader_code") == person.code), None)
+    expected_notice_sequence = latest_notice.sequence if latest_notice is not None else None
+    if (latest_read is not None
+            and latest_read.payload.get("notice_event_sequence") == expected_notice_sequence):
+        return None
+    has_current_status = Evidence.objects.filter(
+        run=run, owner=person, subject_kind="world", subject_code="restaurant",
+        predicate="restaurant_meal_service_status",
+    ).exists()
+    if not has_current_status:
+        failed_service = any(
+            isinstance(item.value, dict)
+            and item.value.get("reason_code") == "meal_service_unavailable"
+            for item in Evidence.objects.filter(
+                run=run, owner=person, predicate=EvidencePredicate.ACTIVITY_OUTCOME.value,
+            ).only("value")
+        )
+        if failed_service:
+            return NoticeReadReasonName.SERVICE_CAUSE_OR_REOPENING_UNCERTAIN
+        hunger_threshold = PRESSURE_DEFINITIONS[PressureName.HUNGER].offers_at
+        if person.hunger >= hunger_threshold:
+            return NoticeReadReasonName.BREAKFAST_STATUS_UNCERTAIN
+    return None
+
+
 def _reachable_locations(person, locations, graph):
     return [location for location in locations
             if route_between(graph, person.location.code, location.code) is not None]
 
 
 @transaction.atomic
+@transaction.atomic
 def create_run(*, person_count=12, seed=None, provider=None,
                meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
-               meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS):
+               meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
+               scenario=STORM_HOTEL_SCENARIO):
     run = create_storm_hotel_run(person_count=person_count, seed=seed, provider=provider,
                                  meal_slot_capacity=meal_slot_capacity,
-                                 meal_preparation_seconds=meal_preparation_seconds)
+                                 meal_preparation_seconds=meal_preparation_seconds,
+                                 scenario=scenario)
     freeze_decisions(run)
     return run
 
@@ -596,6 +696,10 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
     if current and current.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
         return current
 
+    latest_guest_notice = next((event for event in run.events.filter(
+        kind=NoticeEventName.POSTED.value).order_by("-sequence")
+        if event.payload.get("board_id") == NOTICE_BOARD_ID
+        and event.payload.get("audience") == "guests"), None)
     locations = list(run.locations.order_by("id"))
     graph = _adjacency(run)
     open_activities_by_person = {
@@ -613,6 +717,11 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                                                     StaffTask.Status.OFFERED))
                  .select_related("target", "owner", "offered_by", "offered_to", "meal_service_location")
                  .order_by("available_at", "code"))
+    notice_report_owner_ids = set(Evidence.objects.filter(
+        run=run, subject_kind="world", subject_code="restaurant",
+        predicate="restaurant_meal_service_report",
+        event__kind=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
+    ).values_list("owner_id", flat=True))
     meal_demand_by_task = {}
     for task in tasks:
         if (task.template_code != StaffWorkName.KITCHEN_PREPARATION.value
@@ -717,6 +826,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         reachable_codes = {location.code for location in visible_locations}
         state = _person_state(person, activity=active_activity, simulation_time=run.simulation_time)
         state.traits.pop(TraitName.COOKING_SKILL.value, None)
+        notice_read_reason = _guest_notice_read_reason(run, person, latest_guest_notice)
         person_room_visits = room_responses_by_person.get(person.pk, [])
         person_room_access = room_access_by_person.get(person.pk, [])
         access_task_codes = {visit["task_id"] for visit in person_room_access}
@@ -724,6 +834,9 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         direct_reports = reports_by_supervisor.get(person.pk, [])
         for task in tasks:
             if task.code in access_task_codes:
+                continue
+            if (task.template_code == StaffWorkName.GUEST_NOTICE_POSTING.value
+                    and person.pk not in notice_report_owner_ids):
                 continue
             if task.status == StaffTask.Status.AVAILABLE:
                 if (task.pk, person.pk) in open_responses:
@@ -792,7 +905,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                                 room_visit_requests=person_room_visits,
                                 room_visit_access=person_room_access,
                                 current_activity=current_activity,
-                                meal_seat_wait=meal_seat_wait, run_seed=run.seed)
+                                meal_seat_wait=meal_seat_wait,
+                                notice_read_reason=notice_read_reason, run_seed=run.seed)
         if not options:
             continue
         if len(options) == 1 and isinstance(options[0], MealSeatWaitOption):
@@ -806,15 +920,15 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         request_id = str(uuid.uuid4())
         candidate_contexts.append((person, state, visible_locations, reachable_codes, person_tasks,
                                    direct_reports, person_room_visits, person_room_access,
-                                   current_activity, meal_seat_wait, request_id))
+                                   current_activity, meal_seat_wait, notice_read_reason, request_id))
     if not candidate_contexts:
         return None
 
     knowledge_by_person = _knowledge_for_people(
-        run, [person for person, _, _, _, _, _, _, _, _, _, _ in candidate_contexts], run.simulation_time,
+        run, [item[0] for item in candidate_contexts], run.simulation_time,
     )
     understanding_evidence_by_person = _current_evidence_for_people(
-        run, [person for person, _, _, _, _, _, _, _, _, _, _ in candidate_contexts], run.simulation_time,
+        run, [item[0] for item in candidate_contexts], run.simulation_time,
     )
     candidates = [(person, build_packet(
         request_id, run.simulation_time, state,
@@ -827,11 +941,13 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         room_visit_access=person_room_access,
         current_activity=current_activity,
         meal_seat_wait=meal_seat_wait,
+        notice_read_reason=notice_read_reason,
         run_seed=run.seed,
         meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
     )) for person, state, visible_locations, reachable_codes, person_tasks, direct_reports,
-           person_room_visits, person_room_access, current_activity, meal_seat_wait, request_id in candidate_contexts]
+           person_room_visits, person_room_access, current_activity, meal_seat_wait,
+           notice_read_reason, request_id in candidate_contexts]
 
     sequence = (current.sequence + 1) if current else 1
     boundary = Boundary.objects.create(run=run, sequence=sequence,
@@ -866,10 +982,13 @@ def _snapshot(run):
         status__in=(MealPreparation.Status.PREPARING, MealPreparation.Status.PAUSED),
     ).select_related("task", "slot__cook", "request__person", "request__activity",
                     "request__service_location", "causal_event").order_by("sequence", "id"))
+    scenario_events, restaurant_meal_service_unavailable_at = _scenario_event_schedule(run)
     return {
         "simulation_time": run.simulation_time,
         "meal_slot_capacity": run.meal_slot_capacity,
         "meal_preparation_seconds": run.meal_preparation_seconds,
+        "scenario_events": scenario_events,
+        "restaurant_meal_service_unavailable_at": restaurant_meal_service_unavailable_at,
         "people": [{"id": person.code, "role": person.role, "job_code": person.job_code,
                     "party_code": person.party_code or None,
                     "staff_schedule_code": person.staff_schedule_code,
@@ -934,6 +1053,8 @@ def _snapshot(run):
                          "causal_decision_id": item.causal_decision_id,
                          "completed_at": item.completed_at, "review_at": item.review_at,
                          "review_decision_id": item.review_decision_id,
+                         "communication_intent": (item.causal_event.payload.get("communication_intent")
+                                                   if item.causal_event_id else None),
                          "responses": task_responses.get(item.pk, [])}
                         for item in run.staff_tasks.filter(status__in=(StaffTask.Status.SCHEDULED,
                                                                       StaffTask.Status.AVAILABLE,
@@ -1535,6 +1656,39 @@ def _apply_boundary(boundary_id):
                     raise DecisionError("stale_meal_seat_wait", "The frozen seat wait is no longer active")
                 option_payload.update({"meal_seat_wait_action": selected.action,
                                        "activity_id": str(activity.pk)})
+            elif isinstance(selected, NoticeReadOption):
+                board = Location.objects.filter(run=run, code="reception").first()
+                latest_notice = run.events.filter(
+                    kind=NoticeEventName.POSTED.value,
+                    payload__board_id=selected.board_id,
+                ).order_by("-sequence").first()
+                route = route_between(graph, person.location.code, "reception")
+                current_reason = _guest_notice_read_reason(run, person, latest_notice)
+                if (person.role != Person.Role.GUEST or board is None or route is None
+                        or "reception" not in person.known_location_codes
+                        or selected.reason_code.value != current_reason
+                        or selected.target_location_id != board.code):
+                    raise DecisionError("stale_notice_read", "The board-reading opportunity has changed")
+                if selected.interrupts_activity is not None:
+                    _interrupt_for_decision(run=run, person=person, request=request,
+                                            context=selected.interrupts_activity,
+                                            sequence=next_event_sequence)
+                    next_event_sequence += 1
+                remaining = route[0]["seconds"] if route else NOTICE_READING_SECONDS
+                activity = Activity.objects.create(
+                    run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+                    activity_code=ActivityName.READ.value, status=Activity.Status.RUNNING,
+                    origin=person.location, target=board, route=route, route_index=0,
+                    stage=ActivityStageName.TRAVEL.value if route else ActivityStageName.SERVICE.value,
+                    created_sequence=next_activity_sequence, started_at=run.simulation_time,
+                    due_at=run.simulation_time + remaining, duration_seconds=NOTICE_READING_SECONDS,
+                    remaining_seconds=remaining, open_token=person.code, causal_decision=request,
+                )
+                next_activity_sequence += 1
+                created += 1
+                option_payload.update({"board_id": selected.board_id,
+                                       "activity_id": str(activity.pk),
+                                       "reason_code": selected.reason_code.value})
             elif isinstance(selected, StaffTaskOfferOption):
                 task = StaffTask.objects.select_for_update().select_related(
                     "target", "owner", "offered_by", "offered_to", "causal_event",
@@ -1962,6 +2116,28 @@ def _apply_boundary(boundary_id):
                         task.status = StaffTask.Status.CLAIMED
                         task.owner = person
                         task.causal_decision = request
+                        if selected.task_code == StaffWorkName.GUEST_NOTICE_POSTING:
+                            intent = selected.communication_intent
+                            if intent is None:
+                                raise DecisionError("notice_intent_missing",
+                                                    "Accepting guest notice work requires a selected claim bundle")
+                            source_evidence = Evidence.objects.filter(
+                                run=run, owner=person, subject_kind="world", subject_code="restaurant",
+                                predicate="restaurant_meal_service_report",
+                                event__kind=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
+                            ).order_by("-learned_at", "-id").first()
+                            if source_evidence is None or not all(
+                                    source_evidence.value.get(claim.value) is True
+                                    for claim in NOTICE_CLAIM_BUNDLES[intent]):
+                                raise DecisionError("notice_source_evidence_missing",
+                                                    "The selected notice claims are not in the manager's report")
+                            option_payload.update({
+                                "communication_intent": intent.value,
+                                "claim_ids": [claim.value for claim in NOTICE_CLAIM_BUNDLES[intent]],
+                                "board_id": "reception-information-board",
+                                "audience": "guests", "word_limit": 24,
+                                "source_event_sequence": source_evidence.event.sequence,
+                            })
                         task.save(update_fields=["status", "owner", "causal_decision"])
                         target = task.target
                         stage = (ActivityStageName.TRAVEL.value if route else
@@ -2048,7 +2224,9 @@ def _apply_boundary(boundary_id):
                     causal_event_sequence=(task.causal_event.sequence if task.causal_event_id else None),
                     causal_decision=request, payload=option_payload.copy(),
                 )
-                if selected.action == StaffWorkActionName.RELEASE:
+                if (selected.action == StaffWorkActionName.RELEASE
+                        or (selected.action == StaffWorkActionName.ACCEPT
+                            and selected.task_code == StaffWorkName.GUEST_NOTICE_POSTING)):
                     task.causal_event = task_event
                     task.save(update_fields=["causal_event"])
                 next_event_sequence += 1
@@ -2060,9 +2238,13 @@ def _apply_boundary(boundary_id):
                         key: value for key, value in person.pressure_deferrals.items() if key != pressure
                     }
                 person.save(update_fields=["intention", "pressure_deferrals"])
+                deferred_task_ids = set()
                 for task_option in (option for option in packet.options
                                     if isinstance(option, StaffWorkOption)
                                     and option.action == StaffWorkActionName.ACCEPT):
+                    if task_option.task_id in deferred_task_ids:
+                        continue
+                    deferred_task_ids.add(task_option.task_id)
                     if task_option.task_id != getattr(selected, "task_id", None):
                         if task_option.commitment != StaffWorkCommitmentName.SHIFT_DUTY:
                             continue
@@ -2248,6 +2430,127 @@ def resolve_decisions(run):
     return {"applied": True, "waiting_for_provider": False, "activities_started": started}
 
 
+def _prepare_completed_notice_generation(run, result):
+    """Generate text outside the persistence transaction and attach it to this engine step."""
+    for event in list(result.get("events", [])):
+        if (event.get("kind") != StaffWorkEventName.COMPLETED.value
+                or event.get("task_code") != StaffWorkName.GUEST_NOTICE_POSTING.value):
+            continue
+        task = run.staff_tasks.select_related("causal_event").get(code=event["task_id"])
+        existing_posts = run.events.filter(
+            kind=NoticeEventName.POSTED.value, payload__task_id=task.code,
+        ).order_by("sequence")
+        existing_post = existing_posts.first()
+        if existing_post is not None:
+            if (existing_posts.count() != 1
+                    or existing_post.payload.get("notice_id") != f"{task.code}:posted"
+                    or existing_post.payload.get("board_id") != NOTICE_BOARD_ID
+                    or not run.events.filter(
+                        kind=StaffWorkEventName.COMPLETED.value,
+                        payload__task_id=task.code,
+                    ).exists()):
+                raise DecisionError("notice_post_conflict",
+                                    "The task already has an inconsistent or duplicate posted notice")
+            event["_skip_persist"] = True
+            event.pop("notice_result", None)
+            continue
+        person = run.people.get(code=event["person_id"])
+        intent = NoticeIntentName(event.get("communication_intent")
+                                  or (task.causal_event.payload.get("communication_intent")
+                                      if task.causal_event_id else ""))
+        source_evidence = Evidence.objects.filter(
+            run=run, owner=person, subject_kind="world", subject_code="restaurant",
+            predicate="restaurant_meal_service_report",
+            event__kind=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
+        ).order_by("-learned_at", "-id").first()
+        if (source_evidence is None or not all(
+                source_evidence.value.get(claim.value) is True
+                for claim in NOTICE_CLAIM_BUNDLES[intent])):
+            raise DecisionError("notice_source_evidence_missing",
+                                "The notice wording request is not grounded in the manager's report")
+        claims = [NOTICE_CLAIM_TEXT[claim] for claim in NOTICE_CLAIM_BUNDLES[intent]]
+        try:
+            generated = generate_notice(claims)
+        except NoticeGenerationError as error:
+            event["kind"] = StaffWorkEventName.PAUSED.value
+            event["outcome"] = "Notice wording failed; the manager retains the owned task."
+            task_state = next(item for item in result["staff_tasks"] if item["id"] == task.code)
+            task_state.update({"status": StaffWorkStatusName.PAUSED.value,
+                               "owner_person_id": person.code, "completed_at": None,
+                               "review_at": None, "review_decision_id": None})
+            activity = next(item for item in result["activities"]
+                            if str(item["id"]) == str(event["activity_id"]))
+            activity.update({"status": ActivityStatusName.INTERRUPTED.value,
+                             "remaining_seconds": activity["duration_seconds"],
+                             "open_token": None})
+            activity.pop("completed_at", None)
+            result["events"].append({
+                "kind": NoticeEventName.GENERATION_FAILED.value,
+                "time": event["time"], "person_id": person.code,
+                "actor_ids": [person.code], "location_id": task.target.code,
+                "causal_event_sequence": (task.causal_event.sequence if task.causal_event_id else None),
+                "task_id": task.code, "intent": intent.value,
+                "claim_ids": [claim.value for claim in NOTICE_CLAIM_BUNDLES[intent]],
+                "source_event_sequence": (task.causal_event.payload.get("source_event_sequence")
+                                           if task.causal_event_id else source_evidence.event.sequence),
+                "failure": error.as_payload(),
+            })
+        else:
+            event["notice_result"] = generated.as_payload()
+
+
+def _prepare_completed_notice_interpretations(run, result):
+    """Read the board state persisted when this advance began, before same-time posts."""
+    for event in result.get("events", []):
+        if event.get("kind") != ActivityEventName.COMPLETED.value:
+            continue
+        activity = run.activities.select_related("causal_decision", "person").filter(
+            pk=event.get("activity_id"), activity_code=ActivityName.READ.value,
+            target__code="reception",
+        ).first()
+        if activity is None or activity.person.role != Person.Role.GUEST:
+            continue
+        request = activity.causal_decision
+        if request is None:
+            continue
+        packet = DecisionPacket.model_validate(request.packet)
+        selected = next((option for option in packet.options
+                         if option.id == (request.answer or {}).get("option_id")), None)
+        if not isinstance(selected, NoticeReadOption):
+            continue
+        notice = run.events.filter(kind=NoticeEventName.POSTED.value,
+                                   payload__board_id=NOTICE_BOARD_ID).order_by("-sequence").first()
+        if notice is None:
+            event["notice_read_result"] = {"reader_code": activity.person.code,
+                                           "notice_event_sequence": None, "text": "",
+                                           "interpretation": None, "failure": None}
+            continue
+        relevant = Evidence.objects.filter(
+            run=run, owner=activity.person,
+            predicate=EvidencePredicate.ACTIVITY_OUTCOME.value,
+        ).order_by("-learned_at", "-id").values_list("value", flat=True)
+        meal_windows = request.packet.get("meal_service_windows", {})
+        breakfast = meal_windows.get("breakfast", {})
+        reader_context = ([breakfast["meaning"]]
+                          if selected.reason_code == NoticeReadReasonName.BREAKFAST_STATUS_UNCERTAIN
+                          and isinstance(breakfast, dict) and breakfast.get("meaning") else [])
+        if any(
+            isinstance(value, dict) and value.get("reason_code") == "meal_service_unavailable"
+            for value in relevant
+        ):
+            reader_context.append("You tried to obtain a meal and service was unavailable.")
+        try:
+            interpretation = interpret_notice(notice.payload["text"], reader_context)
+            value = {"reader_code": activity.person.code,
+                     "notice_event_sequence": notice.sequence, "text": notice.payload["text"],
+                     "interpretation": interpretation.as_payload(), "failure": None}
+        except NoticeGenerationError as error:
+            value = {"reader_code": activity.person.code,
+                     "notice_event_sequence": notice.sequence, "text": notice.payload["text"],
+                     "interpretation": None, "failure": error.as_payload()}
+        event["notice_read_result"] = value
+
+
 def advance_run(run):
     run.refresh_from_db()
     _require_current_ruleset(run)
@@ -2258,6 +2561,25 @@ def advance_run(run):
         raise DecisionError("decision_pending", "Resolve the frozen decision boundary before advancing")
     source_revision = run.revision
     result = advance_to_next_boundary(_snapshot(run))
+    _prepare_completed_notice_generation(run, result)
+    replayed_notice_events = [
+        item for item in result.get("events", [])
+        if item.get("kind") == StaffWorkEventName.COMPLETED.value
+        and item.get("task_code") == StaffWorkName.GUEST_NOTICE_POSTING.value
+        and item.get("_skip_persist")
+    ]
+    if replayed_notice_events:
+        if any(item.get("kind") == StaffWorkEventName.COMPLETED.value
+               and item.get("task_code") == StaffWorkName.GUEST_NOTICE_POSTING.value
+               and not item.get("_skip_persist") for item in result.get("events", [])):
+            raise DecisionError("notice_post_conflict",
+                                "A replay boundary cannot mix applied and unapplied notice tasks")
+        if result["simulation_time"] > run.simulation_time:
+            raise DecisionError("notice_post_conflict",
+                                "The posted notice exists after the replayed engine boundary")
+        return {"simulation_time": run.simulation_time, "event_count": 0,
+                "new_decisions": 0, "no_future_work": False, "replayed": True}
+    _prepare_completed_notice_interpretations(run, result)
     if result.get("no_future_work"):
         with transaction.atomic():
             current_run = Run.objects.select_for_update().get(pk=run.pk)
@@ -2342,12 +2664,15 @@ def advance_run(run):
         available_event_sequences = {}
         task_causal_event_sequences = {}
         for item in result["events"]:
+            if item.get("_skip_persist"):
+                continue
             person = people_by_code.get(item.get("person_id"))
             if item["kind"] in (ActivityEventName.COMPLETED.value, ActivityEventName.INTERRUPTED.value,
                                  ActivityEventName.FAILED.value,
                                  "pressure_threshold_reached", "intention_completed",
                                  PressureDeferralEventName.REVIEW_DUE.value,
-                                  StaffWorkEventName.COMPLETED.value, StaffWorkEventName.REVIEW_DUE.value,
+                                 StaffWorkEventName.COMPLETED.value, StaffWorkEventName.PAUSED.value,
+                                 StaffWorkEventName.REVIEW_DUE.value,
                                   StaffWorkEventName.OFFER_EXPIRED.value,
                                   RoomVisitEventName.DEADLINE_REACHED.value,
                                   MealServiceEventName.SEAT_WAIT_EXPIRED.value):
@@ -2409,10 +2734,15 @@ def advance_run(run):
                                     or (activity.causal_decision_id if activity else None)),
                 payload={key: value for key, value in item.items()
                          if key not in ("kind", "time", "person_id", "actor_ids", "location_id",
-                                        "causal_event_sequence", "offer_decision_id")},
+                                        "causal_event_sequence", "offer_decision_id", "notice_result",
+                                        "notice_read_result")},
             ))
             if item["kind"] == StaffWorkEventName.AVAILABLE.value:
                 available_event_sequences[item["task_id"]] = next_event_sequence
+            elif item["kind"] == ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value:
+                recipient_code = item.get("recipient_code")
+                affected.add(recipient_code)
+                independently_affected.add(recipient_code)
             elif item["kind"] == StaffWorkEventName.OFFER_EXPIRED.value:
                 task_causal_event_sequences[item["task_id"]] = next_event_sequence
                 if (item.get("outcome") == StaffTaskOfferExpiryOutcomeName.RETURNED_TO_AVAILABLE.value
@@ -2437,6 +2767,125 @@ def advance_run(run):
                     next_event_sequence += 1
             next_event_sequence += 1
         WorldEvent.objects.bulk_create(event_rows)
+        for item in result["events"]:
+            read = item.get("notice_read_result")
+            if read is None:
+                continue
+            completion = current_run.events.filter(
+                sequence__gte=boundary_first_event_sequence,
+                kind=ActivityEventName.COMPLETED.value,
+                payload__activity_id=item["activity_id"],
+            ).order_by("sequence").first()
+            if completion is None:
+                raise ValueError("A notice read requires its persisted activity completion event")
+            reader = people_by_code[read["reader_code"]]
+            notice_event = (current_run.events.filter(sequence=read["notice_event_sequence"]).first()
+                            if read["notice_event_sequence"] is not None else None)
+            read_event = WorldEvent.objects.create(
+                run=current_run,
+                sequence=(current_run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+                simulation_time=item["time"], kind=NoticeEventName.READ.value,
+                actors=[reader.code], location=locations_by_code["reception"],
+                causal_event_sequence=completion.sequence,
+                causal_decision=completion.causal_decision,
+                payload={"board_id": NOTICE_BOARD_ID, "reader_code": reader.code,
+                         "notice_event_sequence": read["notice_event_sequence"],
+                         "text": read["text"], "interpretation": read["interpretation"],
+                         "failure": read["failure"]},
+            )
+            interpretation = read["interpretation"]
+            if interpretation is not None:
+                Evidence.objects.create(
+                    run=current_run, owner=reader, subject_kind=EvidenceSubjectKind.EVENT.value,
+                    subject_code=(f"notice:{notice_event.sequence}" if notice_event else "empty-board"),
+                    predicate="notice_interpretation",
+                    value={"text": read["text"], **interpretation},
+                    kind=EvidenceKind.OBSERVED.value, source="notice_read_interpretation",
+                    learned_at=item["time"], effective_at=item["time"], event=read_event,
+                )
+        for item in result["events"]:
+            generation = item.get("notice_result")
+            if generation is None:
+                continue
+            completion = current_run.events.filter(
+                sequence__gte=boundary_first_event_sequence,
+                kind=StaffWorkEventName.COMPLETED.value,
+                payload__task_id=item["task_id"],
+            ).order_by("sequence").first()
+            if completion is None:
+                raise ValueError("A posted notice requires its persisted task completion event")
+            task = current_run.staff_tasks.select_related("causal_event").get(code=item["task_id"])
+            WorldEvent.objects.create(
+                run=current_run,
+                sequence=(current_run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+                simulation_time=item["time"], kind=NoticeEventName.POSTED.value,
+                actors=[item["person_id"]], location=locations_by_code["reception"],
+                causal_event_sequence=completion.sequence,
+                causal_decision=completion.causal_decision,
+                payload={
+                    "notice_id": f"{task.code}:posted",
+                    "task_id": task.code,
+                    "board_id": "reception-information-board",
+                    "audience": "guests",
+                    "text": generation["text"],
+                    "claim_ids": list(task.causal_event.payload.get("claim_ids", []))
+                    if task.causal_event_id else [],
+                    "source_event_sequence": task.causal_event.payload.get("source_event_sequence")
+                    if task.causal_event_id else None,
+                    "generation": generation,
+                },
+            )
+        for item in result["events"]:
+            if item["kind"] != ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value:
+                continue
+            manager = people_by_code.get(item.get("recipient_code"))
+            reporter = people_by_code.get(item.get("reporter_code"))
+            pending_report_event = next((event for event in event_rows
+                                         if event.kind == ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value
+                                         and event.simulation_time == item["time"]
+                                         and manager is not None and manager.code in event.actors), None)
+            report_event = (WorldEvent.objects.get(run=current_run, sequence=pending_report_event.sequence)
+                            if pending_report_event is not None else None)
+            if (manager is None or manager.role != Person.Role.STAFF
+                    or manager.job_code != StaffJobName.HOTEL_MANAGER.value
+                    or reporter is None or reporter.job_code != StaffJobName.HEAD_CHEF.value
+                    or report_event is None):
+                raise ValueError("The injected Head Chef report must name its manager recipient and source")
+            claims = item.get("claims")
+            expected_claims = {
+                "restaurant_meal_service_unavailable": True,
+                "head_chef_reported_food_shortage": True,
+                "reopening_time_unknown": True,
+            }
+            if claims != expected_claims or item.get("effective_at") >= item["time"]:
+                raise ValueError("The injected Head Chef report has invalid claims or effective time")
+            evidence, _ = Evidence.objects.get_or_create(
+                run=current_run, owner=manager, event=report_event,
+                subject_kind="world", subject_code="restaurant",
+                predicate="restaurant_meal_service_report",
+                defaults={"value": claims, "kind": EvidenceKind.REPORTED.value,
+                          "source": "head_chef_report", "learned_at": item["time"],
+                          "effective_at": item["effective_at"]},
+            )
+            if evidence.value != claims or evidence.event_id != report_event.pk:
+                raise DecisionError("report_evidence_conflict", "The manager's saved report evidence conflicts")
+            task, created_task = StaffTask.objects.get_or_create(
+                run=current_run, code="notice:breakfast-stockout:day-1",
+                defaults={
+                    "template_code": StaffWorkName.GUEST_NOTICE_POSTING.value,
+                    "status": StaffTask.Status.AVAILABLE,
+                    "target": locations_by_code["reception"],
+                    "available_at": item["time"],
+                    "expires_at": item["time"] + SECONDS_PER_DAY,
+                    "causal_event": report_event,
+                },
+            )
+            if (task.template_code != StaffWorkName.GUEST_NOTICE_POSTING.value
+                    or task.target_id != locations_by_code["reception"].pk
+                    or task.causal_event_id != report_event.pk):
+                raise DecisionError("notice_task_conflict", "The saved guest notice task conflicts with its report")
+            affected.add(manager.code)
+            independently_affected.add(manager.code)
         meal_order_items = [item for item in result["events"]
                             if item["kind"] == MealServiceEventName.ORDER_PLACED.value]
         if meal_order_items:
@@ -2621,6 +3070,8 @@ def advance_run(run):
                 open_activity_work_reviews.add(item["person_id"])
             elif item.get("kind") == StaffWorkEventName.AVAILABLE.value:
                 open_activity_work_reviews.update(item.get("actor_ids", []))
+            elif item.get("kind") == ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value:
+                open_activity_work_reviews.add(item.get("recipient_code"))
         available_tasks = [task for task in tasks.values()
                            if task.status == StaffTask.Status.AVAILABLE]
         for person_code in break_closed:
@@ -2641,7 +3092,8 @@ def advance_run(run):
         if not result["events"] and not new_boundary:
             current_run.status = Run.Status.COMPLETE
             current_run.save(update_fields=["status"])
-    return {"simulation_time": result["simulation_time"], "event_count": len(result["events"]),
+    persisted_engine_event_count = sum(not item.get("_skip_persist") for item in result["events"])
+    return {"simulation_time": result["simulation_time"], "event_count": persisted_engine_event_count,
             "new_decisions": new_boundary.decisions.count() if new_boundary else 0,
             "no_future_work": False}
 

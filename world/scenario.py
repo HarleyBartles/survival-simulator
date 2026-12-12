@@ -27,7 +27,7 @@ from world.knowledge import EvidenceKind
 from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER, DecisionProviderCode
 from world.room_inventory import make_room_inventory
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START, STAFF_SERVICE_COVERAGE_WINDOWS,
-                                    STORM_START, STORM_START_EVENT_KEY)
+                                    STORM_START, STORM_START_EVENT_KEY, ScenarioName)
 
 
 START_TIME = LIVE_START
@@ -36,6 +36,9 @@ MAX_PERSON_COUNT = 100
 ROOMS_PER_GUEST_FLOOR = 20
 BEDROOM_SLEEPING_CAPACITY = 3
 BEDROOM_OCCUPANT_CAPACITY = 6
+STORM_HOTEL_SCENARIO = ScenarioName.STORM_HOTEL.value
+INJECTED_BREAKFAST_REPORT_SCENARIO = ScenarioName.INJECTED_BREAKFAST_REPORT.value
+SCENARIO_NAMES = frozenset(item.value for item in ScenarioName)
 
 
 def _scenario_rng(seed, namespace):
@@ -229,7 +232,8 @@ def _ordered_event_specs(event_specs):
 @transaction.atomic
 def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                            meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
-                           meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS):
+                           meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
+                           scenario=STORM_HOTEL_SCENARIO):
     validate_staff_roster()
     if not MINIMUM_PERSON_COUNT <= person_count <= MAX_PERSON_COUNT:
         raise ValueError(f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_PERSON_COUNT}")
@@ -249,7 +253,9 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
         raise ValueError("provider must be selected from the decision provider catalog")
     meal_slot_capacity = normalize_meal_slot_capacity(meal_slot_capacity)
     meal_preparation_seconds = normalize_meal_preparation_seconds(meal_preparation_seconds)
-    run = Run.objects.create(seed=seed, provider=provider,
+    if not isinstance(scenario, str) or scenario not in SCENARIO_NAMES:
+        raise ValueError("scenario must be one of the supported storm-hotel variants")
+    run = Run.objects.create(scenario=scenario, seed=seed, provider=provider,
                              meal_slot_capacity=meal_slot_capacity,
                              meal_preparation_seconds=meal_preparation_seconds,
                              simulation_time=START_TIME,
@@ -284,7 +290,8 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
 
     location_specs = [
         ("lobby", "Lobby", 0, 800, 400, 300, 200, 100, ["read"], {}, ["guest", "staff"], "", "quiet_public"),
-        ("reception", "Reception", 0, 850, 250, 200, 150, 20, [], {}, ["guest", "staff"], "", "quiet_public"),
+        ("reception", "Reception", 0, 850, 250, 200, 150, 20,
+         ["read"], {"read": 4}, ["guest", "staff"], "", "quiet_public"),
         ("manager-office", "Manager's office", 0, 1050, 250, 220, 150, 8, [], {}, ["staff"], "", "staff_only"),
         ("staff-room", "Staff room", 0, 600, 250, 250, 150, 12,
          ["eat", "read", "watch_tv", "rest", ActivityName.DRINK_WATER.value],

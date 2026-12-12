@@ -7,27 +7,108 @@ from django.test import TestCase
 from django.utils import timezone
 from django.urls import reverse
 
-from world.codex import (ActivityKindName, ActivityName, ActivityStageName, CONTRACT_ID, CONTRACT_VERSION,
+from world.codex import (ActivityEventName, ActivityKindName, ActivityName, ActivityStageName,
+                         CONTRACT_ID, CONTRACT_VERSION,
                          ActivityWaitReasonName, MealRequestStatusName, MealServiceEventName, MealWindowName,
-                         MealSeatWaitOption, RoomVisitEventName, StaffWorkEventName, StaffWorkName)
+                         MealSeatWaitOption, NoticeEventName, RoomVisitEventName, ScenarioEventName,
+                         StaffWorkEventName, StaffWorkName, NoticeIntentName)
+from world.communication import (NoticeGenerationAttempt, NoticeGenerationError,
+                                 NoticeGenerationResult, NoticeInterpretationResult)
+from world.engine import advance_to_next_boundary
 from world.map_layout import SELECTED_MARKER_RADIUS, grid_capacity, marker_grid_for
 from world.models import (Activity, Boundary, DecisionRequest, Evidence, MealRequest, Person,
                           RoomVisitRequest, RoomVisitResponse, Run,
                           StaffTask, WorldEvent)
 from world.knowledge import EvidenceKind, EvidencePredicate
 from world.services import (_apply_boundary, _current_evidence_for_people, _knowledge_for_people,
-                            create_room_visit_request, create_run, freeze_decisions, record_corrective_evidence,
+                            _prepare_completed_notice_generation,
+                            _prepare_completed_notice_interpretations,
+                            _scenario_event_schedule,
+                            _snapshot, advance_run, create_room_visit_request, create_run, freeze_decisions,
+                            record_corrective_evidence, resolve_decisions,
                             route_between, DECISION_CLAIM_LEASE)
-from world.scenario import create_storm_hotel_run
+from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO, create_storm_hotel_run)
 from world.test_staff_fixtures import add_kitchen_work_fixture
-from world.scenario_contract import ROOM_VISIT_RESPONSE_WINDOW_SECONDS
+from world.scenario_contract import (INJECTED_BREAKFAST_REPORT_AT, INJECTED_BREAKFAST_STOCKOUT_AT,
+                                     ROOM_VISIT_RESPONSE_WINDOW_SECONDS)
 from world.room_inventory import make_room_inventory
 
 
 MINIMUM_MARKER_CLEARANCE = 2
 
 
+def guest_notice_read_fixture(*, seed, notice_text):
+    run = create_storm_hotel_run(person_count=12, seed=seed, provider="scripted")
+    guest = run.people.get(code="guest-001")
+    guest.hunger = 0.9
+    guest.location = run.locations.get(code="reception")
+    guest.save(update_fields=["hunger", "location"])
+    notice = None
+    if notice_text is not None:
+        notice = WorldEvent.objects.create(
+            run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
+            simulation_time=run.simulation_time, kind=NoticeEventName.POSTED.value,
+            actors=["staff-manager"], location=run.locations.get(code="reception"),
+            payload={"board_id": "reception-information-board", "audience": "guests",
+                     "notice_id": "test-notice", "text": notice_text},
+        )
+    boundary = freeze_decisions(run, person_codes=[guest.code])
+    decision = boundary.decisions.get(person=guest)
+    read_option = next(option for option in decision.packet["options"]
+                       if option["kind"] == "notice_read")
+    decision.answer = {"option_id": read_option["id"]}
+    decision.status = DecisionRequest.Status.ANSWERED
+    decision.save(update_fields=["answer", "status"])
+    _apply_boundary(boundary.pk)
+    activity = Activity.objects.get(run=run, person=guest, activity_code=ActivityName.READ.value)
+    result = _snapshot(run)
+    completed_at = run.simulation_time + 60
+    guest_state = next(item for item in result["people"] if item["id"] == guest.code)
+    guest_state["location_id"] = "reception"
+    activity_state = next(item for item in result["activities"] if item["id"] == activity.pk)
+    activity_state.update({"status": Activity.Status.COMPLETE, "stage": "service",
+                           "route_index": len(activity_state["route"]),
+                           "remaining_seconds": 0, "due_at": completed_at})
+    result.update({"simulation_time": completed_at,
+                   "events": [{"kind": ActivityEventName.COMPLETED.value,
+                               "time": completed_at, "person_id": guest.code,
+                               "activity_id": activity.pk, "activity_code": ActivityName.READ.value,
+                               "location_id": "reception", "outcome": "read"}]})
+    return run, guest, notice, decision, activity, result, completed_at
+
+
 class HotelRunApiTests(TestCase):
+    def test_reopening_preserves_historical_closure_for_later_report_schedule(self):
+        run = create_storm_hotel_run(person_count=12, seed=2206, provider="scripted",
+                                     scenario=INJECTED_BREAKFAST_REPORT_SCENARIO)
+        restaurant = run.locations.get(code="restaurant")
+        first_sequence = run.events.order_by("-sequence").first().sequence + 1
+        closure = WorldEvent.objects.create(
+            run=run, sequence=first_sequence, simulation_time=INJECTED_BREAKFAST_STOCKOUT_AT,
+            kind=ScenarioEventName.RESTAURANT_MEAL_SERVICE_CLOSED.value, location=restaurant,
+            payload={"effective_at": INJECTED_BREAKFAST_STOCKOUT_AT},
+        )
+        WorldEvent.objects.create(
+            run=run, sequence=first_sequence + 1, simulation_time=INJECTED_BREAKFAST_STOCKOUT_AT + 600,
+            kind=ScenarioEventName.RESTAURANT_MEAL_SERVICE_REOPENED.value, location=restaurant,
+            causal_event_sequence=closure.sequence,
+            payload={"effective_at": INJECTED_BREAKFAST_STOCKOUT_AT + 600},
+        )
+        WorldEvent.objects.create(
+            run=run, sequence=first_sequence + 2, simulation_time=INJECTED_BREAKFAST_REPORT_AT,
+            kind=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
+            actors=["staff-head-chef", "staff-manager"], location=run.locations.get(code="manager-office"),
+            causal_event_sequence=closure.sequence,
+            payload={"effective_at": INJECTED_BREAKFAST_STOCKOUT_AT},
+        )
+        run.simulation_time = INJECTED_BREAKFAST_REPORT_AT + 60
+        run.save(update_fields=["simulation_time"])
+
+        scheduled, active_outage_at = _scenario_event_schedule(run)
+
+        self.assertIsNone(active_outage_at)
+        self.assertEqual(scheduled, [])
+
     def test_meal_seat_observation_is_projected_only_for_its_owner(self):
         run = create_run(person_count=20, seed=202612440, provider="scripted")
         person = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
@@ -423,6 +504,614 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("between 12 and 100", response.json()["message"])
         self.assertEqual(Run.objects.count(), 0)
+
+    def test_run_creation_keeps_hotel_variants_explicit_and_defaults_to_ordinary_hotel(self):
+        ordinary = self.client.post(
+            reverse("run-list"), data=json.dumps({"provider": "scripted", "seed": 2201}),
+            content_type="application/json",
+        )
+        prototype = self.client.post(
+            reverse("run-list"), data=json.dumps({"provider": "scripted", "seed": 2202,
+                                                   "scenario": "injected_breakfast_report"}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(ordinary.status_code, 201)
+        self.assertEqual(prototype.status_code, 201)
+        self.assertEqual(ordinary.json()["scenario"], "storm_hotel")
+        self.assertEqual(prototype.json()["scenario"], "injected_breakfast_report")
+        self.assertEqual(Run.objects.get(pk=ordinary.json()["id"]).scenario, "storm_hotel")
+        self.assertEqual(Run.objects.get(pk=prototype.json()["id"]).scenario,
+                         "injected_breakfast_report")
+
+    def test_run_creation_rejects_unknown_scenario_before_persisting(self):
+        response = self.client.post(
+            reverse("run-list"), data=json.dumps({"provider": "scripted", "scenario": "outbreak"}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("supported storm-hotel variants", response.json()["message"])
+        self.assertEqual(Run.objects.count(), 0)
+
+    def test_ordinary_hotel_does_not_inject_shortage_or_create_notice_task(self):
+        run = create_storm_hotel_run(person_count=12, seed=2206, provider="scripted")
+        run.simulation_time = INJECTED_BREAKFAST_REPORT_AT
+        run.save(update_fields=["simulation_time"])
+
+        advance_run(run)
+
+        self.assertFalse(run.events.filter(
+            kind=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
+        ).exists())
+        self.assertFalse(run.staff_tasks.filter(
+            template_code=StaffWorkName.GUEST_NOTICE_POSTING.value,
+        ).exists())
+
+    def test_guest_reads_board_and_learns_only_interpreted_posted_wording(self):
+        run, guest, notice, decision, activity, result, completed_at = guest_notice_read_fixture(
+            seed=2281, notice_text="Breakfast is unavailable until further notice.",
+        )
+        self.assertNotIn("Breakfast is unavailable", json.dumps(decision.packet))
+        interpreted = NoticeInterpretationResult(
+            best_understanding="Breakfast is not currently available.", uncertainty=0.15,
+            provider="ollama", model="qwen3.5:4b", prompt="wording only", fallback_reason="",
+            attempts=(NoticeGenerationAttempt(provider="ollama", model="qwen3.5:4b",
+                                              status="success", text='{"best_understanding":"..."}'),),
+        )
+        with patch("world.services.advance_to_next_boundary", return_value=result), \
+                patch("world.services.interpret_notice", return_value=interpreted) as interpret:
+            advance_run(run)
+
+        interpret.assert_called_once_with(
+            notice.payload["text"],
+            [decision.packet["meal_service_windows"]["breakfast"]["meaning"]],
+        )
+        read_event = run.events.get(kind=NoticeEventName.READ.value)
+        self.assertEqual(read_event.payload["notice_event_sequence"], notice.sequence)
+        self.assertEqual(read_event.payload["text"], notice.payload["text"])
+        self.assertEqual(read_event.causal_event_sequence,
+                         run.events.get(kind=ActivityEventName.COMPLETED.value,
+                                        payload__activity_id=activity.pk).sequence)
+        evidence = Evidence.objects.get(run=run, owner=guest, event=read_event,
+                                        predicate="notice_interpretation")
+        self.assertEqual(evidence.value["best_understanding"],
+                         "Breakfast is not currently available.")
+        self.assertEqual(evidence.value["uncertainty"], 0.15)
+        self.assertEqual(Evidence.objects.filter(run=run, owner=guest,
+                                                 predicate="notice_interpretation").count(), 1)
+        current_boundary = run.boundaries.order_by("-sequence").first()
+        self.assertFalse(any(option["kind"] == "notice_read"
+                             for option in current_boundary.decisions.get(person=guest).packet["options"]))
+
+    def test_empty_board_read_is_recorded_without_interpretation_or_knowledge(self):
+        run, guest, notice, _, _, result, _ = guest_notice_read_fixture(seed=2282, notice_text=None)
+        self.assertIsNone(notice)
+
+        with patch("world.services.advance_to_next_boundary", return_value=result), \
+                patch("world.services.interpret_notice") as interpret:
+            advance_run(run)
+
+        interpret.assert_not_called()
+        read_event = run.events.get(kind=NoticeEventName.READ.value)
+        self.assertIsNone(read_event.payload["notice_event_sequence"])
+        self.assertEqual(read_event.payload["text"], "")
+        self.assertIsNone(read_event.payload["interpretation"])
+        self.assertFalse(Evidence.objects.filter(run=run, owner=guest,
+                                                 predicate="notice_interpretation").exists())
+        boundary = run.boundaries.order_by("-sequence").first()
+        self.assertFalse(any(option["kind"] == "notice_read"
+                             for option in boundary.decisions.get(person=guest).packet["options"]))
+
+    def test_read_at_same_boundary_as_post_sees_pre_boundary_board_state(self):
+        run, _, _, _, _, result, _ = guest_notice_read_fixture(seed=2284, notice_text=None)
+        result["events"].append({
+            "kind": StaffWorkEventName.COMPLETED.value,
+            "time": result["simulation_time"], "person_id": "staff-manager",
+            "task_id": "notice:simultaneous-post", "notice_result": {"text": "Breakfast is closed."},
+        })
+
+        with patch("world.services.interpret_notice") as interpret:
+            _prepare_completed_notice_interpretations(run, result)
+
+        interpret.assert_not_called()
+        read = result["events"][0]["notice_read_result"]
+        self.assertIsNone(read["notice_event_sequence"])
+        self.assertEqual(read["text"], "")
+
+    def test_reception_notice_read_activity_completes_in_the_real_engine(self):
+        run, guest, _, _, activity, _, _ = guest_notice_read_fixture(
+            seed=2285, notice_text="Breakfast is unavailable.",
+        )
+        state = _snapshot(run)
+        for _ in range(10):
+            state = advance_to_next_boundary(state)
+            activity_state = next(item for item in state["activities"] if item["id"] == activity.pk)
+            if activity_state["status"] in (Activity.Status.COMPLETE, Activity.Status.FAILED):
+                break
+
+        self.assertEqual(activity_state["status"], Activity.Status.COMPLETE)
+        self.assertTrue(any(event.get("activity_id") == activity.pk
+                            and event["kind"] == ActivityEventName.COMPLETED.value
+                            for event in state["events"]))
+
+    def test_guest_with_owner_scoped_failed_meal_experience_can_choose_board_read(self):
+        run = create_storm_hotel_run(person_count=12, seed=2286, provider="scripted")
+        guest = run.people.get(code="guest-001")
+        guest.location = run.locations.get(code="reception")
+        guest.hunger = 0.0
+        guest.save(update_fields=["location", "hunger"])
+        failed_attempt = WorldEvent.objects.create(
+            run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
+            simulation_time=run.simulation_time, kind=ActivityEventName.FAILED.value,
+            actors=[guest.code], location=run.locations.get(code="restaurant"),
+            payload={"activity_code": ActivityName.EAT.value,
+                     "reason_code": "meal_service_unavailable"},
+        )
+        Evidence.objects.create(
+            run=run, owner=guest, event=failed_attempt, subject_kind="event",
+            subject_code=f"activity:{failed_attempt.sequence}",
+            predicate=EvidencePredicate.ACTIVITY_OUTCOME.value,
+            value={"activity_code": ActivityName.EAT.value, "outcome": "failed",
+                   "reason_code": "meal_service_unavailable"},
+            kind=EvidenceKind.OBSERVED.value, source="test_guest_experience",
+            learned_at=run.simulation_time, effective_at=run.simulation_time,
+        )
+
+        guest_boundary = freeze_decisions(run, person_codes=[guest.code])
+        guest_options = guest_boundary.decisions.get(person=guest).packet["options"]
+
+        self.assertTrue(any(option["kind"] == "notice_read"
+                            and option["reason_code"] == "service_cause_or_reopening_uncertain"
+                            for option in guest_options))
+
+    def test_guest_without_reception_board_knowledge_cannot_choose_to_read_it(self):
+        run = create_storm_hotel_run(person_count=12, seed=2288, provider="scripted")
+        guest = run.people.get(code="guest-001")
+        guest.hunger = 0.9
+        guest.known_location_codes = [code for code in guest.known_location_codes
+                                      if code != "reception"]
+        guest.save(update_fields=["hunger", "known_location_codes"])
+        WorldEvent.objects.create(
+            run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
+            simulation_time=run.simulation_time, kind=NoticeEventName.POSTED.value,
+            actors=["staff-manager"], location=run.locations.get(code="reception"),
+            payload={"board_id": "reception-information-board", "audience": "guests",
+                     "notice_id": "known-board-only", "text": "Breakfast is unavailable."},
+        )
+
+        boundary = freeze_decisions(run, person_codes=[guest.code])
+
+        self.assertFalse(any(option["kind"] == "notice_read"
+                             for option in boundary.decisions.get(person=guest).packet["options"]))
+
+    def test_manager_can_meet_grounded_need_then_reconsider_available_notice_task(self):
+        run = create_storm_hotel_run(person_count=12, seed=2287, provider="scripted",
+                                     scenario=INJECTED_BREAKFAST_REPORT_SCENARIO)
+        run.simulation_time = INJECTED_BREAKFAST_REPORT_AT
+        run.save(update_fields=["simulation_time"])
+        manager = run.people.get(code="staff-manager")
+        manager.location = run.locations.get(code="lounge")
+        manager.thirst = 0.9
+        manager.save(update_fields=["location", "thirst"])
+        restaurant = run.locations.get(code="restaurant")
+        closure = WorldEvent.objects.create(
+            run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
+            simulation_time=INJECTED_BREAKFAST_STOCKOUT_AT,
+            kind=ScenarioEventName.RESTAURANT_MEAL_SERVICE_CLOSED.value,
+            location=restaurant, payload={"effective_at": INJECTED_BREAKFAST_STOCKOUT_AT},
+        )
+        report = WorldEvent.objects.create(
+            run=run, sequence=closure.sequence + 1, simulation_time=INJECTED_BREAKFAST_REPORT_AT,
+            kind=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
+            actors=["staff-head-chef", manager.code], location=run.locations.get(code="manager-office"),
+            causal_event_sequence=closure.sequence,
+            payload={"claims": {"restaurant_meal_service_unavailable": True,
+                                "head_chef_reported_food_shortage": True,
+                                "reopening_time_unknown": True}},
+        )
+        Evidence.objects.create(
+            run=run, owner=manager, event=report, subject_kind="world", subject_code="restaurant",
+            predicate="restaurant_meal_service_report",
+            value=report.payload["claims"], kind=EvidenceKind.REPORTED.value,
+            source="head_chef_report", learned_at=INJECTED_BREAKFAST_REPORT_AT,
+            effective_at=INJECTED_BREAKFAST_STOCKOUT_AT,
+        )
+        task = StaffTask.objects.create(
+            run=run, code="notice:defer-for-water", template_code=StaffWorkName.GUEST_NOTICE_POSTING.value,
+            status=StaffTask.Status.AVAILABLE, target=run.locations.get(code="reception"),
+            available_at=INJECTED_BREAKFAST_REPORT_AT,
+            expires_at=INJECTED_BREAKFAST_REPORT_AT + 3_600, causal_event=report,
+        )
+
+        first_boundary = freeze_decisions(run, person_codes=[manager.code])
+        first_decision = first_boundary.decisions.get(person=manager)
+        water = next(option for option in first_decision.packet["options"]
+                     if option.get("activity_code") == ActivityName.DRINK_WATER.value)
+        notice_options = [option for option in first_decision.packet["options"]
+                          if option.get("task_code") == StaffWorkName.GUEST_NOTICE_POSTING.value]
+        self.assertEqual(len(notice_options), len(NoticeIntentName))
+        first_decision.answer = {"option_id": water["id"]}
+        first_decision.status = DecisionRequest.Status.ANSWERED
+        first_decision.save(update_fields=["answer", "status"])
+        self.assertEqual(_apply_boundary(first_boundary.pk), 1)
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.AVAILABLE)
+        advance_run(run)
+        resumed_boundary = freeze_decisions(run, person_codes=[manager.code])
+        resumed_options = resumed_boundary.decisions.get(person=manager).packet["options"]
+
+        self.assertTrue(any(option.get("task_id") == task.code
+                            and option.get("action") == "accept" for option in resumed_options))
+        task.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.AVAILABLE)
+
+    def test_failed_notice_interpretation_preserves_read_without_guessing_knowledge(self):
+        run, guest, notice, _, _, result, _ = guest_notice_read_fixture(
+            seed=2283, notice_text="Breakfast service is unavailable.",
+        )
+        failure = NoticeGenerationError(
+            prompt="raw wording plus reader facts", fallback_reason="local_invalid_json",
+            attempts=(NoticeGenerationAttempt(provider="ollama", model="qwen3.5:4b",
+                                              status="invalid", error_code="invalid_interpretation_json"),
+                      NoticeGenerationAttempt(provider="openrouter", model="qwen/qwen3.5-9b",
+                                              status="failed", error_code="provider_error")),
+        )
+
+        with patch("world.services.advance_to_next_boundary", return_value=result), \
+                patch("world.services.interpret_notice", side_effect=failure):
+            advance_run(run)
+
+        read_event = run.events.get(kind=NoticeEventName.READ.value)
+        self.assertEqual(read_event.payload["notice_event_sequence"], notice.sequence)
+        self.assertEqual(read_event.payload["text"], notice.payload["text"])
+        self.assertIsNone(read_event.payload["interpretation"])
+        self.assertEqual(read_event.payload["failure"]["attempts"][0]["error_code"],
+                         "invalid_interpretation_json")
+        self.assertFalse(Evidence.objects.filter(run=run, owner=guest,
+                                                 predicate="notice_interpretation").exists())
+
+    def test_hidden_breakfast_outage_does_not_change_guest_options_or_knowledge(self):
+        ordinary = create_storm_hotel_run(person_count=12, seed=2203, provider="scripted")
+        outage = create_storm_hotel_run(
+            person_count=12, seed=2203, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        simulation_time = INJECTED_BREAKFAST_STOCKOUT_AT + 5 * 60
+        ordinary.simulation_time = simulation_time
+        outage.simulation_time = simulation_time
+        ordinary.save(update_fields=["simulation_time"])
+        outage.save(update_fields=["simulation_time"])
+        outage.events.create(
+            sequence=outage.events.order_by("-sequence").first().sequence + 1,
+            simulation_time=INJECTED_BREAKFAST_STOCKOUT_AT,
+            kind=ScenarioEventName.RESTAURANT_MEAL_SERVICE_CLOSED.value,
+            actors=[], location=outage.locations.get(code="restaurant"),
+            payload={"service_code": "restaurant_guest_meals", "effective_at": INJECTED_BREAKFAST_STOCKOUT_AT},
+        )
+        ordinary_guest = ordinary.people.get(code="guest-001")
+        outage_guest = outage.people.get(code="guest-001")
+        ordinary_guest.hunger = outage_guest.hunger = 0.9
+        ordinary_guest.save(update_fields=["hunger"])
+        outage_guest.save(update_fields=["hunger"])
+
+        ordinary_decision = freeze_decisions(ordinary, person_codes=[ordinary_guest.code]).decisions.get(
+            person=ordinary_guest)
+        outage_decision = freeze_decisions(outage, person_codes=[outage_guest.code]).decisions.get(
+            person=outage_guest)
+
+        self.assertEqual(ordinary_decision.packet["options"], outage_decision.packet["options"])
+        self.assertEqual(ordinary_decision.packet["known_evidence"], outage_decision.packet["known_evidence"])
+        self.assertTrue(any(option.get("activity_code") == ActivityName.EAT.value
+                            for option in outage_decision.packet["options"]))
+        self.assertNotIn(ScenarioEventName.RESTAURANT_MEAL_SERVICE_CLOSED.value,
+                         json.dumps(outage_decision.packet))
+
+    def test_actual_guest_outage_attempt_fails_without_order_and_teaches_only_that_guest(self):
+        run = create_storm_hotel_run(
+            person_count=13, seed=2204, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        run.simulation_time = INJECTED_BREAKFAST_STOCKOUT_AT + 5 * 60
+        run.save(update_fields=["simulation_time"])
+        guest = run.people.get(code="guest-001")
+        other_guest = run.people.get(code="guest-002")
+        restaurant = run.locations.get(code="restaurant")
+        guest.location = restaurant
+        guest.save(update_fields=["location"])
+        activity = Activity.objects.create(
+            run=run, person=guest, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.RUNNING,
+            origin=restaurant, target=restaurant, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value,
+            created_sequence=run.activities.count() + 1,
+            started_at=run.simulation_time, due_at=run.simulation_time + 600,
+            duration_seconds=600, remaining_seconds=600,
+            service_window_code=MealWindowName.BREAKFAST.value, open_token=guest.code,
+        )
+        WorldEvent.objects.create(
+            run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
+            simulation_time=INJECTED_BREAKFAST_STOCKOUT_AT,
+            kind=ScenarioEventName.RESTAURANT_MEAL_SERVICE_CLOSED.value,
+            location=restaurant,
+            payload={"service_code": "restaurant_guest_meals", "effective_at": INJECTED_BREAKFAST_STOCKOUT_AT},
+        )
+
+        advance_run(run)
+
+        failed = WorldEvent.objects.get(run=run, kind=ActivityEventName.FAILED.value,
+                                        payload__activity_id=activity.pk)
+        owner_evidence = Evidence.objects.get(run=run, owner=guest, event=failed,
+                                              predicate=EvidencePredicate.ACTIVITY_OUTCOME.value)
+        self.assertEqual(owner_evidence.value["reason_code"], "meal_service_unavailable")
+        self.assertNotIn("food", json.dumps(owner_evidence.value).casefold())
+        self.assertNotIn("reopen", json.dumps(owner_evidence.value).casefold())
+        self.assertFalse(Evidence.objects.filter(run=run, owner=other_guest, event=failed).exists())
+        self.assertFalse(MealRequest.objects.filter(activity=activity).exists())
+        self.assertFalse(run.events.filter(kind=MealServiceEventName.ORDER_PLACED.value,
+                                           payload__activity_id=activity.pk).exists())
+
+    def test_report_creates_manager_owned_source_evidence_and_atomic_claim_bundle_options(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=2205, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        freeze_decisions(run)
+
+        for _ in range(500):
+            run.refresh_from_db()
+            if run.simulation_time >= INJECTED_BREAKFAST_REPORT_AT:
+                break
+            boundary = run.boundaries.order_by("-sequence").first()
+            if boundary is not None and boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+                resolved = resolve_decisions(run)
+                self.assertTrue(resolved["applied"])
+            advance_run(run)
+        else:
+            self.fail("The real engine did not reach the injected next-day report boundary")
+
+        self.assertEqual(run.simulation_time, INJECTED_BREAKFAST_REPORT_AT)
+        shift_start = next(event for event in run.events.filter(kind="staff_shift_started")
+                           if "staff-manager" in event.actors)
+        report_event = run.events.get(kind=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value)
+        self.assertLess(shift_start.simulation_time, report_event.simulation_time)
+        self.assertEqual(report_event.causal_event_sequence,
+                         run.events.get(kind=ScenarioEventName.RESTAURANT_MEAL_SERVICE_CLOSED.value).sequence)
+        manager = run.people.get(code="staff-manager")
+        evidence = Evidence.objects.get(
+            run=run, owner=manager, event=report_event,
+            predicate="restaurant_meal_service_report",
+        )
+        self.assertEqual(evidence.kind, EvidenceKind.REPORTED.value)
+        self.assertEqual(evidence.source, "head_chef_report")
+        self.assertEqual(evidence.learned_at, INJECTED_BREAKFAST_REPORT_AT)
+        self.assertEqual(evidence.effective_at, INJECTED_BREAKFAST_STOCKOUT_AT)
+        self.assertEqual(evidence.value, report_event.payload["claims"])
+        self.assertEqual(Evidence.objects.filter(event=report_event).count(), 1)
+
+        task = StaffTask.objects.get(run=run, template_code=StaffWorkName.GUEST_NOTICE_POSTING.value)
+        self.assertEqual(task.status, StaffTask.Status.AVAILABLE)
+        self.assertEqual(task.target.code, "reception")
+        manager_decision = run.boundaries.order_by("-sequence").first().decisions.get(person=manager)
+        notice_options = [option for option in manager_decision.packet["options"]
+                          if option.get("task_code") == StaffWorkName.GUEST_NOTICE_POSTING.value
+                          and option.get("action") == "accept"]
+        self.assertEqual({option["communication_intent"] for option in notice_options},
+                         {item.value for item in NoticeIntentName})
+        self.assertEqual({option["task_id"] for option in notice_options}, {task.code})
+        self.assertFalse(any(
+            option.get("task_code") == StaffWorkName.GUEST_NOTICE_POSTING.value
+            for decision in run.boundaries.order_by("-sequence").first().decisions.exclude(person=manager)
+            for option in decision.packet["options"]
+        ))
+        guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        self.assertFalse(Evidence.objects.filter(run=run, owner=guest, event=report_event).exists())
+        self.assertIn("restaurant_meal_service_report",
+                      json.dumps(manager_decision.packet["known_evidence"]))
+
+        chosen = next(option for option in notice_options
+                      if option["communication_intent"] == NoticeIntentName.STATUS_AND_SOURCE.value)
+        for decision in run.boundaries.order_by("-sequence").first().decisions.all():
+            answer_option = (chosen if decision.person_id == manager.pk else decision.packet["options"][0])
+            decision.answer = {"option_id": answer_option["id"]}
+            decision.status = DecisionRequest.Status.ANSWERED
+            decision.save(update_fields=["answer", "status"])
+        _apply_boundary(manager_decision.boundary_id)
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(task.owner_id, manager.pk)
+        self.assertEqual(task.causal_event.payload["communication_intent"],
+                         NoticeIntentName.STATUS_AND_SOURCE.value)
+        self.assertEqual(task.causal_event.payload["claim_ids"], [
+            "restaurant_meal_service_unavailable", "head_chef_reported_food_shortage",
+        ])
+        self.assertEqual(task.causal_event.causal_event_sequence, report_event.sequence)
+
+        activity = task.activities.get(status=Activity.Status.RUNNING)
+        base_result = {
+            "simulation_time": run.simulation_time + 900,
+            "staff_tasks": [{"id": task.code, "status": "complete", "owner_person_id": None,
+                             "completed_at": run.simulation_time + 900}],
+            "activities": [{"id": activity.pk, "status": "complete", "stage": "service",
+                            "duration_seconds": activity.duration_seconds,
+                            "remaining_seconds": 0, "open_token": None,
+                            "completed_at": run.simulation_time + 900}],
+            "events": [{"kind": StaffWorkEventName.COMPLETED.value,
+                         "time": run.simulation_time + 900, "person_id": manager.code,
+                         "activity_id": activity.pk, "task_id": task.code,
+                         "task_code": StaffWorkName.GUEST_NOTICE_POSTING.value,
+                         "communication_intent": chosen["communication_intent"],
+                         "outcome": "notice complete", "location_id": "reception"}],
+        }
+        before_generation_time = run.simulation_time
+        generation = NoticeGenerationResult(
+            text="Breakfast is unavailable. The Head Chef reports a shortage.",
+            provider="ollama", model="qwen3.5:4b", prompt="selected claims only",
+            fallback_reason="",
+            attempts=(NoticeGenerationAttempt(provider="ollama", model="qwen3.5:4b",
+                                              status="success", text="Breakfast is unavailable."),),
+        )
+        with patch("world.services.generate_notice", return_value=generation) as generate:
+            generated_result = json.loads(json.dumps(base_result))
+            _prepare_completed_notice_generation(run, generated_result)
+        self.assertEqual(run.simulation_time, before_generation_time)
+        self.assertEqual(generate.call_args.args[0], [
+            "The restaurant cannot serve breakfast.",
+            "The kitchen has run out of food.",
+        ])
+        self.assertEqual(generated_result["events"][0]["notice_result"]["model"], "qwen3.5:4b")
+
+        failure = NoticeGenerationError(
+            prompt="selected claims only", fallback_reason="local_provider_error;hosted_provider_error",
+            attempts=(NoticeGenerationAttempt(provider="ollama", model="qwen3.5:4b",
+                                              status="failed", error_code="provider_error"),),
+        )
+        failed_result = json.loads(json.dumps(base_result))
+        with patch("world.services.generate_notice", side_effect=failure):
+            _prepare_completed_notice_generation(run, failed_result)
+        self.assertEqual(failed_result["staff_tasks"][0]["status"], "paused")
+        self.assertEqual(failed_result["staff_tasks"][0]["owner_person_id"], manager.code)
+        self.assertEqual(failed_result["activities"][0]["status"], Activity.Status.INTERRUPTED)
+        self.assertEqual(failed_result["events"][0]["kind"], StaffWorkEventName.PAUSED.value)
+        self.assertEqual(failed_result["events"][1]["kind"], NoticeEventName.GENERATION_FAILED.value)
+
+        engine_result = json.loads(json.dumps(_snapshot(run)))
+        completed_at = run.simulation_time + 900
+        manager_state = next(item for item in engine_result["people"] if item["id"] == manager.code)
+        manager_state["location_id"] = "reception"
+        task_state = next(item for item in engine_result["staff_tasks"] if item["id"] == task.code)
+        task_state.update({"status": "complete", "owner_person_id": None,
+                           "completed_at": completed_at, "review_at": None,
+                           "review_decision_id": None})
+        activity_state = next(item for item in engine_result["activities"]
+                              if item["id"] == activity.pk)
+        activity_state.update({"status": Activity.Status.COMPLETE, "stage": "service",
+                               "route_index": len(activity_state["route"]),
+                               "remaining_seconds": 0, "due_at": completed_at})
+        engine_result.update({"simulation_time": completed_at,
+                              "events": [{"kind": StaffWorkEventName.COMPLETED.value,
+                                          "time": completed_at, "person_id": manager.code,
+                                          "activity_id": activity.pk, "task_id": task.code,
+                                          "task_code": StaffWorkName.GUEST_NOTICE_POSTING.value,
+                                          "communication_intent": chosen["communication_intent"],
+                                          "outcome": "The manager's guest notice was posted at reception.",
+                                          "location_id": "reception"}]})
+
+        failed_engine_result = json.loads(json.dumps(engine_result))
+        with patch("world.services.advance_to_next_boundary", return_value=failed_engine_result), \
+                patch("world.services.generate_notice", side_effect=failure):
+            advance_run(run)
+
+        run.refresh_from_db()
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.PAUSED)
+        self.assertEqual(task.owner_id, manager.pk)
+        self.assertEqual(activity.status, Activity.Status.INTERRUPTED)
+        self.assertFalse(run.events.filter(kind=NoticeEventName.POSTED.value).exists())
+        self.assertTrue(run.events.filter(kind=NoticeEventName.GENERATION_FAILED.value,
+                                          payload__task_id=task.code).exists())
+
+        retry_boundary = run.boundaries.order_by("-sequence").first()
+        retry_decisions = list(retry_boundary.decisions.select_related("person"))
+        retry_manager_decision = next(item for item in retry_decisions if item.person_id == manager.pk)
+        resume = next(option for option in retry_manager_decision.packet["options"]
+                      if option.get("task_id") == task.code and option.get("action") == "resume")
+        for decision in retry_decisions:
+            option = (resume if decision.person_id == manager.pk else decision.packet["options"][0])
+            decision.answer = {"option_id": option["id"]}
+            decision.status = DecisionRequest.Status.ANSWERED
+            decision.save(update_fields=["answer", "status"])
+        self.assertEqual(_apply_boundary(retry_boundary.pk), 1)
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(task.owner_id, manager.pk)
+        self.assertEqual(activity.status, Activity.Status.RUNNING)
+
+        engine_result = json.loads(json.dumps(_snapshot(run)))
+        completed_at = run.simulation_time + 900
+        manager_state = next(item for item in engine_result["people"] if item["id"] == manager.code)
+        manager_state["location_id"] = "reception"
+        task_state = next(item for item in engine_result["staff_tasks"] if item["id"] == task.code)
+        task_state.update({"status": "complete", "owner_person_id": None,
+                           "completed_at": completed_at, "review_at": None,
+                           "review_decision_id": None})
+        activity_state = next(item for item in engine_result["activities"]
+                              if item["id"] == activity.pk)
+        activity_state.update({"status": Activity.Status.COMPLETE, "stage": "service",
+                               "route_index": len(activity_state["route"]),
+                               "remaining_seconds": 0, "due_at": completed_at})
+        engine_result.update({"simulation_time": completed_at,
+                              "events": [{"kind": StaffWorkEventName.COMPLETED.value,
+                                          "time": completed_at, "person_id": manager.code,
+                                          "activity_id": activity.pk, "task_id": task.code,
+                                          "task_code": StaffWorkName.GUEST_NOTICE_POSTING.value,
+                                          "communication_intent": chosen["communication_intent"],
+                                          "outcome": "The manager's guest notice was posted at reception.",
+                                          "location_id": "reception"}]})
+        before_generation_time = run.simulation_time
+        with patch("world.services.advance_to_next_boundary", return_value=engine_result), \
+                patch("world.services.generate_notice", return_value=generation) as generate:
+            advance_run(run)
+
+        self.assertEqual(generate.call_count, 1)
+        run.refresh_from_db()
+        self.assertEqual(run.simulation_time, completed_at)
+        task.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.COMPLETE)
+        posted = run.events.get(kind=NoticeEventName.POSTED.value)
+        completion = run.events.get(kind=StaffWorkEventName.COMPLETED.value,
+                                     payload__task_id=task.code)
+        self.assertEqual(posted.payload["text"], generation.text)
+        self.assertEqual(posted.payload["claim_ids"], task.causal_event.payload["claim_ids"])
+        self.assertEqual(posted.payload["source_event_sequence"], report_event.sequence)
+        self.assertEqual(posted.location.code, "reception")
+        self.assertEqual(posted.causal_event_sequence, completion.sequence)
+
+        pending_boundary = run.boundaries.order_by("-sequence").first()
+        if pending_boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+            resolve_decisions(run)
+        advance_run(run)
+        run.refresh_from_db()
+        self.assertGreater(run.simulation_time, completed_at)
+        manager.refresh_from_db()
+        activity.refresh_from_db()
+        newer_state = {
+            "simulation_time": run.simulation_time,
+            "revision": run.revision,
+            "manager_location": manager.location_id,
+            "manager_hunger": manager.hunger,
+            "activity_status": activity.status,
+            "activity_remaining": activity.remaining_seconds,
+            "task_status": task.status,
+        }
+        with patch("world.services.advance_to_next_boundary", return_value=engine_result), \
+                patch("world.services.generate_notice") as replay_generate:
+            replay_result = advance_run(run)
+
+        replay_generate.assert_not_called()
+        run.refresh_from_db()
+        manager.refresh_from_db()
+        activity.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual({
+            "simulation_time": run.simulation_time,
+            "revision": run.revision,
+            "manager_location": manager.location_id,
+            "manager_hunger": manager.hunger,
+            "activity_status": activity.status,
+            "activity_remaining": activity.remaining_seconds,
+            "task_status": task.status,
+        }, newer_state)
+        self.assertTrue(replay_result["replayed"])
+        self.assertEqual(replay_result["event_count"], 0)
+        self.assertEqual(run.events.filter(kind=NoticeEventName.POSTED.value,
+                                           payload__task_id=task.code).count(), 1)
+        self.assertEqual(run.events.filter(kind=StaffWorkEventName.COMPLETED.value,
+                                           payload__task_id=task.code).count(), 1)
 
     def test_frozen_packets_summarize_only_the_decision_owners_road_knowledge(self):
         run = create_run(person_count=12, seed=19, provider="scripted")
