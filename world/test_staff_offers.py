@@ -341,6 +341,76 @@ class StaffTaskOfferPacketTests(TestCase):
         accepted_event = run.events.get(kind=StaffWorkEventName.OFFER_ACCEPTED.value)
         self.assertEqual(task.causal_event_id, accepted_event.pk)
 
+    def test_offered_meal_task_without_remaining_demand_expires_and_releases_offer(self):
+        run = create_storm_hotel_run(person_count=20, seed=202612121, provider="scripted")
+        run.simulation_time = 17 * 3_600
+        run.save(update_fields=["simulation_time"])
+        guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        restaurant = run.locations.get(code="restaurant")
+        guest.location = restaurant
+        guest.save(update_fields=["location"])
+        activity = Activity.objects.create(
+            run=run, person=guest, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
+            origin=restaurant, target=restaurant, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=900,
+            started_at=run.simulation_time, due_at=run.simulation_time + 600,
+            duration_seconds=600, remaining_seconds=600,
+            service_window_code=MealWindowName.DINNER.value,
+        )
+        source_event = WorldEvent.objects.create(
+            run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
+            simulation_time=run.simulation_time, kind=MealServiceEventName.ORDER_PLACED.value,
+            actors=[guest.code], location=restaurant,
+            payload={"activity_id": str(activity.pk), "service_window": MealWindowName.DINNER.value},
+        )
+        request = MealRequest.objects.create(
+            run=run, person=guest, activity=activity, service_location=restaurant,
+            service_window=MealWindowName.DINNER.value, requested_at=run.simulation_time,
+            sequence=1, status=MealRequestStatusName.PENDING.value, causal_event=source_event,
+        )
+        self.assertIn("staff-cook-1", _ensure_meal_work(run))
+        task = run.staff_tasks.get(meal_service_location=restaurant)
+        chef = run.people.get(code="staff-head-chef")
+        cook = run.people.get(code="staff-cook-1")
+
+        offer_boundary = freeze_decisions(run, person_codes=[chef.code])
+        chef_decision = offer_boundary.decisions.get(person=chef)
+        offer = next(option for option in chef_decision.packet["options"]
+                     if option["kind"] == "staff_task_offer"
+                     and option["action"] == StaffTaskOfferActionName.OFFER.value
+                     and option["task_id"] == task.code
+                     and option["target_person_id"] == cook.code)
+        self._answer(chef_decision, offer)
+        _apply_boundary(offer_boundary.pk)
+
+        request.status = MealRequestStatusName.CANCELLED.value
+        request.save(update_fields=["status"])
+        accepted_boundary = run.boundaries.order_by("-sequence").first()
+        cook_decision = accepted_boundary.decisions.get(person=cook)
+        accept = next(option for option in cook_decision.packet["options"]
+                      if option["kind"] == "staff_task_offer"
+                      and option["action"] == StaffTaskOfferActionName.ACCEPT.value
+                      and option["task_id"] == task.code)
+        self._answer(cook_decision, accept)
+
+        _apply_boundary(accepted_boundary.pk)
+
+        task.refresh_from_db()
+        accepted_boundary.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.EXPIRED)
+        self.assertIsNone(task.owner_id)
+        self.assertIsNone(task.offered_by_id)
+        self.assertIsNone(task.offered_to_id)
+        self.assertIsNone(task.offer_expires_at)
+        self.assertFalse(task.activities.exists())
+        self.assertFalse(MealPreparation.objects.filter(request=request).exists())
+        self.assertEqual(accepted_boundary.status, Boundary.Status.APPLIED)
+        conflict = run.events.get(kind=StaffWorkEventName.CLAIM_CONFLICT.value,
+                                  causal_decision=cook_decision)
+        self.assertEqual(conflict.payload["conflict_reason"],
+                         StaffTaskOfferConflictName.TASK_UNAVAILABLE.value)
+
     def test_supervisor_offer_reserves_task_without_claim_and_notifies_idle_recipient(self):
         chef = self.run.people.get(code="staff-head-chef")
         task = self.run.staff_tasks.get(code="kitchen_preparation:001")
