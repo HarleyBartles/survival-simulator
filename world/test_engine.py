@@ -59,6 +59,131 @@ def staff_schedule_snapshot(now, schedule_codes, staff_tasks=None):
 
 
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_restaurant_claims_smallest_fitting_free_table_then_next_table(self):
+        now = 18 * 3_600
+        state = {
+            "simulation_time": now,
+            "people": [
+                {"id": f"guest-{index}", "role": "guest", "location_id": "restaurant",
+                 "traits": {"patience": 0.5},
+                 "needs": {"hunger": 0.8, "thirst": 0.0, "fatigue": 0.0,
+                           "recreation": 0.0, "danger": 0.0}}
+                for index in (1, 2)
+            ],
+            "locations": [{"id": "restaurant", "activities": ["eat"],
+                           "capacities": {"eat": 6}}],
+            "connections": [],
+            "restaurant_tables": [
+                {"code": "table-four", "seat_capacity": 4},
+                {"code": "table-two", "seat_capacity": 2},
+            ],
+            "restaurant_table_claims": [],
+            "activities": [
+                {"id": index, "person_id": f"guest-{index}", "activity_code": "eat",
+                 "target_location_id": "restaurant", "route": [], "route_index": 0,
+                 "stage": "service", "status": "running", "remaining_seconds": 300,
+                 "duration_seconds": 300, "created_sequence": index,
+                 "started_at": now, "service_window_code": "dinner", "wait_reason": ""}
+                for index in (1, 2)
+            ],
+            "meal_requests": [],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        placed = [event for event in result["events"]
+                  if event["kind"] == MealServiceEventName.ORDER_PLACED.value]
+        self.assertEqual([(item["person_id"], item["table_code"]) for item in placed],
+                         [("guest-1", "table-two"), ("guest-2", "table-four")])
+        self.assertEqual([item["table_claim_code"] for item in result["meal_requests"]],
+                         ["solo-1", "solo-2"])
+
+    def test_restaurant_table_claims_hold_inventory_after_engine_reconstruction(self):
+        now = 18 * 3_600
+        state = {
+            "simulation_time": now,
+            "people": [
+                {"id": f"guest-{index}", "role": "guest", "location_id": "restaurant",
+                 "traits": {"patience": 0.5},
+                 "needs": {"hunger": 0.8, "thirst": 0.0, "fatigue": 0.0,
+                           "recreation": 0.0, "danger": 0.0}}
+                for index in (1, 2)
+            ],
+            "locations": [{"id": "restaurant", "activities": ["eat"],
+                           "capacities": {"eat": 6}}],
+            "connections": [],
+            "restaurant_tables": [
+                {"code": "table-two", "seat_capacity": 2},
+                {"code": "table-four", "seat_capacity": 4},
+            ],
+            "restaurant_table_claims": [{"table_code": "table-two", "cohort_code": "solo-1"}],
+            "activities": [
+                {"id": 1, "person_id": "guest-1", "activity_code": "eat",
+                 "target_location_id": "restaurant", "route": [], "route_index": 0,
+                 "stage": "service", "status": "waiting_resource", "wait_reason": "meal_preparation",
+                 "remaining_seconds": 300, "duration_seconds": 300, "created_sequence": 1,
+                 "started_at": now, "service_window_code": "dinner"},
+                {"id": 2, "person_id": "guest-2", "activity_code": "eat",
+                 "target_location_id": "restaurant", "route": [], "route_index": 0,
+                 "stage": "service", "status": "running", "remaining_seconds": 300,
+                 "duration_seconds": 300, "created_sequence": 2,
+                 "started_at": now, "service_window_code": "dinner", "wait_reason": ""},
+            ],
+            "meal_requests": [{"activity_id": "1", "status": "pending",
+                               "service_window": "dinner", "service_location_code": "restaurant",
+                               "table_code": "table-two", "table_claim_code": "solo-1"}],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        placed = [event for event in result["events"]
+                  if event["kind"] == MealServiceEventName.ORDER_PLACED.value]
+        self.assertEqual([(item["person_id"], item["table_code"]) for item in placed],
+                         [("guest-2", "table-four")])
+
+    def test_completed_diner_releases_table_to_waiting_diner_in_same_boundary(self):
+        now = 18 * 3_600
+        state = {
+            "simulation_time": now,
+            "people": [
+                {"id": f"guest-{index}", "role": "guest", "location_id": "restaurant",
+                 "traits": {"patience": 0.5},
+                 "needs": {"hunger": 0.8, "thirst": 0.0, "fatigue": 0.0,
+                           "recreation": 0.0, "danger": 0.0}}
+                for index in (1, 2)
+            ],
+            "locations": [{"id": "restaurant", "activities": ["eat"],
+                           "capacities": {"eat": 2}}],
+            "connections": [],
+            "restaurant_tables": [{"code": "table-two", "seat_capacity": 2}],
+            "restaurant_table_claims": [{"table_code": "table-two", "cohort_code": "solo-1"}],
+            "activities": [
+                {"id": 1, "person_id": "guest-1", "activity_code": "eat",
+                 "target_location_id": "restaurant", "route": [], "route_index": 0,
+                 "stage": "service", "status": "running", "remaining_seconds": 10,
+                 "duration_seconds": 10, "created_sequence": 1, "started_at": now,
+                 "service_window_code": "dinner", "wait_reason": "meal_preparation"},
+                {"id": 2, "person_id": "guest-2", "activity_code": "eat",
+                 "target_location_id": "restaurant", "route": [], "route_index": 0,
+                 "stage": "service", "status": "waiting_resource", "remaining_seconds": 300,
+                 "duration_seconds": 300, "created_sequence": 2, "started_at": now,
+                 "service_window_code": "dinner", "resource_requested_at": now, "wait_reason": "seating"},
+            ],
+            "meal_requests": [{"activity_id": "1", "status": "ready", "service_window": "dinner",
+                               "service_location_code": "restaurant", "table_code": "table-two",
+                               "table_claim_code": "solo-1"}],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        released = next(index for index, event in enumerate(result["events"])
+                        if event["kind"] == MealServiceEventName.TABLE_RELEASED.value)
+        placed = next(index for index, event in enumerate(result["events"])
+                      if event["kind"] == MealServiceEventName.ORDER_PLACED.value)
+        self.assertLess(released, placed)
+        self.assertEqual(result["events"][placed]["table_code"], "table-two")
+        self.assertEqual(result["events"][placed]["person_id"], "guest-2")
+
     def test_paused_and_preparing_orders_advance_without_comparing_null_due_times(self):
         now = 18 * 3_600
         state = {

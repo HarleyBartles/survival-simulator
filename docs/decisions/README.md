@@ -46,6 +46,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0036](0036-seeded-live-guest-sleep.md) | Model live guest sleep as a seeded sustained activity | Accepted, amends 0022 |
 | [0037](0037-capacity-limited-reception-service.md) | Model reception as a capacity-limited staffed service | Proposed |
 | [0038](0038-idempotent-boundary-provider-work.md) | Claim provider work for an engine boundary | Accepted; amends 0003 |
+| [0039](0039-explicit-party-meal-invitations.md) | Coordinate party meals through explicit invitations | Accepted; amends 0029, 0031 and 0034 |
 
 ## Writing and changing decisions
 

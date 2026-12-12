@@ -19,6 +19,8 @@ from world.middleware import pending_migrations
 from world.provider_catalog import (DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER,
                                     DecisionProviderCode)
 from world.provider_readiness import decision_provider_readiness
+from world.restaurant_tables import (DEFAULT_RESTAURANT_TABLE_CAPACITIES,
+                                     restaurant_table_definitions)
 from world.scenario_contract import (MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      MEAL_SLOT_CAPACITY_VALUES)
 from world.services import (advance_run, clock_label, create_run, resolve_decisions,
@@ -97,6 +99,7 @@ def scenario_configuration(request):
         "meal_preparation_duration_seconds": MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
         "default_meal_slot_capacity": DEFAULT_MEAL_SLOT_CAPACITY,
         "default_meal_preparation_seconds": DEFAULT_MEAL_PREPARATION_SECONDS,
+        "default_restaurant_table_capacities": DEFAULT_RESTAURANT_TABLE_CAPACITIES,
     })
 
 
@@ -108,7 +111,9 @@ def run_list(request):
                                        "simulation_time": item.simulation_time,
                                        "clock": clock_label(item.simulation_time), "provider": item.provider,
                                        "seed": item.seed, "meal_slot_capacity": item.meal_slot_capacity,
-                                       "meal_preparation_seconds": item.meal_preparation_seconds}
+                                       "meal_preparation_seconds": item.meal_preparation_seconds,
+                                       "restaurant_table_capacities": list(item.restaurant_tables.order_by(
+                                           "code").values_list("seat_capacity", flat=True))}
                               for item in Run.objects.order_by("-id")[:50]]})
     try:
         body = _body(request)
@@ -117,6 +122,11 @@ def run_list(request):
         person_count = body.get("person_count", 12)
         meal_slot_capacity = body.get("meal_slot_capacity", DEFAULT_MEAL_SLOT_CAPACITY)
         meal_preparation_seconds = body.get("meal_preparation_seconds", DEFAULT_MEAL_PREPARATION_SECONDS)
+        restaurant_table_capacities = body.get(
+            "restaurant_table_capacities", DEFAULT_RESTAURANT_TABLE_CAPACITIES,
+        )
+        table_definitions = restaurant_table_definitions(restaurant_table_capacities)
+        restaurant_table_capacities = [table.seat_capacity for table in table_definitions]
         seed = body.get("seed")
         if not isinstance(provider, str) or provider not in {code.value for code in DECISION_PROVIDER_CATALOG}:
             raise DecisionError("invalid_provider", "Provider must be selected from the decision provider catalog")
@@ -131,7 +141,8 @@ def run_list(request):
             raise ValueError("seed must be an integer from 0 through 2147483647")
         run = create_run(person_count=person_count, seed=seed, provider=provider, scenario=scenario,
                          meal_slot_capacity=meal_slot_capacity,
-                         meal_preparation_seconds=meal_preparation_seconds)
+                         meal_preparation_seconds=meal_preparation_seconds,
+                         restaurant_table_capacities=restaurant_table_capacities)
         return JsonResponse(serialize_run(run), status=201)
     except (DecisionError, ValueError, DatabaseError) as error:
         return _error(error)

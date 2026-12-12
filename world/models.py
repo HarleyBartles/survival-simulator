@@ -96,6 +96,43 @@ class Location(models.Model):
         ]
 
 
+class RestaurantTable(models.Model):
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="restaurant_tables")
+    code = models.CharField(max_length=80)
+    seat_capacity = models.PositiveSmallIntegerField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_restaurant_table_code"),
+            models.CheckConstraint(condition=Q(seat_capacity__gt=0),
+                                   name="restaurant_table_seat_capacity_positive"),
+        ]
+        ordering = ["seat_capacity", "code"]
+
+
+class RestaurantTableClaim(models.Model):
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="restaurant_table_claims")
+    table = models.ForeignKey(RestaurantTable, on_delete=models.PROTECT, related_name="claims")
+    cohort_code = models.CharField(max_length=120)
+    active_table_code = models.CharField(max_length=80, null=True, blank=True)
+    claimed_at = models.PositiveBigIntegerField()
+    released_at = models.PositiveBigIntegerField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "cohort_code"], name="unique_run_table_cohort_claim"),
+            models.UniqueConstraint(fields=["run", "active_table_code"],
+                                    name="unique_active_run_restaurant_table_claim"),
+            models.CheckConstraint(condition=Q(released_at__isnull=True) | Q(released_at__gte=F("claimed_at")),
+                                   name="restaurant_table_claim_release_after_claim"),
+            models.CheckConstraint(
+                condition=(Q(released_at__isnull=True, active_table_code__isnull=False)
+                           | Q(released_at__isnull=False, active_table_code__isnull=True)),
+                name="restaurant_table_claim_active_code_matches_release",
+            ),
+        ]
+
+
 class Connection(models.Model):
     run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="connections")
     origin = models.ForeignKey(Location, on_delete=models.CASCADE, related_name="outgoing")
@@ -341,6 +378,8 @@ class MealRequest(models.Model):
                                         null=True, blank=True, related_name="meal_requests")
     causal_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT,
                                      related_name="meal_requests")
+    table_claim = models.ForeignKey(RestaurantTableClaim, on_delete=models.PROTECT, null=True, blank=True,
+                                    related_name="meal_requests")
     ready_at = models.PositiveBigIntegerField(null=True, blank=True)
     served_at = models.PositiveBigIntegerField(null=True, blank=True)
 

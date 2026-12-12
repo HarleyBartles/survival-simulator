@@ -115,6 +115,7 @@ class MealServiceEventName(StrEnum):
     REQUEST_CANCELLED = "meal_request_cancelled"
     SEAT_QUEUE_JOINED = "meal_seat_queue_joined"
     SEAT_WAIT_EXPIRED = "meal_seat_wait_expired"
+    TABLE_RELEASED = "restaurant_table_released"
 
 
 class ScenarioEventName(StrEnum):

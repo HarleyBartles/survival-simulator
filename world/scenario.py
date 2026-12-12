@@ -19,13 +19,16 @@ from world.codex import (ActivityName, DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT
                          StaffWorkCreationModeName,
                          STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS, StaffWorkStatusName,
                          StaffWorkTargetScopeName, staff_duty_context)
-from world.models import Connection, Evidence, Location, MealCookSlot, Person, Run, StaffTask, WorldEvent
+from world.models import (Connection, Evidence, Location, MealCookSlot, Person, RestaurantTable,
+                          Run, StaffTask, WorldEvent)
 from world.meal_capacity import (normalize_meal_preparation_seconds,
                                  normalize_meal_slot_capacity, seeded_cooking_skill)
 from world.map_layout import doorway_between, grid_capacity
 from world.knowledge import EvidenceKind
 from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER, DecisionProviderCode
 from world.room_inventory import make_room_inventory
+from world.restaurant_tables import (DEFAULT_RESTAURANT_TABLE_CAPACITIES,
+                                     restaurant_table_definitions)
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START, STAFF_SERVICE_COVERAGE_WINDOWS,
                                     INJECTED_RECEPTION_INQUIRY_AT,
                                     STORM_START, STORM_START_EVENT_KEY, ScenarioName)
@@ -235,6 +238,7 @@ def _ordered_event_specs(event_specs):
 def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                            meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
                            meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
+                           restaurant_table_capacities=DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                            scenario=STORM_HOTEL_SCENARIO):
     validate_staff_roster()
     if not MINIMUM_PERSON_COUNT <= person_count <= MAX_PERSON_COUNT:
@@ -255,6 +259,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
         raise ValueError("provider must be selected from the decision provider catalog")
     meal_slot_capacity = normalize_meal_slot_capacity(meal_slot_capacity)
     meal_preparation_seconds = normalize_meal_preparation_seconds(meal_preparation_seconds)
+    restaurant_tables = restaurant_table_definitions(restaurant_table_capacities)
     if not isinstance(scenario, str) or scenario not in SCENARIO_NAMES:
         raise ValueError("scenario must be one of the supported storm-hotel variants")
     run = Run.objects.create(scenario=scenario, seed=seed, provider=provider,
@@ -262,6 +267,11 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                              meal_preparation_seconds=meal_preparation_seconds,
                              simulation_time=START_TIME,
                              bootstrap_ruleset=BOOTSTRAP_RULESET_ID)
+    RestaurantTable.objects.bulk_create([
+        RestaurantTable(run=run, code=table.code, seat_capacity=table.seat_capacity)
+        for table in restaurant_tables
+    ])
+    restaurant_seat_capacity = sum(table.seat_capacity for table in restaurant_tables)
     party_rng = _scenario_rng(seed, "party-sizes")
     route_rng = _scenario_rng(seed, "route-durations")
     profile_rng = _scenario_rng(seed, "person-profiles")
@@ -309,7 +319,8 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
         ("corridor-f0", "Ground floor corridor", 0, 220, 400, 580, 140, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
         ("restaurant", "Restaurant", 0, 350, 0, 250, 400, 100,
          ["eat", ActivityName.DRINK_WATER.value],
-         {"eat": 4, ActivityName.DRINK_WATER.value: 100}, ["guest", "staff"], "", "dining"),
+         {"eat": restaurant_seat_capacity, ActivityName.DRINK_WATER.value: 100},
+         ["guest", "staff"], "", "dining"),
         ("lounge", "Lounge", 0, 100, 0, 250, 400, 100, ["drink_water", "watch_tv", "play_games", "read"],
          {"drink_water": 100, "watch_tv": 4, "play_games": 4, "read": 4},
          ["guest", "staff"], "", "communal"),
