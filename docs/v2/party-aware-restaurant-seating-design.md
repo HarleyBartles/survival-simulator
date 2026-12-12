@@ -1,6 +1,6 @@
 # Party-aware restaurant seating design
 
-Status: Stage 7a.3d Gate A merged to `main@ad531da`; Gate B invitation implementation is active on `codex/party-meal-invitations`. The user selected opt-in invitations with individual acceptance or refusal on 12 December 2026; see accepted [ADR-0039](../decisions/0039-explicit-party-meal-invitations.md). The current just-in-time implementation plan is in `.agents/plans/version-two/07a3d-party-aware-restaurant-seating.md`. Code uses a 2-top plus 4-top inventory as an evaluation candidate only; it is not a calibrated production capacity. Gate B implements plan and invitation lifecycles only; shared table cohorts remain incomplete.
+Status: Stage 7a.3d Gates A and B merged to `main@3d7d940` (PR #99 and PR #101). Gate C waiting work is next. The user selected opt-in invitations with individual acceptance or refusal on 12 December 2026; see accepted [ADR-0039](../decisions/0039-explicit-party-meal-invitations.md). The current just-in-time implementation plan is in `.agents/plans/version-two/07a3d-party-aware-restaurant-seating.md`. Code uses a 2-top plus 4-top inventory as an evaluation candidate only; it is not a calibrated production capacity. Gate B implements source-linked plans and invitation lifecycles only; shared table cohorts remain incomplete.
 
 ## Purpose
 

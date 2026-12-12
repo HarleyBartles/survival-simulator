@@ -1,11 +1,11 @@
 # Plan 07a.3d: Party-aware restaurant seating
 
-- Status: implementation active; Gate A merged and Gate B is in progress
-- Base inspected: `main` / `origin/main` at `ad531da36756bf29556dda0f50789740b4626c44` (Gate A PR #99 merge)
+- Status: Gates A and B merged; Gate C waiting work is next
+- Gate B base: `main` / `origin/main` at `ad531da36756bf29556dda0f50789740b4626c44` (Gate A PR #99 merge); Gate B merged in PR #101 at `3d7d94088599f3caba53f93d6700573736e5ce41`
 - Roadmap: Stage 7a.3d
 - Related design: [party-aware restaurant seating](../../../docs/v2/party-aware-restaurant-seating-design.md)
 - Related contracts: [simulation invariants](../../../docs/v2/simulation-invariants.md), [meal-service design](../../../docs/v2/meal-service-design.md), ADR-0029, ADR-0031, ADR-0034 and [ADR-0039](../../../docs/decisions/0039-explicit-party-meal-invitations.md)
-- Branch: `codex/party-meal-invitations` (fresh worktree from `main@ad531da`)
+- Gate B branch: `codex/party-meal-invitations` (merged through PR #101). Gate C must use a fresh branch/worktree from current main, at least `main@3d7d940` as of this closeout, after refreshing remote state.
 
 ## Goal and limits
 
@@ -23,7 +23,7 @@ The initiator's proposal expresses their own wish to invite; it does not select 
 
 ## Implementation sequence
 
-1. The current base is `main@ad531da`; refresh again before each implementation gate if main advances. Accommodation PR #98 and Gate A PR #99 are merged; Gate B adds migration `world/0043_party_meal_invitations.py` after `world/0042_active_restaurant_table_claim_key.py`. Preserve the isolated character-writing run/database and its scratch evidence.
+1. Gate B's base was `main@ad531da`; Accommodation PR #98 and Gate A PR #99 were merged then. Gate B added migration `world/0043_party_meal_invitations.py` after `world/0042_active_restaurant_table_claim_key.py` and merged in PR #101 at `main@3d7d940`. Before Gate C, refresh remote state and start a new branch/worktree from current main. Preserve the isolated character-writing run/database and its scratch evidence.
 2. Implement and validate ADR-0039, keeping service-window/order boundaries in ADR-0029/0031/0034 unless implementation establishes a durable amendment.
 3. Define a validated, immutable per-run table inventory with stable table IDs and positive seat capacities. Derive restaurant dining seats from that inventory; retain room occupancy as its own value. Keep the four-seat historical control available for matched comparisons. The current evaluation candidate is one 2-top plus one 4-top (six places), explicitly uncalibrated and subject to Gate E comparisons.
 4. Replace the seat-only resource allocation with deterministic table allocation: one party cohort per table, no splitting, no stranger-sharing, smallest-fitting available table, stable table tie-breaks. Cohort order uses simulated arrival time and stable party identity, never database row/callback order. Commit table claim, every accepted individual order, activities and causal events atomically.
@@ -56,6 +56,8 @@ Do not start a later gate until the prior gate has fresh review and required beh
 - Product records: party seating design, meal-service design, roadmap, feature map, ADR and ADR index when a durable decision is made.
 
 ## Gate B implementation contract and verification
+
+Gate B completed in PR #101 at `3d7d940`, from reviewed head `9051bb6`. The independent exact-head review passed. Focused in-memory SQLite validation passed 79 party-plan/rules tests; compilation, migration autodetection and base-range whitespace checks passed. GitHub reported no hosted checks, and MySQL-backed migration/API validation was unavailable. Same-boundary duplicate proposals and cancellation/response conflicts resolve deterministically and have focused behavior tests. No table cohort or wait behavior is claimed by this gate.
 
 Implement only the invitation lifecycle and owner-scoped knowledge needed to make invitations legitimate. Do not implement group seating/allocation in this gate. Persist at most one plan for a party and named meal window, one invitation per addressed guest, and separate per-recipient response state. The initiator's plan creation is their own consent; invitees independently accept or decline, and an accepter may withdraw at a later eligible decision boundary before opening. Pending invitations are visible only to their recipient at an already scheduled eligible decision boundary before service opening. Creating or receiving an invitation must not enqueue a decision, interrupt an activity, or reveal another recipient's state. At service opening, unanswered invitations expire and accepted membership becomes immutable. Cancellation before opening closes pending invitations and the accepted plan; stale, repeated, cross-owner, post-opening and replayed answers cannot mutate it. If two members propose the same party/window in one frozen boundary, the stable `person_id` order selects the plan initiator and each later proposal is recorded as superseded. If cancellation and an invitee's response share a boundary, cancellation takes precedence when applied first and the response is recorded as superseded; neither conflict can roll back the whole boundary.
 
