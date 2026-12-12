@@ -1,6 +1,6 @@
 # Party-aware restaurant seating design
 
-Status: Stage 7a.3d implementation is active from `main@19f8379` after Accommodation PR #98. The user selected opt-in invitations with individual acceptance or refusal on 12 December 2026; see accepted [ADR-0039](../decisions/0039-explicit-party-meal-invitations.md). The current just-in-time implementation plan is in `.agents/plans/version-two/07a3d-party-aware-restaurant-seating.md`. The decision does not select a production table inventory or claim capacity calibration.
+Status: Stage 7a.3d Gate A implementation is active from `main@19f8379` after Accommodation PR #98. The user selected opt-in invitations with individual acceptance or refusal on 12 December 2026; see accepted [ADR-0039](../decisions/0039-explicit-party-meal-invitations.md). The current just-in-time implementation plan is in `.agents/plans/version-two/07a3d-party-aware-restaurant-seating.md`. Code uses a 2-top plus 4-top inventory as an evaluation candidate only; it is not a calibrated production capacity. Gate A does not yet implement shared invitation cohorts.
 
 ## Purpose
 

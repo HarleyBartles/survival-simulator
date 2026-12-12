@@ -64,10 +64,12 @@ from world.map_layout import marker_grid_for
 from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, DecisionRequest, Evidence,
                           MealCookSlot, MealPreparation, MealRequest,
                           ReceptionInquiryNeed, ReceptionServiceRequest,
-                          Location, Person, RoomVisitRequest, RoomVisitResponse,
+                          Location, Person, RestaurantTable, RestaurantTableClaim,
+                          RoomVisitRequest, RoomVisitResponse,
                           Run, StaffTask, StaffTaskResponse, WorldEvent)
 from world.pressures import pressure_decimal
 from world.rules import build_options, build_packet, project_understanding
+from world.restaurant_tables import DEFAULT_RESTAURANT_TABLE_CAPACITIES
 from world.room_use import personal_room_use_allowed
 from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO,
                             INJECTED_RECEPTION_INQUIRY_SCENARIO, STORM_HOTEL_SCENARIO,
@@ -595,10 +597,12 @@ def _reachable_locations(person, locations, graph):
 def create_run(*, person_count=12, seed=None, provider=None,
                meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
                meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
+               restaurant_table_capacities=DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                scenario=STORM_HOTEL_SCENARIO):
     run = create_storm_hotel_run(person_count=person_count, seed=seed, provider=provider,
                                  meal_slot_capacity=meal_slot_capacity,
                                  meal_preparation_seconds=meal_preparation_seconds,
+                                 restaurant_table_capacities=restaurant_table_capacities,
                                  scenario=scenario)
     freeze_decisions(run)
     return run
@@ -1090,6 +1094,13 @@ def _snapshot(run):
                               for field, pressure in NEED_MODEL_FIELDS.items()},
                     "pressure_deferrals": person.pressure_deferrals} for person in people],
         "locations": [_location_state(location) for location in run.locations.order_by("id")],
+        "restaurant_tables": [{"code": item.code, "seat_capacity": item.seat_capacity}
+                              for item in run.restaurant_tables.order_by("seat_capacity", "code")],
+        "restaurant_table_claims": [{"table_code": item.table.code,
+                                      "cohort_code": item.cohort_code}
+                                     for item in run.restaurant_table_claims.filter(
+                                         released_at__isnull=True,
+                                     ).select_related("table").order_by("table__code")],
         "connections": [{"origin": edge.origin.code, "destination": edge.destination.code,
                          "travel_seconds": edge.travel_seconds}
                         for edge in run.connections.select_related("origin", "destination").order_by("id")],
@@ -1114,11 +1125,14 @@ def _snapshot(run):
                            "status": item.status,
                            "service_window": item.service_window,
                            "service_location_code": item.service_location.code,
+                           "table_code": item.table_claim.table.code if item.table_claim_id else None,
+                           "table_claim_code": (item.table_claim.cohort_code
+                                                if item.table_claim_id else None),
                            "preparation_id": (item.preparation.code
                                               if hasattr(item, "preparation") else None)}
                           for item in run.meal_requests.filter(
                               activity_id__in=[activity.id for activity in active],
-                          ).select_related("service_location").order_by("sequence")],
+                          ).select_related("service_location", "table_claim__table").order_by("sequence")],
         "meal_preparations": [{
             "id": item.code, "sequence": item.sequence, "task_id": item.task.code,
             "activity_id": str(item.request.activity_id),
@@ -3711,10 +3725,61 @@ def advance_run(run):
                       or request.service_location_id != service_location.pk
                       or request.service_window != service_window.value):
                     raise DecisionError("meal_request_conflict", "A service-entry retry conflicts with its saved request")
+                table_code = item.get("table_code")
+                cohort_code = item.get("cohort_code")
+                if table_code is not None:
+                    table = RestaurantTable.objects.select_for_update().filter(
+                        run=current_run, code=table_code,
+                    ).first()
+                    if (table is None or table.seat_capacity < 1
+                            or service_location.code != "restaurant"
+                            or not isinstance(cohort_code, str) or not cohort_code):
+                        raise DecisionError("invalid_restaurant_table_claim",
+                                            "A restaurant order must identify a configured table and cohort")
+                    claim, _ = RestaurantTableClaim.objects.get_or_create(
+                        run=current_run, cohort_code=cohort_code,
+                        defaults={"table": table, "active_table_code": table.code,
+                                  "claimed_at": item["seat_claimed_at"]},
+                    )
+                    if (claim.table_id != table.pk or claim.active_table_code != table.code
+                            or claim.released_at is not None
+                            or claim.claimed_at != item["seat_claimed_at"]):
+                        raise DecisionError("restaurant_table_claim_conflict",
+                                            "The saved table cohort claim conflicts with the order")
+                    if request.table_claim_id not in (None, claim.pk):
+                        raise DecisionError("restaurant_table_claim_conflict",
+                                            "A meal request cannot change its table cohort claim")
+                    if request.table_claim_id is None:
+                        request.table_claim = claim
+                        request.save(update_fields=["table_claim"])
 
         persisted_boundary_events = {event.sequence: event for event in current_run.events.filter(
             sequence__gte=boundary_first_event_sequence,
         )}
+        completed_meal_activity_ids = {
+            item.get("activity_id") for item in result["events"]
+            if item["kind"] == ActivityEventName.COMPLETED.value
+            and activities.get(item.get("activity_id")) is not None
+            and activities[item["activity_id"]].activity_code == ActivityName.EAT.value
+        }
+        if completed_meal_activity_ids:
+            completed_requests = list(MealRequest.objects.select_for_update().filter(
+                activity_id__in=completed_meal_activity_ids,
+                status=MealRequestStatusName.READY.value,
+                table_claim__isnull=False,
+            ).select_related("table_claim"))
+            for meal_request in completed_requests:
+                claim = meal_request.table_claim
+                remaining = claim.meal_requests.exclude(
+                    activity_id__in=completed_meal_activity_ids,
+                ).exclude(status=MealRequestStatusName.SERVED.value).exists()
+                if not remaining and claim.released_at is None:
+                    completed_event = next(item for item in result["events"]
+                                           if item.get("activity_id") == meal_request.activity_id
+                                           and item["kind"] == ActivityEventName.COMPLETED.value)
+                    claim.released_at = completed_event["time"]
+                    claim.active_table_code = None
+                    claim.save(update_fields=["released_at", "active_table_code"])
         for item in result["events"]:
             if item["kind"] != MealServiceEventName.PREPARATION_STARTED.value:
                 continue
@@ -3753,6 +3818,14 @@ def advance_run(run):
                         meal_request.status = MealRequestStatusName.SERVED.value
                         meal_request.served_at = item["time"]
                         meal_request.save(update_fields=["status", "served_at"])
+                        table_claim = meal_request.table_claim
+                        if (table_claim is not None and table_claim.released_at is None
+                                and not table_claim.meal_requests.exclude(
+                                    status=MealRequestStatusName.SERVED.value,
+                                ).exists()):
+                            table_claim.released_at = item["time"]
+                            table_claim.active_table_code = None
+                            table_claim.save(update_fields=["released_at", "active_table_code"])
                         source = next((event for event in persisted_boundary_events.values()
                                        if event.kind == ActivityEventName.COMPLETED.value
                                        and str(event.payload.get("activity_id")) == str(activity.pk)), None)
@@ -3998,6 +4071,8 @@ def serialize_run(run):
         "revision": run.revision, "provider": run.provider,
         "meal_slot_capacity": run.meal_slot_capacity,
         "meal_preparation_seconds": run.meal_preparation_seconds,
+        "restaurant_tables": [{"code": table.code, "seat_capacity": table.seat_capacity}
+                              for table in run.restaurant_tables.order_by("seat_capacity", "code")],
         "people": [{"id": person.code, "name": person.name, "role": person.role,
                     "staff_profile": _staff_profile_payload(person), "party_code": person.party_code,
                     "staff_schedule": _staff_schedule_projection(person, run.simulation_time),

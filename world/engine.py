@@ -173,6 +173,21 @@ def advance_to_next_boundary(snapshot):
         env.process(inject_scenario_event(event_spec))
 
     resources = {}
+    restaurant_tables_by_code = {}
+    table_resource_keys = set()
+    configured_tables = state.get("restaurant_tables", [])
+    for table in configured_tables:
+        code = table.get("code")
+        capacity = table.get("seat_capacity")
+        if (not isinstance(code, str) or not code or type(capacity) is not int or capacity < 1
+                or code in restaurant_tables_by_code):
+            raise ValueError("Restaurant table inventory requires unique codes and positive integer capacities")
+        restaurant_tables_by_code[code] = table
+    claimed_table_codes = [item.get("table_code") for item in state.get("restaurant_table_claims", [])]
+    if len(claimed_table_codes) != len(set(claimed_table_codes)):
+        raise ValueError("A restaurant table cannot have multiple active cohort claims")
+    if any(code not in restaurant_tables_by_code for code in claimed_table_codes):
+        raise ValueError("An active restaurant table claim must reference configured inventory")
     for location in state["locations"]:
         for activity_code in location.get("activities", []):
             definition = ACTIVITY_DEFINITIONS[ActivityName(activity_code)]
@@ -184,6 +199,19 @@ def advance_to_next_boundary(snapshot):
                     f"Location {location['id']!r} offers {activity_code!r}, which requires a positive declared capacity"
                 )
             key = f"{location['id']}:{definition.shared_resource.value}"
+            if key == "restaurant:seat" and restaurant_tables_by_code:
+                if sum(table["seat_capacity"] for table in restaurant_tables_by_code.values()) != capacity:
+                    raise ValueError("Restaurant seat capacity must equal the fixed table inventory")
+                table_store = simpy.FilterStore(env, capacity=len(restaurant_tables_by_code))
+                claimed = set(claimed_table_codes)
+                table_store.items.extend(
+                    table for table in sorted(restaurant_tables_by_code.values(),
+                                              key=lambda item: (item["seat_capacity"], item["code"]))
+                    if table["code"] not in claimed
+                )
+                resources[key] = table_store
+                table_resource_keys.add(key)
+                continue
             if key in resources and resources[key].capacity != capacity:
                 raise ValueError(f"Location {location['id']!r} declares conflicting capacities for {key!r}")
             resources[key] = simpy.Resource(env, capacity=capacity)
@@ -222,6 +250,8 @@ def advance_to_next_boundary(snapshot):
             )
         route = activity.get("route", [])
         request = None
+        table_token = None
+        table_store = False
         try:
             while (activity["stage"] == ActivityStageName.TRAVEL.value
                    and activity["route_index"] < len(route)):
@@ -352,55 +382,69 @@ def advance_to_next_boundary(snapshot):
 
             resource = None if staff_task else resources.get(_resource_key(activity))
             if resource is not None:
-                newly_queued_for_seat = False
-                if activity.get("resource_requested_at") is None:
-                    activity["resource_requested_at"] = env.now
-                    newly_queued_for_seat = (activity["activity_code"] == ActivityName.EAT.value
-                                             and activity.get("wait_reason")
-                                             != ActivityWaitReasonName.MEAL_PREPARATION.value)
-                people_ahead = len(resource.queue)
-                request = resource.request()
-                if not request.triggered:
-                    activity["status"] = ActivityStatusName.WAITING_RESOURCE.value
-                    if activity["activity_code"] == ActivityName.EAT.value:
-                        activity["wait_reason"] = ActivityWaitReasonName.SEATING.value
-                        if newly_queued_for_seat:
-                            activity["_seat_queue_observation"] = {"people_ahead": people_ahead}
-                        patience_deadline = (activity["resource_requested_at"] + meal_seat_wait_seconds(
-                            person["traits"]["patience"]))
-                        close_at = meal_window_closes.get(activity["id"])
-                        if close_at is None or patience_deadline < close_at:
-                            remaining_wait = max(0, patience_deadline - env.now)
-                            if remaining_wait == 0:
-                                requested_at = activity["resource_requested_at"]
-                                request.cancel()
-                                request = None
-                                activity["status"] = ActivityStatusName.INTERRUPTED.value
-                                activity["interrupted_at"] = env.now
-                                activity["resource_requested_at"] = None
-                                activity["wait_reason"] = ""
-                                state["events"].append(_seat_wait_expired_event(
-                                    person, activity, requested_at, patience_deadline, env.now))
-                                return
-                            yield request | env.timeout(remaining_wait)
-                            if (not request.triggered and env.now == patience_deadline):
-                                # Let already-due same-time service completions release seats before
-                                # applying the lower-priority patience timeout.
-                                yield env.timeout(0)
-                            if not request.triggered and request not in resource.users:
-                                if request in resource.queue:
+                table_store = _resource_key(activity) in table_resource_keys
+                if (table_store and meal_request is not None
+                        and meal_request.get("table_code") is not None):
+                    table_token = restaurant_tables_by_code.get(meal_request["table_code"])
+                    if table_token is None:
+                        raise ValueError("An active meal request must retain its configured table")
+                else:
+                    newly_queued_for_seat = False
+                    if activity.get("resource_requested_at") is None:
+                        activity["resource_requested_at"] = env.now
+                        newly_queued_for_seat = (activity["activity_code"] == ActivityName.EAT.value
+                                                 and activity.get("wait_reason")
+                                                 != ActivityWaitReasonName.MEAL_PREPARATION.value)
+                    people_ahead = len(resource.get_queue if table_store else resource.queue)
+                    request = (resource.get(lambda item: item["seat_capacity"] >= 1)
+                               if table_store else resource.request())
+                    if not request.triggered:
+                        activity["status"] = ActivityStatusName.WAITING_RESOURCE.value
+                        if activity["activity_code"] == ActivityName.EAT.value:
+                            activity["wait_reason"] = ActivityWaitReasonName.SEATING.value
+                            if newly_queued_for_seat:
+                                activity["_seat_queue_observation"] = {"people_ahead": people_ahead}
+                            patience_deadline = (activity["resource_requested_at"] + meal_seat_wait_seconds(
+                                person["traits"]["patience"]))
+                            close_at = meal_window_closes.get(activity["id"])
+                            if close_at is None or patience_deadline < close_at:
+                                remaining_wait = max(0, patience_deadline - env.now)
+                                if remaining_wait == 0:
+                                    requested_at = activity["resource_requested_at"]
                                     request.cancel()
-                                request = None
-                                requested_at = activity["resource_requested_at"]
-                                activity["status"] = ActivityStatusName.INTERRUPTED.value
-                                activity["interrupted_at"] = env.now
-                                activity["resource_requested_at"] = None
-                                activity["wait_reason"] = ""
-                                activity["remaining_seconds"] = activity["duration_seconds"]
-                                state["events"].append(_seat_wait_expired_event(
-                                    person, activity, requested_at, patience_deadline, env.now))
-                                return
-                yield request
+                                    request = None
+                                    activity["status"] = ActivityStatusName.INTERRUPTED.value
+                                    activity["interrupted_at"] = env.now
+                                    activity["resource_requested_at"] = None
+                                    activity["wait_reason"] = ""
+                                    state["events"].append(_seat_wait_expired_event(
+                                        person, activity, requested_at, patience_deadline, env.now))
+                                    return
+                                yield request | env.timeout(remaining_wait)
+                                request_pending = (request in resource.get_queue if table_store
+                                                  else request not in resource.users)
+                                if request_pending and env.now == patience_deadline:
+                                    # Let already-due same-time service completions release seats before
+                                    # applying the lower-priority patience timeout.
+                                    yield env.timeout(0)
+                                request_pending = (request in resource.get_queue if table_store
+                                                   else request not in resource.users)
+                                if not request.triggered and request_pending:
+                                    request.cancel()
+                                    request = None
+                                    requested_at = activity["resource_requested_at"]
+                                    activity["status"] = ActivityStatusName.INTERRUPTED.value
+                                    activity["interrupted_at"] = env.now
+                                    activity["resource_requested_at"] = None
+                                    activity["wait_reason"] = ""
+                                    activity["remaining_seconds"] = activity["duration_seconds"]
+                                    state["events"].append(_seat_wait_expired_event(
+                                        person, activity, requested_at, patience_deadline, env.now))
+                                    return
+                    if request is not None:
+                        yield request
+                        if table_store:
+                            table_token = request.value
 
             if (meal_request is None and not staff_task
                     and activity["activity_code"] == ActivityName.EAT.value):
@@ -433,6 +477,11 @@ def advance_to_next_boundary(snapshot):
                     "seat_claimed_at": env.now, "queue_entered_at": queue_entered_at,
                     "location_id": activity["target_location_id"],
                 }
+                if table_store:
+                    if table_token is None:
+                        raise ValueError("A restaurant order must claim a table before it is placed")
+                    order_event["table_code"] = table_token["code"]
+                    order_event["cohort_code"] = f"solo-{activity['id']}"
                 state["events"].append(order_event)
                 meal_request = {
                     "activity_id": str(activity["id"]),
@@ -441,6 +490,9 @@ def advance_to_next_boundary(snapshot):
                     "service_location_code": activity["target_location_id"],
                     "seat_claimed_at": env.now,
                 }
+                if table_store:
+                    meal_request["table_code"] = table_token["code"]
+                    meal_request["table_claim_code"] = f"solo-{activity['id']}"
                 meal_requests[str(activity["id"])] = meal_request
                 state.setdefault("meal_requests", []).append(meal_request)
                 ready_event = env.event()
@@ -506,6 +558,19 @@ def advance_to_next_boundary(snapshot):
             activity["wait_reason"] = ""
             person["location_id"] = activity["target_location_id"]
             completed_activities.append(activity)
+            if table_store and table_token is not None:
+                if meal_request is None:
+                    raise ValueError("A table can only be released after creating its meal request")
+                yield resource.put(table_token)
+                resource.items.sort(key=lambda item: (item["seat_capacity"], item["code"]))
+                state["events"].append({
+                    "kind": MealServiceEventName.TABLE_RELEASED.value,
+                    "time": env.now, "person_id": person["id"],
+                    "activity_id": activity["id"], "table_code": table_token["code"],
+                    "cohort_code": meal_request["table_claim_code"],
+                    "location_id": activity["target_location_id"],
+                })
+                table_token = None
             if staff_task:
                 staff_task["status"] = StaffWorkStatusName.COMPLETE.value
                 staff_task["owner_person_id"] = None
@@ -575,7 +640,15 @@ def advance_to_next_boundary(snapshot):
                                         "reason": str(interrupted.cause),
                                         "location_id": person["location_id"]})
         finally:
-            if request is not None:
+            if table_store:
+                if (request is not None and not request.triggered
+                        and request in resource.get_queue):
+                    request.cancel()
+                if table_token is not None and meal_request is None:
+                    yield resource.put(table_token)
+                    resource.items.sort(key=lambda item: (item["seat_capacity"], item["code"]))
+                    table_token = None
+            elif request is not None:
                 if request.triggered:
                     resources[_resource_key(activity)].release(request)
                 elif request in resources[_resource_key(activity)].queue:
