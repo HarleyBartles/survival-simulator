@@ -4,7 +4,7 @@ from world.codex import (DecisionOption, DecisionPacket, PartyMealProposalOption
                          PartyMealResponseOption, PartyMealCancellationOption,
                          PartyMealActionName)
 from world.models import (DecisionRequest as DecisionRequestModel, Evidence, MealRequest,
-                          PartyMealInvitation, PartyMealPlan, Person)
+                          PartyMealInvitation, PartyMealPlan, Person, WorldEvent)
 from world.scenario import create_storm_hotel_run
 from world.services import _apply_boundary, advance_run, freeze_decisions
 
@@ -190,3 +190,82 @@ class PartyMealInvitationTests(TestCase):
         )
         self.assertEqual(notice.event.kind, "party_meal_plan_cancellation_delivered")
         self.assertFalse(MealRequest.objects.filter(run=self.run).exists())
+
+    def test_same_boundary_cancellation_supersedes_frozen_invitee_response(self):
+        self._propose()
+        plan = PartyMealPlan.objects.get(run=self.run, initiator=self.initiator)
+        invitation = PartyMealInvitation.objects.get(plan=plan, recipient=self.invitee)
+        self.assertLess(self.initiator.pk, self.invitee.pk)
+
+        boundary = freeze_decisions(
+            self.run, person_codes=[self.initiator.code, self.invitee.code],
+        )
+        initiator_request = boundary.decisions.get(person=self.initiator)
+        initiator_packet = DecisionPacket.model_validate(initiator_request.packet)
+        cancellation = next(item for item in initiator_packet.options
+                            if isinstance(item, PartyMealCancellationOption)
+                            and item.plan_id == plan.code)
+        invitee_request = boundary.decisions.get(person=self.invitee)
+        invitee_packet = DecisionPacket.model_validate(invitee_request.packet)
+        accept = next(item for item in invitee_packet.options
+                      if isinstance(item, PartyMealResponseOption)
+                      and item.invitation_id == invitation.code
+                      and item.action == PartyMealActionName.ACCEPT)
+        initiator_request.answer = {"option_id": cancellation.id}
+        initiator_request.status = DecisionRequestModel.Status.ANSWERED
+        initiator_request.save(update_fields=["answer", "status"])
+        invitee_request.answer = {"option_id": accept.id}
+        invitee_request.status = DecisionRequestModel.Status.ANSWERED
+        invitee_request.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        boundary.refresh_from_db()
+        plan.refresh_from_db()
+        invitation.refresh_from_db()
+        initiator_request.refresh_from_db()
+        invitee_request.refresh_from_db()
+        self.assertEqual(boundary.status, "applied")
+        self.assertEqual(plan.status, PartyMealPlan.Status.CANCELLED)
+        self.assertEqual(invitation.status, PartyMealInvitation.Status.CANCELLED)
+        self.assertEqual(initiator_request.status, DecisionRequestModel.Status.APPLIED)
+        self.assertEqual(invitee_request.status, DecisionRequestModel.Status.APPLIED)
+        self.assertFalse(invitation.response_event_id)
+        cancellation_notice = Evidence.objects.get(
+            run=self.run, owner=self.invitee,
+            predicate="party_meal_plan_cancellation", subject_code=plan.code,
+        )
+        self.assertEqual(cancellation_notice.event.kind, "party_meal_plan_cancellation_delivered")
+        self.assertTrue(WorldEvent.objects.filter(
+            run=self.run, causal_decision=invitee_request,
+            kind="party_meal_invitation_response_superseded",
+        ).exists())
+
+    def test_same_boundary_party_proposals_deterministically_create_one_plan(self):
+        self.invitee.intention = "obtain_food"
+        self.invitee.save(update_fields=["intention"])
+        members = [self.initiator, self.invitee]
+        boundary = freeze_decisions(self.run, person_codes=[item.code for item in members])
+        requests = list(boundary.decisions.select_related("person").order_by("person_id"))
+        self.assertEqual(len(requests), 2)
+        for request in requests:
+            packet = DecisionPacket.model_validate(request.packet)
+            option = next(item for item in packet.options
+                          if isinstance(item, PartyMealProposalOption))
+            request.answer = {"option_id": option.id}
+            request.status = DecisionRequestModel.Status.ANSWERED
+            request.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        boundary.refresh_from_db()
+        self.assertEqual(boundary.status, "applied")
+        self.assertEqual(PartyMealPlan.objects.filter(
+            run=self.run, party_code=self.initiator.party_code,
+        ).count(), 1)
+        self.assertEqual(boundary.decisions.filter(
+            status=DecisionRequestModel.Status.APPLIED,
+        ).count(), 2)
+        self.assertEqual(WorldEvent.objects.filter(
+            run=self.run, kind="party_meal_proposal_superseded",
+        ).count(), 1)

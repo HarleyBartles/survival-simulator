@@ -145,10 +145,12 @@ class MealServiceEventName(StrEnum):
 class PartyMealEventName(StrEnum):
     CHECKIN_INFORMATION_PROVIDED = "guest_checkin_information_provided"
     PLAN_PROPOSED = "party_meal_plan_proposed"
+    PLAN_PROPOSAL_SUPERSEDED = "party_meal_proposal_superseded"
     INVITATION_SENT = "party_meal_invitation_sent"
     INVITATION_ACCEPTED = "party_meal_invitation_accepted"
     INVITATION_DECLINED = "party_meal_invitation_declined"
     INVITATION_WITHDRAWN = "party_meal_invitation_withdrawn"
+    INVITATION_RESPONSE_SUPERSEDED = "party_meal_invitation_response_superseded"
     PLAN_OPENING = "party_meal_plan_opening"
     PLAN_CANCELLED = "party_meal_plan_cancelled"
     CANCELLATION_DELIVERED = "party_meal_plan_cancellation_delivered"
