@@ -402,6 +402,10 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             actions = []
             task_service_seconds = task.get("service_seconds", definition.duration_seconds)
             task_travel_seconds = task.get("travel_seconds", 0)
+            reception_deadline = task.get("reception_deadline_at")
+            if (reception_deadline is not None
+                    and simulation_time + task_travel_seconds >= reception_deadline):
+                continue
             duty_state = person.staff_profile.duty_state
             task_fits_shift = (
                 duty_state == StaffDutyStateName.ON_SHIFT

@@ -7,7 +7,7 @@ from django.urls import reverse
 
 from world import bootstrap
 from world.bootstrap import (EVENT, BootstrapChoiceBasisName, BootstrapMealEventName, BootstrapMealWindowName,
-                             BootstrapOpportunityName, SLEEP_RECOVERY_PER_HOUR, _initial_history,
+                             BootstrapOpportunityName, _initial_history,
                              _person_rng, simulate_bootstrap_day)
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityName, IntentionName, PressureName, StaffScheduleName,
@@ -191,7 +191,11 @@ class HotelBootstrapKnowledgeTests(TestCase):
             expected = integrate_pressure(0, PRESSURE_DEFINITIONS["fatigue"].growth_per_hour,
                                           BOOTSTRAP_START - wake_at)
             if profile["schedule_code"] == "day_security":
-                expected = integrate_pressure(expected, -SLEEP_RECOVERY_PER_HOUR, 2 * 3_600)
+                expected = integrate_pressure(
+                    expected,
+                    ACTIVITY_DEFINITIONS[ActivityName.SLEEP].ongoing_effects_per_hour[PressureName.FATIGUE],
+                    2 * 3_600,
+                )
             return needs["fatigue"], expected
 
         for profile in (overnight, day):

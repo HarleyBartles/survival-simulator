@@ -9,7 +9,7 @@ from world.codex import (ActivityKindName, ActivityStageName, PersonState,
                          ReceptionServiceWaitActionName, ReceptionWaitPolicy,
                          ReceptionServiceEventName, RoomVisitPrompt,
                          StaffJobName, StaffScheduleEventName, StaffScheduleName,
-                         StaffWorkActionName, StaffWorkName,
+                         StaffWorkActionName, StaffWorkEventName, StaffWorkName,
                          reception_wait_seconds)
 from world.decision import DecisionError, build_decision_body
 from world.engine import advance_to_next_boundary
@@ -404,6 +404,94 @@ class ReceptionServiceJourneyTests(TestCase):
             for decision in decision_rows for option in decision.packet["options"]
         ))
 
+    def test_supervisor_offer_uses_receptionist_route_and_stale_accept_rechecks_deadline(self):
+        start = 9 * 3_600
+        run = Run.objects.create(seed=202612130, simulation_time=start, provider="scripted")
+        reception = Location.objects.create(
+            run=run, code="reception", name="Reception", floor=0, x=0, y=0,
+            access_roles=["guest", "staff"],
+        )
+        lobby = Location.objects.create(
+            run=run, code="lobby", name="Lobby", floor=0, x=10, y=0,
+            access_roles=["guest", "staff"],
+        )
+        Connection.objects.create(run=run, origin=reception, destination=lobby, travel_seconds=30)
+        Connection.objects.create(run=run, origin=lobby, destination=reception, travel_seconds=30)
+        manager = Person.objects.create(
+            run=run, code="manager", name="Manager", role="staff", job_code="hotel_manager",
+            staff_schedule_code="day_manager", age=40, gender="female", location=reception,
+            known_location_codes=["reception", "lobby"],
+        )
+        receptionist = Person.objects.create(
+            run=run, code="receptionist", name="Receptionist", role="staff",
+            job_code="receptionist", staff_schedule_code="day_receptionist", supervisor=manager,
+            age=30, gender="male", location=lobby,
+            known_location_codes=["reception", "lobby"],
+        )
+        guest = Person.objects.create(
+            run=run, code="guest", name="Guest", role="guest", age=30, gender="female",
+            location=reception, known_location_codes=["reception"], traits={"patience": 0.9},
+        )
+        trigger = WorldEvent.objects.create(
+            run=run, sequence=1, simulation_time=start,
+            kind="reception_inquiry_prompt_injected", actors=[guest.code], location=reception,
+        )
+        inquiry = ReceptionInquiryNeed.objects.create(
+            run=run, requester=guest, code="deadline-offer", question_code="road_status",
+            trigger_event=trigger, created_at=start,
+        )
+        service_request = ReceptionServiceRequest.objects.create(
+            run=run, inquiry=inquiry, code="deadline-offer", sequence=1,
+            queued_at=start, deadline_at=start + 10, causal_event=trigger,
+        )
+        _ensure_front_reception_service_task(run, reception)
+        service_request.refresh_from_db()
+        task = service_request.service_task
+
+        manager_boundary = freeze_decisions(run, person_codes=[manager.code])
+        manager_decision = (manager_boundary.decisions.filter(person=manager).first()
+                            if manager_boundary is not None else None)
+        manager_options = manager_decision.packet["options"] if manager_decision else []
+        self.assertFalse(any(option.get("task_id") == task.code and option.get("action") == "offer"
+                             for option in manager_options))
+
+        receptionist.location = reception
+        receptionist.save(update_fields=["location"])
+        service_request.deadline_at = start + 600
+        service_request.save(update_fields=["deadline_at"])
+        offer_boundary = freeze_decisions(run, person_codes=[manager.code])
+        offer_decision = offer_boundary.decisions.get(person=manager)
+        offer_option = next(option for option in offer_decision.packet["options"]
+                            if option.get("task_id") == task.code and option.get("action") == "offer")
+        offer_decision.answer = {"option_id": offer_option["id"]}
+        offer_decision.status = DecisionRequest.Status.ANSWERED
+        offer_decision.save(update_fields=["answer", "status"])
+        _apply_boundary(offer_boundary.pk)
+
+        response_boundary = freeze_decisions(run, person_codes=[receptionist.code])
+        response_decision = response_boundary.decisions.get(person=receptionist)
+        accept_option = next(option for option in response_decision.packet["options"]
+                             if option.get("task_id") == task.code and option.get("action") == "accept")
+        receptionist.location = lobby
+        receptionist.save(update_fields=["location"])
+        service_request.deadline_at = start + 10
+        service_request.save(update_fields=["deadline_at"])
+        response_decision.answer = {"option_id": accept_option["id"]}
+        response_decision.status = DecisionRequest.Status.ANSWERED
+        response_decision.save(update_fields=["answer", "status"])
+
+        _apply_boundary(response_boundary.pk)
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.OFFERED)
+        self.assertIsNone(task.owner_id)
+        conflict = run.events.get(
+            kind=StaffWorkEventName.CLAIM_CONFLICT.value,
+            payload__task_id=task.code,
+            payload__task_action="accept",
+        )
+        self.assertEqual(conflict.payload["conflict_reason"], "task_unavailable")
+
     def test_staff_cannot_claim_a_request_they_cannot_reach_before_deadline(self):
         run = create_storm_hotel_run(person_count=13, seed=202612128, provider='scripted')
         run.simulation_time = 9 * 3_600
@@ -433,7 +521,8 @@ class ReceptionServiceJourneyTests(TestCase):
 
         boundary = freeze_decisions(run, person_codes=[receptionist.code])
 
-        options = boundary.decisions.get(person=receptionist).packet['options']
+        decision = boundary.decisions.filter(person=receptionist).first() if boundary else None
+        options = decision.packet['options'] if decision else []
         self.assertFalse(any(option.get('task_id') == request.service_task.code
                              for option in options))
 
@@ -874,8 +963,10 @@ class ReceptionServiceJourneyTests(TestCase):
 
         request.refresh_from_db()
         inquiry.refresh_from_db()
+        task.refresh_from_db()
         self.assertEqual(request.status, ReceptionServiceRequest.Status.ABANDONED)
         self.assertEqual(inquiry.status, ReceptionInquiryNeed.Status.OPEN)
+        self.assertEqual(task.status, StaffTask.Status.EXPIRED)
         self.assertFalse(run.events.filter(
             kind=ReceptionServiceEventName.RESPONSE_DELIVERED.value,
             payload__request_id=request.code,

@@ -25,7 +25,7 @@ from world.scenario_contract import (BOOTSTRAP_MEAL_WINDOWS, BOOTSTRAP_START, LI
 
 DAY_SECONDS = SECONDS_PER_DAY
 OUTSIDE = "offsite"
-SLEEP_RECOVERY_PER_HOUR = ACTIVITY_DEFINITIONS[ActivityName.SLEEP].ongoing_effects_per_hour[
+SLEEP_FATIGUE_EFFECT_PER_HOUR = ACTIVITY_DEFINITIONS[ActivityName.SLEEP].ongoing_effects_per_hour[
     PressureName.FATIGUE]
 
 
@@ -197,7 +197,7 @@ def _initial_history(profile, rng, stay_days, events):
     if profile["role"] != "staff" or not overnight_staff:
         # Guests and day staff are asleep at the midnight bootstrap boundary.
         # Overnight staff are already on duty, so their fatigue does not recover.
-        needs["fatigue"] = integrate_pressure(needs["fatigue"], -SLEEP_RECOVERY_PER_HOUR, 2 * 3_600)
+        needs["fatigue"] = integrate_pressure(needs["fatigue"], SLEEP_FATIGUE_EFFECT_PER_HOUR, 2 * 3_600)
     profile["_last_meal_reference"] = last_reference.get("meal")
     profile["_last_water_reference"] = last_reference.get("water")
     return needs
@@ -585,7 +585,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
         sleep_seconds = max(0, wake_at - env.now)
         if sleep_seconds:
             yield env.timeout(sleep_seconds)
-            accrue(code, env.now, {"fatigue": -SLEEP_RECOVERY_PER_HOUR})
+            accrue(code, env.now, {"fatigue": SLEEP_FATIGUE_EFFECT_PER_HOUR})
         wake_key = emit(env.now, EVENT["WOKE"], [code], profile.get("location_code"),
                         payload={"sleep_completed_at": int(env.now)})
         return wake_at, wake_key
@@ -1107,7 +1107,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
         else:
             if env.now < commute_start:
                 yield env.timeout(commute_start - env.now)
-                accrue(code, env.now, {"fatigue": -SLEEP_RECOVERY_PER_HOUR})
+                accrue(code, env.now, {"fatigue": SLEEP_FATIGUE_EFFECT_PER_HOUR})
             commute_key = emit(
                 env.now, EVENT["STAFF_COMMUTE_STARTED"], [code], None, causal_key=wake_key,
                 payload={"from": OUTSIDE, "to": "lobby", "travel_seconds": commute_seconds,

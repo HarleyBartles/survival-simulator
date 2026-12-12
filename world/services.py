@@ -919,9 +919,6 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                 status=ReceptionServiceRequest.Status.QUEUED,
             ).values_list("deadline_at", flat=True).first()
                 if task.template_code == StaffWorkName.RECEPTION_SERVICE.value else None)
-            if (reception_deadline is not None
-                    and (route is None or run.simulation_time + travel_seconds >= reception_deadline)):
-                continue
             definition = STAFF_WORK_DEFINITIONS[StaffWorkName(task.template_code)]
             service_seconds = (run.reception_service_seconds
                                if task.template_code == StaffWorkName.RECEPTION_SERVICE.value
@@ -942,6 +939,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                 "offer_expires_at": task.offer_expires_at,
                 "travel_seconds": travel_seconds,
                 "service_seconds": service_seconds,
+                "reception_deadline_at": reception_deadline,
                 "expires_at": task.expires_at,
                 "meal_demand": meal_demand_by_task.get(task.pk),
             })
@@ -965,6 +963,10 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                     continue
                 travel_seconds = sum(leg["seconds"] for leg in route)
                 task_service_seconds = task.get("service_seconds", definition.duration_seconds)
+                deadline_at = task.get("reception_deadline_at")
+                if (deadline_at is not None
+                        and run.simulation_time + travel_seconds >= deadline_at):
+                    continue
                 if not _staff_work_fits_task_window(
                         report["schedule_code"], run.simulation_time,
                         travel_seconds, task_service_seconds, task_code):
@@ -1195,6 +1197,12 @@ def _staff_work_fits_task_window(schedule_code, simulation_time, travel_seconds,
             or staff_work_fits_shift_and_break(
                 schedule_code, simulation_time, travel_seconds, service_seconds,
             ))
+
+
+def _route_arrives_before_deadline(route, simulation_time, deadline_at):
+    return (deadline_at is None
+            or route is not None
+            and simulation_time + sum(leg["seconds"] for leg in route) < deadline_at)
 
 
 def _staff_task_shift_conflict(person, simulation_time, route, service_seconds, task_code=None):
@@ -1960,6 +1968,7 @@ def _apply_boundary(boundary_id):
                           or task.available_at > run.simulation_time or task.expires_at <= run.simulation_time):
                         conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
                     elif recipient is not None:
+                        reception_deadline = None
                         if task.template_code == StaffWorkName.RECEPTION_SERVICE.value:
                             reception_request = ReceptionServiceRequest.objects.select_for_update().filter(
                                 run=run, service_task=task,
@@ -1974,12 +1983,17 @@ def _apply_boundary(boundary_id):
                                         status=ReceptionServiceRequest.Status.IN_SERVICE,
                                     ).exists()):
                                 conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
+                            elif reception_request is not None:
+                                reception_deadline = reception_request.deadline_at
                         recipient_route = route_between(graph, recipient.location.code, task.target.code)
                         if (conflict is None and (recipient_route is None
                                 or task.target.code not in recipient.known_location_codes
                                 or Person.Role.STAFF not in (task.target.access_roles or
                                                              [Person.Role.GUEST, Person.Role.STAFF]))):
                             conflict = StaffTaskOfferConflictName.TASK_UNREACHABLE
+                        elif (conflict is None and not _route_arrives_before_deadline(
+                                recipient_route, run.simulation_time, reception_deadline)):
+                            conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
                         elif conflict is None:
                             conflict = _staff_task_shift_conflict(
                                 recipient, run.simulation_time, recipient_route, service_seconds,
@@ -2072,6 +2086,12 @@ def _apply_boundary(boundary_id):
                         elif (route is None or task.target.code not in person.known_location_codes
                               or person.role not in task.target.access_roles):
                             conflict = StaffTaskOfferConflictName.TASK_UNREACHABLE
+                        elif (task.template_code == StaffWorkName.RECEPTION_SERVICE.value
+                              and not _route_arrives_before_deadline(
+                                  route, run.simulation_time,
+                                  task.reception_service_request.deadline_at,
+                              )):
+                            conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
                         else:
                             conflict = _staff_task_shift_conflict(
                                 person, run.simulation_time, route, service_seconds,
@@ -3442,7 +3462,7 @@ def advance_run(run):
                 request.status = ReceptionServiceRequest.Status.ABANDONED
                 request.closed_at = item["time"]
                 request.save(update_fields=["status", "closed_at"])
-                task = request.service_task
+                task = tasks.get(request.service_task.code, request.service_task)
                 task.status = StaffTask.Status.EXPIRED
                 task.owner = None
                 task.offered_by = None
