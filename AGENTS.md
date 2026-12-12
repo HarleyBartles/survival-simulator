@@ -11,7 +11,7 @@ Before changing simulation behavior, option generation, state, time, persistence
 5. Keep causal explanations visible from a person's observed situation and pressures, through eligible options and choice, to mechanical outcome.
 6. For staff organization, follow [ADR-0010](docs/decisions/0010-shared-staff-tasks-and-housekeeping-entry.md), [ADR-0015](docs/decisions/0015-explicit-staff-reporting-and-role-work.md), and [ADR-0030](docs/decisions/0030-active-role-obligations-for-demand-backed-work.md): derive titles and departments from the typed job catalog, expose only the decision owner's role and direct supervisor, keep real demand-backed shift work visible without forcing work from job title alone, and keep reporting separate from access, trust, knowledge, task acceptance and coworkers' live state.
 
-The active integration target is `codex/version-2-simpy`. Feature work should use a short-lived branch and a pull request into that branch. Merge only after a fresh, independent review is green and required checks are green; then fast-forward the v2 checkout before the next roadmap slice.
+The active integration target is `main`. Feature work should use a short-lived branch and a pull request into `main`. Merge only after a fresh, independent review is green and required checks are green; then fast-forward the main checkout before the next roadmap slice.
 
 For a live progress view, run `python tools/roadmap_dashboard.py --serve --port 8876` from the repository root and open `http://127.0.0.1:8876`. The dashboard rescans the v2 roadmap and implementation-plan checkboxes on each refresh; keep those checkboxes current as evidence changes.
 

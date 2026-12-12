@@ -1,6 +1,6 @@
 # Survival Simulator v2
 
-The v2 implementation is being built on the SimPy, Django, MySQL and React stack. V1 remains in Git history; old runs are not a compatibility target. The [v2 roadmap](docs/v2/roadmap.md) sequences work, the [feature map](docs/v2/feature-map.md) tracks retained capabilities, and [simulation invariants](docs/v2/simulation-invariants.md) define behavior every change must protect.
+The active application is v2, built on SimPy, Django, MySQL and React. V1 remains in Git history; old runs are not a compatibility target. The [v2 roadmap](docs/v2/roadmap.md) sequences work, the [feature map](docs/v2/feature-map.md) tracks retained capabilities, and [simulation invariants](docs/v2/simulation-invariants.md) define behavior every change must protect.
 
 ## Local development
 
