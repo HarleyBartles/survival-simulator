@@ -34,6 +34,11 @@ class ProviderReadinessStatus(StrEnum):
     NOT_LOADED = "not_loaded"
 
 
+class DecisionResolutionSource(StrEnum):
+    PROVIDER = "provider"
+    ENGINE_SOLE_OPTION = "engine_sole_option"
+
+
 class SystemOneVerificationProfile(TypedModel):
     model: str
     model_digest: str
@@ -97,6 +102,7 @@ class DecisionProviderEvidence(TypedModel):
     requested_provider: DecisionProviderCode
     attempts: list[ProviderAttempt]
     winner: ProviderWinner | None = None
+    resolution: DecisionResolutionSource = DecisionResolutionSource.PROVIDER
 
 
 DECISION_PROVIDER_CATALOG = {
