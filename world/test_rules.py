@@ -16,7 +16,7 @@ from world.codex import (ActivityName, ActivityInterruptionContext, ActivityStag
 from world.codex import meal_seat_wait_seconds
 from world.knowledge import EvidencePredicate, EvidenceRecord
 from world.rules import (build_options as evaluate_options, build_packet as freeze_packet,
-                         project_knowledge, project_understanding)
+                         activity_duration_seconds, project_knowledge, project_understanding)
 
 
 def build_options(person, locations, reachable_location_codes=None, **kwargs):
@@ -437,6 +437,76 @@ class PersonalUnderstandingTests(SimpleTestCase):
 
 
 class DriveDrivenOptionsTests(SimpleTestCase):
+    def test_on_shift_manager_can_choose_grounded_water_need_before_guest_notice_task(self):
+        manager = PersonState(
+            id="staff-manager", name="Manager", role="staff", age=45, gender="female",
+            location_id="lounge", known_location_codes=["lounge", "restaurant", "reception"],
+            needs={"hunger": 0, "thirst": 0.9, "fatigue": 0, "recreation": 0, "danger": 0},
+            traits={"composure": 0.7, "risk_tolerance": 0.4, "social_preference": 0.5},
+            staff_profile={"job_code": "hotel_manager", "title": "Hotel Manager",
+                           "department": "management", "reports_to": None,
+                           "schedule_code": "day_manager", "shift_code": "day",
+                           "duty_state": "on_shift", "remaining_shift_seconds": 8 * 3_600},
+        )
+        task = {"code": "breakfast-notice", "template_code": StaffWorkName.GUEST_NOTICE_POSTING.value,
+                "status": "available", "target_location_id": "reception",
+                "target_location_name": "Reception", "owner_person_id": None,
+                "travel_seconds": 60, "service_seconds": 900,
+                "expires_at": 24 * 3_600}
+
+        options = evaluate_options(
+            manager,
+            [{"id": "lounge", "name": "Lounge", "activities": [ActivityName.DRINK_WATER.value],
+              "access_roles": ["staff"], "setting": "communal"},
+             {"id": "restaurant", "name": "Restaurant",
+              "activities": [ActivityName.DRINK_WATER.value],
+              "access_roles": ["guest", "staff"], "setting": "dining"},
+             {"id": "reception", "name": "Reception", "activities": ["read"],
+              "access_roles": ["guest", "staff"], "setting": "quiet_public"}],
+            reachable_location_codes={"lounge", "restaurant", "reception"},
+            simulation_time=8 * 3_600, staff_tasks=[task],
+        )
+
+        self.assertTrue(any(isinstance(option, DecisionOption)
+                            and option.activity_code == ActivityName.DRINK_WATER.value
+                            for option in options))
+        self.assertEqual(len([option for option in options if isinstance(option, StaffWorkOption)
+                              and option.task_code == StaffWorkName.GUEST_NOTICE_POSTING]), 3)
+
+    def test_off_shift_manager_may_volunteer_for_notice_but_it_is_not_shift_duty(self):
+        manager = PersonState(
+            id="staff-manager", name="Manager", role="staff", age=45, gender="female",
+            location_id="lounge", known_location_codes=["lounge", "reception"],
+            needs={"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0},
+            traits={"composure": 0.7, "risk_tolerance": 0.4, "social_preference": 0.5},
+            staff_profile={"job_code": "hotel_manager", "title": "Hotel Manager",
+                           "department": "management", "reports_to": None,
+                           "schedule_code": "day_manager", "shift_code": "day",
+                           "duty_state": "off_shift", "remaining_shift_seconds": 0},
+        )
+        task = {"code": "breakfast-notice", "template_code": StaffWorkName.GUEST_NOTICE_POSTING.value,
+                "status": "available", "target_location_id": "reception",
+                "target_location_name": "Reception", "owner_person_id": None,
+                "travel_seconds": 60, "service_seconds": 300, "expires_at": 24 * 3_600}
+
+        options = evaluate_options(
+            manager,
+            [{"id": "lounge", "name": "Lounge", "activities": [],
+              "access_roles": ["staff"], "setting": "communal"},
+             {"id": "reception", "name": "Reception", "activities": [],
+              "access_roles": ["guest", "staff"], "setting": "quiet_public"}],
+            reachable_location_codes={"lounge", "reception"}, simulation_time=19 * 3_600,
+            staff_tasks=[task],
+        )
+
+        notice = next(option for option in options
+                      if isinstance(option, StaffWorkOption)
+                      and option.task_code == StaffWorkName.GUEST_NOTICE_POSTING)
+        self.assertEqual(notice.commitment, StaffWorkCommitmentName.VOLUNTARY)
+        self.assertTrue(notice.label.startswith("Volunteer:"))
+        self.assertEqual(len([option for option in options if isinstance(option, StaffWorkOption)
+                             and option.task_code == StaffWorkName.GUEST_NOTICE_POSTING]), 3)
+
     def test_on_shift_staff_prioritize_available_role_work_over_reading(self):
         cook = PersonState(
             id="cook-1", name="Morgan Cook", role="staff", age=31, gender="male",
@@ -1012,6 +1082,45 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         self.assertNotIn("room-b", targets)
         self.assertNotIn("staff-room", targets)
 
+    def test_personal_bedroom_amenities_require_the_guest_party_assignment(self):
+        owner = guest().model_copy(update={
+            "known_location_codes": ["room-a", "empty-room", "room-b"],
+            "needs": {"hunger": 0, "thirst": 0.9, "fatigue": 0.9,
+                      "recreation": 0.9, "danger": 0},
+        })
+        rooms = [
+            {"id": "room-a", "name": "Own room", "activities": ["rest", "read", "watch_tv", "drink_water"],
+             "access_roles": ["guest", "staff"], "setting": "private", "party_code": owner.party_code,
+             "sleeping_capacity": 3},
+            {"id": "empty-room", "name": "Empty room", "activities": ["rest", "read", "watch_tv", "drink_water"],
+             "access_roles": ["guest", "staff"], "setting": "private", "party_code": None,
+             "sleeping_capacity": 3},
+            {"id": "room-b", "name": "Other room", "activities": ["rest", "read", "watch_tv", "drink_water"],
+             "access_roles": ["guest", "staff"], "setting": "private", "party_code": "party-other",
+             "sleeping_capacity": 3},
+        ]
+
+        options = build_options(owner, rooms)
+
+        self.assertEqual({option.activity_code for option in options
+                          if option.target_location_id is None},
+                         {"rest", "read", "watch_tv", "drink_water"})
+        self.assertNotIn("empty-room", {option.target_location_id for option in options})
+        self.assertNotIn("room-b", {option.target_location_id for option in options})
+
+    def test_staff_housekeeping_access_does_not_grant_personal_bedroom_use(self):
+        staff = guest().model_copy(update={
+            "id": "staff-1", "role": "staff", "party_code": None,
+            "known_location_codes": ["room-a"],
+        })
+        room = {"id": "room-a", "name": "Guest room", "activities": ["rest", "read", "watch_tv", "drink_water"],
+                "access_roles": ["guest", "staff"], "setting": "staff_only", "party_code": "party-1",
+                "sleeping_capacity": 3}
+
+        options = build_options(staff, [room])
+
+        self.assertFalse(any(isinstance(option, DecisionOption) for option in options))
+
     def test_staff_room_access_does_not_grant_personal_use_of_guest_room_amenities(self):
         person = guest().model_copy(update={"id": "staff-1", "role": "staff", "party_code": None,
                                             "known_location_codes": ["room-a", "room-b", "lounge", "staff-room"]})
@@ -1057,6 +1166,53 @@ class DriveDrivenOptionsTests(SimpleTestCase):
                                if isinstance(option, DecisionOption)})
         self.assertIn("rest", {option.activity_code for option in build_options(above, locations)
                                if isinstance(option, DecisionOption)})
+
+    def test_sleep_requires_fatigue_and_the_guest_assigned_bedroom(self):
+        locations = hotel_locations()
+        locations[0]["activities"].append("sleep")
+        locations[0]["sleeping_capacity"] = 3
+        tired = guest(needs={"hunger": 0.0, "thirst": 0.0, "fatigue": 0.8,
+                             "recreation": 0.0, "danger": 0.0})
+        rested = tired.model_copy(update={"needs": {**tired.needs, "fatigue": 0.449}})
+        unassigned = tired.model_copy(update={"party_code": None, "location_id": "room-unassigned",
+                                              "known_location_codes": ["room-unassigned"]})
+        unassigned_location = {**locations[0], "id": "room-unassigned", "party_code": None}
+
+        tired_options = build_options(tired, locations)
+        rested_options = build_options(rested, locations)
+        unassigned_options = build_options(unassigned, [unassigned_location])
+
+        self.assertIn("sleep", {option.activity_code for option in tired_options
+                                 if isinstance(option, DecisionOption)})
+        self.assertNotIn("sleep", {option.activity_code for option in rested_options
+                                    if isinstance(option, DecisionOption)})
+        self.assertNotIn("sleep", {option.activity_code for option in unassigned_options
+                                    if isinstance(option, DecisionOption)})
+
+    def test_sleep_duration_is_frozen_by_run_person_and_choice_time(self):
+        person = guest(needs={"hunger": 0.0, "thirst": 0.0, "fatigue": 0.8,
+                              "recreation": 0.0, "danger": 0.0})
+        duration = activity_duration_seconds(ActivityName.SLEEP, person, 64_800, 61311)
+        repeated = activity_duration_seconds(ActivityName.SLEEP, person, 64_800, 61311)
+        other_run = activity_duration_seconds(ActivityName.SLEEP, person, 64_800, 61312)
+        other_time = activity_duration_seconds(ActivityName.SLEEP, person, 68_400, 61311)
+
+        self.assertEqual(duration, repeated)
+        self.assertNotEqual(duration, other_run)
+        self.assertNotEqual(duration, other_time)
+        self.assertGreaterEqual(duration, 6 * 3_600)
+        self.assertLessEqual(duration, 9 * 3_600)
+        locations = hotel_locations()
+        locations[0].update(activities=["sleep"], sleeping_capacity=3)
+        sleep_option = next(option for option in build_options(person, locations, simulation_time=64_800,
+                                                              run_seed=61311)
+                            if isinstance(option, DecisionOption) and option.activity_code == "sleep")
+        self.assertEqual(sleep_option.estimated_duration_seconds, duration)
+        packet = freeze_packet("sleep-request", 64_800, person, locations, [],
+                               reachable_location_codes={"room-a", "lounge"}, run_seed=61311)
+        packet_sleep = next(option for option in packet.options
+                            if isinstance(option, DecisionOption) and option.activity_code == "sleep")
+        self.assertEqual(packet_sleep.estimated_duration_seconds, duration)
 
     def test_shelter_requires_a_real_offering_and_perceived_danger_threshold(self):
         locations = hotel_locations() + [

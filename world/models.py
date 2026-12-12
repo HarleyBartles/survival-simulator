@@ -6,6 +6,9 @@ from world.codex import (ActivityKindName, ActivityStageName, ActivityStatusName
                          MealPreparationStatusName,
                          MealRequestStatusName, MealWindowName, SettingName,
                          RoomVisitResponseStatusName, RoomVisitStatusName,
+                         RoomVisitPurposeName,
+                         ReceptionInquiryStatusName, ReceptionQuestionName,
+                         ReceptionServiceRequestStatusName,
                          StaffJobName, StaffScheduleName, StaffWorkName, StaffWorkStatusName,
                          STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS)
 from world.knowledge import EVIDENCE_KIND_CHOICES, EVIDENCE_SUBJECT_KIND_CHOICES
@@ -41,12 +44,28 @@ class Run(models.Model):
         choices=[(value, str(value)) for value in MEAL_PREPARATION_DURATION_OPTIONS_SECONDS],
         default=DEFAULT_MEAL_PREPARATION_SECONDS,
     )
+    reception_service_capacity = models.PositiveSmallIntegerField(default=1)
+    reception_service_seconds = models.PositiveSmallIntegerField(default=300)
+    reception_wait_min_seconds = models.PositiveSmallIntegerField(default=60)
+    reception_wait_max_seconds = models.PositiveSmallIntegerField(default=900)
     provider = models.CharField(
         max_length=16,
         choices=[(code.value, definition.label) for code, definition in DECISION_PROVIDER_CATALOG.items()],
         default=DEFAULT_DECISION_PROVIDER.value,
     )
     created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(reception_service_capacity__gte=1),
+                                   name="run_reception_capacity_positive"),
+            models.CheckConstraint(condition=Q(reception_service_seconds__gt=0),
+                                   name="run_reception_duration_positive"),
+            models.CheckConstraint(condition=Q(reception_wait_min_seconds__gt=0),
+                                   name="run_reception_wait_min_positive"),
+            models.CheckConstraint(condition=Q(reception_wait_max_seconds__gt=F("reception_wait_min_seconds")),
+                                   name="run_reception_wait_range_order"),
+        ]
 
 
 class Location(models.Model):
@@ -65,9 +84,16 @@ class Location(models.Model):
                                default=SettingName.QUIET_PUBLIC.value)
     map_geometry = models.JSONField(default=dict)
     occupant_capacity = models.PositiveSmallIntegerField(default=1)
+    sleeping_capacity = models.PositiveSmallIntegerField(null=True, blank=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["run", "code"], name="unique_run_location_code")]
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_location_code"),
+            models.CheckConstraint(
+                condition=Q(sleeping_capacity__isnull=True) | Q(sleeping_capacity__gt=0),
+                name="location_sleeping_capacity_positive",
+            ),
+        ]
 
 
 class Connection(models.Model):
@@ -195,10 +221,23 @@ class Activity(models.Model):
                                         null=True, blank=True, related_name="activities")
     staff_task = models.ForeignKey("StaffTask", on_delete=models.PROTECT, null=True, blank=True,
                                    related_name="activities")
+    reception_inquiry = models.ForeignKey(
+        "ReceptionInquiryNeed", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="activities",
+    )
 
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["run", "open_token"], name="one_open_activity_token_per_run"),
+            models.CheckConstraint(
+                condition=(
+                    Q(kind=ActivityKindName.RECEPTION_INQUIRY.value, activity_code="",
+                      reception_inquiry__isnull=False, staff_task__isnull=True)
+                    | (~Q(kind=ActivityKindName.RECEPTION_INQUIRY.value)
+                       & Q(reception_inquiry__isnull=True))
+                ),
+                name="reception_activity_matches_inquiry",
+            ),
         ]
         indexes = [
             models.Index(fields=["run", "status", "due_at"]),
@@ -416,7 +455,8 @@ class RoomVisitRequest(models.Model):
     activity = models.OneToOneField(Activity, on_delete=models.PROTECT, related_name="room_visit_request")
     requester = models.ForeignKey(Person, on_delete=models.PROTECT, related_name="sent_room_visit_requests")
     target = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="room_visit_requests")
-    purpose = models.CharField(max_length=40, choices=[(item.value, item.value) for item in StaffWorkName])
+    purpose = models.CharField(max_length=40,
+                               choices=[(item.value, item.value) for item in RoomVisitPurposeName])
     requested_at = models.PositiveBigIntegerField()
     deadline_at = models.PositiveBigIntegerField()
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
@@ -466,6 +506,118 @@ class RoomVisitResponse(models.Model):
             ),
         ]
         indexes = [models.Index(fields=["person", "status"])]
+
+
+class ReceptionInquiryNeed(models.Model):
+    class Status(models.TextChoices):
+        OPEN = ReceptionInquiryStatusName.OPEN.value, "Open"
+        ANSWERED = ReceptionInquiryStatusName.ANSWERED.value, "Answered"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="reception_inquiries")
+    requester = models.ForeignKey(Person, on_delete=models.PROTECT, related_name="reception_inquiries")
+    code = models.CharField(max_length=120)
+    question_code = models.CharField(max_length=40,
+                                    choices=[(item.value, item.value) for item in ReceptionQuestionName])
+    trigger_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT,
+                                     related_name="reception_inquiry_needs")
+    created_at = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.OPEN)
+    answered_at = models.PositiveBigIntegerField(null=True, blank=True)
+    resolved_by_request = models.OneToOneField(
+        "ReceptionServiceRequest", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="resolved_inquiry",
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_reception_inquiry_code"),
+            models.UniqueConstraint(fields=["run", "requester", "trigger_event", "question_code"],
+                                    name="unique_reception_inquiry_trigger"),
+            models.CheckConstraint(
+                condition=(Q(status=ReceptionInquiryStatusName.OPEN.value,
+                             answered_at__isnull=True, resolved_by_request__isnull=True)
+                           | Q(status=ReceptionInquiryStatusName.ANSWERED.value,
+                               answered_at__isnull=False, resolved_by_request__isnull=False)),
+                name="reception_inquiry_answer_matches_status",
+            ),
+        ]
+        indexes = [models.Index(fields=["run", "requester", "status"])]
+
+
+class ReceptionServiceRequest(models.Model):
+    class Status(models.TextChoices):
+        QUEUED = ReceptionServiceRequestStatusName.QUEUED.value, "Queued"
+        IN_SERVICE = ReceptionServiceRequestStatusName.IN_SERVICE.value, "In service"
+        DELIVERED = ReceptionServiceRequestStatusName.DELIVERED.value, "Delivered"
+        ABANDONED = ReceptionServiceRequestStatusName.ABANDONED.value, "Abandoned"
+        TIMED_OUT = ReceptionServiceRequestStatusName.TIMED_OUT.value, "Timed out"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="reception_service_requests")
+    inquiry = models.ForeignKey(ReceptionInquiryNeed, on_delete=models.PROTECT,
+                                related_name="service_requests")
+    code = models.CharField(max_length=140)
+    active_attempt_key = models.CharField(max_length=140, null=True, blank=True, editable=False)
+    sequence = models.PositiveIntegerField()
+    queued_at = models.PositiveBigIntegerField()
+    deadline_at = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.QUEUED)
+    observed_busy = models.BooleanField(default=False)
+    observed_queue_ahead = models.PositiveIntegerField(default=0)
+    service_task = models.OneToOneField(StaffTask, on_delete=models.PROTECT, null=True, blank=True,
+                                        related_name="reception_service_request")
+    service_started_at = models.PositiveBigIntegerField(null=True, blank=True)
+    response_delivered_at = models.PositiveBigIntegerField(null=True, blank=True)
+    closed_at = models.PositiveBigIntegerField(null=True, blank=True)
+    source_evidence = models.ForeignKey("Evidence", on_delete=models.PROTECT, null=True, blank=True,
+                                        related_name="reception_responses")
+    response = models.JSONField(default=dict)
+    causal_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT,
+                                     related_name="reception_service_requests")
+    response_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT, null=True, blank=True,
+                                       related_name="reception_service_responses")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_reception_request_code"),
+            models.UniqueConstraint(fields=["run", "sequence"], name="unique_run_reception_sequence"),
+            models.UniqueConstraint(fields=["run", "active_attempt_key"],
+                                   name="unique_active_reception_attempt_per_need"),
+            models.CheckConstraint(condition=Q(deadline_at__gt=F("queued_at")),
+                                   name="reception_deadline_after_queue"),
+            models.CheckConstraint(
+                condition=(
+                    Q(status=ReceptionServiceRequestStatusName.QUEUED.value,
+                      service_started_at__isnull=True, response_delivered_at__isnull=True,
+                      closed_at__isnull=True, response_event__isnull=True,
+                      active_attempt_key__isnull=False)
+                    | Q(status=ReceptionServiceRequestStatusName.IN_SERVICE.value,
+                        service_started_at__isnull=False, response_delivered_at__isnull=True,
+                        closed_at__isnull=True, response_event__isnull=True,
+                        service_task__isnull=False, active_attempt_key__isnull=False)
+                    | Q(status=ReceptionServiceRequestStatusName.DELIVERED.value,
+                        service_started_at__isnull=False, response_delivered_at__isnull=False,
+                        active_attempt_key__isnull=True,
+                        closed_at=F("response_delivered_at"), response_event__isnull=False)
+                    | Q(status__in=[ReceptionServiceRequestStatusName.ABANDONED.value,
+                                   ReceptionServiceRequestStatusName.TIMED_OUT.value],
+                        closed_at__isnull=False, response_delivered_at__isnull=True,
+                        response_event__isnull=True, active_attempt_key__isnull=True)
+                ),
+                name="reception_request_times_match_status",
+            ),
+        ]
+        indexes = [models.Index(fields=["run", "status", "deadline_at"]),
+                   models.Index(fields=["run", "queued_at", "sequence"])]
+
+    def save(self, *args, **kwargs):
+        active_statuses = (self.Status.QUEUED, self.Status.IN_SERVICE)
+        active_key = str(self.inquiry_id) if self.status in active_statuses else None
+        if self.active_attempt_key != active_key:
+            self.active_attempt_key = active_key
+            update_fields = kwargs.get("update_fields")
+            if update_fields is not None:
+                kwargs["update_fields"] = set(update_fields) | {"active_attempt_key"}
+        super().save(*args, **kwargs)
 
 
 class Boundary(models.Model):

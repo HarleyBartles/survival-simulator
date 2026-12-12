@@ -1,12 +1,12 @@
 # Version-two roadmap
 
-Status: active v2 sequence, refreshed 12 December 2026. The current v2 source head is PR #96 merge `4b99456`, descended from the v1 audit baseline `main@33e2236`. Dedicated promotion PR 7a.3c.1 is in progress; do not record `main` as promoted until that PR merges. The source includes the Stage 7a.3c three-seed comparison and closeout. The application includes the SimPy engine, typed decision and activity models, seeded bootstrap, staff roles and duties, demand-backed meal service, and local System One with hosted Jev fallback. See the feature map and applicable ADRs for evidence and limits. This roadmap is not blanket approval to execute every later stage; create and refresh an implementation plan against current code before each slice.
+Status: active v2 sequence, refreshed 12 December 2026. V2 was promoted to `main` in PR #97 at `ca735b6`, from source head PR #96 merge `4b99456`, descended from the v1 audit baseline `main@33e2236`. The source includes the Stage 7a.3c three-seed comparison and closeout. Repository promotion does not mean the calm-hotel acceptance gate has passed. The application includes the SimPy engine, typed decision and activity models, seeded bootstrap, staff roles and duties, demand-backed meal service, and local System One with hosted Jev fallback. See the feature map and applicable ADRs for evidence and limits. This roadmap is not blanket approval to execute every later stage; create and refresh an implementation plan against current code before each slice.
 
 Live progress dashboard: run [`tools/roadmap_dashboard.py`](../../tools/roadmap_dashboard.py) with `--serve`; it rescans plan checkboxes and this roadmap for every page request.
 
 **Long-run validation after local System One integration:** Plan representative real local-provider runs to reach the simulated-time target, including a full day and overnight for calm-hotel acceptance, and use separate scripted runs to isolate engine and persistence costs. Estimate wall time from observed throughput, allow a meaningful margin, and let a progressing run continue rather than repeatedly imposing an arbitrary short wall-clock cap. Monitor progress, provider identity and fallback, failures and retries, decision patterns, engine and database time, and storage. Investigate stalls and unexplained degradation, preserve partial evidence when a run cannot finish, and inspect representative people and roles across the run. Report the actual endpoint and limitation; do not treat a timeout as full-day evidence. Apply this guidance when refreshing the post-service and acceptance validation plans.
 
-V1 audit baseline: `main@33e223691841d72af9505b4cb6a6f27ec11f533d`. The promotion candidate is `codex/version-2-simpy@4b99456380b4f78ed9d4e1544d4523f4d35d3367`, refreshed through PR #96. Stage 7a.3c.1 promotes this history to `main`; until that PR merges, `main` remains at the v1 audit baseline. Repository promotion does not mean the calm-hotel acceptance gate has passed. See the [audit](first-version-audit.md), [feature map](feature-map.md), [simulation invariants](simulation-invariants.md) and [promotion plan](../../.agents/plans/version-two/07a3c1-main-promotion.md).
+V1 audit baseline: `main@33e223691841d72af9505b4cb6a6f27ec11f533d`. V2 source `codex/version-2-simpy@4b99456380b4f78ed9d4e1544d4523f4d35d3367` was refreshed through PR #96 and promoted through PR #97 at `ca735b6`. See the [audit](first-version-audit.md), [feature map](feature-map.md), [simulation invariants](simulation-invariants.md) and [promotion plan](../../.agents/plans/version-two/07a3c1-main-promotion.md).
 
 ## Baseline audit
 
@@ -14,7 +14,7 @@ The first-version code, accepted ADRs, designs, measurements and unfinished prop
 
 ## Current sequence
 
-Reception ownership transfer after Stage 7a.3c (merged to `codex/version-2-simpy` through PR #95 at `fff4be4`): capacity-limited reception belongs to Accommodation Stage 2a on isolated branch `codex/accommodation-reception-service`, reviewed clean at `641dccbacabcc5037eafbb1968df3634de64a330` based on v2 `1ef6411`. It is removed from the active v2 sequence pending post-cutover integration; keep the branch unrefreshed until the v2-to-main cutover.
+Reception ownership transfer after Stage 7a.3c (merged to `codex/version-2-simpy` through PR #95 at `fff4be4`): capacity-limited reception belongs to Accommodation Stage 2a. Its implementation and supporting accommodation stages are being integrated from `codex/accommodation-reception-service` through this main-based PR. Fresh independent review and hosted checks remain required before merge. Stage 2b staff accommodation follows after Stage 2a is integrated.
 
 
 | Stage | Scope and completion evidence | Status |
@@ -77,6 +77,10 @@ The dedicated repository-promotion PR after 7a.3c makes v2 the active applicatio
 - **Release readiness:** After repository promotion, start v2 from a clean checkout, show service readiness clearly, complete a real end-to-end run, update documentation and feature map, and obtain the usual fresh independent green review and required checks for the dedicated promotion PR. Keep the future roadmap in the promoted repository.
 
 The bounded supervisor-offer mechanism is Stage 6d.2. Broader manager task assignment and a full room-service chain remain on the roadmap after repository promotion unless calm-hotel evidence shows either blocks acceptance. Build the necessary part only when that evidence exists. Evaluate persistence approaches against recovery and performance needs without requiring a particular checkpoint architecture. The bounded spatial prototype, forking, deeper social systems, children, outbreak and escape can follow cutover.
+
+## Accommodation, sleep and coverage proposal
+
+The [hotel accommodation, sleep and management coverage design](hotel-accommodation-sleep-and-coverage.md) and [proposed branch roadmap](../../.agents/plans/hotel-accommodation/roadmap.md) explore fixed room inventory and seeded allocation, staff accommodation, sustained sleep, management coverage and requests. Their branch-local stages do not amend the execution sequence above. On that roadmap, 6a is the injected-report notice prototype, 6b is the proposed notice-writing harness comparison, and 6c is separate manager/deputy coverage work; 6b does not gate 6a or block 6c. Stage 6a uses a controlled report injection and existing event/evidence records, and does not implement v2 Stage 7b reception requests. Assess sleep or coverage work against the believable-day cutover gate, retain 7b reception and 7b.1 housekeeping dependencies, and bring work forward only when a specific gap and acceptance evidence justify it. Richer sharing and time-sharing remain proposed rather than assumed cutover requirements. Refresh this paragraph and the feature map as evidence and integration decisions change.
 
 ## Later social and world systems
 

@@ -25,7 +25,8 @@ from world.scenario_contract import (BOOTSTRAP_MEAL_WINDOWS, BOOTSTRAP_START, LI
 
 DAY_SECONDS = SECONDS_PER_DAY
 OUTSIDE = "offsite"
-SLEEP_RECOVERY_PER_HOUR = 0.072
+SLEEP_RECOVERY_PER_HOUR = ACTIVITY_DEFINITIONS[ActivityName.SLEEP].ongoing_effects_per_hour[
+    PressureName.FATIGUE]
 
 
 class BootstrapOpportunityName(StrEnum):
@@ -310,14 +311,13 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
         reachable = []
         for item in locations:
             code = item["code"]
-            if code.startswith("room-") and code != profile.get("room_code"):
-                continue
             if _route(graph, profile["location_code"], code) is not None:
                 reachable.append({"id": code, "name": item["name"], "activities": item["activities"],
                                   "capacities": item["capacities"],
                                   "access_roles": item.get("access_roles", ["guest", "staff"]),
                                   "known_to_roles": item.get("known_to_roles", []),
-                                  "party_code": item.get("party_code"), "setting": item.get("setting")})
+                                  "party_code": item.get("party_code"), "setting": item.get("setting"),
+                                  "sleeping_capacity": item.get("sleeping_capacity")})
         staff_profile = None
         if profile["role"] == "staff":
             job_code = StaffJobName(profile["job_code"])
