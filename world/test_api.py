@@ -16,11 +16,12 @@ from world.communication import (NoticeGenerationAttempt, NoticeGenerationError,
                                  NoticeGenerationResult, NoticeInterpretationResult)
 from world.engine import advance_to_next_boundary
 from world.map_layout import SELECTED_MARKER_RADIUS, grid_capacity, marker_grid_for
-from world.models import (Activity, Boundary, DecisionRequest, Evidence, MealRequest, Person,
+from world.models import (Activity, AdvanceProviderWork, Boundary, DecisionRequest, Evidence, MealRequest, Person,
                           ReceptionInquiryNeed, ReceptionServiceRequest,
                           RoomVisitRequest, RoomVisitResponse, Run,
                           StaffTask, WorldEvent)
 from world.knowledge import EvidenceKind, EvidencePredicate
+from world.decision import DecisionError
 from world.services import (_apply_boundary, _current_evidence_for_people, _knowledge_for_people,
                             _prepare_completed_notice_generation,
                             _prepare_completed_notice_interpretations,
@@ -39,7 +40,8 @@ MINIMUM_MARKER_CLEARANCE = 2
 
 
 def guest_notice_read_fixture(*, seed, notice_text):
-    run = create_storm_hotel_run(person_count=12, seed=seed, provider="scripted")
+    run = create_storm_hotel_run(person_count=12, seed=seed, provider="scripted",
+                                 scenario=INJECTED_BREAKFAST_REPORT_SCENARIO)
     guest = run.people.get(code="guest-001")
     guest.hunger = 0.9
     guest.location = run.locations.get(code="reception")
@@ -625,6 +627,19 @@ class HotelRunApiTests(TestCase):
             template_code=StaffWorkName.GUEST_NOTICE_POSTING.value,
         ).exists())
 
+    def test_ordinary_hotel_does_not_offer_breakfast_notice_reading(self):
+        run = create_storm_hotel_run(person_count=12, seed=2207, provider="scripted")
+        guest = run.people.get(code="guest-001")
+        guest.location = run.locations.get(code="reception")
+        guest.hunger = 0.9
+        guest.save(update_fields=["location", "hunger"])
+
+        boundary = freeze_decisions(run, person_codes=[guest.code])
+
+        options = boundary.decisions.get(person=guest).packet["options"]
+        self.assertFalse(any(option["kind"] == "notice_read" for option in options))
+        self.assertNotIn("read", run.locations.get(code="reception").activities)
+
     def test_guest_reads_board_and_learns_only_interpreted_posted_wording(self):
         run, guest, notice, decision, activity, result, completed_at = guest_notice_read_fixture(
             seed=2281, notice_text="Breakfast is unavailable until further notice.",
@@ -660,6 +675,80 @@ class HotelRunApiTests(TestCase):
         current_boundary = run.boundaries.order_by("-sequence").first()
         self.assertFalse(any(option["kind"] == "notice_read"
                              for option in current_boundary.decisions.get(person=guest).packet["options"]))
+
+    def test_overlapping_advance_reuses_claimed_notice_interpretation(self):
+        run, guest, notice, decision, activity, result, _ = guest_notice_read_fixture(
+            seed=2289, notice_text="Breakfast is unavailable until further notice.",
+        )
+        nested_errors = []
+        advance_errors = []
+        nested_advance_attempted = False
+        interpretation = NoticeInterpretationResult(
+            best_understanding="Breakfast is not currently available.", uncertainty=0.15,
+            provider="ollama", model="qwen3.5:4b", prompt="wording only", fallback_reason="",
+            attempts=(NoticeGenerationAttempt(provider="ollama", model="qwen3.5:4b",
+                                              status="success", text='{"best_understanding":"..."}'),),
+        )
+
+        def provider_response(*_args):
+            nonlocal nested_advance_attempted
+            if not nested_advance_attempted:
+                nested_advance_attempted = True
+                try:
+                    advance_run(run)
+                except DecisionError as error:
+                    nested_errors.append(error.code)
+            return interpretation
+
+        with patch("world.services.advance_to_next_boundary", return_value=result), \
+                patch("world.services.interpret_notice", side_effect=provider_response) as interpret:
+            try:
+                advance_run(run)
+            except DecisionError as error:
+                advance_errors.append(error.code)
+
+        interpret.assert_called_once()
+        self.assertEqual(advance_errors, [])
+        self.assertEqual(nested_errors, ["advance_provider_work_in_progress"])
+        work = AdvanceProviderWork.objects.get(run=run)
+        self.assertEqual(work.status, AdvanceProviderWork.Status.COMPLETED)
+        self.assertEqual(run.events.filter(kind=NoticeEventName.READ.value,
+                                           payload__reader_code=guest.code).count(), 1)
+        self.assertEqual(Evidence.objects.filter(run=run, owner=guest,
+                                                 predicate="notice_interpretation").count(), 1)
+
+    def test_completed_provider_work_is_reused_after_restart_before_apply(self):
+        run, guest, notice, _, _, result, _ = guest_notice_read_fixture(
+            seed=2290, notice_text="Breakfast is unavailable until further notice.",
+        )
+        run.refresh_from_db()
+        cached_result = json.loads(json.dumps(result))
+        cached_result["events"][0]["notice_read_result"] = {
+            "reader_code": guest.code,
+            "notice_event_sequence": notice.sequence,
+            "text": notice.payload["text"],
+            "interpretation": {
+                "best_understanding": "Breakfast is not currently available.",
+                "uncertainty": 0.15, "provider": "ollama", "model": "qwen3.5:4b",
+                "prompt": "wording only", "fallback_reason": "", "attempts": [],
+            },
+            "failure": None,
+        }
+        AdvanceProviderWork.objects.create(
+            run=run, source_revision=run.revision,
+            status=AdvanceProviderWork.Status.COMPLETED, result=cached_result,
+        )
+
+        with patch("world.services.advance_to_next_boundary", return_value=result), \
+                patch("world.services.interpret_notice") as interpret:
+            advance_run(run)
+
+        interpret.assert_not_called()
+        self.assertEqual(run.events.filter(kind=NoticeEventName.READ.value,
+                                           payload__reader_code=guest.code).count(), 1)
+        evidence = Evidence.objects.get(run=run, owner=guest, predicate="notice_interpretation")
+        self.assertEqual(evidence.value["best_understanding"],
+                         "Breakfast is not currently available.")
 
     def test_empty_board_read_is_recorded_without_interpretation_or_knowledge(self):
         run, guest, notice, _, _, result, _ = guest_notice_read_fixture(seed=2282, notice_text=None)
@@ -713,7 +802,8 @@ class HotelRunApiTests(TestCase):
                             for event in state["events"]))
 
     def test_guest_with_owner_scoped_failed_meal_experience_can_choose_board_read(self):
-        run = create_storm_hotel_run(person_count=12, seed=2286, provider="scripted")
+        run = create_storm_hotel_run(person_count=12, seed=2286, provider="scripted",
+                                     scenario=INJECTED_BREAKFAST_REPORT_SCENARIO)
         guest = run.people.get(code="guest-001")
         guest.location = run.locations.get(code="reception")
         guest.hunger = 0.0
@@ -850,7 +940,10 @@ class HotelRunApiTests(TestCase):
                                                  predicate="notice_interpretation").exists())
 
     def test_hidden_breakfast_outage_does_not_change_guest_options_or_knowledge(self):
-        ordinary = create_storm_hotel_run(person_count=12, seed=2203, provider="scripted")
+        ordinary = create_storm_hotel_run(
+            person_count=12, seed=2203, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
         outage = create_storm_hotel_run(
             person_count=12, seed=2203, provider="scripted",
             scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,

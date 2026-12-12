@@ -638,6 +638,26 @@ class Boundary(models.Model):
         constraints = [models.UniqueConstraint(fields=["run", "sequence"], name="unique_run_boundary")]
 
 
+class AdvanceProviderWork(models.Model):
+    class Status(models.TextChoices):
+        CLAIMED = "claimed", "Claimed"
+        COMPLETED = "completed", "Completed"
+        FAILED = "failed", "Failed"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="advance_provider_work")
+    source_revision = models.PositiveIntegerField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.CLAIMED)
+    result = models.JSONField(null=True, blank=True)
+    error_code = models.CharField(max_length=48, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=["run", "source_revision"], name="unique_advance_provider_work_revision",
+        )]
+
+
 class DecisionRequest(models.Model):
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"

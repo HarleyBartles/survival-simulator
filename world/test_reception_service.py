@@ -339,6 +339,39 @@ class ReceptionEngineBoundaryTests(SimpleTestCase):
 
 
 class ReceptionServiceJourneyTests(TestCase):
+    def test_staff_cannot_claim_a_request_they_cannot_reach_before_deadline(self):
+        run = create_storm_hotel_run(person_count=13, seed=202612128, provider='scripted')
+        run.simulation_time = 9 * 3_600
+        run.save(update_fields=['simulation_time'])
+        guest = run.people.get(code='guest-001')
+        trigger = WorldEvent.objects.create(
+            run=run, sequence=(run.events.aggregate(value=Max('sequence'))['value'] or 0) + 1,
+            simulation_time=run.simulation_time,
+            kind='reception_inquiry_prompt_injected', actors=[guest.code],
+            location=run.locations.get(code='reception'),
+        )
+        inquiry = ReceptionInquiryNeed.objects.create(
+            run=run, requester=guest, code='road-question-short-deadline',
+            question_code='road_status', trigger_event=trigger, created_at=run.simulation_time,
+        )
+        request = ReceptionServiceRequest.objects.create(
+            run=run, inquiry=inquiry, code='reception-short-deadline', sequence=1,
+            queued_at=run.simulation_time, deadline_at=run.simulation_time + 10,
+            causal_event=trigger,
+        )
+        receptionist = run.people.get(code='staff-reception')
+        receptionist.location = run.locations.get(code='lobby')
+        receptionist.known_location_codes = ['lobby', 'reception']
+        receptionist.save(update_fields=['location', 'known_location_codes'])
+        _ensure_front_reception_service_task(run, run.locations.get(code='reception'))
+        request.refresh_from_db()
+
+        boundary = freeze_decisions(run, person_codes=[receptionist.code])
+
+        options = boundary.decisions.get(person=receptionist).packet['options']
+        self.assertFalse(any(option.get('task_id') == request.service_task.code
+                             for option in options))
+
     def answer_boundary(self, boundary, *, guest_action=None, accept_reception=True):
         for decision in boundary.decisions.select_related('person').order_by('person__code'):
             options = decision.packet['options']
@@ -481,7 +514,7 @@ class ReceptionServiceJourneyTests(TestCase):
         ).count(), 1)
 
     def test_patience_deadline_persists_timeout_without_resolving_the_question(self):
-        run = create_storm_hotel_run(person_count=12, seed=202612121, provider='scripted')
+        run = create_storm_hotel_run(person_count=13, seed=202612121, provider='scripted')
         guest = run.people.get(code='guest-001')
         guest.location = run.locations.get(code='reception')
         guest.save(update_fields=['location'])
@@ -497,8 +530,46 @@ class ReceptionServiceJourneyTests(TestCase):
         )
         request = ReceptionServiceRequest.objects.create(
             run=run, inquiry=inquiry, code='reception-timeout-0001', sequence=1,
-            queued_at=run.simulation_time, deadline_at=run.simulation_time + 60,
+            queued_at=run.simulation_time - 50, deadline_at=run.simulation_time + 10,
             causal_event=trigger,
+        )
+        second_guest = run.people.get(code='guest-002')
+        second_trigger = WorldEvent.objects.create(
+            run=run, sequence=trigger.sequence + 1, simulation_time=run.simulation_time,
+            kind='reception_inquiry_prompt_injected', actors=[second_guest.code],
+            location=run.locations.get(code='reception'),
+        )
+        second_inquiry = ReceptionInquiryNeed.objects.create(
+            run=run, requester=second_guest, code='road-question-timeout-next',
+            question_code='road_status', trigger_event=second_trigger,
+            created_at=run.simulation_time,
+        )
+        second_request = ReceptionServiceRequest.objects.create(
+            run=run, inquiry=second_inquiry, code='reception-timeout-next', sequence=2,
+            queued_at=run.simulation_time + 1, deadline_at=run.simulation_time + 300,
+            causal_event=second_trigger,
+        )
+        receptionist = run.people.get(code='staff-reception-2')
+        lobby = run.locations.get(code='lobby')
+        reception = run.locations.get(code='reception')
+        receptionist.location = lobby
+        receptionist.save(update_fields=['location'])
+        task = StaffTask.objects.create(
+            run=run, code='reception:timing-out', template_code=StaffWorkName.RECEPTION_SERVICE.value,
+            status=StaffTask.Status.CLAIMED, target=reception, available_at=run.simulation_time,
+            expires_at=request.deadline_at, owner=receptionist, causal_event=trigger,
+        )
+        request.service_task = task
+        request.save(update_fields=['service_task'])
+        activity = Activity.objects.create(
+            run=run, person=receptionist, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.RECEPTION_SERVICE.value, staff_task=task,
+            status=Activity.Status.RUNNING, origin=lobby, target=reception,
+            route=[{'origin': 'lobby', 'destination': 'reception', 'seconds': 30}],
+            route_index=0, stage=ActivityStageName.TRAVEL.value,
+            created_sequence=(run.activities.aggregate(value=Max('created_sequence'))['value'] or 0) + 1,
+            started_at=run.simulation_time, due_at=run.simulation_time + 30,
+            duration_seconds=30, remaining_seconds=30, open_token=receptionist.code,
         )
 
         advance_run(run)
@@ -517,6 +588,15 @@ class ReceptionServiceJourneyTests(TestCase):
         self.assertTrue(Evidence.objects.filter(
             run=run, owner=guest, event=timeout, predicate='reception_service_outcome',
         ).exists())
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        second_request.refresh_from_db()
+        self.assertEqual(activity.status, Activity.Status.CANCELLED)
+        self.assertIsNone(activity.open_token)
+        self.assertEqual(task.status, StaffTask.Status.EXPIRED)
+        self.assertIsNone(task.owner_id)
+        self.assertIsNotNone(second_request.service_task_id)
+        self.assertEqual(second_request.service_task.status, StaffTask.Status.AVAILABLE)
 
     def test_queued_question_waits_for_duty_staff_and_times_out_without_an_invented_worker(self):
         run = Run.objects.create(seed=202612125, simulation_time=18 * 3_600)
@@ -661,6 +741,85 @@ class ReceptionServiceJourneyTests(TestCase):
             predicate='reception_service_response',
             value=request.response, effective_at=10 * 3_600,
         ).exists())
+
+    def test_in_service_guest_is_not_woken_and_absence_cancels_delivery(self):
+        start = 9 * 3_600 + 55 * 60
+        run = Run.objects.create(seed=202612129, simulation_time=start)
+        reception = Location.objects.create(
+            run=run, code='reception', name='Reception', floor=0,
+            x=0, y=0, activities=[], capacities={}, access_roles=['guest', 'staff'],
+        )
+        lobby = Location.objects.create(
+            run=run, code='lobby', name='Lobby', floor=0,
+            x=10, y=0, activities=['read'], capacities={'read': 4},
+            access_roles=['guest', 'staff'],
+        )
+        manager = Person.objects.create(
+            run=run, code='manager', name='Manager', role=Person.Role.STAFF,
+            job_code=StaffJobName.HOTEL_MANAGER.value,
+            staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
+            age=40, gender='female', location=reception,
+        )
+        receptionist = Person.objects.create(
+            run=run, code='receptionist', name='Receptionist', role=Person.Role.STAFF,
+            job_code=StaffJobName.RECEPTIONIST.value,
+            staff_schedule_code=StaffScheduleName.DAY_RECEPTIONIST.value,
+            supervisor=manager, age=32, gender='male', location=reception,
+        )
+        guest = Person.objects.create(
+            run=run, code='guest', name='Guest', role=Person.Role.GUEST,
+            age=31, gender='female', location=lobby, known_location_codes=['reception', 'lobby'],
+            recreation=0.9,
+            traits={'composure': 0.5, 'risk_tolerance': 0.5, 'patience': 0.6,
+                    'social_preference': 0.5},
+        )
+        trigger = WorldEvent.objects.create(
+            run=run, sequence=1, simulation_time=start,
+            kind='reception_inquiry_prompt_injected', actors=[guest.code], location=reception,
+        )
+        inquiry = ReceptionInquiryNeed.objects.create(
+            run=run, requester=guest, code='road-question-service-presence',
+            question_code='road_status', trigger_event=trigger, created_at=start,
+        )
+        task = StaffTask.objects.create(
+            run=run, code='reception:presence', template_code=StaffWorkName.RECEPTION_SERVICE.value,
+            status=StaffTask.Status.CLAIMED, target=reception, available_at=start,
+            expires_at=start + 900, owner=receptionist, causal_event=trigger,
+        )
+        request = ReceptionServiceRequest.objects.create(
+            run=run, inquiry=inquiry, code='reception-presence', sequence=1,
+            queued_at=start - 120, deadline_at=start + 600,
+            status=ReceptionServiceRequest.Status.IN_SERVICE, service_task=task,
+            service_started_at=start, causal_event=trigger,
+        )
+        Activity.objects.create(
+            run=run, person=receptionist, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.RECEPTION_SERVICE.value,
+            staff_task=task, status=Activity.Status.RUNNING,
+            origin=reception, target=reception, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=1, started_at=start,
+            due_at=start + 300, duration_seconds=300, remaining_seconds=300,
+            open_token=receptionist.code,
+        )
+
+        freeze_decisions(run, person_codes=[guest.code])
+        self.assertFalse(run.boundaries.filter(decisions__person=guest).exists())
+
+        advance_run(run)
+
+        request.refresh_from_db()
+        inquiry.refresh_from_db()
+        self.assertEqual(request.status, ReceptionServiceRequest.Status.ABANDONED)
+        self.assertEqual(inquiry.status, ReceptionInquiryNeed.Status.OPEN)
+        self.assertFalse(run.events.filter(
+            kind=ReceptionServiceEventName.RESPONSE_DELIVERED.value,
+            payload__request_id=request.code,
+        ).exists())
+        cancellation = run.events.get(
+            kind=ReceptionServiceEventName.REQUEST_ABANDONED.value,
+            payload__request_id=request.code,
+        )
+        self.assertEqual(cancellation.payload['reason'], 'requester_not_present_at_delivery')
 
     def test_owner_can_leave_and_reenter_behind_a_new_queue_arrival(self):
         run = create_storm_hotel_run(person_count=13, seed=202612123, provider='scripted',
