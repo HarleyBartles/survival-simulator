@@ -9,7 +9,7 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInter
                          MealServiceEventName, MealWindowName, PressureDeferralEventName, RoomVisitEventName,
                          StaffScheduleEventName, StaffScheduleName, StaffTaskOfferExpiryOutcomeName,
                          StaffWorkEventName, StaffWorkName, STAFF_SCHEDULE_DEFINITIONS,
-                         MEAL_SERVICE_WINDOWS)
+                         MEAL_SERVICE_WINDOWS, ScenarioEventName)
 from world.engine import advance_to_next_boundary
 
 
