@@ -190,4 +190,3 @@ class PartyMealInvitationTests(TestCase):
         )
         self.assertEqual(notice.event.kind, "party_meal_plan_cancellation_delivered")
         self.assertFalse(MealRequest.objects.filter(run=self.run).exists())
-
