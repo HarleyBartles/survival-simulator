@@ -300,6 +300,23 @@ function PersonPanel({ person, detail, onClose }) {
                 {meal.causal_decision_id ? ` · decision ${meal.causal_decision_id}` : ''}
                 {meal.causal_event_sequence ? ` · event ${meal.causal_event_sequence}` : ''}</div>
             </article>)}</div>}
+      <h3>Reception service history</h3>
+      {!detail ? <p className="muted">Loading reception history…</p>
+        : !detail.reception_service_history?.length ? <p className="muted">No reception questions recorded.</p>
+          : <div className="fact-list">{[...detail.reception_service_history].reverse().map((request) =>
+            <article className="fact-card" key={`reception-${request.id}`}>
+              <div className="fact-main"><strong>{request.question_code.replaceAll('_', ' ')} · {request.status.replaceAll('_', ' ')}</strong>
+                <span>{request.observed_busy ? 'Desk appeared busy or unattended' : 'Desk appeared available'}</span></div>
+              <div className="fact-source">Joined {formatSimulationTime(request.queued_at)} · {request.observed_queue_ahead}
+                {request.observed_queue_ahead === 1 ? ' person' : ' people'} ahead when you joined
+                {request.remaining_seconds != null && ` · ${request.remaining_seconds}s wait budget left`}</div>
+              {request.service_started_at != null && <div className="fact-source">Service began {formatSimulationTime(request.service_started_at)}</div>}
+              {request.response && <div className="fact-source">{request.response.result === 'reported_status'
+                ? `Latest report known to reception: ${request.response.status} · describes ${formatSimulationTime(request.response.effective_at)}`
+                : request.response.message}</div>}
+              {request.source_event_sequence && <div className="fact-source">Source event {request.source_event_sequence}</div>}
+              {request.response_event_sequence && <div className="fact-source">Delivered event {request.response_event_sequence}</div>}
+            </article>)}</div>}
       <h3>Current understanding</h3>
       {!detail ? <p className="muted">Loading personal understanding…</p>
         : !detail.known_understanding?.length ? <p className="muted">No current claims are recorded.</p>
@@ -742,6 +759,13 @@ export default function App() {
                   </div>)}
                 </div>}
               </>}
+              <div className="section-head"><div><div className="eyebrow">SERVICE STATE</div><h2>Reception service</h2></div>
+                <span className="count-pill">{run.reception_service?.queued || 0} waiting</span></div>
+              {!run.reception_service ? <p className="muted">No reception service data.</p> : <div className="meal-status-grid">
+                <div><strong>{run.reception_service.in_service}</strong><span>in service</span></div>
+                <div><strong>{run.reception_service.capacity}</strong><span>desk slots</span></div>
+                <div><strong>{run.reception_service.service_seconds}s</strong><span>service duration</span></div>
+              </div>}
               <div className="section-head"><div><div className="eyebrow">WORK QUEUE</div><h2>Staff tasks</h2></div>
                 <span className="count-pill">{run.staff_tasks?.length || 0}</span></div>
               {!run.staff_tasks?.length ? <p className="muted">No scheduled work.</p> :

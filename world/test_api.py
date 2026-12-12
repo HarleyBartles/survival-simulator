@@ -17,6 +17,7 @@ from world.communication import (NoticeGenerationAttempt, NoticeGenerationError,
 from world.engine import advance_to_next_boundary
 from world.map_layout import SELECTED_MARKER_RADIUS, grid_capacity, marker_grid_for
 from world.models import (Activity, Boundary, DecisionRequest, Evidence, MealRequest, Person,
+                          ReceptionInquiryNeed, ReceptionServiceRequest,
                           RoomVisitRequest, RoomVisitResponse, Run,
                           StaffTask, WorldEvent)
 from world.knowledge import EvidenceKind, EvidencePredicate
@@ -78,6 +79,82 @@ def guest_notice_read_fixture(*, seed, notice_text):
 
 
 class HotelRunApiTests(TestCase):
+    def test_reception_projection_shows_capacity_and_delivered_answer_only_to_requester(self):
+        run = create_run(person_count=12, seed=202612121, provider="scripted")
+        guest = run.people.get(code="guest-001")
+        reception = run.locations.get(code="reception")
+        trigger = WorldEvent.objects.create(
+            run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
+            simulation_time=run.simulation_time, kind="reception_inquiry_prompt_injected",
+            actors=[guest.code], location=reception,
+        )
+        need = ReceptionInquiryNeed.objects.create(
+            run=run, requester=guest, code="road-question-api", question_code="road_status",
+            trigger_event=trigger, created_at=run.simulation_time,
+        )
+        receptionist = run.people.filter(role=Person.Role.STAFF).first()
+        self.assertIsNotNone(receptionist)
+        other_person = run.people.exclude(pk__in=[guest.pk, receptionist.pk]).first()
+        self.assertIsNotNone(other_person)
+        report_event = WorldEvent.objects.create(
+            run=run, sequence=trigger.sequence + 1, simulation_time=run.simulation_time - 60,
+            kind="road_report_received", actors=[receptionist.code], location=reception,
+        )
+        source_evidence = Evidence.objects.create(
+            run=run, owner=receptionist, event=report_event,
+            subject_kind="world", subject_code="road", predicate="status",
+            value="closed", kind="reported", source="road_report",
+            learned_at=report_event.simulation_time, effective_at=report_event.simulation_time,
+        )
+        response_event = WorldEvent.objects.create(
+            run=run, sequence=trigger.sequence + 2, simulation_time=run.simulation_time + 300,
+            kind="reception_response_delivered", actors=[guest.code, receptionist.code],
+            location=reception,
+            payload={"response": {"result": "reported_status", "status": "closed",
+                                  "effective_at": run.simulation_time - 60, "source": "road_report"}},
+        )
+        request = ReceptionServiceRequest.objects.create(
+            run=run, inquiry=need, code="reception-api-0001", sequence=1,
+            queued_at=run.simulation_time, deadline_at=run.simulation_time + 300,
+            status=ReceptionServiceRequest.Status.DELIVERED,
+            service_started_at=run.simulation_time + 30,
+            response_delivered_at=response_event.simulation_time,
+            closed_at=response_event.simulation_time,
+            source_evidence=source_evidence,
+            response_event=response_event,
+            response=response_event.payload["response"], causal_event=trigger,
+        )
+        need.status = ReceptionInquiryNeed.Status.ANSWERED
+        need.answered_at = response_event.simulation_time
+        need.resolved_by_request = request
+        need.save(update_fields=["status", "answered_at", "resolved_by_request"])
+        run.simulation_time = response_event.simulation_time
+        run.save(update_fields=["simulation_time"])
+        Evidence.objects.create(
+            run=run, owner=guest, event=response_event,
+            subject_kind="event", subject_code=request.code,
+            predicate="reception_service_response", value=request.response,
+            kind="reported", source="reception_service_delivery",
+            learned_at=response_event.simulation_time,
+            effective_at=source_evidence.effective_at,
+        )
+
+        run_detail = self.client.get(reverse("run-detail", args=[run.pk])).json()
+        guest_detail = self.client.get(reverse("person-detail", args=[run.pk, guest.code])).json()
+        other_detail = self.client.get(reverse("person-detail", args=[run.pk, other_person.code])).json()
+
+        self.assertEqual(run_detail["reception_service"]["capacity"], 1)
+        self.assertEqual(run_detail["reception_service"]["requests"]["delivered"], 1)
+        self.assertEqual(guest_detail["reception_service_history"][0]["response"]["status"], "closed")
+        self.assertEqual(guest_detail["reception_service_history"][0]["source_event_sequence"], report_event.sequence)
+        self.assertEqual(other_detail["reception_service_history"], [])
+        self.assertTrue(any(item["predicate"] == "reception_service_response"
+                            for item in guest_detail["known_evidence"]))
+        self.assertFalse(any(item["predicate"] == "reception_service_response"
+                             for item in other_detail["known_evidence"]))
+        self.assertFalse(any(item["kind"] == "reception_response_delivered"
+                             for item in other_detail["events"]))
+
     def test_reopening_preserves_historical_closure_for_later_report_schedule(self):
         run = create_storm_hotel_run(person_count=12, seed=2206, provider="scripted",
                                      scenario=INJECTED_BREAKFAST_REPORT_SCENARIO)

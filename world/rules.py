@@ -15,6 +15,8 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          TRAIT_DEFINITIONS, ActivityInterruptionContext, ActivityName,
                          ActivityWaitReasonName, MealSeatWaitContext, MealSeatWaitOption,
                          NoticeReadOption, NoticeReadReasonName, MealWindowName,
+                         ReceptionServiceWaitContext, ReceptionServiceWaitOption,
+                         ReceptionServiceWaitActionName,
                          activity_is_interruptible,
                          DecisionOption, SettingName,
                          DecisionPacket, PersonState, RoomVisitAccessActionName,
@@ -23,7 +25,9 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                           RoomVisitResponseActionName, RoomVisitResponseOption, StaffWorkName,
                           StaffTaskOfferActionName, StaffTaskOfferOption, StaffWorkOption,
                           StaffWorkStatusName, SettingName, StaffDutyStateName,
-                          staff_work_fits_shift)
+                         ReceptionInquiryNeedContext, ReceptionInquiryOption,
+                         ReceptionInquiryStatusName, ReceptionQuestionName,
+                         staff_work_fits_shift, staff_work_fits_shift_and_break)
 from world.knowledge import (CLAIM_POLICIES, ClaimPredicate, ClaimResolution,
                              EvidenceCitation, EvidenceRecord,
                              KnownEvidence, KnownUnderstanding, UnderstandingStatus)
@@ -124,10 +128,11 @@ def _value(item, key):
 def build_options(person: PersonState, locations: list[dict], *, reachable_location_codes,
                   simulation_time=LIVE_START, staff_tasks=None, direct_reports=None,
                   room_visit_requests=None, room_visit_access=None, include_pressure_deferral=True,
-                  current_activity=None, meal_seat_wait=None, notice_read_reason=None, run_seed=0,
+                  current_activity=None, meal_seat_wait=None, notice_read_reason=None,
+                  reception_inquiry_need=None, reception_service_wait=None, run_seed=0,
                   ) -> list[DecisionOption | StaffWorkOption | StaffTaskOfferOption |
                             RoomVisitResponseOption | RoomVisitAccessOption | MealSeatWaitOption |
-                            NoticeReadOption]:
+                            NoticeReadOption | ReceptionInquiryOption]:
     """Match pressures to catalogued activities in accessible, reachable spaces."""
     options = []
     interruption = (ActivityInterruptionContext.model_validate(current_activity)
@@ -136,6 +141,56 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
         interruption.activity_code, interruption.status, interruption.wait_reason,
     ))
     seat_wait = MealSeatWaitContext.model_validate(meal_seat_wait) if meal_seat_wait else None
+    inquiry_need = (ReceptionInquiryNeedContext.model_validate(reception_inquiry_need)
+                    if reception_inquiry_need is not None else None)
+    reception = next((location for location in locations if location["id"] == "reception"), None)
+    can_start_inquiry = person.activity_id is None or current_activity_interruptible
+    if (inquiry_need is not None and person.role == "guest"
+            and inquiry_need.owner_id == person.id
+            and inquiry_need.status == ReceptionInquiryStatusName.OPEN
+            and "reception" in person.known_location_codes
+            and "reception" in reachable_location_codes
+            and reception is not None
+            and "guest" in reception.get("access_roles", [])
+            and can_start_inquiry):
+        question = ReceptionQuestionName(inquiry_need.question_code)
+        question_labels = {
+            ReceptionQuestionName.ROAD_STATUS: "the latest road report",
+        }
+        options.append(ReceptionInquiryOption(
+            id=f"reception-inquiry:{inquiry_need.id}", kind="reception_inquiry",
+            inquiry_id=inquiry_need.id, question_code=question,
+            target_location_name=reception["name"], reason=inquiry_need.reason,
+            interrupts_activity=interruption,
+            label=f"Ask at reception for {question_labels[question]}",
+            estimated_duration_seconds=0,
+        ))
+    if reception_service_wait is not None and person.role == "guest":
+        wait_context = ReceptionServiceWaitContext.model_validate(reception_service_wait)
+        if (wait_context.owner_id == person.id
+                and wait_context.deadline_at > simulation_time
+                and "reception" in person.known_location_codes
+                and "reception" in reachable_location_codes):
+            busy_text = ("The desk appeared busy or unattended when you arrived. "
+                         if wait_context.observed_busy
+                         else "The desk appeared available when you arrived. ")
+            reason = (f"{busy_text}{wait_context.observed_queue_ahead} people were ahead at arrival; "
+                      f"your wait deadline is simulated second {wait_context.deadline_at}.")
+            wait_options = [
+                ReceptionServiceWaitOption(
+                    id=f"reception-service:{wait_context.request_id}:wait",
+                    kind="reception_service_wait", request_id=wait_context.request_id,
+                    action=ReceptionServiceWaitActionName.WAIT, reason=reason,
+                    label="Wait for the receptionist", estimated_duration_seconds=0,
+                ),
+                ReceptionServiceWaitOption(
+                    id=f"reception-service:{wait_context.request_id}:leave",
+                    kind="reception_service_wait", request_id=wait_context.request_id,
+                    action=ReceptionServiceWaitActionName.LEAVE, reason=reason,
+                    label="Leave the reception queue", estimated_duration_seconds=0,
+                ),
+            ]
+            options.extend(wait_options)
     if seat_wait is not None:
         options.append(MealSeatWaitOption(
             id=f"meal-seat-wait:{seat_wait.activity_id}:continue",
@@ -351,11 +406,14 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             task_fits_shift = (
                 duty_state == StaffDutyStateName.ON_SHIFT
                 and person.staff_profile.schedule_code is not None
-                and staff_work_fits_shift(person.staff_profile.schedule_code, simulation_time,
-                                          task_travel_seconds, task_service_seconds)
+                and (staff_work_fits_shift_and_break if task_code == StaffWorkName.RECEPTION_SERVICE
+                     else staff_work_fits_shift)(
+                         person.staff_profile.schedule_code, simulation_time,
+                         task_travel_seconds, task_service_seconds)
             )
             can_volunteer = (
                 duty_state == StaffDutyStateName.OFF_SHIFT
+                and definition.allow_off_shift_volunteer
                 and task.get("expires_at", simulation_time) > simulation_time
             )
             can_fit_shift = task_fits_shift or can_volunteer
@@ -533,13 +591,17 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             label=f"Defer {pressure.value} and reconsider in {review_interval // 60} minutes",
             estimated_duration_seconds=0,
         ))
+    if reception_service_wait is not None and person.role == "guest":
+        if any(isinstance(option, ReceptionServiceWaitOption) for option in options):
+            return [option for option in options if isinstance(option, ReceptionServiceWaitOption)]
     return options
 
 
 def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  reachable_location_codes, current_evidence=None, staff_tasks=None,
                  direct_reports=None, room_visit_requests=None, room_visit_access=None,
-                 current_activity=None, meal_seat_wait=None, notice_read_reason=None, run_seed=0,
+                 current_activity=None, meal_seat_wait=None, notice_read_reason=None,
+                 reception_inquiry_need=None, reception_service_wait=None, run_seed=0,
                  meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
                  meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS):
     options = build_options(person, locations, reachable_location_codes=reachable_location_codes,
@@ -548,9 +610,13 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                             room_visit_requests=room_visit_requests,
                             room_visit_access=room_visit_access, current_activity=current_activity,
                             meal_seat_wait=meal_seat_wait, notice_read_reason=notice_read_reason,
+                            reception_inquiry_need=reception_inquiry_need,
+                            reception_service_wait=reception_service_wait,
                             run_seed=run_seed)
     if not options:
         raise ValueError("a person without an eligible opportunity has no decision packet")
+    offered_reception_inquiry = any(isinstance(option, ReceptionInquiryOption) for option in options)
+    offered_reception_wait = any(isinstance(option, ReceptionServiceWaitOption) for option in options)
     offered_report_ids = {
         option.target_person_id for option in options
         if isinstance(option, StaffTaskOfferOption) and option.action == StaffTaskOfferActionName.OFFER
@@ -569,6 +635,10 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                          if current_activity is not None else None),
         meal_seat_wait=(MealSeatWaitContext.model_validate(meal_seat_wait)
                         if meal_seat_wait is not None else None),
+        reception_inquiry_need=(ReceptionInquiryNeedContext.model_validate(reception_inquiry_need)
+                                if offered_reception_inquiry else None),
+        reception_service_wait=(ReceptionServiceWaitContext.model_validate(reception_service_wait)
+                                if offered_reception_wait else None),
         pressure_definitions=PRESSURE_DEFINITIONS,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         meal_service_windows=meal_service_windows_for(person),

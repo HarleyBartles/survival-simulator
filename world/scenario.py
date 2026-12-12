@@ -27,6 +27,7 @@ from world.knowledge import EvidenceKind
 from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER, DecisionProviderCode
 from world.room_inventory import make_room_inventory
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START, STAFF_SERVICE_COVERAGE_WINDOWS,
+                                    INJECTED_RECEPTION_INQUIRY_AT,
                                     STORM_START, STORM_START_EVENT_KEY, ScenarioName)
 
 
@@ -38,6 +39,7 @@ BEDROOM_SLEEPING_CAPACITY = 3
 BEDROOM_OCCUPANT_CAPACITY = 6
 STORM_HOTEL_SCENARIO = ScenarioName.STORM_HOTEL.value
 INJECTED_BREAKFAST_REPORT_SCENARIO = ScenarioName.INJECTED_BREAKFAST_REPORT.value
+INJECTED_RECEPTION_INQUIRY_SCENARIO = ScenarioName.INJECTED_RECEPTION_INQUIRY.value
 SCENARIO_NAMES = frozenset(item.value for item in ScenarioName)
 
 

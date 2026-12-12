@@ -40,11 +40,17 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          StaffScheduleEventName, StaffWorkStatusName, STAFF_WORK_DEFINITIONS,
                          StaffWorkOption, StaffDutyStateName, StaffScheduleName, ScenarioEventName,
                          NOTICE_CLAIM_BUNDLES, NOTICE_CLAIM_TEXT, NoticeEventName,
+                         ReceptionInquiryOption, ReceptionServiceEventName,
+                         ReceptionQuestionName,
+                         ReceptionServiceWaitActionName, ReceptionServiceWaitContext,
+                         ReceptionServiceWaitOption, ReceptionWaitPolicy,
+                         reception_wait_seconds,
                          NoticeIntentName, NoticeReadReasonName, NOTICE_BOARD_ID,
                          NOTICE_READING_SECONDS, NoticeReadOption, PressureName,
                          STAFF_SHIFT_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS,
                          PRESSURE_DEFINITIONS,
-                         staff_duty_context, staff_work_fits_shift)
+                         staff_duty_context, staff_work_fits_shift,
+                         staff_work_fits_shift_and_break)
 from world.decision import DecisionError, provider_for
 from world.communication import NoticeGenerationError, generate_notice, interpret_notice
 from world.provider_catalog import (DECISION_CLAIM_LEASE_SECONDS, DecisionProviderCode,
@@ -57,15 +63,18 @@ from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, Evidence
 from world.map_layout import marker_grid_for
 from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence,
                           MealCookSlot, MealPreparation, MealRequest,
+                          ReceptionInquiryNeed, ReceptionServiceRequest,
                           Location, Person, RoomVisitRequest, RoomVisitResponse,
                           Run, StaffTask, StaffTaskResponse, WorldEvent)
 from world.pressures import pressure_decimal
 from world.rules import build_options, build_packet, project_understanding
 from world.room_use import personal_room_use_allowed
-from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO, STORM_HOTEL_SCENARIO,
+from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO,
+                            INJECTED_RECEPTION_INQUIRY_SCENARIO, STORM_HOTEL_SCENARIO,
                             create_storm_hotel_run)
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START,
                                      INJECTED_BREAKFAST_REPORT_AT, INJECTED_BREAKFAST_STOCKOUT_AT,
+                                     INJECTED_RECEPTION_INQUIRY_AT,
                                      ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY)
 
 
@@ -467,6 +476,26 @@ def _location_state(location):
 
 
 def _scenario_event_schedule(run):
+    if run.scenario == INJECTED_RECEPTION_INQUIRY_SCENARIO:
+        persisted = run.events.filter(
+            kind=ScenarioEventName.RECEPTION_INQUIRY_PROMPT.value,
+        ).order_by("sequence").first()
+        if persisted is not None:
+            return [], None
+        if run.simulation_time > INJECTED_RECEPTION_INQUIRY_AT:
+            raise DecisionError("missing_scenario_event",
+                                "The injected reception scenario passed its inquiry time without recording it")
+        return [{
+            "time": INJECTED_RECEPTION_INQUIRY_AT,
+            "kind": ScenarioEventName.RECEPTION_INQUIRY_PROMPT.value,
+            "actor_ids": ["guest-001"], "location_id": None,
+            "causal_event_sequence": None,
+            "payload": {
+                "requester_code": "guest-001", "question_code": "road_status",
+                "reason": "You were told the road report may have changed and want the latest update.",
+                "source": "scenario_injection",
+            },
+        }], None
     if run.scenario != INJECTED_BREAKFAST_REPORT_SCENARIO:
         return [], None
 
@@ -712,6 +741,33 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
     people_query = run.people.select_related("location", "supervisor").order_by("id")
     if person_codes is not None:
         people_query = people_query.filter(code__in=person_codes)
+    reception_needs_by_person = {}
+    for need in ReceptionInquiryNeed.objects.filter(
+            run=run, status=ReceptionInquiryNeed.Status.OPEN, requester__in=people_query,
+    ).exclude(service_requests__status__in=(ReceptionServiceRequest.Status.QUEUED,
+                                             ReceptionServiceRequest.Status.IN_SERVICE)
+    ).select_related("requester", "trigger_event").order_by("created_at", "pk"):
+        reception_needs_by_person.setdefault(need.requester_id, {
+            "id": need.code,
+            "owner_id": need.requester.code,
+            "question_code": need.question_code,
+            "status": need.status,
+            "trigger_event_sequence": need.trigger_event.sequence,
+            "reason": need.trigger_event.payload.get(
+                "reason", "You still need the latest road report.",
+            ),
+        })
+    reception_waits_by_person = {}
+    for request in ReceptionServiceRequest.objects.filter(
+            run=run, status=ReceptionServiceRequest.Status.QUEUED,
+            deadline_at__gt=run.simulation_time, inquiry__requester__in=people_query,
+    ).select_related("inquiry__requester").order_by("queued_at", "sequence"):
+        reception_waits_by_person.setdefault(request.inquiry.requester_id, {
+            "request_id": request.code, "owner_id": request.inquiry.requester.code,
+            "queued_at": request.queued_at, "observed_busy": request.observed_busy,
+            "observed_queue_ahead": request.observed_queue_ahead,
+            "deadline_at": request.deadline_at,
+        })
     candidate_contexts = []
     tasks = list(run.staff_tasks.filter(status__in=(StaffTask.Status.AVAILABLE, StaffTask.Status.PAUSED,
                                                     StaffTask.Status.OFFERED))
@@ -792,6 +848,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         active_activity = open_activities_by_person.get(person.pk)
         current_activity = None
         meal_seat_wait = None
+        reception_inquiry_need = reception_needs_by_person.get(person.pk)
+        reception_service_wait = reception_waits_by_person.get(person.pk)
         if active_activity is not None:
             if (person.code not in allow_open_activity_person_codes
                     or active_activity.staff_task_id is not None
@@ -852,7 +910,9 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
             route = route_between(graph, person.location.code, task.target.code)
             travel_seconds = sum(leg["seconds"] for leg in route) if route is not None else -1
             definition = STAFF_WORK_DEFINITIONS[StaffWorkName(task.template_code)]
-            service_seconds = definition.duration_seconds
+            service_seconds = (run.reception_service_seconds
+                               if task.template_code == StaffWorkName.RECEPTION_SERVICE.value
+                               else definition.duration_seconds)
             if task.status == StaffTask.Status.PAUSED and task.owner_id == person.pk:
                 paused_activity = task.activities.filter(status=Activity.Status.INTERRUPTED).order_by("-id").first()
                 if paused_activity is not None and paused_activity.stage == ActivityStageName.SERVICE.value:
@@ -891,11 +951,12 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                 if route is None:
                     continue
                 travel_seconds = sum(leg["seconds"] for leg in route)
+                task_service_seconds = task.get("service_seconds", definition.duration_seconds)
                 if not staff_work_fits_shift(report["schedule_code"], run.simulation_time,
-                                             travel_seconds, definition.duration_seconds):
+                                             travel_seconds, task_service_seconds):
                     continue
                 eligible_task_codes.append(task["code"])
-                report_estimates[task["code"]] = definition.duration_seconds
+                report_estimates[task["code"]] = task_service_seconds
             direct_reports.append({**report, "eligible_task_codes": eligible_task_codes,
                                    "report_estimates": report_estimates})
         options = build_options(state, [_location_state(location) for location in visible_locations],
@@ -906,6 +967,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                                 room_visit_access=person_room_access,
                                 current_activity=current_activity,
                                 meal_seat_wait=meal_seat_wait,
+                                reception_inquiry_need=reception_inquiry_need,
+                                reception_service_wait=reception_service_wait,
                                 notice_read_reason=notice_read_reason, run_seed=run.seed)
         if not options:
             continue
@@ -920,7 +983,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         request_id = str(uuid.uuid4())
         candidate_contexts.append((person, state, visible_locations, reachable_codes, person_tasks,
                                    direct_reports, person_room_visits, person_room_access,
-                                   current_activity, meal_seat_wait, notice_read_reason, request_id))
+                                   current_activity, meal_seat_wait, reception_inquiry_need,
+                                   reception_service_wait, notice_read_reason, request_id))
     if not candidate_contexts:
         return None
 
@@ -941,13 +1005,16 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         room_visit_access=person_room_access,
         current_activity=current_activity,
         meal_seat_wait=meal_seat_wait,
+        reception_inquiry_need=reception_inquiry_need,
+        reception_service_wait=reception_service_wait,
         notice_read_reason=notice_read_reason,
         run_seed=run.seed,
         meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
     )) for person, state, visible_locations, reachable_codes, person_tasks, direct_reports,
            person_room_visits, person_room_access, current_activity, meal_seat_wait,
-           notice_read_reason, request_id in candidate_contexts]
+           reception_inquiry_need, reception_service_wait, notice_read_reason,
+           request_id in candidate_contexts]
 
     sequence = (current.sequence + 1) if current else 1
     boundary = Boundary.objects.create(run=run, sequence=sequence,
@@ -968,7 +1035,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
 def _snapshot(run):
     people = list(run.people.select_related("location", "supervisor").order_by("id"))
     active = list(run.activities.filter(status__in=OPEN_ACTIVITY_STATUSES)
-                  .select_related("person", "target").order_by("created_sequence", "id"))
+                  .select_related("person", "target", "reception_inquiry")
+                  .order_by("created_sequence", "id"))
     task_responses = {}
     for response in StaffTaskResponse.objects.filter(
             task__run=run, deferred_until__gt=run.simulation_time).select_related("person").order_by(
@@ -982,6 +1050,12 @@ def _snapshot(run):
         status__in=(MealPreparation.Status.PREPARING, MealPreparation.Status.PAUSED),
     ).select_related("task", "slot__cook", "request__person", "request__activity",
                     "request__service_location", "causal_event").order_by("sequence", "id"))
+    reception_requests_by_task = {
+        task_id: {"id": request_code, "deadline_at": deadline_at, "status": status}
+        for task_id, request_code, deadline_at, status in run.reception_service_requests.filter(
+        service_task__isnull=False,
+        ).values_list("service_task_id", "code", "deadline_at", "status")
+    }
     scenario_events, restaurant_meal_service_unavailable_at = _scenario_event_schedule(run)
     return {
         "simulation_time": run.simulation_time,
@@ -1004,6 +1078,9 @@ def _snapshot(run):
                          "travel_seconds": edge.travel_seconds}
                         for edge in run.connections.select_related("origin", "destination").order_by("id")],
         "activities": [{"id": item.id, "person_id": item.person.code,
+                        "kind": item.kind,
+                        "reception_inquiry_id": (item.reception_inquiry.code
+                                                  if item.reception_inquiry_id else None),
                         "activity_code": item.activity_code,
                         "service_window_code": item.service_window_code,
                         "wait_reason": item.wait_reason,
@@ -1038,6 +1115,11 @@ def _snapshot(run):
             "causal_event_sequence": item.causal_event.sequence,
         } for item in preparations],
         "staff_tasks": [{"id": item.code, "template_code": item.template_code,
+                         "reception_request_id": reception_requests_by_task.get(item.pk, {}).get("id"),
+                         "reception_request_deadline_at": reception_requests_by_task.get(
+                             item.pk, {}).get("deadline_at"),
+                         "reception_request_status": reception_requests_by_task.get(
+                             item.pk, {}).get("status"),
                          "status": item.status, "target_location_id": item.target.code,
                          "meal_service_location_id": (item.meal_service_location.code
                                                       if item.meal_service_location_id else None),
@@ -1075,6 +1157,14 @@ def _snapshot(run):
             "causal_event_sequence": item.causal_event.sequence,
         } for item in run.room_visit_requests.filter(status=RoomVisitRequest.Status.PENDING)
             .select_related("requester", "activity", "task", "target").order_by("deadline_at", "code")],
+        "reception_service_requests": [{
+            "id": item.code, "status": item.status, "deadline_at": item.deadline_at,
+            "requester_id": item.inquiry.requester.code,
+            "task_id": item.service_task.code if item.service_task_id else None,
+        } for item in run.reception_service_requests.filter(status__in=(
+            ReceptionServiceRequest.Status.QUEUED,
+            ReceptionServiceRequest.Status.IN_SERVICE,
+        )).select_related("inquiry__requester", "service_task").order_by("queued_at", "sequence")],
     }
 
 
@@ -1083,7 +1173,7 @@ def _validate_staff_task_scope(run, person, task):
         raise DecisionError("cross_run_task", "Staff work must remain within one run and hotel")
 
 
-def _staff_task_shift_conflict(person, simulation_time, route, service_seconds):
+def _staff_task_shift_conflict(person, simulation_time, route, service_seconds, task_code=None):
     if person.role != Person.Role.STAFF or not person.staff_schedule_code:
         raise DecisionError("missing_staff_schedule", "Staff work requires a persisted shift assignment")
     schedule_code = StaffScheduleName(person.staff_schedule_code)
@@ -1092,6 +1182,11 @@ def _staff_task_shift_conflict(person, simulation_time, route, service_seconds):
         return StaffTaskOfferConflictName.STAFF_OFF_SHIFT
     travel_seconds = sum(leg["seconds"] for leg in route)
     if not staff_work_fits_shift(schedule_code, simulation_time, travel_seconds, service_seconds):
+        return StaffTaskOfferConflictName.INSUFFICIENT_SHIFT_TIME
+    if (task_code == StaffWorkName.RECEPTION_SERVICE.value
+            and not staff_work_fits_shift_and_break(
+                schedule_code, simulation_time, travel_seconds, service_seconds,
+            )):
         return StaffTaskOfferConflictName.INSUFFICIENT_SHIFT_TIME
     return None
 
@@ -1122,6 +1217,23 @@ def _eligible_staff_codes(run, definition):
     return [code for code, schedule_code in candidates
             if schedule_code and staff_duty_context(schedule_code, run.simulation_time)[1]
             == StaffDutyStateName.ON_SHIFT]
+
+
+def _reception_desk_appears_unavailable(run, simulation_time):
+    definition = STAFF_WORK_DEFINITIONS[StaffWorkName.RECEPTION_SERVICE]
+    staff = run.people.filter(
+        role=Person.Role.STAFF, job_code__in=[job.value for job in definition.eligible_jobs],
+    ).select_related("location").order_by("code")
+    for person in staff:
+        if (not person.staff_schedule_code
+                or staff_duty_context(person.staff_schedule_code, simulation_time)[1]
+                != StaffDutyStateName.ON_SHIFT
+                or person.location.code != definition.location_code):
+            continue
+        if Activity.objects.filter(run=run, person=person, status__in=OPEN_ACTIVITY_STATUSES).exists():
+            continue
+        return False
+    return True
 
 
 def _ensure_meal_work(run):
@@ -1625,6 +1737,7 @@ def _apply_boundary(boundary_id):
         created = 0
         retry_person_codes = set()
         touched_room_visits = set()
+        reception_queue_changed = False
         for request in decisions:
             packet = DecisionPacket.model_validate(request.packet)
             selected = next((option for option in packet.options if option.id == request.answer["option_id"]), None)
@@ -1656,6 +1769,114 @@ def _apply_boundary(boundary_id):
                     raise DecisionError("stale_meal_seat_wait", "The frozen seat wait is no longer active")
                 option_payload.update({"meal_seat_wait_action": selected.action,
                                        "activity_id": str(activity.pk)})
+            elif isinstance(selected, ReceptionInquiryOption):
+                inquiry = ReceptionInquiryNeed.objects.select_for_update().select_related(
+                    "requester", "trigger_event",
+                ).filter(run=run, code=selected.inquiry_id).first()
+                board = Location.objects.filter(run=run, code="reception").first()
+                route = route_between(graph, person.location.code, "reception")
+                active_attempt = (inquiry.service_requests.filter(status__in=(
+                    ReceptionServiceRequest.Status.QUEUED,
+                    ReceptionServiceRequest.Status.IN_SERVICE,
+                )).exists() if inquiry else False)
+                if (inquiry is None or inquiry.requester_id != person.pk
+                        or inquiry.status != ReceptionInquiryNeed.Status.OPEN or active_attempt
+                        or selected.question_code.value != inquiry.question_code
+                        or person.role != Person.Role.GUEST or board is None or route is None
+                        or "reception" not in person.known_location_codes
+                        or Person.Role.GUEST not in board.access_roles):
+                    raise DecisionError("stale_reception_inquiry",
+                                        "The frozen reception inquiry is no longer available")
+                if selected.interrupts_activity is not None:
+                    _interrupt_for_decision(run=run, person=person, request=request,
+                                            context=selected.interrupts_activity,
+                                            sequence=next_event_sequence)
+                    next_event_sequence += 1
+                remaining = route[0]["seconds"] if route else 0
+                activity = Activity.objects.create(
+                    run=run, person=person, kind=ActivityKindName.RECEPTION_INQUIRY.value,
+                    activity_code="", reception_inquiry=inquiry, status=Activity.Status.RUNNING,
+                    origin=person.location, target=board, route=route, route_index=0,
+                    stage=ActivityStageName.TRAVEL.value if route else ActivityStageName.SERVICE.value,
+                    created_sequence=next_activity_sequence, started_at=run.simulation_time,
+                    due_at=run.simulation_time + remaining, duration_seconds=0,
+                    remaining_seconds=remaining, open_token=person.code, causal_decision=request,
+                )
+                next_activity_sequence += 1
+                created += 1
+                option_payload.update({"inquiry_id": inquiry.code,
+                                       "question_code": inquiry.question_code,
+                                       "activity_id": str(activity.pk)})
+            elif isinstance(selected, ReceptionServiceWaitOption):
+                request_record = ReceptionServiceRequest.objects.select_for_update().select_related(
+                    "inquiry__requester", "causal_event", "service_task",
+                ).filter(run=run, code=selected.request_id).first()
+                wait_context = packet.reception_service_wait
+                if (request_record is None or wait_context is None
+                        or request_record.inquiry.requester_id != person.pk
+                        or request_record.status != ReceptionServiceRequest.Status.QUEUED
+                        or person.location.code != "reception"
+                        or request_record.deadline_at <= run.simulation_time
+                        or wait_context.owner_id != person.code
+                        or wait_context.deadline_at != request_record.deadline_at
+                        or wait_context.observed_busy != request_record.observed_busy
+                        or wait_context.observed_queue_ahead != request_record.observed_queue_ahead):
+                    raise DecisionError("stale_reception_wait", "The reception queue choice is no longer current")
+                event_kind = (ReceptionServiceEventName.WAIT_SELECTED.value
+                              if selected.action == ReceptionServiceWaitActionName.WAIT
+                              else ReceptionServiceEventName.REQUEST_ABANDONED.value)
+                if selected.action == ReceptionServiceWaitActionName.LEAVE:
+                    if request_record.service_task_id:
+                        service_task = StaffTask.objects.select_for_update().get(
+                            pk=request_record.service_task_id,
+                        )
+                        if service_task.status in (StaffTask.Status.AVAILABLE, StaffTask.Status.OFFERED,
+                                                   StaffTask.Status.CLAIMED, StaffTask.Status.PAUSED):
+                            if service_task.status in (StaffTask.Status.CLAIMED, StaffTask.Status.PAUSED):
+                                active_staff_activity = Activity.objects.select_for_update().filter(
+                                    staff_task=service_task, status__in=OPEN_ACTIVITY_STATUSES,
+                                ).order_by("-created_sequence").first()
+                                if active_staff_activity is not None:
+                                    active_staff_activity.status = Activity.Status.CANCELLED
+                                    active_staff_activity.remaining_seconds = 0
+                                    active_staff_activity.open_token = None
+                                    active_staff_activity.save(update_fields=["status", "remaining_seconds",
+                                                                              "open_token"])
+                            service_task.status = StaffTask.Status.EXPIRED
+                            service_task.owner = None
+                            service_task.offered_by = None
+                            service_task.offered_to = None
+                            service_task.offer_expires_at = None
+                            service_task.review_at = None
+                            service_task.review_decision = None
+                            service_task.save(update_fields=["status", "owner", "offered_by", "offered_to",
+                                                             "offer_expires_at", "review_at",
+                                                             "review_decision"])
+                    request_record.status = ReceptionServiceRequest.Status.ABANDONED
+                    request_record.closed_at = run.simulation_time
+                    request_record.save(update_fields=["status", "closed_at"])
+                    reception_queue_changed = True
+                service_choice_event = WorldEvent.objects.create(
+                    run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
+                    kind=event_kind, actors=[person.code], location=person.location,
+                    causal_event_sequence=request_record.causal_event.sequence,
+                    causal_decision=request,
+                    payload={"request_id": request_record.code, "action": selected.action.value,
+                             "deadline_at": request_record.deadline_at},
+                )
+                if selected.action == ReceptionServiceWaitActionName.LEAVE:
+                    Evidence.objects.create(
+                        run=run, owner=person, event=service_choice_event,
+                        subject_kind=EvidenceSubjectKind.EVENT.value,
+                        subject_code=request_record.code, predicate="reception_service_outcome",
+                        value={"request_id": request_record.code, "outcome": "abandoned"},
+                        kind=EvidenceKind.EXPERIENCED.value,
+                        source=service_choice_event.kind,
+                        learned_at=run.simulation_time, effective_at=run.simulation_time,
+                    )
+                next_event_sequence += 1
+                option_payload.update({"request_id": request_record.code,
+                                       "reception_service_action": selected.action.value})
             elif isinstance(selected, NoticeReadOption):
                 board = Location.objects.filter(run=run, code="reception").first()
                 latest_notice = run.events.filter(
@@ -1696,6 +1917,9 @@ def _apply_boundary(boundary_id):
                 _validate_staff_task_scope(run, person, task)
                 task_code = StaffWorkName(task.template_code)
                 definition = STAFF_WORK_DEFINITIONS[task_code]
+                service_seconds = (run.reception_service_seconds
+                                   if task.template_code == StaffWorkName.RECEPTION_SERVICE.value
+                                   else definition.duration_seconds)
                 task_action = selected.action
                 if task_action == StaffTaskOfferActionName.OFFER:
                     recipient = Person.objects.select_for_update().select_related(
@@ -1716,14 +1940,30 @@ def _apply_boundary(boundary_id):
                           or task.available_at > run.simulation_time or task.expires_at <= run.simulation_time):
                         conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
                     elif recipient is not None:
+                        if task.template_code == StaffWorkName.RECEPTION_SERVICE.value:
+                            reception_request = ReceptionServiceRequest.objects.select_for_update().filter(
+                                run=run, service_task=task,
+                                status=ReceptionServiceRequest.Status.QUEUED,
+                            ).first()
+                            front_code = run.reception_service_requests.filter(
+                                status=ReceptionServiceRequest.Status.QUEUED,
+                            ).order_by("queued_at", "sequence").values_list("code", flat=True).first()
+                            if (reception_request is None or reception_request.code != front_code
+                                    or reception_request.deadline_at <= run.simulation_time
+                                    or run.reception_service_requests.filter(
+                                        status=ReceptionServiceRequest.Status.IN_SERVICE,
+                                    ).exists()):
+                                conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
                         recipient_route = route_between(graph, recipient.location.code, task.target.code)
-                        if (recipient_route is None or task.target.code not in recipient.known_location_codes
+                        if (conflict is None and (recipient_route is None
+                                or task.target.code not in recipient.known_location_codes
                                 or Person.Role.STAFF not in (task.target.access_roles or
-                                                             [Person.Role.GUEST, Person.Role.STAFF])):
+                                                             [Person.Role.GUEST, Person.Role.STAFF]))):
                             conflict = StaffTaskOfferConflictName.TASK_UNREACHABLE
-                        else:
+                        elif conflict is None:
                             conflict = _staff_task_shift_conflict(
-                                recipient, run.simulation_time, recipient_route, definition.duration_seconds,
+                                recipient, run.simulation_time, recipient_route, service_seconds,
+                                task.template_code,
                             )
                     offer_expires_at = min(run.simulation_time + definition.review_interval_seconds,
                                            task.expires_at)
@@ -1797,6 +2037,16 @@ def _apply_boundary(boundary_id):
                         route = route_between(graph, person.location.code, task.target.code)
                         if already_owns_task:
                             conflict = StaffTaskOfferConflictName.RECIPIENT_ALREADY_OWNS_WORK
+                        elif task.template_code == StaffWorkName.RECEPTION_SERVICE.value and (
+                                not ReceptionServiceRequest.objects.filter(
+                                    run=run, service_task=task,
+                                    status=ReceptionServiceRequest.Status.QUEUED,
+                                ).exists()
+                                or task.reception_service_request.deadline_at <= run.simulation_time
+                                or run.reception_service_requests.filter(
+                                    status=ReceptionServiceRequest.Status.IN_SERVICE,
+                                ).exists()):
+                            conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
                         elif has_open_activity:
                             conflict = StaffTaskOfferConflictName.RECIPIENT_BUSY
                         elif (route is None or task.target.code not in person.known_location_codes
@@ -1804,7 +2054,8 @@ def _apply_boundary(boundary_id):
                             conflict = StaffTaskOfferConflictName.TASK_UNREACHABLE
                         else:
                             conflict = _staff_task_shift_conflict(
-                                person, run.simulation_time, route, definition.duration_seconds,
+                                person, run.simulation_time, route, service_seconds,
+                                task.template_code,
                             )
                         if (conflict is None and task.meal_service_location_id is not None
                                 and not MealPreparation.objects.filter(task=task).exists()
@@ -1845,14 +2096,14 @@ def _apply_boundary(boundary_id):
                                  ActivityStageName.ACCESS_CHECK.value
                                  if task.template_code == StaffWorkName.GUEST_ROOM_CLEANING.value
                                  else ActivityStageName.SERVICE.value)
-                        remaining = route[0]["seconds"] if route else definition.duration_seconds
+                        remaining = route[0]["seconds"] if route else service_seconds
                         activity = Activity.objects.create(
                             run=run, person=person, kind=ActivityKindName.STAFF_WORK.value,
                             activity_code=task.template_code, staff_task=task,
                             status=Activity.Status.RUNNING, origin=person.location, target=target,
                             route=route, route_index=0, stage=stage, created_sequence=next_activity_sequence,
                             started_at=run.simulation_time, due_at=run.simulation_time + remaining,
-                            duration_seconds=definition.duration_seconds, remaining_seconds=remaining,
+                            duration_seconds=service_seconds, remaining_seconds=remaining,
                             open_token=person.code, causal_decision=request,
                         )
                         next_activity_sequence += 1
@@ -2058,9 +2309,29 @@ def _apply_boundary(boundary_id):
                 _validate_staff_task_scope(run, person, task)
                 definition = STAFF_WORK_DEFINITIONS[selected.task_code]
                 if selected.action == StaffWorkActionName.ACCEPT:
+                    reception_conflict = None
+                    if task.template_code == StaffWorkName.RECEPTION_SERVICE.value:
+                        reception_request = ReceptionServiceRequest.objects.select_for_update().filter(
+                            run=run, service_task=task,
+                            status=ReceptionServiceRequest.Status.QUEUED,
+                        ).select_related("inquiry").first()
+                        front_code = run.reception_service_requests.filter(
+                            status=ReceptionServiceRequest.Status.QUEUED,
+                        ).order_by("queued_at", "sequence").values_list("code", flat=True).first()
+                        if (reception_request is None or reception_request.code != front_code
+                                or reception_request.deadline_at <= run.simulation_time
+                                or run.reception_service_requests.filter(
+                                    status=ReceptionServiceRequest.Status.IN_SERVICE,
+                                ).exists()):
+                            reception_conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
+                        elif person.job_code != StaffJobName.RECEPTIONIST.value:
+                            reception_conflict = StaffTaskOfferConflictName.RECIPIENT_JOB_INELIGIBLE
+                    service_seconds = (run.reception_service_seconds
+                                       if task.template_code == StaffWorkName.RECEPTION_SERVICE.value
+                                       else definition.duration_seconds)
                     already_owns_task = StaffTask.objects.filter(
                         owner_id=person.pk).exclude(pk=task.pk).exists()
-                    conflict = None
+                    conflict = reception_conflict
                     _, current_duty_state, _ = staff_duty_context(
                         person.staff_schedule_code, run.simulation_time,
                     ) if person.staff_schedule_code else (None, None, 0)
@@ -2071,7 +2342,9 @@ def _apply_boundary(boundary_id):
                         if current_duty_state == StaffDutyStateName.OFF_SHIFT else None
                     )
                     route = route_between(graph, person.location.code, task.target.code)
-                    if task.status != StaffTask.Status.AVAILABLE or task.owner_id is not None:
+                    if conflict is not None:
+                        pass
+                    elif task.status != StaffTask.Status.AVAILABLE or task.owner_id is not None:
                         conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
                     elif already_owns_task:
                         conflict = StaffTaskOfferConflictName.RECIPIENT_ALREADY_OWNS_WORK
@@ -2087,7 +2360,8 @@ def _apply_boundary(boundary_id):
                     else:
                         conflict = (None if selected.commitment == StaffWorkCommitmentName.VOLUNTARY
                                     else _staff_task_shift_conflict(
-                                        person, run.simulation_time, route, definition.duration_seconds,
+                                        person, run.simulation_time, route, service_seconds,
+                                        task.template_code,
                                     ))
                     if (conflict is None and task.meal_service_location_id is not None
                             and not MealPreparation.objects.filter(task=task).exists()
@@ -2144,14 +2418,14 @@ def _apply_boundary(boundary_id):
                                  ActivityStageName.ACCESS_CHECK.value
                                  if task.template_code == StaffWorkName.GUEST_ROOM_CLEANING.value
                                  else ActivityStageName.SERVICE.value)
-                        remaining = route[0]["seconds"] if route else definition.duration_seconds
+                        remaining = route[0]["seconds"] if route else service_seconds
                         Activity.objects.create(
                             run=run, person=person, kind=ActivityKindName.STAFF_WORK.value,
                             activity_code=task.template_code,
                             staff_task=task, status=Activity.Status.RUNNING, origin=person.location, target=target,
                             route=route, route_index=0, stage=stage, created_sequence=next_activity_sequence,
                             started_at=run.simulation_time, due_at=run.simulation_time + remaining,
-                            duration_seconds=definition.duration_seconds, remaining_seconds=remaining,
+                            duration_seconds=service_seconds, remaining_seconds=remaining,
                             open_token=person.code, causal_decision=request,
                         )
                         next_activity_sequence += 1
@@ -2168,6 +2442,7 @@ def _apply_boundary(boundary_id):
                                 _staff_task_shift_conflict(
                                     person, run.simulation_time, route,
                                     _paused_task_service_seconds(task, definition),
+                                    task.template_code,
                                 ))
                     if conflict is not None:
                         option_payload.update({"task_id": task.code, "task_code": task.template_code,
@@ -2400,6 +2675,11 @@ def _apply_boundary(boundary_id):
         run.revision += 1
         run.status = Run.Status.RUNNING
         run.save(update_fields=["revision", "status"])
+        if reception_queue_changed:
+            reception_retry_codes = _ensure_front_reception_service_task(
+                run, Location.objects.get(run=run, code="reception"),
+            )
+            retry_person_codes.update(reception_retry_codes)
         if retry_person_codes:
             freeze_decisions(run, person_codes=retry_person_codes)
         return created
@@ -2551,6 +2831,51 @@ def _prepare_completed_notice_interpretations(run, result):
         event["notice_read_result"] = value
 
 
+def _ensure_front_reception_service_task(run, reception):
+    """Expose one demand-backed task for the oldest live request at the desk."""
+    if run.reception_service_requests.filter(
+            status=ReceptionServiceRequest.Status.IN_SERVICE).exists():
+        return set()
+    request = run.reception_service_requests.filter(
+        status=ReceptionServiceRequest.Status.QUEUED,
+    ).select_related("causal_event", "service_task").order_by("queued_at", "sequence").first()
+    if request is None:
+        return set()
+    if request.service_task_id:
+        task = request.service_task
+        if task.status in (StaffTask.Status.AVAILABLE, StaffTask.Status.OFFERED,
+                           StaffTask.Status.CLAIMED, StaffTask.Status.PAUSED):
+            return set()
+    definition = STAFF_WORK_DEFINITIONS[StaffWorkName.RECEPTION_SERVICE]
+    eligible_codes = _eligible_staff_codes(run, definition)
+    task_code = f"reception:{request.sequence:06}"
+    available_at = run.simulation_time
+    available_event = WorldEvent.objects.create(
+        run=run,
+        sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+        simulation_time=available_at, kind=StaffWorkEventName.AVAILABLE.value,
+        actors=eligible_codes, location=reception,
+        causal_event_sequence=request.causal_event.sequence,
+        payload={"task_id": task_code,
+                 "task_code": StaffWorkName.RECEPTION_SERVICE.value,
+                 "request_id": request.code, "available_at": available_at},
+    )
+    task, _ = StaffTask.objects.update_or_create(
+        run=run, code=task_code,
+        defaults={
+            "template_code": StaffWorkName.RECEPTION_SERVICE.value,
+            "status": StaffTask.Status.AVAILABLE, "target": reception,
+            "available_at": available_at,
+            "expires_at": max(request.deadline_at, available_at + definition.demand_expiry_seconds),
+            "causal_event": available_event, "owner": None, "offered_by": None,
+            "offered_to": None, "offer_expires_at": None,
+        },
+    )
+    request.service_task = task
+    request.save(update_fields=["service_task"])
+    return set(eligible_codes)
+
+
 def advance_run(run):
     run.refresh_from_db()
     _require_current_ruleset(run)
@@ -2615,7 +2940,7 @@ def advance_run(run):
 
         snapshot_activities = {item["id"]: item for item in result["activities"]}
         activities = {item.id: item for item in current_run.activities.filter(pk__in=snapshot_activities)
-                      .select_related("causal_decision", "target", "staff_task")}
+                      .select_related("causal_decision", "target", "staff_task", "reception_inquiry")}
         for activity_id, item in snapshot_activities.items():
             activity = activities[activity_id]
             activity.status = item["status"]
@@ -2632,6 +2957,8 @@ def advance_run(run):
                 activity.interrupted_at = result["simulation_time"]
                 activity.open_token = None
             elif item["status"] == Activity.Status.FAILED:
+                activity.open_token = None
+            elif item["status"] == Activity.Status.CANCELLED:
                 activity.open_token = None
         Activity.objects.bulk_update(
             activities.values(),
@@ -2659,6 +2986,7 @@ def advance_run(run):
         break_opened = set()
         break_closed = set()
         open_activity_meal_wait_reviews = set()
+        reception_work_review_codes = set()
         independently_affected = set()
         event_rows = []
         available_event_sequences = {}
@@ -2675,7 +3003,8 @@ def advance_run(run):
                                  StaffWorkEventName.REVIEW_DUE.value,
                                   StaffWorkEventName.OFFER_EXPIRED.value,
                                   RoomVisitEventName.DEADLINE_REACHED.value,
-                                  MealServiceEventName.SEAT_WAIT_EXPIRED.value):
+                                  MealServiceEventName.SEAT_WAIT_EXPIRED.value,
+                                  ReceptionServiceEventName.REQUEST_ARRIVED.value):
                 if person is not None:
                     affected.add(person.code)
                     independently_affected.add(person.code)
@@ -2767,6 +3096,300 @@ def advance_run(run):
                     next_event_sequence += 1
             next_event_sequence += 1
         WorldEvent.objects.bulk_create(event_rows)
+        for item in result["events"]:
+            if item["kind"] != ScenarioEventName.RECEPTION_INQUIRY_PROMPT.value:
+                continue
+            requester = people_by_code.get(item.get("requester_code"))
+            event_row = next((event for event in event_rows
+                              if event.kind == ScenarioEventName.RECEPTION_INQUIRY_PROMPT.value
+                              and event.simulation_time == item["time"]), None)
+            event = (current_run.events.filter(sequence=event_row.sequence).first()
+                     if event_row is not None else None)
+            try:
+                question_code = ReceptionQuestionName(item.get("question_code"))
+            except ValueError as error:
+                raise DecisionError("invalid_reception_inquiry_prompt",
+                                    "The scenario supplied an unsupported reception question") from error
+            if (requester is None or requester.role != Person.Role.GUEST
+                    or requester.code not in (event.actors if event else [])
+                    or item.get("source") != "scenario_injection"
+                    or event is None or event.simulation_time != item["time"]):
+                raise DecisionError("invalid_reception_inquiry_prompt",
+                                    "The scenario inquiry must identify its guest and injected source")
+            need_code = f"scenario:road-status:{requester.code}"
+            need, created_need = ReceptionInquiryNeed.objects.get_or_create(
+                run=current_run, requester=requester,
+                trigger_event=event, question_code=question_code.value,
+                defaults={"code": need_code, "created_at": item["time"]},
+            )
+            if (need.code != need_code or need.status != ReceptionInquiryNeed.Status.OPEN
+                    or need.created_at != item["time"]):
+                raise DecisionError("reception_inquiry_conflict",
+                                    "The injected owner inquiry conflicts with its persisted trigger")
+            if created_need:
+                affected.add(requester.code)
+                independently_affected.add(requester.code)
+        reception_arrivals = sorted(
+            (item for item in result["events"]
+             if item["kind"] == ReceptionServiceEventName.REQUEST_ARRIVED.value),
+            key=lambda item: (item["time"], activities[item["activity_id"]].created_sequence,
+                              str(item["activity_id"])),
+        )
+        next_reception_sequence = (
+            current_run.reception_service_requests.aggregate(value=Max("sequence"))["value"] or 0
+        ) + 1
+        for item in reception_arrivals:
+            activity = activities[item["activity_id"]]
+            person = people_by_code[item["person_id"]]
+            inquiry = ReceptionInquiryNeed.objects.select_for_update().get(
+                run=current_run, code=item["inquiry_id"], requester=person,
+                status=ReceptionInquiryNeed.Status.OPEN,
+            )
+            if person.location_id != locations_by_code["reception"].pk:
+                raise DecisionError("invalid_reception_arrival",
+                                    "A reception request can queue only after the guest arrives")
+            if inquiry.service_requests.filter(status__in=(
+                    ReceptionServiceRequest.Status.QUEUED,
+                    ReceptionServiceRequest.Status.IN_SERVICE,
+            )).exists():
+                raise DecisionError("duplicate_reception_attempt",
+                                    "The guest already has an active attempt for this question")
+            arrival_event_row = next((event for event in event_rows
+                                      if event.kind == ReceptionServiceEventName.REQUEST_ARRIVED.value
+                                      and str(event.payload.get("activity_id")) == str(activity.pk)), None)
+            arrival_event = (current_run.events.filter(sequence=arrival_event_row.sequence).first()
+                             if arrival_event_row is not None else None)
+            if arrival_event is None:
+                raise ValueError("A reception request must link to its persisted arrival event")
+            active_requests = list(current_run.reception_service_requests.filter(
+                status__in=(ReceptionServiceRequest.Status.QUEUED,
+                            ReceptionServiceRequest.Status.IN_SERVICE),
+            ).order_by("queued_at", "sequence"))
+            observed_in_service = sum(
+                request.status == ReceptionServiceRequest.Status.IN_SERVICE
+                for request in active_requests
+            )
+            wait_seconds = reception_wait_seconds(
+                float(person.traits[TraitName.PATIENCE.value]),
+                ReceptionWaitPolicy(minimum_seconds=current_run.reception_wait_min_seconds,
+                                    maximum_seconds=current_run.reception_wait_max_seconds),
+            )
+            request_sequence = next_reception_sequence
+            request = ReceptionServiceRequest.objects.create(
+                run=current_run, inquiry=inquiry,
+                code=f"reception:{request_sequence:06}",
+                sequence=request_sequence, queued_at=item["time"],
+                deadline_at=item["time"] + wait_seconds,
+                observed_busy=(observed_in_service >= current_run.reception_service_capacity
+                               or _reception_desk_appears_unavailable(current_run, item["time"])),
+                observed_queue_ahead=len(active_requests),
+                causal_event=arrival_event,
+            )
+            next_reception_sequence += 1
+            queue_event = WorldEvent.objects.create(
+                run=current_run,
+                sequence=(current_run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+                simulation_time=item["time"],
+                kind=ReceptionServiceEventName.REQUEST_QUEUED.value,
+                actors=[person.code], location=locations_by_code["reception"],
+                causal_event_sequence=arrival_event.sequence,
+                causal_decision=activity.causal_decision,
+                payload={"request_id": request.code, "inquiry_id": inquiry.code,
+                         "request_sequence": request.sequence,
+                         "observed_busy": request.observed_busy,
+                         "observed_queue_ahead": request.observed_queue_ahead,
+                         "deadline_at": request.deadline_at},
+            )
+            arrival_event.payload = {**arrival_event.payload, "request_id": request.code}
+            arrival_event.save(update_fields=["payload"])
+            affected.add(person.code)
+            independently_affected.add(person.code)
+        if reception_arrivals:
+            eligible_codes = _ensure_front_reception_service_task(
+                current_run, locations_by_code["reception"],
+            )
+            affected.update(eligible_codes)
+            independently_affected.update(eligible_codes)
+            reception_work_review_codes.update(eligible_codes)
+        reception_service_starts = sorted(
+            (item for item in result["events"]
+             if item["kind"] == ReceptionServiceEventName.SERVICE_STARTED.value),
+            key=lambda item: (item["time"], item["request_id"] or ""),
+        )
+        for item in reception_service_starts:
+            request = ReceptionServiceRequest.objects.select_for_update().select_related(
+                "inquiry__requester", "service_task",
+            ).get(run=current_run, code=item["request_id"])
+            worker = people_by_code[item["person_id"]]
+            task = tasks.get(item["task_id"])
+            queue_front = current_run.reception_service_requests.filter(
+                status=ReceptionServiceRequest.Status.QUEUED,
+            ).order_by("queued_at", "sequence").values_list("code", flat=True).first()
+            in_service_count = current_run.reception_service_requests.filter(
+                status=ReceptionServiceRequest.Status.IN_SERVICE,
+            ).count()
+            if (request.status != ReceptionServiceRequest.Status.QUEUED
+                    or request.service_task_id is None or request.service_task.code != item["task_id"]
+                    or task is None or task.template_code != StaffWorkName.RECEPTION_SERVICE.value
+                    or task.status != StaffTask.Status.CLAIMED or task.owner_id != worker.pk
+                    or queue_front != request.code or in_service_count >= current_run.reception_service_capacity
+                    or worker.job_code != StaffJobName.RECEPTIONIST.value
+                    or not worker.staff_schedule_code
+                    or staff_duty_context(worker.staff_schedule_code, item["time"])[1]
+                    != StaffDutyStateName.ON_SHIFT
+                    or worker.location_id != locations_by_code["reception"].pk
+                    or request.deadline_at <= item["time"]):
+                raise DecisionError("stale_reception_service_start",
+                                    "Reception service is no longer eligible to start: "
+                                    f"request={request.status}/{request.deadline_at}@{item['time']}, "
+                                    f"task={getattr(task, 'status', None)}/{getattr(task, 'owner_id', None)}, "
+                                    f"service_task={request.service_task.code if request.service_task_id else None}, "
+                                    f"item_task={item['task_id']}, front={queue_front}, "
+                                    f"in_service={in_service_count}, worker={worker.code}/"
+                                    f"{worker.job_code}/{worker.location.code}")
+            request.status = ReceptionServiceRequest.Status.IN_SERVICE
+            request.service_started_at = item["time"]
+            request.save(update_fields=["status", "service_started_at"])
+            affected.add(worker.code)
+            independently_affected.add(worker.code)
+
+        reception_timeouts = sorted(
+            (item for item in result["events"]
+             if item["kind"] == ReceptionServiceEventName.REQUEST_TIMED_OUT.value),
+            key=lambda item: (item["time"], item["request_id"]),
+        )
+        for item in reception_timeouts:
+            request = ReceptionServiceRequest.objects.select_for_update().select_related(
+                "inquiry__requester", "service_task",
+            ).get(run=current_run, code=item["request_id"])
+            if (request.status != ReceptionServiceRequest.Status.QUEUED
+                    or request.deadline_at > item["time"]):
+                continue
+            timeout_row = next((event for event in event_rows
+                                if event.kind == ReceptionServiceEventName.REQUEST_TIMED_OUT.value
+                                and event.payload.get("request_id") == request.code), None)
+            timeout_event = (current_run.events.filter(sequence=timeout_row.sequence).first()
+                             if timeout_row is not None else None)
+            if timeout_event is None:
+                raise ValueError("A reception timeout must have a persisted source event")
+            request.status = ReceptionServiceRequest.Status.TIMED_OUT
+            request.closed_at = item["time"]
+            request.save(update_fields=["status", "closed_at"])
+            if request.service_task_id:
+                timed_out_task = tasks.get(request.service_task.code)
+                if timed_out_task is not None:
+                    timed_out_task.status = StaffTask.Status.EXPIRED
+                    timed_out_task.owner = None
+                    timed_out_task.offered_by = None
+                    timed_out_task.offered_to = None
+                    timed_out_task.offer_expires_at = None
+                    timed_out_task.completed_at = None
+            owner = request.inquiry.requester
+            Evidence.objects.get_or_create(
+                run=current_run, owner=owner, event=timeout_event,
+                subject_kind=EvidenceSubjectKind.EVENT.value, subject_code=request.code,
+                predicate="reception_service_outcome",
+                defaults={"value": {"request_id": request.code, "outcome": "timed_out"},
+                          "kind": EvidenceKind.EXPERIENCED.value,
+                          "source": timeout_event.kind, "learned_at": item["time"],
+                          "effective_at": item["time"]},
+            )
+            affected.add(owner.code)
+            independently_affected.add(owner.code)
+
+        reception_service_completions = sorted(
+            (item for item in result["events"]
+             if item["kind"] == ReceptionServiceEventName.SERVICE_COMPLETED.value),
+            key=lambda item: (item["time"], item["request_id"] or ""),
+        )
+        for item in reception_service_completions:
+            request = ReceptionServiceRequest.objects.select_for_update().select_related(
+                "inquiry__requester", "service_task", "causal_event",
+            ).get(run=current_run, code=item["request_id"])
+            worker = people_by_code[item["person_id"]]
+            completion_event = next((event for event in event_rows
+                                     if event.kind == ReceptionServiceEventName.SERVICE_COMPLETED.value
+                                     and event.payload.get("request_id") == request.code), None)
+            if (request.status != ReceptionServiceRequest.Status.IN_SERVICE
+                    or request.service_task_id is None or request.service_task.code != item["task_id"]
+                    or completion_event is None):
+                raise DecisionError("stale_reception_service_completion",
+                                    "Reception service completion no longer matches its request")
+            current_staff_evidence = _current_evidence_for_people(
+                current_run, [worker], item["time"],
+            )[worker.code]
+            source_record = max(
+                (record for record in current_staff_evidence
+                 if record.subject_id == "road" and record.predicate == ClaimPredicate.STATUS.value),
+                key=lambda record: (record.effective_at, record.learned_at, record.evidence_id or 0),
+                default=None,
+            )
+            source_evidence = (Evidence.objects.get(run=current_run, owner=worker,
+                                                    pk=source_record.evidence_id)
+                               if source_record is not None else None)
+            if source_record is None:
+                response = {"result": "no_current_update",
+                            "message": "The receptionist has no road report to share."}
+            else:
+                response = {
+                    "result": "reported_status", "status": source_record.value,
+                    "framing": "latest report the receptionist knows",
+                    "effective_at": source_record.effective_at,
+                    "source": source_record.source,
+                    "source_event_sequence": source_record.source_event_sequence,
+                }
+            response_event = WorldEvent.objects.create(
+                run=current_run,
+                sequence=(current_run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+                simulation_time=item["time"],
+                kind=ReceptionServiceEventName.RESPONSE_DELIVERED.value,
+                actors=sorted({request.inquiry.requester.code, worker.code}),
+                location=locations_by_code["reception"],
+                causal_event_sequence=completion_event.sequence,
+                causal_decision_id=completion_event.causal_decision_id,
+                payload={"request_id": request.code, "inquiry_id": request.inquiry.code,
+                         "response": response,
+                         "source_evidence_id": source_evidence.pk if source_evidence else None},
+            )
+            request.status = ReceptionServiceRequest.Status.DELIVERED
+            request.response_delivered_at = item["time"]
+            request.closed_at = item["time"]
+            request.source_evidence = source_evidence
+            request.response = response
+            request.response_event = response_event
+            request.save(update_fields=["status", "response_delivered_at", "closed_at",
+                                        "source_evidence", "response", "response_event"])
+            inquiry = request.inquiry
+            inquiry.status = ReceptionInquiryNeed.Status.ANSWERED
+            inquiry.answered_at = item["time"]
+            inquiry.resolved_by_request = request
+            inquiry.save(update_fields=["status", "answered_at", "resolved_by_request"])
+            Evidence.objects.get_or_create(
+                run=current_run, owner=inquiry.requester, event=response_event,
+                subject_kind=EvidenceSubjectKind.EVENT.value, subject_code=request.code,
+                predicate="reception_service_response",
+                defaults={"value": response, "kind": EvidenceKind.REPORTED.value,
+                          "source": "reception_service_delivery", "learned_at": item["time"],
+                          "effective_at": (source_record.effective_at if source_record else item["time"])},
+            )
+            if source_record is not None:
+                Evidence.objects.get_or_create(
+                    run=current_run, owner=inquiry.requester, event=response_event,
+                    subject_kind=EvidenceSubjectKind.WORLD.value, subject_code="road",
+                    predicate=ClaimPredicate.STATUS.value,
+                    defaults={"value": source_record.value, "kind": EvidenceKind.REPORTED.value,
+                              "source": source_record.source, "learned_at": item["time"],
+                              "effective_at": source_record.effective_at},
+                )
+            affected.add(inquiry.requester.code)
+            independently_affected.add(inquiry.requester.code)
+        if reception_service_completions or reception_timeouts:
+            eligible_codes = _ensure_front_reception_service_task(
+                current_run, locations_by_code["reception"],
+            )
+            affected.update(eligible_codes)
+            independently_affected.update(eligible_codes)
+            reception_work_review_codes.update(eligible_codes)
         for item in result["events"]:
             read = item.get("notice_read_result")
             if read is None:
@@ -3080,6 +3703,7 @@ def advance_run(run):
                     StaffWorkName(task.template_code)].eligible_jobs for task in available_tasks):
                 open_activity_work_reviews.add(person_code)
         open_activity_work_reviews.update(new_cook_actors)
+        open_activity_work_reviews.update(reception_work_review_codes)
         new_boundary = freeze_decisions(current_run, person_codes=affected,
                                         break_only_person_codes=break_only,
                                         allow_open_activity_person_codes=(open_activity_work_reviews
@@ -3205,6 +3829,8 @@ def serialize_run(run):
     preparation_counts = {row["status"]: row["count"] for row in run.meal_preparations.values("status").annotate(
         count=Count("pk"),
     )}
+    reception_counts = {row["status"]: row["count"] for row in
+                        run.reception_service_requests.values("status").annotate(count=Count("pk"))}
     return {
         "id": run.pk, "scenario": run.scenario, "status": run.status,
         "simulation_time": run.simulation_time, "clock": clock_label(run.simulation_time),
@@ -3287,6 +3913,14 @@ def serialize_run(run):
                                      "remaining_seconds": item.remaining_seconds}
                                     for item in active_preparations],
         },
+        "reception_service": {
+            "capacity": run.reception_service_capacity,
+            "service_seconds": run.reception_service_seconds,
+            "requests": {status.value: reception_counts.get(status.value, 0)
+                         for status in ReceptionServiceRequest.Status},
+            "queued": reception_counts.get(ReceptionServiceRequest.Status.QUEUED.value, 0),
+            "in_service": reception_counts.get(ReceptionServiceRequest.Status.IN_SERVICE.value, 0),
+        },
         "counts": {"people": len(people), "events": run.events.count(),
                    "evidence": run.evidence.count(), "activities": run.activities.count()},
     }
@@ -3349,12 +3983,37 @@ def serialize_person(run, code):
                 "remaining_seconds": max(0, deadline_at - run.simulation_time),
                 "source_event_sequence": queue_event.sequence,
             }
+    reception_requests = list(ReceptionServiceRequest.objects.filter(
+        run=run, inquiry__requester=person,
+    ).select_related("inquiry", "causal_event", "source_evidence__event", "response_event")
+      .order_by("-sequence")[:12])
+    reception_requests.reverse()
+    reception_history = [{
+        "id": item.code,
+        "question_code": item.inquiry.question_code,
+        "status": item.status,
+        "queued_at": item.queued_at,
+        "deadline_at": item.deadline_at,
+        "remaining_seconds": (max(0, item.deadline_at - run.simulation_time)
+                              if item.status == ReceptionServiceRequest.Status.QUEUED else None),
+        "observed_busy": item.observed_busy,
+        "observed_queue_ahead": item.observed_queue_ahead,
+        "service_started_at": item.service_started_at,
+        "response_delivered_at": item.response_delivered_at,
+        "closed_at": item.closed_at,
+        "response": item.response if item.status == ReceptionServiceRequest.Status.DELIVERED else None,
+        "source_event_sequence": (item.source_evidence.event.sequence
+                                  if item.source_evidence_id and item.source_evidence.event_id else None),
+        "causal_event_sequence": item.causal_event.sequence,
+        "response_event_sequence": item.response_event.sequence if item.response_event_id else None,
+    } for item in reception_requests]
     return {"id": person.code, "name": person.name, "role": person.role,
             "staff_profile": _staff_profile_payload(person),
             "staff_schedule": _staff_schedule_projection(person, run.simulation_time),
             "party_code": person.party_code, "age": person.age, "gender": person.gender,
             "conditions": person.conditions, "location": person.location.name,
             "meal_history": meal_history, "meal_seat_wait": meal_seat_wait,
+            "reception_service_history": reception_history,
             "room_visits": room_visit_history,
             "intention": person.intention or None,
             "intention_label": (INTENTION_DEFINITIONS[person.intention].label if person.intention else None),

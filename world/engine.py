@@ -7,9 +7,11 @@ import simpy
 
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityEventName, ActivityName, ActivityFailureReason,
+                         ActivityKindName, ReceptionServiceEventName,
                          ActivityInterruptionReasonName, ActivityStageName,
                          ActivityStatusName, ActivityWaitReasonName, MealRequestStatusName,
                          MealPreparationStatusName, MealServiceEventName, MealWindowName, PressureName, PressureDeferralEventName,
+                         ReceptionServiceRequestStatusName,
                          StaffWorkEventName,
                          RoomVisitEventName, StaffTaskOfferExpiryOutcomeName,
                          StaffScheduleEventName, StaffScheduleName, StaffWorkName,
@@ -152,6 +154,7 @@ def advance_to_next_boundary(snapshot):
     locations = {location["id"]: location for location in state["locations"]}
     work_tasks = {task["id"]: task for task in state.get("staff_tasks", [])}
     room_visits = state.get("room_visit_requests", [])
+    reception_requests = state.get("reception_service_requests", [])
     meal_requests = {str(item["activity_id"]): item for item in state.get("meal_requests", [])}
     meal_preparations = state.setdefault("meal_preparations", [])
     state["events"] = []
@@ -264,6 +267,21 @@ def advance_to_next_boundary(snapshot):
                                           else ActivityStageName.SERVICE.value)
 
 
+            if activity.get("kind") == ActivityKindName.RECEPTION_INQUIRY.value:
+                activity["status"] = ActivityStatusName.COMPLETE.value
+                activity["stage"] = ActivityStageName.SERVICE.value
+                activity["remaining_seconds"] = 0
+                activity["open_token"] = None
+                state["events"].append({
+                    "kind": ReceptionServiceEventName.REQUEST_ARRIVED.value,
+                    "time": env.now, "person_id": person["id"],
+                    "activity_id": activity["id"],
+                    "inquiry_id": activity["reception_inquiry_id"],
+                    "location_id": activity["target_location_id"],
+                })
+                completed_activities.append(activity)
+                return
+
             if (staff_task and staff_task["template_code"] == StaffWorkName.GUEST_ROOM_CLEANING.value
                     and activity["stage"] == ActivityStageName.ACCESS_CHECK.value):
                 activity["status"] = ActivityStatusName.WAITING_ACCESS.value
@@ -273,6 +291,16 @@ def advance_to_next_boundary(snapshot):
                     "person_id": person["id"], "activity_id": activity["id"],
                     "task_id": staff_task["id"], "location_id": activity["target_location_id"],
                 })
+                return
+
+            if (staff_task and staff_task["template_code"] == StaffWorkName.RECEPTION_SERVICE.value
+                    and staff_task.get("reception_request_deadline_at") is not None
+                    and staff_task["reception_request_deadline_at"] <= env.now):
+                activity["status"] = ActivityStatusName.CANCELLED.value
+                activity["remaining_seconds"] = 0
+                activity["open_token"] = None
+                staff_task["status"] = StaffWorkStatusName.EXPIRED.value
+                staff_task["owner_person_id"] = None
                 return
 
             if not staff_task and activity["activity_code"] not in target.get("activities", []):
@@ -455,6 +483,17 @@ def advance_to_next_boundary(snapshot):
                 if task_preparations or task_orders:
                     yield env.event()
                     return
+            if (staff_task
+                    and staff_task["template_code"] == StaffWorkName.RECEPTION_SERVICE.value):
+                if staff_task.get("reception_request_status") == ReceptionServiceRequestStatusName.QUEUED.value:
+                    state["events"].append({
+                        "kind": ReceptionServiceEventName.SERVICE_STARTED.value,
+                        "time": env.now, "person_id": person["id"],
+                        "task_id": staff_task["id"],
+                        "request_id": staff_task.get("reception_request_id"),
+                        "activity_id": activity["id"],
+                        "location_id": activity["target_location_id"],
+                    })
             duration = activity.get("remaining_seconds") or activity["duration_seconds"]
             activity["remaining_seconds"] = duration
             activity["_stage_started_at"] = env.now
@@ -483,6 +522,15 @@ def advance_to_next_boundary(snapshot):
                 if staff_task.get("communication_intent") is not None:
                     completion_event["communication_intent"] = staff_task["communication_intent"]
                 state["events"].append(completion_event)
+                if staff_task["template_code"] == StaffWorkName.RECEPTION_SERVICE.value:
+                    state["events"].append({
+                        "kind": ReceptionServiceEventName.SERVICE_COMPLETED.value,
+                        "time": env.now, "person_id": person["id"],
+                        "task_id": staff_task["id"],
+                        "request_id": staff_task.get("reception_request_id"),
+                        "activity_id": activity["id"],
+                        "location_id": activity["target_location_id"],
+                    })
             else:
                 state["events"].append({"kind": ActivityEventName.COMPLETED.value, "time": env.now,
                                         "person_id": person["id"], "activity_id": activity["id"],
@@ -636,7 +684,10 @@ def advance_to_next_boundary(snapshot):
         _record_seat_queue_observations(state, active, now)
 
     if (not scenario_event_at_current_time
-            and any(event["kind"] in (RoomVisitEventName.ARRIVED.value,
+            and any(event["kind"] in (ReceptionServiceEventName.REQUEST_ARRIVED.value,
+                              ReceptionServiceEventName.SERVICE_STARTED.value,
+                              ReceptionServiceEventName.SERVICE_COMPLETED.value,
+                              RoomVisitEventName.ARRIVED.value,
                               MealServiceEventName.ORDER_PLACED.value,
                               MealServiceEventName.PREPARATION_STARTED.value,
                               MealServiceEventName.ORDER_READY.value,
@@ -713,8 +764,12 @@ def advance_to_next_boundary(snapshot):
     visit_deadlines = [(request["deadline_at"], request) for request in room_visits
                        if request["status"] == "pending" and request["deadline_at"] >= now]
     earliest_visit_time = min((item[0] for item in visit_deadlines), default=float("inf"))
+    reception_deadlines = [max(now, item["deadline_at"]) for item in reception_requests
+                           if item["status"] == ReceptionServiceRequestStatusName.QUEUED.value
+                           ]
+    earliest_reception_deadline = min(reception_deadlines, default=float("inf"))
     next_time = min(physical_next_time, earliest_threshold, earliest_deferral,
-                    earliest_task_time, earliest_visit_time)
+                    earliest_task_time, earliest_visit_time, earliest_reception_deadline)
     staff_transitions = _staff_schedule_transitions(state["people"], now)
     earliest_staff_transition = min((item[0] for item in staff_transitions), default=float("inf"))
     next_time = min(next_time, earliest_staff_transition)
@@ -727,6 +782,22 @@ def advance_to_next_boundary(snapshot):
     while env.peek() <= next_time:
         env.step()
     _record_seat_queue_observations(state, active, next_time)
+    for request in reception_requests:
+        if (request["status"] == ReceptionServiceRequestStatusName.QUEUED.value
+                and request["deadline_at"] <= next_time
+                and not any(event["kind"] == ReceptionServiceEventName.SERVICE_STARTED.value
+                            and event.get("request_id") == request["id"]
+                            and event["time"] == next_time for event in state["events"])
+                and not any(event["kind"] == ReceptionServiceEventName.SERVICE_COMPLETED.value
+                            and event.get("request_id") == request["id"]
+                            and event["time"] == next_time for event in state["events"])):
+            state["events"].append({
+                "kind": ReceptionServiceEventName.REQUEST_TIMED_OUT.value,
+                "time": next_time, "person_id": request["requester_id"],
+                "request_id": request["id"], "task_id": request["task_id"],
+                "reason_code": "patience_deadline_reached",
+                "location_id": "reception",
+            })
     elapsed = next_time - now
     state["simulation_time"] = next_time
     for person in state["people"]:
@@ -738,6 +809,8 @@ def advance_to_next_boundary(snapshot):
 
     for activity in completed_activities:
         person = people[activity["person_id"]]
+        if activity.get("kind") == ActivityKindName.RECEPTION_INQUIRY.value:
+            continue
         if activity.get("staff_task_id") is not None:
             continue
         for need, effect in ACTIVITY_EFFECTS.get(activity["activity_code"], {}).items():
