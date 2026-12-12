@@ -5,6 +5,7 @@ from world.codex import (ActivityKindName, ActivityStageName, ActivityStatusName
                          DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
                          MealPreparationStatusName,
                          MealRequestStatusName, MealWindowName, SettingName,
+                         PartyMealInvitationStatusName, PartyMealPlanStatusName,
                          RoomVisitResponseStatusName, RoomVisitStatusName,
                          RoomVisitPurposeName,
                          ReceptionInquiryStatusName, ReceptionQuestionName,
@@ -763,3 +764,69 @@ class WorldEvent(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=["run", "sequence"], name="unique_run_event")]
         indexes = [models.Index(fields=["run", "simulation_time", "sequence"])]
+
+
+class PartyMealPlan(models.Model):
+    class Status(models.TextChoices):
+        PENDING = PartyMealPlanStatusName.PENDING.value, "Pending"
+        FROZEN = PartyMealPlanStatusName.FROZEN.value, "Frozen"
+        CANCELLED = PartyMealPlanStatusName.CANCELLED.value, "Cancelled"
+        EXPIRED = PartyMealPlanStatusName.EXPIRED.value, "Expired"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="party_meal_plans")
+    code = models.CharField(max_length=80)
+    party_code = models.CharField(max_length=80)
+    initiator = models.ForeignKey(Person, on_delete=models.PROTECT, related_name="initiated_meal_plans")
+    service_window = models.CharField(max_length=24, choices=[
+        (item.value, item.value.replace("_", " ").title()) for item in MealWindowName
+        if item != MealWindowName.STAFF_BREAK
+    ])
+    opening_at = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    roster_evidence = models.ForeignKey(Evidence, on_delete=models.PROTECT,
+                                        related_name="party_meal_plans")
+    schedule_evidence = models.ForeignKey(Evidence, on_delete=models.PROTECT,
+                                          related_name="scheduled_party_meal_plans")
+    causal_event = models.ForeignKey(WorldEvent, on_delete=models.PROTECT,
+                                     related_name="party_meal_plans")
+    opened_event = models.ForeignKey(WorldEvent, on_delete=models.PROTECT, null=True, blank=True,
+                                     related_name="opened_party_meal_plans")
+    cancelled_event = models.ForeignKey(WorldEvent, on_delete=models.PROTECT, null=True, blank=True,
+                                        related_name="cancelled_party_meal_plans")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_party_meal_plan_code"),
+            models.UniqueConstraint(fields=["run", "party_code", "service_window", "opening_at"],
+                                    name="one_party_meal_plan_per_party_window"),
+        ]
+        indexes = [models.Index(fields=["run", "status", "opening_at"])]
+
+
+class PartyMealInvitation(models.Model):
+    class Status(models.TextChoices):
+        PENDING = PartyMealInvitationStatusName.PENDING.value, "Pending"
+        ACCEPTED = PartyMealInvitationStatusName.ACCEPTED.value, "Accepted"
+        DECLINED = PartyMealInvitationStatusName.DECLINED.value, "Declined"
+        WITHDRAWN = PartyMealInvitationStatusName.WITHDRAWN.value, "Withdrawn"
+        EXPIRED = PartyMealInvitationStatusName.EXPIRED.value, "Expired"
+        CANCELLED = PartyMealInvitationStatusName.CANCELLED.value, "Cancelled"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="party_meal_invitations")
+    plan = models.ForeignKey(PartyMealPlan, on_delete=models.CASCADE, related_name="invitations")
+    code = models.CharField(max_length=80)
+    recipient = models.ForeignKey(Person, on_delete=models.PROTECT, related_name="party_meal_invitations")
+    causal_event = models.ForeignKey(WorldEvent, on_delete=models.PROTECT,
+                                     related_name="party_meal_invitations")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    responded_at = models.PositiveBigIntegerField(null=True, blank=True)
+    response_event = models.ForeignKey(WorldEvent, on_delete=models.PROTECT, null=True, blank=True,
+                                       related_name="party_meal_invitation_responses")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_party_meal_invite_code"),
+            models.UniqueConstraint(fields=["plan", "recipient"],
+                                    name="one_party_meal_invitation_per_recipient"),
+        ]
+        indexes = [models.Index(fields=["run", "recipient", "status", "plan"])]

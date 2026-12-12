@@ -18,7 +18,7 @@ Guest `party_code` currently identifies people for room assignment; it does not 
 
 ## Decision
 
-Use explicit, opt-in invitations to coordinate one named meal window. An initiator's proposal expresses only their own wish to coordinate. Each invited member accepts or declines through that person's own eligible frozen decision boundary before the service window opens; no response expires at opening. Acceptance records intended company and timing only. Every person independently chooses whether to pursue an eligible meal, travels independently, and creates their own order only at the existing service-entry boundary.
+Use explicit, opt-in invitations to coordinate one named meal window. An initiator's proposal expresses only their own wish to coordinate. Each invited member accepts or declines through that person's own eligible frozen decision boundary before the service window opens; an accepter may withdraw at a later eligible boundary before opening. No response expires at opening, when accepted membership freezes. Acceptance records intended company and timing only. Every person independently chooses whether to pursue an eligible meal, travels independently, and creates their own order only at the existing service-entry boundary.
 
 Only present members of the accepted plan can form a shared dining cohort. Allocate a cohort atomically to one typed table that fits all its members. Never split a cohort or combine strangers by default. Party identity, room assignment, co-arrival and proximity do not imply consent. Invitation and response state is owner-scoped, source-linked, time-bounded and replayable; it does not expose invitees' private needs or activity to the initiator.
 
