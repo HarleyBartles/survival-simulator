@@ -12,6 +12,8 @@ This is an unauthenticated local development application. Keep both web services
    Copy-Item .env.example .env
    ```
 
+   For the default hosted fallback route, set `JEV_ROUTE=openrouter` and provide `OPENROUTER_API_KEY` in `.env`. You can instead select `JEV_ROUTE=typesafe` with `TYPESAFE_API_KEY`, or use `JEV_API_KEY` for the selected route. Keep credentials in the ignored local `.env` file; never commit or paste them into the UI. Before a real run, check `http://127.0.0.1:8011/api/decision-providers/` and confirm `fallback_ready` is `true`.
+
 2. Create a Python environment and install the pinned requirements:
 
    ```powershell

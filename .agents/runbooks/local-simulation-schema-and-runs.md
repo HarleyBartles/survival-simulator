@@ -36,6 +36,8 @@ If the digest differs, do not run local inference. Install the exact supported O
 
 If Ollama settings change, restart the Ollama process and Django, then query `/api/decision-providers/` before creating a run. Use the UI's readiness detail to distinguish unsupported version, missing model, unavailable service and model not yet loaded. Keep provider choice fixed on each run; changing the selector affects new runs only. Local calls and Jev fallback use the same frozen decision packet, and each person's ordered attempts and usage are visible in that person's inspection panel.
 
+The default `JEV_ROUTE` is `openrouter`; hosted fallback credentials can be set as `OPENROUTER_API_KEY`. Select `JEV_ROUTE=typesafe` with `TYPESAFE_API_KEY` for the direct TypeSafe route, or set `JEV_API_KEY` as a shared-key alternative for the selected route. Store keys only in the ignored local `.env` file or process environment, never in Git or the browser. The `/api/decision-providers/` response exposes only the boolean `fallback_ready`, not the key. Confirm it is `true` before a real-provider run that may need fallback; when false, local System One may still answer, but a local rejection or context limit cannot be recovered through hosted Jev.
+
 The local Django development server auto-reloads when Python source changes. Do not edit live application code while a user is actively advancing a run unless the interruption is coordinated: an in-flight UI request can fail with a Vite proxy 502 while Django restarts, even though the saved boundary remains intact. Finish or pause interactive run inspection first, or use an isolated server and database.
 
 ## After an incompatible ruleset or schema change
