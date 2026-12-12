@@ -453,18 +453,33 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             for action, communication_intent in task_actions:
                 if isinstance(action, StaffTaskOfferActionName):
                     target_location_name = task["target_location_name"]
+                    commitment = (
+                        StaffWorkCommitmentName.VOLUNTARY if action == StaffTaskOfferActionName.ACCEPT
+                        and can_volunteer else
+                        StaffWorkCommitmentName.SHIFT_DUTY if action == StaffTaskOfferActionName.ACCEPT
+                        else None
+                    )
+                    commitment_reason = (
+                        " This is voluntary off-shift help and does not count toward scheduled coverage."
+                        if commitment == StaffWorkCommitmentName.VOLUNTARY else ""
+                    )
+                    action_label = (
+                        "Accept voluntary help" if commitment == StaffWorkCommitmentName.VOLUNTARY
+                        else action.value.title()
+                    )
                     task_options.append(StaffTaskOfferOption(
                         id=f"task-offer:{task['code']}:{action.value}", kind="staff_task_offer",
                         action=action, task_id=task["code"], task_code=task_code,
-                        task_status=status, owner_person_id=None, target_person_id=person.id,
+                        task_status=status, commitment=commitment,
+                        owner_person_id=None, target_person_id=person.id,
                         target_location_id=task["target_location_id"],
                         target_location_name=target_location_name,
                         offered_by_person_id=task.get("offered_by_person_id"),
                         offer_expires_at=task.get("offer_expires_at"),
                         reason=(f"Your direct supervisor offered this {definition.meaning} task at "
                                 f"{target_location_name}; the offer expires at simulated second "
-                                f"{task['offer_expires_at']}."),
-                        label=f"{action.value.title()}: {definition.meaning} at {target_location_name}",
+                                f"{task['offer_expires_at']}.{commitment_reason}"),
+                        label=f"{action_label}: {definition.meaning} at {target_location_name}",
                         estimated_duration_seconds=task_travel_seconds + task_service_seconds,
                     ))
                     continue
