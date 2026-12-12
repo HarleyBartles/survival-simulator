@@ -11,7 +11,7 @@ from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIO
                                      MEAL_SLOT_CAPACITY_VALUES, MEAL_WINDOWS, SECONDS_PER_DAY)
 
 
-CONTRACT_VERSION = 30
+CONTRACT_VERSION = 31
 CONTRACT_ID = "hotel-person-decision"
 
 DEFAULT_MEAL_SLOT_CAPACITY = 4
@@ -30,6 +30,7 @@ class ActivityName(StrEnum):
     EAT = "eat"
     DRINK_WATER = "drink_water"
     REST = "rest"
+    SLEEP = "sleep"
     WATCH_TV = "watch_tv"
     READ = "read"
     PLAY_GAMES = "play_games"
@@ -57,6 +58,7 @@ class ActivityStatusName(StrEnum):
 class ActivityKindName(StrEnum):
     PERSONAL_ACTIVITY = "pursue_activity"
     STAFF_WORK = "staff_task"
+    RECEPTION_INQUIRY = "reception_inquiry"
 
 
 class ActivityStageName(StrEnum):
@@ -68,6 +70,8 @@ class ActivityStageName(StrEnum):
 class ActivityFailureReason(StrEnum):
     OFFERING_UNAVAILABLE = "offering_unavailable"
     MEAL_WINDOW_CLOSED = "meal_window_closed"
+    MEAL_SERVICE_UNAVAILABLE = "meal_service_unavailable"
+    ROOM_ASSIGNMENT_CHANGED = "room_assignment_changed"
 
 
 class ActivityInterruptionReasonName(StrEnum):
@@ -111,6 +115,53 @@ class MealServiceEventName(StrEnum):
     REQUEST_CANCELLED = "meal_request_cancelled"
     SEAT_QUEUE_JOINED = "meal_seat_queue_joined"
     SEAT_WAIT_EXPIRED = "meal_seat_wait_expired"
+
+
+class ScenarioEventName(StrEnum):
+    RESTAURANT_MEAL_SERVICE_CLOSED = "restaurant_meal_service_closed"
+    RESTAURANT_MEAL_SERVICE_REOPENED = "restaurant_meal_service_reopened"
+    HEAD_CHEF_REPORTED_FOOD_STOCKOUT = "head_chef_reported_food_stockout"
+    RECEPTION_INQUIRY_PROMPT = "reception_inquiry_prompt_injected"
+
+
+class NoticeEventName(StrEnum):
+    POSTED = "guest_notice_posted"
+    GENERATION_FAILED = "guest_notice_generation_failed"
+    READ = "guest_notice_read"
+
+
+class ReceptionQuestionName(StrEnum):
+    ROAD_STATUS = "road_status"
+
+
+class ReceptionInquiryStatusName(StrEnum):
+    OPEN = "open"
+    ANSWERED = "answered"
+
+
+class ReceptionServiceRequestStatusName(StrEnum):
+    QUEUED = "queued"
+    IN_SERVICE = "in_service"
+    DELIVERED = "delivered"
+    ABANDONED = "abandoned"
+    TIMED_OUT = "timed_out"
+
+
+class ReceptionServiceWaitActionName(StrEnum):
+    WAIT = "wait"
+    LEAVE = "leave"
+
+
+class ReceptionServiceEventName(StrEnum):
+    INQUIRY_CREATED = "reception_inquiry_created"
+    REQUEST_ARRIVED = "reception_request_arrived"
+    REQUEST_QUEUED = "reception_request_queued"
+    WAIT_SELECTED = "reception_wait_selected"
+    SERVICE_STARTED = "reception_service_started"
+    SERVICE_COMPLETED = "reception_service_completed"
+    RESPONSE_DELIVERED = "reception_response_delivered"
+    REQUEST_ABANDONED = "reception_request_abandoned"
+    REQUEST_TIMED_OUT = "reception_request_timed_out"
 
 
 class StaffWorkCreationModeName(StrEnum):
@@ -213,6 +264,59 @@ class StaffScheduleEventName(StrEnum):
 class StaffWorkName(StrEnum):
     KITCHEN_PREPARATION = "kitchen_preparation"
     GUEST_ROOM_CLEANING = "guest_room_cleaning"
+    GUEST_NOTICE_POSTING = "guest_notice_posting"
+    RECEPTION_SERVICE = "reception_service"
+
+
+class NoticeClaimName(StrEnum):
+    RESTAURANT_MEAL_SERVICE_UNAVAILABLE = "restaurant_meal_service_unavailable"
+    HEAD_CHEF_REPORTED_FOOD_SHORTAGE = "head_chef_reported_food_shortage"
+    REOPENING_TIME_UNKNOWN = "reopening_time_unknown"
+
+
+class NoticeIntentName(StrEnum):
+    STATUS_ONLY = "status_only"
+    STATUS_AND_SOURCE = "status_and_source"
+    STATUS_SOURCE_AND_UNKNOWN_REOPENING = "status_source_and_unknown_reopening"
+
+
+class NoticeReadReasonName(StrEnum):
+    BREAKFAST_STATUS_UNCERTAIN = "breakfast_status_uncertain"
+    SERVICE_CAUSE_OR_REOPENING_UNCERTAIN = "service_cause_or_reopening_uncertain"
+
+
+NOTICE_BOARD_ID = "reception-information-board"
+NOTICE_READING_SECONDS = 60
+
+
+NOTICE_INTENT_LABELS = {
+    NoticeIntentName.STATUS_ONLY: "Service status only",
+    NoticeIntentName.STATUS_AND_SOURCE: "Service status and the kitchen food shortage",
+    NoticeIntentName.STATUS_SOURCE_AND_UNKNOWN_REOPENING: (
+        "Service status, the kitchen food shortage, and no known reopening time"
+    ),
+}
+NOTICE_CLAIM_BUNDLES = {
+    NoticeIntentName.STATUS_ONLY: (NoticeClaimName.RESTAURANT_MEAL_SERVICE_UNAVAILABLE,),
+    NoticeIntentName.STATUS_AND_SOURCE: (
+        NoticeClaimName.RESTAURANT_MEAL_SERVICE_UNAVAILABLE,
+        NoticeClaimName.HEAD_CHEF_REPORTED_FOOD_SHORTAGE,
+    ),
+    NoticeIntentName.STATUS_SOURCE_AND_UNKNOWN_REOPENING: (
+        NoticeClaimName.RESTAURANT_MEAL_SERVICE_UNAVAILABLE,
+        NoticeClaimName.HEAD_CHEF_REPORTED_FOOD_SHORTAGE,
+        NoticeClaimName.REOPENING_TIME_UNKNOWN,
+    ),
+}
+NOTICE_CLAIM_TEXT = {
+    NoticeClaimName.RESTAURANT_MEAL_SERVICE_UNAVAILABLE: (
+        "The restaurant cannot serve breakfast."
+    ),
+    NoticeClaimName.HEAD_CHEF_REPORTED_FOOD_SHORTAGE: (
+        "The kitchen has run out of food."
+    ),
+    NoticeClaimName.REOPENING_TIME_UNKNOWN: "No restock or reopening time is known.",
+}
 
 
 class StaffWorkTargetScopeName(StrEnum):
@@ -284,6 +388,10 @@ class RoomVisitStatusName(StrEnum):
     RESOLVED = "resolved"
     EXPIRED = "expired"
     CANCELLED = "cancelled"
+
+
+class RoomVisitPurposeName(StrEnum):
+    GUEST_ROOM_CLEANING = "guest_room_cleaning"
 
 
 class RoomVisitResponseStatusName(StrEnum):
@@ -394,6 +502,8 @@ class MealServiceRequirement(TypedModel):
 class ActivityDefinition(TypedModel):
     pressure: PressureName
     duration_seconds: int = Field(gt=0, strict=True)
+    duration_min_seconds: int | None = Field(default=None, gt=0, strict=True)
+    duration_max_seconds: int | None = Field(default=None, gt=0, strict=True)
     effect: dict[PressureName, SignedPressureEffect]
     shared_resource: ActivityResourceName | None = None
     may_precede_due_work: StrictBool = False
@@ -408,6 +518,15 @@ class ActivityDefinition(TypedModel):
     verb: str
     local_label: str
     remote_label: str
+
+    @model_validator(mode="after")
+    def valid_duration_range(self):
+        if (self.duration_min_seconds is None) != (self.duration_max_seconds is None):
+            raise ValueError("activity duration range must define both bounds")
+        if (self.duration_min_seconds is not None
+                and self.duration_min_seconds > self.duration_max_seconds):
+            raise ValueError("activity duration range minimum must not exceed its maximum")
+        return self
 
 
 class MealServiceWindowDefinition(TypedModel):
@@ -512,6 +631,7 @@ class StaffWorkDefinition(TypedModel):
     first_available_at: int = Field(default=LIVE_START, ge=0, strict=True)
     recurrence_interval_seconds: int | None = Field(default=None, gt=0, strict=True)
     occurrence_count: int | None = Field(default=None, gt=0, strict=True)
+    allow_off_shift_volunteer: StrictBool = True
     completion_outcome: str
 
     @model_validator(mode="after")
@@ -603,6 +723,7 @@ CODEX = {
     "activity_outcome": "A person's own completed, failed, or interrupted timed activity; its value identifies the activity and outcome and includes a target or reason only when the source event establishes it.",
     "activity_interruption": "The person's currently open activity, including its status, stage and remaining time, when a newly selected eligible action will interrupt it.",
     "activity_outcome_value": "A JSON object with activity_code, outcome (completed, failed, or interrupted), and target_location_code; reason_code is included only when the source event identifies a reason the owner experienced. A meal-seat patience expiry also includes the elapsed wait in wait_duration_seconds and the originating service_window_code.",
+    "sleep": "A guest activity in the guest's assigned bedroom that lasts a seeded 6-9 simulated hours, restores fatigue at 0.072 per hour, and is not interrupted by ordinary need thresholds.",
     "meal_seat_patience_expired": "This person's bounded wait for a meal seat ended before a seat opened. The wait did not create a meal order or satisfy hunger; its duration and service window come from the source event.",
     "room_visit_request": "A time-bounded housekeeping request to enter a named guest room for a stated purpose; it is delivered only to its requester and each actual occupant and does not imply permission or establish occupancy.",
     "room_visit_response": "This person's private allow, refuse, or ignore choice for a delivered room-entry request; silence or an unanswered timeout is not a response and reveals no other occupant's choice.",
@@ -636,8 +757,14 @@ CODEX = {
     "staff_duty_state": "Off shift means the scheduled shift is not active; on shift means work time is active; break available means the person's scheduled voluntary break window is open. A break is never forced.",
     "remaining_shift_seconds": "Seconds remaining until this person's scheduled shift ends; absent while off duty.",
     "staff_work_commitment": "Shift duty is real, suitable work accepted during a scheduled shift; voluntary help is a choice to take outstanding work while off duty and does not count as scheduled coverage.",
+    "allow_off_shift_volunteer": "Whether this typed work definition can be accepted as voluntary help while the worker is off shift.",
     "may_precede_due_work": "A typed activity policy allowing one bounded pressure or safety action to happen before already-due shift work; the worker is reconsidered at that activity's expected completion.",
     "staff_work_demand": "A person-scoped aggregate of queued orders and current cook-slot capacity, including oldest wait age and preparation time; it contains no diner identities or private need values.",
+    "reception_inquiry": "A guest-owned unresolved question that can ground asking reception; the provider sees the question and reason, not the answer or other guests' requests.",
+    "reception_service_request": "One durable queue attempt for a reception inquiry; leaving or timing out closes the attempt but leaves the question unresolved until a reply is delivered.",
+    "reception_queue_observation": "A requester's own snapshot of visible reception busyness and people ahead; it does not reveal identities, private state, or later queue changes.",
+    "reception_wait": "A purposeful wait for this person's own reception request, bounded by a patience deadline and distinct from meal-seat waiting.",
+    "reception_report": "The latest source-linked road report a receptionist personally knows, with its effective time; it is not proof of current road truth.",
     "meal_slot_capacity": "Maximum number of separate meal orders one cook can prepare concurrently while committed to an accepted kitchen task.",
     "meal_preparation_seconds": "Simulated seconds each separate meal order takes to prepare; this is independent of cook slot count and provider latency.",
     "staff_break_activity": "A fatigue or recreation activity in a staff-only setting that an on-shift employee may choose only while their break window is open; this does not interrupt active work.",
@@ -706,6 +833,15 @@ ACTIVITY_DEFINITIONS = {
                                               ActivityContextEligibility(role="staff", settings=[SettingName.STAFF_ONLY]),
                                           ],
                                           local_label="Rest here", remote_label="Rest at {location}"),
+    ActivityName.SLEEP: ActivityDefinition(pressure=PressureName.FATIGUE, duration_seconds=7 * 3_600,
+                                           duration_min_seconds=6 * 3_600,
+                                           duration_max_seconds=9 * 3_600,
+                                           effect={},
+                                           ongoing_effects_per_hour={PressureName.FATIGUE: -0.072},
+                                           verb="Sleep",
+                                           eligible_contexts=[ActivityContextEligibility(
+                                               role="guest", settings=[SettingName.PRIVATE])],
+                                           local_label="Sleep here", remote_label="Sleep at {location}"),
     ActivityName.WATCH_TV: ActivityDefinition(pressure=PressureName.RECREATION, duration_seconds=1_800,
                                               effect={PressureName.RECREATION: -0.3}, verb="Watch TV",
                                               interruptible_by_decision=True,
@@ -756,7 +892,10 @@ ACTIVITY_DEFINITIONS = {
 
 def activity_is_interruptible(activity_code, status, wait_reason=None):
     """Return whether this activity state may be interrupted by a new decision."""
-    definition = ACTIVITY_DEFINITIONS.get(ActivityName(activity_code))
+    try:
+        definition = ACTIVITY_DEFINITIONS.get(ActivityName(activity_code))
+    except ValueError:
+        return False
     if definition is None:
         return False
     if definition.interruptible_by_decision:
@@ -894,6 +1033,19 @@ def staff_work_fits_shift(schedule_code: StaffScheduleName | str, simulation_tim
             and travel_seconds >= 0 and service_seconds > 0
             and travel_seconds + service_seconds <= remaining)
 
+
+def staff_work_fits_shift_and_break(schedule_code: StaffScheduleName | str, simulation_time: int,
+                                   travel_seconds: int, service_seconds: int):
+    """Whether work starts on shift and finishes by both shift end and the next break."""
+    schedule, duty_state, remaining = staff_duty_context(schedule_code, simulation_time)
+    if (duty_state != StaffDutyStateName.ON_SHIFT or travel_seconds < 0 or service_seconds <= 0
+            or travel_seconds + service_seconds > remaining):
+        return False
+    clock_time = simulation_time % SECONDS_PER_DAY
+    seconds_to_break = (schedule.break_start_seconds - clock_time) % SECONDS_PER_DAY
+    return travel_seconds + service_seconds <= seconds_to_break
+
+
 def meal_service_windows_for(person):
     """Add only this staff member's canonical break window to their decision packet."""
     windows = MEAL_SERVICE_WINDOWS.copy()
@@ -924,6 +1076,23 @@ STAFF_WORK_DEFINITIONS = {
         first_available_at=LIVE_START + 15 * 60 * 60,
         recurrence_interval_seconds=SECONDS_PER_DAY, occurrence_count=1,
         completion_outcome="Guest room cleaning completed after access was permitted.",
+    ),
+    StaffWorkName.GUEST_NOTICE_POSTING: StaffWorkDefinition(
+        meaning="Write and post one guest notice at the reception information board.",
+        eligible_jobs=(StaffJobName.HOTEL_MANAGER,), target_scope=StaffWorkTargetScopeName.FIXED_LOCATION,
+        location_code="reception", duration_seconds=900, review_interval_seconds=900,
+        creation_mode=StaffWorkCreationModeName.DEMAND_DRIVEN,
+        demand_expiry_seconds=SECONDS_PER_DAY,
+        completion_outcome="The manager's guest notice was posted at reception.",
+    ),
+    StaffWorkName.RECEPTION_SERVICE: StaffWorkDefinition(
+        meaning="Answer the first guest question in the reception queue.",
+        eligible_jobs=(StaffJobName.RECEPTIONIST,),
+        target_scope=StaffWorkTargetScopeName.FIXED_LOCATION,
+        location_code="reception", duration_seconds=300, review_interval_seconds=900,
+        creation_mode=StaffWorkCreationModeName.DEMAND_DRIVEN,
+        demand_expiry_seconds=900, allow_off_shift_volunteer=False,
+        completion_outcome="The receptionist completed the guest's information request.",
     ),
 }
 INTENTION_DEFINITIONS = {
@@ -1045,6 +1214,49 @@ class MealSeatWaitPolicy(TypedModel):
         return self
 
 
+class ReceptionWaitPolicy(TypedModel):
+    minimum_seconds: StrictInt = Field(gt=0)
+    maximum_seconds: StrictInt = Field(gt=0)
+
+    @model_validator(mode="after")
+    def maximum_exceeds_minimum(self):
+        if self.maximum_seconds < self.minimum_seconds:
+            raise ValueError("maximum reception wait must not be shorter than its minimum")
+        return self
+
+
+RECEPTION_WAIT_POLICY = ReceptionWaitPolicy(minimum_seconds=60, maximum_seconds=900)
+
+
+def reception_wait_seconds(patience, policy=RECEPTION_WAIT_POLICY):
+    """Map normalized patience to a finite reception wait budget."""
+    value = float(patience)
+    if not 0 <= value <= 1:
+        raise ValueError("patience must be normalized between zero and one")
+    policy = ReceptionWaitPolicy.model_validate(policy)
+    span = policy.maximum_seconds - policy.minimum_seconds
+    return policy.minimum_seconds + int(span * value)
+
+
+class ReceptionServiceWaitContext(TypedModel):
+    request_id: str
+    owner_id: str
+    queued_at: StrictInt = Field(ge=0)
+    observed_busy: StrictBool
+    observed_queue_ahead: StrictInt = Field(ge=0)
+    deadline_at: StrictInt = Field(gt=0)
+
+
+class ReceptionServiceWaitOption(TypedModel):
+    id: str
+    kind: Literal["reception_service_wait"]
+    request_id: str
+    action: ReceptionServiceWaitActionName
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[0] = 0
+
+
 MEAL_SEAT_WAIT_POLICY = MealSeatWaitPolicy(minimum_seconds=300, maximum_seconds=1_800)
 
 
@@ -1078,6 +1290,18 @@ class MealSeatWaitOption(TypedModel):
     reason: str
     label: str
     estimated_duration_seconds: Literal[0] = 0
+
+
+class NoticeReadOption(TypedModel):
+    id: str
+    kind: Literal["notice_read"]
+    board_id: Literal["reception-information-board"]
+    target_location_id: Literal["reception"]
+    reason_code: NoticeReadReasonName
+    interrupts_activity: "ActivityInterruptionContext | None" = None
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[60] = NOTICE_READING_SECONDS
 
 
 class DecisionOption(TypedModel):
@@ -1125,6 +1349,7 @@ class StaffWorkOption(TypedModel):
     task_id: str
     task_code: StaffWorkName
     task_status: StaffWorkStatusName
+    communication_intent: NoticeIntentName | None = None
     owner_person_id: str | None = None
     commitment: StaffWorkCommitmentName | None = None
     meal_demand: StaffWorkDemandContext | None = None
@@ -1133,6 +1358,14 @@ class StaffWorkOption(TypedModel):
     reason: str
     label: str
     estimated_duration_seconds: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def communication_intent_matches_task_action(self):
+        requires_intent = (self.task_code == StaffWorkName.GUEST_NOTICE_POSTING
+                           and self.action == StaffWorkActionName.ACCEPT)
+        if requires_intent != (self.communication_intent is not None):
+            raise ValueError("accepting guest notice work requires one communication intent")
+        return self
 
 
 class StaffTaskOfferOption(TypedModel):
@@ -1155,7 +1388,7 @@ class StaffTaskOfferOption(TypedModel):
 
 class RoomVisitPrompt(TypedModel):
     request_id: str
-    purpose: StaffWorkName
+    purpose: RoomVisitPurposeName
     requested_at: int = Field(ge=0)
     deadline_at: int = Field(gt=0)
 
@@ -1194,6 +1427,29 @@ class RoomVisitAccessOption(TypedModel):
     estimated_duration_seconds: Literal[0] = 0
 
 
+class ReceptionInquiryNeedContext(TypedModel):
+    id: str
+    owner_id: str
+    question_code: ReceptionQuestionName
+    status: ReceptionInquiryStatusName
+    trigger_event_sequence: StrictInt = Field(gt=0)
+    reason: str = "You still need the latest road report."
+
+
+class ReceptionInquiryOption(TypedModel):
+    id: str
+    kind: Literal["reception_inquiry"]
+    action: Literal["ask"] = "ask"
+    inquiry_id: str
+    question_code: ReceptionQuestionName
+    target_location_id: Literal["reception"] = "reception"
+    target_location_name: str
+    interrupts_activity: "ActivityInterruptionContext | None" = None
+    reason: str
+    label: str
+    estimated_duration_seconds: int = Field(ge=0)
+
+
 class DecisionPacket(TypedModel):
     request_id: str
     contract_id: str
@@ -1205,6 +1461,8 @@ class DecisionPacket(TypedModel):
     person: PersonState
     active_activity: "ActivityInterruptionContext | None" = None
     meal_seat_wait: MealSeatWaitContext | None = None
+    reception_inquiry_need: ReceptionInquiryNeedContext | None = None
+    reception_service_wait: ReceptionServiceWaitContext | None = None
     direct_reports: list[StaffDirectReportContext] = Field(default_factory=list, max_length=20)
     pressure_definitions: dict[PressureName, PressureDefinition]
     pressure_deferral_policy: PressureDeferralPolicy
@@ -1221,8 +1479,9 @@ class DecisionPacket(TypedModel):
     staff_work_definitions: dict[StaffWorkName, StaffWorkDefinition] = Field(default_factory=dict)
     room_visit_requests: list[RoomVisitPrompt] = Field(default_factory=list, max_length=255)
     room_visit_access: list[RoomVisitAccessPrompt] = Field(default_factory=list, max_length=255)
-    options: list[DecisionOption | PressureDeferralOption | MealSeatWaitOption | StaffWorkOption | StaffTaskOfferOption |
-                  RoomVisitResponseOption | RoomVisitAccessOption] = Field(
+    options: list[DecisionOption | PressureDeferralOption | MealSeatWaitOption | NoticeReadOption |
+                  StaffWorkOption | StaffTaskOfferOption | RoomVisitResponseOption | RoomVisitAccessOption |
+                  ReceptionInquiryOption | ReceptionServiceWaitOption] = Field(
         min_length=1, max_length=255,
     )
 
@@ -1366,6 +1625,28 @@ class DecisionPacket(TypedModel):
                         raise ValueError("offer responses are only valid for this person's pending offer")
                 else:
                     raise ValueError("unsupported task offer action")
+                continue
+            if isinstance(option, NoticeReadOption):
+                if self.person.role != "guest" or option.interrupts_activity != expected_interruption:
+                    raise ValueError("board reading is guest work and must preserve interruption context")
+                continue
+            if isinstance(option, ReceptionInquiryOption):
+                need = self.reception_inquiry_need
+                if (self.person.role != "guest" or need is None
+                        or need.owner_id != self.person.id
+                        or need.status != ReceptionInquiryStatusName.OPEN
+                        or option.inquiry_id != need.id
+                        or option.question_code != need.question_code
+                        or "reception" not in self.person.known_location_codes
+                        or option.interrupts_activity != expected_interruption):
+                    raise ValueError("reception inquiry option must match this guest's open need")
+                continue
+            if isinstance(option, ReceptionServiceWaitOption):
+                wait = self.reception_service_wait
+                if (self.person.role != "guest" or wait is None
+                        or wait.owner_id != self.person.id
+                        or option.request_id != wait.request_id):
+                    raise ValueError("reception waiting choices require this guest's own queued request")
                 continue
             intention = self.intention_definitions.get(option.intention_code)
             if intention is None:

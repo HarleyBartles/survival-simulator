@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from asgiref.sync import async_to_sync
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
+                         DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
                          CONTRACT_VERSION, INTENTION_DEFINITIONS, MEAL_SERVICE_WINDOWS,
                          ActivityName, ActivityStageName, ActivityStatusName, ActivityWaitReasonName,
                          MealWindowName, PRESSURE_DEFINITIONS,
@@ -37,6 +38,8 @@ def packet():
         pressure_definitions=PRESSURE_DEFINITIONS,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         meal_service_windows=MEAL_SERVICE_WINDOWS,
+        meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
+        meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
         trait_definitions=TRAIT_DEFINITIONS,
         condition_definitions=CONDITION_DEFINITIONS,
         intention_definitions={IntentionName.OBTAIN_FOOD: INTENTION_DEFINITIONS[IntentionName.OBTAIN_FOOD],

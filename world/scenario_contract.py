@@ -1,5 +1,7 @@
 """Single source for the storm-hotel bootstrap clock and recipe identity."""
 
+from enum import StrEnum
+
 BOOTSTRAP_START = 0
 SECONDS_PER_DAY = 24 * 60 * 60
 STORM_START = 16 * 60 * 60
@@ -15,4 +17,15 @@ STAFF_SERVICE_COVERAGE_WINDOWS = MEAL_WINDOWS
 MEAL_SLOT_CAPACITY_VALUES = (1, 2, 3, 4, 6)
 MEAL_PREPARATION_DURATION_OPTIONS_SECONDS = (10 * 60, 15 * 60, 20 * 60)
 ROOM_VISIT_RESPONSE_WINDOW_SECONDS = 60
-BOOTSTRAP_RULESET_ID = "storm-hotel-bootstrap-v14"
+BOOTSTRAP_RULESET_ID = "storm-hotel-bootstrap-v17"
+
+
+class ScenarioName(StrEnum):
+    STORM_HOTEL = "storm_hotel"
+    INJECTED_BREAKFAST_REPORT = "injected_breakfast_report"
+    INJECTED_RECEPTION_INQUIRY = "injected_reception_inquiry"
+
+
+INJECTED_BREAKFAST_STOCKOUT_AT = SECONDS_PER_DAY + 6 * 60 * 60 + 55 * 60
+INJECTED_BREAKFAST_REPORT_AT = SECONDS_PER_DAY + 8 * 60 * 60
+INJECTED_RECEPTION_INQUIRY_AT = 20 * 60 * 60

@@ -23,7 +23,7 @@ from world.scenario_contract import (MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      MEAL_SLOT_CAPACITY_VALUES)
 from world.services import (advance_run, clock_label, create_run, resolve_decisions,
                             serialize_person, serialize_run)
-from world.scenario import MAX_PERSON_COUNT, MINIMUM_PERSON_COUNT
+from world.scenario import MAX_PERSON_COUNT, MINIMUM_PERSON_COUNT, SCENARIO_NAMES, STORM_HOTEL_SCENARIO
 
 
 def _body(request):
@@ -113,12 +113,15 @@ def run_list(request):
     try:
         body = _body(request)
         provider = body.get("provider", DEFAULT_DECISION_PROVIDER.value)
+        scenario = body.get("scenario", STORM_HOTEL_SCENARIO)
         person_count = body.get("person_count", 12)
         meal_slot_capacity = body.get("meal_slot_capacity", DEFAULT_MEAL_SLOT_CAPACITY)
         meal_preparation_seconds = body.get("meal_preparation_seconds", DEFAULT_MEAL_PREPARATION_SECONDS)
         seed = body.get("seed")
         if not isinstance(provider, str) or provider not in {code.value for code in DECISION_PROVIDER_CATALOG}:
             raise DecisionError("invalid_provider", "Provider must be selected from the decision provider catalog")
+        if not isinstance(scenario, str) or scenario not in SCENARIO_NAMES:
+            raise ValueError("scenario must be one of the supported storm-hotel variants")
         if (type(person_count) is not int or type(meal_slot_capacity) is not int
                 or type(meal_preparation_seconds) is not int or (seed is not None and type(seed) is not int)):
             raise ValueError("person count, meal settings and any supplied seed must be integers")
@@ -126,7 +129,7 @@ def run_list(request):
             raise ValueError(f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_PERSON_COUNT}")
         if seed is not None and not 0 <= seed < 2**31:
             raise ValueError("seed must be an integer from 0 through 2147483647")
-        run = create_run(person_count=person_count, seed=seed, provider=provider,
+        run = create_run(person_count=person_count, seed=seed, provider=provider, scenario=scenario,
                          meal_slot_capacity=meal_slot_capacity,
                          meal_preparation_seconds=meal_preparation_seconds)
         return JsonResponse(serialize_run(run), status=201)

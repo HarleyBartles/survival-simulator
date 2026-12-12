@@ -8,10 +8,13 @@ import time
 
 from pydantic import ValidationError
 
-from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, MealSeatWaitOption, TraitName,
+from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, MealSeatWaitOption,
+                         NoticeReadOption, TraitName,
                          PressureDeferralOption,
                          RoomVisitAccessOption,
-                         RoomVisitResponseOption, StaffTaskOfferOption, StaffWorkOption)
+                         RoomVisitResponseOption, ReceptionInquiryOption,
+                         ReceptionServiceWaitActionName, ReceptionServiceWaitOption,
+                         StaffTaskOfferOption, StaffWorkOption)
 from world.provider_catalog import (DECISION_PROVIDER_CATALOG,
                                     DECISION_PROVIDER_CHAIN_DEADLINE_SECONDS,
                                     DecisionProviderCode, DecisionProviderEvidence,
@@ -27,7 +30,8 @@ ROUTES = {
 MAX_JEV_REQUEST_BYTES = 75_000
 DECISION_INSTRUCTIONS = (
     "Given this person's profile, needs, knowledge, situation and current options, choose the one offered option "
-    "that best fits them. Options may continue waiting for a meal seat, start an activity or work, handle a task offer or room-visit response or "
+    "that best fits them. Options may wait for or leave a reception queue, continue waiting for a meal seat, "
+    "start an activity or work, handle a task offer or room-visit response or "
     "access choice, or defer one pressure until a scheduled review. Meal options are eligible only during "
     "the named guest service window or the person's own scheduled staff break, at the specified service location. "
     "A pressure deferral leaves the person's "
@@ -62,6 +66,11 @@ def build_decision_body(packet, model):
                             f"{wait.policy.maximum_seconds:,} simulated seconds; this request's budget is "
                             f"{wait.deadline_at - wait.requested_at:,} seconds"),
                            f"This wait ends no later than simulated second {option.deadline_at}."]
+        elif isinstance(option, NoticeReadOption):
+            description = ["Communication: choose whether to check the reception information board.",
+                           option.label, f"Eligible because: {option.reason}",
+                           f"Estimated reading time: {option.estimated_duration_seconds} simulated seconds.",
+                           "The wording and any notice content are not known until the reader reaches the board."]
         elif isinstance(option, StaffWorkOption):
             definition = packet.staff_work_definitions[option.task_code]
             description = [f"Work: {definition.meaning}", option.label,
@@ -93,6 +102,15 @@ def build_decision_body(packet, model):
                 description.append(f"Offered by: {supervisor.name}")
             if option.offer_expires_at is not None:
                 description.append(f"Offer expires at simulated second {option.offer_expires_at}")
+        elif isinstance(option, ReceptionInquiryOption):
+            description = ["Reception inquiry: travel to reception to ask the offered question.",
+                           option.label, f"Eligible because: {option.reason}",
+                           "The request enters the reception queue only after physical arrival.",
+                           "Do not infer or provide the answer before a receptionist delivers it."]
+        elif isinstance(option, ReceptionServiceWaitOption):
+            description = ["Reception queue: choose whether to keep waiting for this request or leave.",
+                           option.label, f"Eligible because: {option.reason}",
+                           "Leaving closes this queue attempt and preserves the unanswered question."]
         elif isinstance(option, RoomVisitResponseOption):
             description = ["A housekeeping request is waiting at this guest's room.",
                            option.label, f"Eligible because: {option.reason}",
@@ -144,6 +162,8 @@ class ScriptedProvider:
             )
         else:
             selected = min(packet.options, key=lambda item: (
+                0 if isinstance(item, ReceptionServiceWaitOption)
+                and item.action == ReceptionServiceWaitActionName.WAIT else
                 0 if isinstance(item, StaffWorkOption) else
                 0 if isinstance(item, RoomVisitResponseOption) and item.action.value == "allow" else
                 0 if isinstance(item, RoomVisitAccessOption) and item.action.value == "leave" else 1,

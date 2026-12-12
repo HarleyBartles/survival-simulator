@@ -42,6 +42,10 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0032](0032-assign-meal-batches-after-cook-acceptance.md) | Assign meal batches after cook acceptance | Amended by 0034; typed service location and ownership remain active |
 | [0033](0033-record-run-meal-batch-capacity-policy.md) | Record the meal-batch capacity policy on each run | Superseded by 0034 |
 | [0034](0034-independent-meal-preparation-slots.md) | Model independent per-order meal preparation slots | Accepted; numeric tuning remains under evaluation |
+| [0035](0035-personal-use-of-assigned-bedrooms.md) | Restrict personal use of bedrooms to assigned guests | Accepted, amends 0009 |
+| [0036](0036-seeded-live-guest-sleep.md) | Model live guest sleep as a seeded sustained activity | Accepted, amends 0022 |
+| [0037](0037-capacity-limited-reception-service.md) | Model reception as a capacity-limited staffed service | Proposed |
+| [0038](0038-idempotent-boundary-provider-work.md) | Claim provider work for an engine boundary | Accepted; amends 0003 |
 
 ## Writing and changing decisions
 

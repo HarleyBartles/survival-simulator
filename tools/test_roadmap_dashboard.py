@@ -1,9 +1,23 @@
 import unittest
+from pathlib import Path
 
 from tools.roadmap_dashboard import percentage, roadmap_records
 
 
 class RoadmapDashboardTests(unittest.TestCase):
+    def test_current_roadmap_substage_rows_are_visible_to_dashboard(self):
+        roadmap = (Path(__file__).resolve().parents[1] / "docs" / "v2" / "roadmap.md").read_text(
+            encoding="utf-8",
+        )
+
+        rows = roadmap_records(roadmap, [])
+
+        by_stage = {row["stage_id"]: row for row in rows}
+        for stage in ("7a.3c.1", "7a.3c.2", "7a.3d"):
+            self.assertIn(stage, by_stage)
+            self.assertTrue(by_stage[stage]["scope"])
+            self.assertTrue(by_stage[stage]["evidence"])
+
     def test_exact_completed_plan_controls_stage_status_when_evidence_is_prose(self):
         roadmap = """## Current sequence
 | Stage | Scope | Evidence |
