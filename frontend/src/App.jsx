@@ -360,7 +360,9 @@ function PersonPanel({ person, detail, onClose }) {
             <span>{item.status} · {item.time}s</span></div>
           <div className="fact-source">{item.reasons.join(' · ')}</div>
           {item.provider_evidence && <div className="provider-attempt-list">
-            <strong>{item.provider_evidence.winner
+            <strong>{item.provider_evidence.resolution === 'engine_sole_option'
+              ? 'Engine resolved the sole eligible option (100%)'
+              : item.provider_evidence.winner
               ? `Selected by ${item.provider_evidence.winner.provider}${item.provider_evidence.winner.model ? ` · ${item.provider_evidence.winner.model}` : ''}`
               : 'Provider attempts'}</strong>
             {item.provider_evidence.attempts.map((attempt, attemptIndex) => <span key={`${attempt.provider}-${attemptIndex}`}>

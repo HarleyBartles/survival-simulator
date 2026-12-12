@@ -18,6 +18,7 @@ from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, MealSeatW
 from world.provider_catalog import (DECISION_PROVIDER_CATALOG,
                                     DECISION_PROVIDER_CHAIN_DEADLINE_SECONDS,
                                     DecisionProviderCode, DecisionProviderEvidence,
+                                    DecisionResolutionSource,
                                     ProviderAttempt, ProviderAttemptOutcome,
                                     ProviderUsage, ProviderWinner)
 
@@ -460,6 +461,23 @@ class SystemOneWithJevFallback:
 
     async def choose(self, packet: DecisionPacket) -> tuple[ChoiceAnswer, dict]:
         packet = DecisionPacket.model_validate(packet)
+        if len(packet.options) == 1:
+            option = packet.options[0]
+            probabilities = {option.id: 1.0}
+            model = getattr(self.local_provider, "model", None)
+            answer = ChoiceAnswer(
+                request_id=packet.request_id, option_id=option.id,
+                provider=DecisionProviderCode.SYSTEM_ONE.value, model=model,
+                probabilities=probabilities,
+            )
+            evidence = DecisionProviderEvidence(
+                requested_provider=DecisionProviderCode.SYSTEM_ONE,
+                attempts=[],
+                winner=ProviderWinner(provider=DecisionProviderCode.SYSTEM_ONE,
+                                      model=model, probabilities=probabilities),
+                resolution=DecisionResolutionSource.ENGINE_SOLE_OPTION,
+            )
+            return answer, evidence.model_dump(mode="json")
         attempts = []
         active_provider = None
         active_started = None
