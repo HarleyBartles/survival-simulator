@@ -89,12 +89,15 @@ class NoticeGenerationError(Exception):
         }
 
 
-def notice_prompt(claims):
+def notice_prompt(claims, *, audience="guests"):
     if not claims or any(not isinstance(claim, str) or not claim.strip() for claim in claims):
         raise ValueError("Notice wording requires at least one explicit source-grounded claim")
+    if not isinstance(audience, str) or not audience.strip():
+        raise ValueError("Notice wording requires a named audience")
     claim_lines = "\n".join(f"- {claim}" for claim in claims)
+    audience_label = {"guests": "hotel guests", "staff": "hotel staff"}.get(audience, audience)
     return (
-        "Write one short notice for hotel guests using only the claims below. "
+        f"Write one short notice for {audience_label} using only the claims below. "
         f"Use no more than {MAX_NOTICE_WORDS} whitespace-delimited words. "
         "Do not add advice, causes, promises, times, or facts that are not in the claims. "
         "Return the notice wording only.\n\nClaims:\n" + claim_lines
@@ -298,7 +301,7 @@ def generate_notice(claims, *, local_url=None, local_model=None, hosted_model=No
                     skill_snapshot=None, audience="guests"):
     """Try local Qwen once, then the configured hosted Qwen once on failure."""
     if skill_snapshot is None:
-        prompt = notice_prompt(claims)
+        prompt = notice_prompt(claims, audience=audience)
     else:
         if not isinstance(skill_snapshot, NoticeSkillSnapshot):
             raise TypeError("Notice generation requires an application-owned skill snapshot")
