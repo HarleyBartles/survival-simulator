@@ -14,6 +14,10 @@ The codex is the authoritative catalog of stable concept identifiers, definition
 
 Initial terms: world state (physical reality), evidence (a person's sourced observation, experience or report), observation (personally perceived event or condition), report (a claim received from a source), understanding (a person's current sourced view, possibly uncertain), pressure (a changing unmet need), intention (chosen goal), opportunity (a potential course of action with a reason), option (a concrete choice offered now), activity (timed execution), outcome (what occurred), and event (record of a happening). Unknown is distinct from false, neutral and disputed. Panic, composure and perceived danger are distinct concepts. A pressure definition describes endpoints, direction, rates, units and engine effects; normalized values are not automatically probabilities.
 
+### Later food-state vocabulary (Stage 8f)
+
+`satiety_reserve` is the accepted design term for a food-related reserve that changes how quickly hunger pressure returns. Keep it distinct from current hunger pressure: food may relieve current hunger and replenish satiety by different amounts. Its scale, endpoints, time course and food-effect profiles remain to be designed and measured in Stage 8f; this term is not yet an implemented codex field. The Sims good-meal/“good food” effect is a research lead for that later design, not a source of adopted semantics or tuning values. See the [food outcomes and satiety design](meal-service-design.md#future-food-outcomes-and-satiety-stage-8f).
+
 ## Evidence and personal understanding
 
 The proposed next owner-history slice and the limits of the isolated event-time observation spike are recorded in [live personal history and perception](live-personal-history-and-perception.md). That design is not an accepted same-time observer policy and does not expand the current staff-shift implementation.

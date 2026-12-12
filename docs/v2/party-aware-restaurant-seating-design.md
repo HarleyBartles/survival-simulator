@@ -1,0 +1,96 @@
+# Party-aware restaurant seating design
+
+Status: proposed design for Stage 7a.3d. This is not an implementation plan or a decision to change production capacity. Refresh the design and write a just-in-time plan after the 7a.3c meal-slot evaluation completes.
+
+## Purpose
+
+The current restaurant has four meal seats and no table model. A seat is currently claimed by one diner, so two couples can consume the entire modeled restaurant. This slice should model a modest dining room in which tables, rather than isolated seats, are allocated to guest parties. It should also make party meal attendance and arrival coherent without turning shared room assignment into an automatic shared intention. Capacity should serve a time-varying service rhythm, not satisfy a static seats-to-guests ratio. The restaurant should sometimes be full and sometimes quiet as a result of its configured inventory and arrivals; do not force either a permanent queue or permanent availability.
+
+The design must distinguish four related facts:
+
+- a guest party is a social grouping generated for the stay;
+- an individual has their own hunger, schedule, activity, knowledge and choice;
+- a party may form an explicit plan to dine together or choose independent meal times;
+- a physical table is a scarce facility with a fixed number of seats, claimed and released by engine rules.
+
+Party membership alone must not create a meal order, make members hungry, reveal another person's private needs, or guarantee consent to dine together.
+
+## Proposed first-slice rules
+
+1. **Tables are typed scenario resources.** A table has a stable identifier and a seat capacity. Restaurant physical occupancy remains separate from dining-table capacity. Total restaurant seats are derived from the configured tables, not maintained as a second independent number.
+2. **One dining party per table.** Do not share a table between strangers by default. Do not split a party across tables in this slice. If there is no available table large enough, the eligible group waits under the existing purposeful seating-wait rules or chooses another feasible activity before seating.
+3. **Use the smallest fitting table.** Prefer the smallest currently available table that can seat the arriving dining group; resolve equal choices with a stable table ordering. This avoids occupying a four-top for a group that fits at a two-top when both are free.
+4. **Allocate a party atomically.** At a boundary, gather same-party diners who arrive as one dining cohort. When party members reach the restaurant at the same time, seat them together if a fitting table is available, even if they did not make an earlier explicit appointment. A deliberate shared meal plan can coordinate their travel and timing; a separate-time plan lets members dine at different times. No member is seated at a table while the cohort's allocation is partially committed.
+5. **Preserve individual demand and agency.** The shared plan controls intended company and timing, not the need effect. Only members who are eligible and choose to eat create orders. The initial design should not add a non-eating companion who holds a seat; decide whether companions are needed before implementation, because that changes occupancy, order accounting and choice semantics.
+6. **Separate shared and independent timing.** A party may choose to travel and eat together or to eat at separate times. Members arriving together are seated together; a member arriving later is not silently added to an already seated party just because they share a party code. Define the boundary/cohort rule for arrivals that differ by seconds before coding; event callback order must not split a simultaneous party.
+7. **Model the opening rush.** Checked-in guests know meal times from ordinary hotel information (such as check-in material or a posted schedule); the exact schedule is not hidden global state. A hungry guest or party may choose to arrive shortly before a window opens and wait purposefully at the restaurant entrance. This uses the corridor/entrance location, not a table or a restaurant seat; no order exists before a table is claimed. At opening, gather waiting arrivals and assign tables by recorded arrival chronology, with stable party/table tie-breaks. People may choose not to wait and pursue another eligible activity.
+8. **Define a bounded closing tail.** The advertised close stops new arrivals. Proposed policy: diners who joined the restaurant queue before close remain eligible for table assignment and atomic order creation during a finite grace tail; already seated orders continue to finish beyond the tail. At the tail deadline, any still-unseated queue group expires with an owner-scoped reason and can reconsider. This deliberately revises 7a.3a's current rule that an unseated diner at close cannot order; settle the exact cutoff, tie ordering and tail duration before implementation and amend the owning meal-service design/ADR if adopted. Compare at least 30- and 60-minute tails (15 minutes may be a useful lower bound), reporting orders admitted during grace separately from food-preparation/eating completion spill. Do not let late arrivals enter during grace.
+9. **Keep table occupancy coherent.** Table occupancy lasts until all diners assigned to that table have completed eating and actually departed; release is atomic and cannot happen on the first member's completion while another remains.
+10. **Bootstrap the same broad behavior.** Seeded no-Jev bootstrap should produce varied shared-meal and separate-meal histories before 18:00, using the same party/cohort and table eligibility meanings in broad strokes. It should not send a static fraction of parties to dinner or force every member to share a meal.
+
+The arrival profile should include a rush at opening, a variable mix of busy and quiet intervals during the window, and no new arrivals during the closing tail. Use repeatable scripted profiles for capacity comparison, then observe natural seeded arrivals in integrated runs. A decision to arrive early must be grounded in the person's meal eligibility, known meal schedule and current situation; the engine carries the purposeful wait until opening or the person's own reconsideration condition. Do not inject a fixed opening rush by teleporting guests or giving them omniscient queue information. Meal-period meal plans and arrivals should make it possible for the dining room to fill naturally, while still allowing quiet spells.
+
+## Party plan and decision boundary
+
+This is the key unresolved design choice. Current decisions are person-centred, while the requested behavior includes a party-level plan. Before implementation, decide whether a shared meal plan is:
+
+- a seeded/bootstrap fact plus a live invitation and acceptance by each attending member;
+- a single explicit party plan chosen by one member with feasible participation constraints for others; or
+- a shared intention created only when multiple members independently select the restaurant and have a common arrival cohort.
+
+The first option preserves individual agency and makes refusal visible, but needs a small interaction record. The second is compact but risks one person's Jev call making choices for others. The third avoids a new group-decision mechanism but may not produce reliable shared arrivals. In every case, same-time arrivals from the same guest party are seated together when a fitting table is available; party membership must not combine people who arrive at separate times. Do not use a generic party code as proof of an earlier agreement to travel together. Keep private drives private; decision packets should contain only the owner's relevant known party facts and explicit plan/response state.
+
+For the first implementation, prefer the smallest model that can represent both an agreed shared plan and independent dining times, without adding generalized social coordination. The design must state who may initiate the plan, what makes another member eligible to join, how a member declines or is unavailable, and when the plan expires or is reconsidered.
+
+## Capacity calibration
+
+Do not scale seat count using an arbitrary guests-per-seat multiplier, nor provide one table per party. Configure a fixed dining-room table inventory for a run based on the hotel's designed guest capacity and measured meal demand. The current 100-person scenario actually generates 89 guests and 11 staff; use that roster and the completed 7a.3c runs to estimate, by meal window:
+
+- distinct diners and parties who attempt meals;
+- party-size distribution and the number of parties with a valid shared plan;
+- early arrivals before open, arrival rate and peak simultaneous demand;
+- time waiting for a table, including time seated while food is prepared and eaten;
+- table occupancy and turnover, unfilled places stranded by party-sized tables, requests served by close and post-close tail.
+
+Compare a small 2-top/4-top mix with at least one alternative mix and a larger total inventory. Treat the user's suggested two- and four-seat tables as the leading candidate shape, not a calibrated mix. Keep 7a.3c's four-seat venue as the historical experiment control; do not change it in place or use it to claim the proposed restaurant is adequate. Choose a concrete inventory only after controlled fixtures and several integrated seeds show the trade-off between queueing and unused capacity. The candidate should handle the opening rush while preserving plausible later busy and quiet periods and a bounded closing tail, rather than eliminating every wait or keeping every table occupied all day.
+
+For future hotel sizes such as 800 guests, capacity is a scenario/facility configuration derived from guest capacity, service windows, participation, arrival profile and table-turnover targets. It is not automatically re-sized during a run. Record the sizing rule and its inputs so two runs with the same scenario and seed are reproducible. Stage 8e remains responsible for broader hotel capacity and staffing scale; 7a.3d proves only the restaurant policy at the current 89-guest scale.
+
+## Queue estimates and guest choices
+
+A full restaurant should give a waiting guest a useful, honest estimate and a choice. The estimate is not the actual future wait: base it only on observable facts such as the guest's own place in the line, visible occupied/free tables and a public or staff-provided typical table-turnover range. Do not reveal the kitchen's hidden pending orders, other guests' needs, or a precise internal prediction. Record estimate value/range, source, and observation time separately from actual elapsed wait so the estimate can be inspected and evaluated.
+
+When a meaningful alternative exists, offer the owner choices such as continue waiting, leave with a purposeful intention to return while the service or grace period remains, or pursue another currently feasible activity. A return plan must include when to reconsider and cannot guarantee a table. If a later food source such as room service or a hotel shop is actually available and known to that guest, it can become another grounded option; do not offer those absent capabilities now. Choosing a non-food activity must not be described as satisfying hunger. The existing patience and cancellation mechanics can support wait/leave behavior, but the person needs enough information to understand why staying or returning might work. Passive queue changes do not wake other guests.
+
+## Ordering, conflicts and recovery
+
+- Resolve same-boundary close, arrival, table release and table claim in named deterministic phases. A table freed at the same time as a new arrival is either available or unavailable according to one explicit phase ordering; preserve that rule on restart and playback.
+- Gather arrivals by party/cohort before allocation. Stable ordering must use simulated arrival time and stable party/table IDs, not activity creation order or database row order.
+- A shared party wait must not create separate duplicate resource requests for each member. Persist group/cohort identity and owner-specific wait status; a member's independent choice or timeout must update group allocation safely.
+- Save the party plan/acceptance state, table claim, member orders, activities, events and causal links atomically. A crash cannot leave a partially seated group or duplicate orders.
+- At advertised close, reject new arrivals but retain only pre-close queue claims through the configured grace tail. At tail expiry, no unseated member receives an order. For a party partly arrived, follow the explicit cohort policy atomically or leave it unseated and have members reconsider; never silently split it.
+- Preserve owner-specific knowledge: do not expose other parties, private hunger, or actual queue details unless observed under the existing queue rules.
+
+## Validation and evidence
+
+Before implementation, the JIT plan should include focused cases that can distinguish correct behavior from a seat-only implementation:
+
+- one person uses a 2-top when available and a 4-top is retained for a group that needs it;
+- a party of two and a party of three each claim one fitting table, with no stranger-sharing or party splitting;
+- people may arrive and wait before opening without claiming seats or creating orders; opening releases queued cohorts in stable order;
+- a rush at opening, quieter intervals later and arrivals during the window produce expected seat and kitchen waits; there are both occupied and quiet periods across seeds;
+- a waiting guest sees an estimate based on public/observed inputs, and that estimate is distinguishable from actual wait and hidden kitchen state;
+- a guest can choose to wait, return later during a known service/grace period, or take another currently eligible activity; the return intent expires or is reconsidered deterministically;
+- post-close grace admits only groups queued before close; groups still unseated at the tail deadline expire while already seated orders continue;
+- an explicit shared plan groups simultaneous arrivals; independent/separate timing does not merge diners;
+- reversed callback/creation order gives the same allocation and no partial group;
+- no fitting table creates a purposeful wait, not an oversized/invalid allocation;
+- same-time table release, party arrival and half-open window close obey documented precedence;
+- all members' orders and table occupancy survive boundary reconstruction, interruption where allowed, process restart and recorded-choice replay;
+- bootstrap uses the same party/table rules with seeded variation and a varied 18:00 handoff.
+
+Run controlled table-mix comparisons with identical party arrivals first, then paired-seed integrated runs with the current 89-guest roster. Report party and individual outcomes separately: early and in-window arrivals, group/separate choices, refusals/unavailable members, table utilization, seats used, wait distribution, meals admitted before close versus during grace, served-by-close, post-close admissions, final tail, estimate error and wait-choice outcomes, occupancy duration, order throughput, provider calls, runtime and serialized storage. Inspect several party traces. Do not declare a capacity adequate merely because all daily requests eventually finish; show whether service finishes within plausible windows and whether waiters remain stranded.
+
+## Explicitly out of scope
+
+No table-sharing by strangers, table combining, non-eating companions, waiter or food-delivery journey, room service, money, ingredients, inventory, adaptive in-run construction, 800-guest acceptance or generalized family/social system. If evidence shows one is needed for the calm-hotel cutover gate, add a finite prerequisite rather than quietly expanding this slice.
