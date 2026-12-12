@@ -965,8 +965,9 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                     continue
                 travel_seconds = sum(leg["seconds"] for leg in route)
                 task_service_seconds = task.get("service_seconds", definition.duration_seconds)
-                if not staff_work_fits_shift(report["schedule_code"], run.simulation_time,
-                                             travel_seconds, task_service_seconds):
+                if not _staff_work_fits_task_window(
+                        report["schedule_code"], run.simulation_time,
+                        travel_seconds, task_service_seconds, task_code):
                     continue
                 eligible_task_codes.append(task["code"])
                 report_estimates[task["code"]] = task_service_seconds
@@ -1186,6 +1187,16 @@ def _validate_staff_task_scope(run, person, task):
         raise DecisionError("cross_run_task", "Staff work must remain within one run and hotel")
 
 
+def _staff_work_fits_task_window(schedule_code, simulation_time, travel_seconds,
+                                 service_seconds, task_code=None):
+    if not staff_work_fits_shift(schedule_code, simulation_time, travel_seconds, service_seconds):
+        return False
+    return (task_code != StaffWorkName.RECEPTION_SERVICE.value
+            or staff_work_fits_shift_and_break(
+                schedule_code, simulation_time, travel_seconds, service_seconds,
+            ))
+
+
 def _staff_task_shift_conflict(person, simulation_time, route, service_seconds, task_code=None):
     if person.role != Person.Role.STAFF or not person.staff_schedule_code:
         raise DecisionError("missing_staff_schedule", "Staff work requires a persisted shift assignment")
@@ -1194,12 +1205,8 @@ def _staff_task_shift_conflict(person, simulation_time, route, service_seconds, 
     if duty_state == StaffDutyStateName.OFF_SHIFT:
         return StaffTaskOfferConflictName.STAFF_OFF_SHIFT
     travel_seconds = sum(leg["seconds"] for leg in route)
-    if not staff_work_fits_shift(schedule_code, simulation_time, travel_seconds, service_seconds):
-        return StaffTaskOfferConflictName.INSUFFICIENT_SHIFT_TIME
-    if (task_code == StaffWorkName.RECEPTION_SERVICE.value
-            and not staff_work_fits_shift_and_break(
-                schedule_code, simulation_time, travel_seconds, service_seconds,
-            )):
+    if not _staff_work_fits_task_window(
+            schedule_code, simulation_time, travel_seconds, service_seconds, task_code):
         return StaffTaskOfferConflictName.INSUFFICIENT_SHIFT_TIME
     return None
 
@@ -2861,10 +2868,11 @@ def _prepare_completed_notice_interpretations(run, result):
 
 def _advance_has_notice_provider_work(run, result):
     for item in result.get("events", []):
+        if (item.get("kind") == StaffWorkEventName.COMPLETED.value
+                and item.get("task_code") == StaffWorkName.GUEST_NOTICE_POSTING.value):
+            return True
         if item.get("kind") != ActivityEventName.COMPLETED.value:
             continue
-        if item.get("task_code") == StaffWorkName.GUEST_NOTICE_POSTING.value:
-            return True
         activity = run.activities.select_related("causal_decision", "person").filter(
                 pk=item.get("activity_id"), activity_code=ActivityName.READ.value,
                 target__code="reception", person__role=Person.Role.GUEST,
@@ -2886,11 +2894,17 @@ def _claim_advance_provider_work(run, source_revision):
     )
     if created:
         return work, None
-    if work.status == AdvanceProviderWork.Status.COMPLETED:
-        return None, work.result
-    if work.status == AdvanceProviderWork.Status.FAILED:
-        raise DecisionError(work.error_code or "provider_work_failed",
-                            "Provider work for this engine boundary previously failed")
+    with transaction.atomic():
+        work = AdvanceProviderWork.objects.select_for_update().get(pk=work.pk)
+        if work.status == AdvanceProviderWork.Status.COMPLETED:
+            if work.result is None:
+                raise DecisionError("provider_work_result_missing",
+                                    "Completed provider work has no saved engine result")
+            return None, work.result
+        if work.status == AdvanceProviderWork.Status.FAILED:
+            raise DecisionError(work.error_code or "provider_work_failed",
+                                "Provider work failed; use retry_advance_provider_work after confirming "
+                                "no worker is active")
     raise DecisionError("advance_provider_work_in_progress",
                         "Provider work for this engine boundary is already in progress")
 

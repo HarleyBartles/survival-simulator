@@ -4,6 +4,8 @@ from unittest.mock import patch
 
 from django.db.models.deletion import RestrictedError
 from django.test import TestCase
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.utils import timezone
 from django.urls import reverse
 
@@ -25,6 +27,8 @@ from world.decision import DecisionError
 from world.services import (_apply_boundary, _current_evidence_for_people, _knowledge_for_people,
                             _prepare_completed_notice_generation,
                             _prepare_completed_notice_interpretations,
+                            _advance_has_notice_provider_work,
+                            _claim_advance_provider_work,
                             _scenario_event_schedule,
                             _snapshot, advance_run, create_room_visit_request, create_run, freeze_decisions,
                             record_corrective_evidence, resolve_decisions,
@@ -81,6 +85,49 @@ def guest_notice_read_fixture(*, seed, notice_text):
 
 
 class HotelRunApiTests(TestCase):
+    def test_staff_task_notice_completion_enters_provider_work_claim_path(self):
+        run = create_storm_hotel_run(person_count=12, seed=2206, provider="scripted",
+                                     scenario=INJECTED_BREAKFAST_REPORT_SCENARIO)
+        engine_result = {"events": [{
+            "kind": StaffWorkEventName.COMPLETED.value,
+            "task_code": StaffWorkName.GUEST_NOTICE_POSTING.value,
+            "task_id": "notice:001",
+        }]}
+
+        self.assertTrue(_advance_has_notice_provider_work(run, engine_result))
+
+    def test_provider_work_retry_requires_confirmation_and_records_repeated_call_risk(self):
+        for index, status in enumerate((AdvanceProviderWork.Status.CLAIMED,
+                                        AdvanceProviderWork.Status.FAILED)):
+            with self.subTest(status=status):
+                run = create_storm_hotel_run(
+                    person_count=12, seed=2208 + index, provider="scripted",
+                    scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+                )
+                work = AdvanceProviderWork.objects.create(
+                    run=run, source_revision=run.revision, status=status,
+                )
+
+                with self.assertRaises(CommandError):
+                    call_command("retry_advance_provider_work", run.pk, run.revision,
+                                 operator="test operator", reason="worker stopped")
+                work.refresh_from_db()
+                self.assertEqual(work.status, status)
+
+                call_command("retry_advance_provider_work", run.pk, run.revision,
+                             operator="test operator", reason="worker stopped",
+                             confirm_no_worker=True, verbosity=0)
+
+                self.assertFalse(AdvanceProviderWork.objects.filter(pk=work.pk).exists())
+                event = run.events.get(kind="provider_work_retry_authorized")
+                self.assertEqual(event.payload["source_revision"], run.revision)
+                self.assertEqual(event.payload["previous_status"], status)
+                self.assertEqual(event.payload["operator"], "test operator")
+                self.assertTrue(event.payload["possible_duplicate_provider_call"])
+                retry_claim, cached_result = _claim_advance_provider_work(run, run.revision)
+                self.assertIsNone(cached_result)
+                self.assertEqual(retry_claim.status, AdvanceProviderWork.Status.CLAIMED)
+
     def test_reception_projection_shows_capacity_and_delivered_answer_only_to_requester(self):
         run = create_run(person_count=12, seed=202612121, provider="scripted")
         guest = run.people.get(code="guest-001")

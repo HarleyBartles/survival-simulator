@@ -17,8 +17,8 @@ from world.rules import build_options, build_packet
 from world.services import (_apply_boundary, _reception_desk_appears_unavailable,
                             _ensure_front_reception_service_task,
                             advance_run, freeze_decisions, resolve_decisions)
-from world.models import (Activity, DecisionRequest, Evidence, Location, Person, ReceptionInquiryNeed,
-                          ReceptionServiceRequest, Run, StaffTask, WorldEvent, Boundary)
+from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence, Location, Person,
+                          ReceptionInquiryNeed, ReceptionServiceRequest, Run, StaffTask, WorldEvent)
 from world.scenario import (INJECTED_RECEPTION_INQUIRY_SCENARIO,
                             create_storm_hotel_run)
 
@@ -339,6 +339,71 @@ class ReceptionEngineBoundaryTests(SimpleTestCase):
 
 
 class ReceptionServiceJourneyTests(TestCase):
+    def test_supervisor_does_not_offer_reception_work_that_crosses_report_break(self):
+        start = 9 * 3600 + 58 * 60 - 5
+        run = Run.objects.create(simulation_time=start, provider="scripted")
+        reception = Location.objects.create(
+            run=run, code="reception", name="Reception", x=0, y=0,
+            access_roles=["guest", "staff"],
+        )
+        manager = Person.objects.create(
+            run=run, code="manager", name="Manager", role="staff", job_code="hotel_manager",
+            staff_schedule_code="day_manager", age=40, gender="female", location=reception,
+            known_location_codes=["reception"],
+        )
+        receptionist = Person.objects.create(
+            run=run, code="receptionist", name="Receptionist", role="staff",
+            job_code="receptionist", staff_schedule_code="day_receptionist", supervisor=manager,
+            age=30, gender="male", location=reception, known_location_codes=["reception"],
+        )
+        guest = Person.objects.create(
+            run=run, code="guest", name="Guest", role="guest", age=40, gender="female",
+            location=reception, known_location_codes=["reception"], traits={"patience": 0.9},
+        )
+        trigger = WorldEvent.objects.create(
+            run=run, sequence=1, simulation_time=start,
+            kind="reception_inquiry_prompt_injected", actors=[guest.code], location=reception,
+        )
+        need = ReceptionInquiryNeed.objects.create(
+            run=run, requester=guest, code="break-edge-request", question_code="road_status",
+            trigger_event=trigger, created_at=start,
+        )
+        request = ReceptionServiceRequest.objects.create(
+            run=run, inquiry=need, code="break-edge-request", sequence=1,
+            queued_at=start, deadline_at=start + 600, causal_event=trigger,
+        )
+        _ensure_front_reception_service_task(run, reception)
+
+        staff_room = Location.objects.create(
+            run=run, code="staff-room", name="Staff room", x=10, y=0,
+            activities=["drink_water"], capacities={"drink_water": 12},
+            access_roles=["staff"], setting="staff_only",
+        )
+        Connection.objects.create(run=run, origin=staff_room, destination=reception, travel_seconds=30)
+        Connection.objects.create(run=run, origin=reception, destination=staff_room, travel_seconds=30)
+        manager.location = staff_room
+        manager.known_location_codes = ["reception", "staff-room"]
+        manager.thirst = 0.26
+        manager.save(update_fields=["location", "known_location_codes", "thirst"])
+        Activity.objects.create(
+            run=run, person=manager, kind="pursue_activity", activity_code="drink_water",
+            status="running", origin=staff_room, target=staff_room, route=[], route_index=0,
+            stage="service", created_sequence=1, started_at=start, due_at=start + 5,
+            duration_seconds=5, remaining_seconds=5, open_token=manager.code,
+        )
+
+        advance_run(run)
+
+        request.refresh_from_db()
+        decision_rows = DecisionRequest.objects.filter(
+            boundary__run=run, person=manager,
+            boundary__simulation_time=9 * 3600 + 58 * 60,
+        )
+        self.assertFalse(any(
+            option.get("task_id") == request.service_task.code and option.get("action") == "offer"
+            for decision in decision_rows for option in decision.packet["options"]
+        ))
+
     def test_staff_cannot_claim_a_request_they_cannot_reach_before_deadline(self):
         run = create_storm_hotel_run(person_count=13, seed=202612128, provider='scripted')
         run.simulation_time = 9 * 3_600
