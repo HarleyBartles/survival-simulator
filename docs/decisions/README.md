@@ -17,13 +17,31 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0007](0007-sourced-family-sightings-and-temporary-care.md) | Record sourced family sightings and temporary care | Accepted |
 | [0008](0008-purposeful-leisure-after-downtime.md) | Offer purposeful leisure after downtime | Accepted |
 | [0009](0009-separate-room-knowledge-and-entry-permission.md) | Separate room knowledge from entry permission | Accepted, amended by 0010 |
-| [0010](0010-shared-staff-tasks-and-housekeeping-entry.md) | Shared staff tasks and housekeeping entry | Accepted |
+| [0010](0010-shared-staff-tasks-and-housekeeping-entry.md) | Shared staff tasks and housekeeping entry | Accepted, amended by 0023 |
 | [0011](0011-location-offerings-as-data.md) | Define place activities as scenario data | Accepted |
 | [0012](0012-record-observed-co-presence-as-causal-events.md) | Record visible co-presence as person-specific event observations | Accepted |
 | [0013](0013-use-exclusively-owned-run-state.md) | Use exclusively owned mutable state within a simulation run | Accepted |
 | [0014](0014-bound-local-mysql-logs-and-run-history.md) | Bound disposable local MySQL and simulation history | Accepted |
-| [0015](0015-explicit-staff-reporting-and-role-work.md) | Represent staff reporting lines and duties explicitly | Accepted |
+| [0015](0015-explicit-staff-reporting-and-role-work.md) | Represent staff reporting lines and duties explicitly | Superseded by 0030 |
 | [0016](0016-rules-driven-hotel-lead-up.md) | Generate a rules-driven hotel lead-up | Accepted |
+| [0017](0017-structured-jev-state-and-grounded-option-criteria.md) | Send structured state and grounded option criteria to Jev | Accepted |
+| [0018](0018-typed-codex-catalog.md) | Validate shared simulation vocabulary with Pydantic catalog models | Accepted |
+| [0019](0019-time-bounded-person-evidence.md) | Bound person-specific evidence by simulation knowledge time | Accepted, amended by 0020 and 0027 |
+| [0020](0020-person-specific-current-understanding.md) | Derive person-specific current understanding from explicit evidence | Accepted, amended by 0027 |
+| [0021](0021-choose-intention-and-first-activity-together.md) | Choose an intention and first activity together | Accepted |
+| [0022](0022-record-engine-owned-activity-outcomes.md) | Record engine-owned activity outcomes and recovery | Accepted |
+| [0023](0023-persist-scoped-room-visit-requests.md) | Persist scoped room-visit requests and private responses | Accepted |
+| [0024](0024-shared-spatial-geometry-for-simulation-and-display.md) | Derive spatial simulation and display from shared geometry | Accepted |
+| [0025](0025-recurring-staff-shift-schedules.md) | Represent recurring staff shifts as typed schedules | Accepted |
+| [0026](0026-local-system-one-with-hosted-jev-fallback.md) | Use local System One first with hosted Jev fallback | Accepted |
+| [0027](0027-event-scoped-personal-evidence-identity.md) | Enforce event-scoped personal evidence identity | Accepted |
+| [0028](0028-purposeful-pressure-deferral-for-singleton-choices.md) | Offer purposeful pressure deferral for singleton choices | Accepted |
+| [0029](0029-durable-demand-backed-meal-service.md) | Persist meal demand and production work as run state | Accepted, amended by 0031, 0032 and 0034 |
+| [0030](0030-active-role-obligations-for-demand-backed-work.md) | Keep demand-backed role obligations active during a shift | Accepted |
+| [0031](0031-purposeful-meal-seat-waiting.md) | Let diners choose whether to wait for a meal seat | Accepted, amends 0029 |
+| [0032](0032-assign-meal-batches-after-cook-acceptance.md) | Assign meal batches after cook acceptance | Amended by 0034; typed service location and ownership remain active |
+| [0033](0033-record-run-meal-batch-capacity-policy.md) | Record the meal-batch capacity policy on each run | Superseded by 0034 |
+| [0034](0034-independent-meal-preparation-slots.md) | Model independent per-order meal preparation slots | Accepted; numeric tuning remains under evaluation |
 
 ## Writing and changing decisions
 

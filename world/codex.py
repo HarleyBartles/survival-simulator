@@ -1,0 +1,1464 @@
+"""Typed meanings shared by the simulation engine and decision adapter."""
+
+from enum import StrEnum
+from typing import Annotated, Literal
+
+from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator,
+                      model_validator)
+
+from world.knowledge import KnownEvidence, KnownUnderstanding
+from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
+                                     MEAL_SLOT_CAPACITY_VALUES, MEAL_WINDOWS, SECONDS_PER_DAY)
+
+
+CONTRACT_VERSION = 30
+CONTRACT_ID = "hotel-person-decision"
+
+DEFAULT_MEAL_SLOT_CAPACITY = 4
+DEFAULT_MEAL_PREPARATION_SECONDS = 15 * 60
+
+
+class PressureName(StrEnum):
+    HUNGER = "hunger"
+    THIRST = "thirst"
+    FATIGUE = "fatigue"
+    RECREATION = "recreation"
+    DANGER = "danger"
+
+
+class ActivityName(StrEnum):
+    EAT = "eat"
+    DRINK_WATER = "drink_water"
+    REST = "rest"
+    WATCH_TV = "watch_tv"
+    READ = "read"
+    PLAY_GAMES = "play_games"
+    SHELTER = "shelter"
+
+
+class MealWindowName(StrEnum):
+    BREAKFAST = "breakfast"
+    LUNCH = "lunch"
+    DINNER = "dinner"
+    STAFF_BREAK = "staff_break"
+
+
+class ActivityStatusName(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    WAITING_RESOURCE = "waiting_resource"
+    WAITING_ACCESS = "waiting_access"
+    COMPLETE = "complete"
+    INTERRUPTED = "interrupted"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class ActivityKindName(StrEnum):
+    PERSONAL_ACTIVITY = "pursue_activity"
+    STAFF_WORK = "staff_task"
+
+
+class ActivityStageName(StrEnum):
+    TRAVEL = "travel"
+    ACCESS_CHECK = "access_check"
+    SERVICE = "service"
+
+
+class ActivityFailureReason(StrEnum):
+    OFFERING_UNAVAILABLE = "offering_unavailable"
+    MEAL_WINDOW_CLOSED = "meal_window_closed"
+
+
+class ActivityInterruptionReasonName(StrEnum):
+    DECISION_SELECTED_OTHER_ACTIVITY = "decision_selected_other_activity"
+    MEAL_SEAT_PATIENCE_EXPIRED = "meal_seat_patience_expired"
+
+
+class ActivityResourceName(StrEnum):
+    SEAT = "seat"
+
+
+class ActivityWaitReasonName(StrEnum):
+    MEAL_PREPARATION = "meal_preparation"
+    SEATING = "seating"
+
+
+class MealRequestStatusName(StrEnum):
+    PENDING = "pending"
+    PREPARING = "preparing"
+    READY = "ready"
+    SERVED = "served"
+    CANCELLED = "cancelled"
+
+
+class MealPreparationStatusName(StrEnum):
+    PREPARING = "preparing"
+    PAUSED = "paused"
+    COMPLETE = "complete"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class MealServiceEventName(StrEnum):
+    ORDER_PLACED = "meal_order_placed"
+    WINDOW_CLOSED = "meal_service_window_closed"
+    ORDER_ASSIGNED = "meal_order_assigned_to_cook"
+    PREPARATION_STARTED = "meal_preparation_started"
+    PREPARATION_PAUSED = "meal_preparation_paused"
+    ORDER_READY = "meal_order_ready"
+    SERVED = "meal_served"
+    REQUEST_CANCELLED = "meal_request_cancelled"
+    SEAT_QUEUE_JOINED = "meal_seat_queue_joined"
+    SEAT_WAIT_EXPIRED = "meal_seat_wait_expired"
+
+
+class StaffWorkCreationModeName(StrEnum):
+    SCHEDULED = "scheduled"
+    DEMAND_DRIVEN = "demand_driven"
+
+
+class ActivityEventName(StrEnum):
+    COMPLETED = "activity_completed"
+    INTERRUPTED = "activity_interrupted"
+    FAILED = "activity_failed"
+
+
+class DecisionEventName(StrEnum):
+    APPLIED = "decision_applied"
+
+
+class PressureDeferralEventName(StrEnum):
+    REVIEW_DUE = "pressure_deferral_review_due"
+    CLEARED = "pressure_deferral_cleared"
+
+
+class SettingName(StrEnum):
+    PRIVATE = "private"
+    COMMUNAL = "communal"
+    QUIET_PUBLIC = "quiet_public"
+    DINING = "dining"
+    STAFF_ONLY = "staff_only"
+
+
+class ConditionName(StrEnum):
+    WET = "wet"
+
+
+class IntentionName(StrEnum):
+    OBTAIN_FOOD = "obtain_food"
+    QUENCH_THIRST = "quench_thirst"
+    REST = "rest"
+    RECREATION = "recreation"
+    REDUCE_PERCEIVED_DANGER = "reduce_perceived_danger"
+
+
+class TraitName(StrEnum):
+    COMPOSURE = "composure"
+    RISK_TOLERANCE = "risk_tolerance"
+    PATIENCE = "patience"
+    SOCIAL_PREFERENCE = "social_preference"
+    COOKING_SKILL = "cooking_skill"
+
+
+class DepartmentName(StrEnum):
+    MANAGEMENT = "management"
+    FRONT_DESK = "front_desk"
+    HOUSEKEEPING = "housekeeping"
+    SECURITY = "security"
+    KITCHEN = "kitchen"
+
+
+class StaffJobName(StrEnum):
+    HOTEL_MANAGER = "hotel_manager"
+    RECEPTIONIST = "receptionist"
+    HOUSEKEEPER = "housekeeper"
+    SECURITY_OFFICER = "security_officer"
+    HEAD_CHEF = "head_chef"
+    COOK = "cook"
+
+
+class StaffShiftName(StrEnum):
+    DAY = "day"
+    OVERNIGHT = "overnight"
+
+
+class StaffDutyStateName(StrEnum):
+    ON_SHIFT = "on_shift"
+    OFF_SHIFT = "off_shift"
+    BREAK_AVAILABLE = "break_available"
+
+
+class StaffScheduleName(StrEnum):
+    DAY_MANAGER = "day_manager"
+    DAY_RECEPTIONIST = "day_receptionist"
+    DAY_HOUSEKEEPER = "day_housekeeper"
+    DAY_SECURITY = "day_security"
+    DAY_HEAD_CHEF = "day_head_chef"
+    DAY_COOK_EARLY = "day_cook_early"
+    DAY_COOK_LATE = "day_cook_late"
+    OVERNIGHT_RECEPTIONIST = "overnight_receptionist"
+    OVERNIGHT_SECURITY = "overnight_security"
+    OVERNIGHT_COOK_EARLY = "overnight_cook_early"
+    OVERNIGHT_COOK_LATE = "overnight_cook_late"
+
+
+class StaffScheduleEventName(StrEnum):
+    SHIFT_STARTED = "staff_shift_started"
+    SHIFT_ENDED = "staff_shift_ended"
+    BREAK_OPENED = "staff_break_window_opened"
+    BREAK_CLOSED = "staff_break_window_closed"
+
+
+class StaffWorkName(StrEnum):
+    KITCHEN_PREPARATION = "kitchen_preparation"
+    GUEST_ROOM_CLEANING = "guest_room_cleaning"
+
+
+class StaffWorkTargetScopeName(StrEnum):
+    FIXED_LOCATION = "fixed_location"
+    GUEST_ROOMS = "guest_rooms"
+
+
+class StaffWorkStatusName(StrEnum):
+    SCHEDULED = "scheduled"
+    AVAILABLE = "available"
+    OFFERED = "offered"
+    CLAIMED = "claimed"
+    PAUSED = "paused"
+    COMPLETE = "complete"
+    FAILED = "failed"
+    EXPIRED = "expired"
+
+
+class StaffWorkActionName(StrEnum):
+    ACCEPT = "accept"
+    RESUME = "resume"
+    RELEASE = "release"
+    DEFER = "defer"
+
+
+class StaffWorkCommitmentName(StrEnum):
+    SHIFT_DUTY = "shift_duty"
+    VOLUNTARY = "voluntary"
+
+
+class StaffTaskOfferActionName(StrEnum):
+    OFFER = "offer"
+    ACCEPT = "accept"
+    DECLINE = "decline"
+
+
+class StaffTaskOfferConflictName(StrEnum):
+    TASK_UNAVAILABLE = "task_unavailable"
+    RECIPIENT_NOT_DIRECT_REPORT = "recipient_not_direct_report"
+    RECIPIENT_JOB_INELIGIBLE = "recipient_job_ineligible"
+    OFFER_NOT_PENDING = "offer_not_pending"
+    RECIPIENT_ALREADY_OWNS_WORK = "recipient_already_owns_work"
+    RECIPIENT_BUSY = "recipient_busy"
+    TASK_UNREACHABLE = "task_unreachable"
+    STAFF_OFF_SHIFT = "staff_off_shift"
+    OFFERER_OFF_SHIFT = "offerer_off_shift"
+    INSUFFICIENT_SHIFT_TIME = "insufficient_shift_time"
+    WORK_COMMITMENT_CHANGED = "work_commitment_changed"
+
+
+class StaffTaskOfferExpiryOutcomeName(StrEnum):
+    RETURNED_TO_AVAILABLE = "returned_to_available"
+    TASK_EXPIRED = "task_expired"
+
+
+class RoomVisitResponseActionName(StrEnum):
+    ALLOW = "allow"
+    REFUSE = "refuse"
+    IGNORE = "ignore"
+
+
+class RoomVisitAccessActionName(StrEnum):
+    USE_KEY = "use_key"
+    LEAVE = "leave"
+
+
+class RoomVisitStatusName(StrEnum):
+    PENDING = "pending"
+    RESOLVED = "resolved"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
+
+
+class RoomVisitResponseStatusName(StrEnum):
+    PENDING = "pending"
+    ALLOWED = "allowed"
+    REFUSED = "refused"
+    IGNORED = "ignored"
+
+
+class RoomVisitEventName(StrEnum):
+    ARRIVED = "room_visit_arrived"
+    REQUESTED = "room_visit_requested"
+    RESPONSE_RECORDED = "room_visit_response_recorded"
+    DEADLINE_REACHED = "room_visit_deadline_reached"
+    CLEANING_STARTED = "room_cleaning_started"
+    REFUSED = "room_visit_refused"
+    SKIPPED = "room_visit_skipped"
+    KEY_USED = "room_visit_key_used"
+    ACCESS_BLOCKED = "room_visit_access_blocked"
+
+
+class StaffWorkEventName(StrEnum):
+    AVAILABLE = "staff_task_available"
+    ACCEPTED = "staff_task_accepted"
+    DEFERRED = "staff_task_deferred"
+    PAUSED = "staff_task_paused"
+    RESUMED = "staff_task_resumed"
+    RELEASED = "staff_task_released"
+    COMPLETED = "staff_task_completed"
+    FAILED = "staff_task_failed"
+    CLAIM_CONFLICT = "staff_task_claim_conflict"
+    REVIEW_DUE = "staff_task_review_due"
+    EXPIRED = "staff_task_expired"
+    OFFER_CREATED = "staff_task_offer_created"
+    OFFER_ACCEPTED = "staff_task_offer_accepted"
+    OFFER_DECLINED = "staff_task_offer_declined"
+    OFFER_EXPIRED = "staff_task_offer_expired"
+
+
+class TypedModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+NormalizedScalar = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+SignedPressureEffect = Annotated[float, Field(ge=-1, le=1, allow_inf_nan=False)]
+
+
+class PressureDefinition(TypedModel):
+    meaning: str
+    zero: str
+    one: str
+    offers_at: NormalizedScalar
+    growth_per_hour: float = Field(ge=0, allow_inf_nan=False)
+    model_field: str
+
+
+class PressureDeferralPolicy(TypedModel):
+    first_review_seconds: int = Field(gt=0, strict=True)
+    repeated_review_multiplier: int = Field(ge=1, strict=True)
+    maximum_review_seconds: int = Field(gt=0, strict=True)
+
+
+class PressureDeferralState(TypedModel):
+    review_at: int | None = Field(default=None, ge=0, strict=True)
+    repeat_count: int = Field(default=0, ge=0, strict=True)
+    causal_decision_id: int | None = Field(default=None, gt=0, strict=True)
+
+
+class PressureDeferralOption(TypedModel):
+    id: str
+    kind: Literal["pressure_deferral"]
+    pressure: PressureName
+    review_at: int = Field(gt=0, strict=True)
+    review_interval_seconds: int = Field(gt=0, strict=True)
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[0] = 0
+
+
+PRESSURE_DEFERRAL_POLICY = PressureDeferralPolicy(
+    first_review_seconds=900,
+    repeated_review_multiplier=2,
+    maximum_review_seconds=14_400,
+)
+
+
+def pressure_deferral_review_interval(repeat_count):
+    interval = PRESSURE_DEFERRAL_POLICY.first_review_seconds
+    while repeat_count > 0 and interval < PRESSURE_DEFERRAL_POLICY.maximum_review_seconds:
+        interval = min(interval * PRESSURE_DEFERRAL_POLICY.repeated_review_multiplier,
+                       PRESSURE_DEFERRAL_POLICY.maximum_review_seconds)
+        repeat_count -= 1
+    return interval
+
+
+class ActivityContextEligibility(TypedModel):
+    role: Literal["guest", "staff"]
+    settings: list[SettingName] = Field(min_length=1)
+
+
+class MealServiceRequirement(TypedModel):
+    guest_location_code: str
+    staff_location_code: str
+    staff_window: Literal[MealWindowName.STAFF_BREAK] = MealWindowName.STAFF_BREAK
+    requires_staff_break: StrictBool = True
+
+
+class ActivityDefinition(TypedModel):
+    pressure: PressureName
+    duration_seconds: int = Field(gt=0, strict=True)
+    effect: dict[PressureName, SignedPressureEffect]
+    shared_resource: ActivityResourceName | None = None
+    may_precede_due_work: StrictBool = False
+    ongoing_effects_per_hour: dict[PressureName, SignedPressureEffect] = Field(default_factory=dict)
+    eligible_contexts: list[ActivityContextEligibility] = Field(min_length=1)
+    meal_service: "MealServiceRequirement | None" = None
+    local_only: StrictBool = False
+    requires_staff_break_in_staff_space: StrictBool = False
+    interruptible_by_decision: StrictBool = False
+    interruptible_wait_reasons: list[ActivityWaitReasonName] = Field(default_factory=list)
+    discretionary: StrictBool = False
+    verb: str
+    local_label: str
+    remote_label: str
+
+
+class MealServiceWindowDefinition(TypedModel):
+    label: str
+    start_seconds: StrictInt = Field(ge=0, lt=SECONDS_PER_DAY)
+    end_seconds: StrictInt = Field(gt=0, le=SECONDS_PER_DAY)
+    meaning: str
+
+    @model_validator(mode="after")
+    def positive_window(self):
+        if self.start_seconds >= self.end_seconds:
+            raise ValueError("meal service window must start before it ends")
+        return self
+
+
+MEAL_SERVICE_WINDOWS = {
+    MealWindowName(name): MealServiceWindowDefinition(
+        label=name.title(), start_seconds=window[0], end_seconds=window[1],
+        meaning=f"Guest meal service is open from {window[0] // 3600:02}:{window[0] % 3600 // 60:02} "
+                f"to {window[1] // 3600:02}:{window[1] % 3600 // 60:02}.",
+    )
+    for name, window in MEAL_WINDOWS
+}
+
+
+def meal_window_at(simulation_time: int) -> MealWindowName | None:
+    """Return the active guest meal window; windows include start and exclude end."""
+    clock_time = simulation_time % SECONDS_PER_DAY
+    return next((name for name, window in MEAL_SERVICE_WINDOWS.items()
+                 if window.start_seconds <= clock_time < window.end_seconds), None)
+
+
+class SettingDefinition(TypedModel):
+    meaning: str
+    privacy: NormalizedScalar
+    social_opportunity: NormalizedScalar
+
+
+class TraitDefinition(TypedModel):
+    meaning: str
+    zero: str
+    one: str
+    mechanical_effect: str
+
+
+class StaffJobDefinition(TypedModel):
+    title: str
+    department: DepartmentName
+
+
+class StaffShiftDefinition(TypedModel):
+    label: str
+    meaning: str
+    start_seconds: StrictInt = Field(ge=0, lt=SECONDS_PER_DAY)
+    end_seconds: StrictInt = Field(ge=0, lt=SECONDS_PER_DAY)
+    bootstrap_hotel_arrival_window: tuple[StrictInt, StrictInt]
+    bootstrap_wake_window: tuple[StrictInt, StrictInt] | None = None
+    bootstrap_meal_window: tuple[StrictInt, StrictInt]
+
+    @model_validator(mode="after")
+    def nonzero_shift(self):
+        if self.start_seconds == self.end_seconds:
+            raise ValueError("staff shift must have a nonzero duration")
+        if self.start_seconds > self.end_seconds and self.bootstrap_wake_window is None:
+            raise ValueError("overnight staff shift requires a bootstrap wake window")
+        windows = [("arrival", self.bootstrap_hotel_arrival_window),
+                   ("meal", self.bootstrap_meal_window)]
+        if self.bootstrap_wake_window is not None:
+            windows.append(("wake", self.bootstrap_wake_window))
+        for name, window in windows:
+            if (len(window) != 2 or window[0] < 0 or window[0] >= window[1]
+                    or window[1] > SECONDS_PER_DAY):
+                raise ValueError(f"staff bootstrap {name} window must have positive duration")
+        return self
+
+
+class StaffScheduleDefinition(TypedModel):
+    shift: StaffShiftName
+    job_code: StaffJobName
+    break_start_seconds: StrictInt = Field(ge=0, lt=SECONDS_PER_DAY)
+    break_end_seconds: StrictInt = Field(gt=0, le=SECONDS_PER_DAY)
+    break_meaning: str = "Optional scheduled time for pressure-backed personal activities; never a forced break."
+
+    @model_validator(mode="after")
+    def valid_break_window(self):
+        if self.break_start_seconds >= self.break_end_seconds:
+            raise ValueError("staff break window must start before it ends within one day")
+        if self.break_end_seconds - self.break_start_seconds != 60 * 60:
+            raise ValueError("staff break opportunity must be one hour")
+        return self
+
+
+class StaffWorkDefinition(TypedModel):
+    meaning: str
+    eligible_jobs: tuple[StaffJobName, ...]
+    target_scope: StaffWorkTargetScopeName
+    location_code: str | None = None
+    duration_seconds: int = Field(gt=0, strict=True)
+    review_interval_seconds: int = Field(gt=0, strict=True)
+    creation_mode: StaffWorkCreationModeName = StaffWorkCreationModeName.SCHEDULED
+    demand_expiry_seconds: int | None = Field(default=None, gt=0, strict=True)
+    first_available_at: int = Field(default=LIVE_START, ge=0, strict=True)
+    recurrence_interval_seconds: int | None = Field(default=None, gt=0, strict=True)
+    occurrence_count: int | None = Field(default=None, gt=0, strict=True)
+    completion_outcome: str
+
+    @model_validator(mode="after")
+    def target_definition_matches_scope(self):
+        if self.creation_mode == StaffWorkCreationModeName.DEMAND_DRIVEN:
+            if (self.demand_expiry_seconds is None or self.recurrence_interval_seconds is not None
+                    or self.occurrence_count is not None):
+                raise ValueError("demand-driven work cannot declare recurring occurrences")
+        elif (self.demand_expiry_seconds is not None
+              or self.recurrence_interval_seconds is None or self.occurrence_count is None):
+            raise ValueError("scheduled work requires recurrence and occurrence count")
+        if (self.target_scope == StaffWorkTargetScopeName.FIXED_LOCATION
+                and not self.location_code):
+            raise ValueError("fixed-location staff work requires a location code")
+        if (self.target_scope == StaffWorkTargetScopeName.GUEST_ROOMS
+                and self.location_code is not None):
+            raise ValueError("guest-room staff work cannot also declare a fixed location")
+        return self
+
+
+class StaffSupervisor(TypedModel):
+    id: str
+    name: str
+    job_code: StaffJobName
+
+
+class StaffDirectReportContext(TypedModel):
+    id: str
+    name: str
+    job_code: StaffJobName
+
+
+class StaffProfile(TypedModel):
+    job_code: StaffJobName
+    title: str
+    department: DepartmentName
+    reports_to: StaffSupervisor | None
+    schedule_code: StaffScheduleName | None = None
+    shift_code: StaffShiftName | None = None
+    duty_state: StaffDutyStateName | None = None
+    remaining_shift_seconds: StrictInt | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def catalog_values_match_job(self):
+        definition = STAFF_JOB_DEFINITIONS[self.job_code]
+        if self.title != definition.title or self.department != definition.department:
+            raise ValueError("staff title and department must match the canonical job catalog")
+        schedule_fields = (self.schedule_code, self.shift_code, self.duty_state,
+                           self.remaining_shift_seconds)
+        if any(value is not None for value in schedule_fields) and any(value is None for value in schedule_fields):
+            raise ValueError("staff schedule context must include schedule, shift, duty state and remaining time")
+        if self.schedule_code is not None:
+            schedule = STAFF_SCHEDULE_DEFINITIONS[self.schedule_code]
+            if schedule.job_code != self.job_code or schedule.shift != self.shift_code:
+                raise ValueError("staff schedule context must match the catalogued job and shift")
+        return self
+
+
+class ConditionDefinition(TypedModel):
+    type: Literal["boolean"]
+    meaning: str
+    effect: str
+
+
+class IntentionDefinition(TypedModel):
+    pressure: PressureName
+    label: str
+    meaning: str
+
+
+CODEX = {
+    "need": "A changing condition that can create pressure for an action.",
+    "pressure": "A normalized urgency scalar from 0 (no current pressure) to 1 (highest defined urgency); intermediate values are model intensity, not probability.",
+    "pressure_rate": "A signed pressure change per simulated hour. While an activity is running, its ongoing effect is added to the pressure's baseline growth rate.",
+    "pressure_deferral": "A person's purposeful choice to postpone one eligible pressure activity until a scheduled review; it does not move the person, interrupt current activity, satisfy the pressure, or imply a generic wait.",
+    "trait": "A normalized, stable profile scalar whose zero and one meanings are defined per trait; it informs choice and is not a probability.",
+    "setting_scalar": "A normalized model value from 0 (none) to 1 (highest defined level); it describes a setting, not a probability.",
+    "privacy": "A normalized setting scalar: 0 means no privacy and 1 means full privacy.",
+    "social_opportunity": "A normalized setting scalar: 0 means no social opportunity and 1 means the highest modeled opportunity.",
+    "activity_effect": "A signed change to a normalized pressure applied once when an activity completes; the resulting pressure is clamped to 0 through 1.",
+    "eligible_activity_context": "A role and setting pair in which an activity may be offered; physical location access alone does not grant permission to use every activity there.",
+    "activity_shared_resource": "A typed scarce facility an activity must claim while using it; no declared resource means no shared queue.",
+    "seat": "One physical place at a dining table, held from seating and order placement through meal completion.",
+    "meal_request": "One person's meal order, created atomically with their seat claim after reaching service; it remains tied to that eater and supplies no other person.",
+    "activity_ongoing_effect": "An additional signed per-hour pressure change applied only while the activity is in its running service phase; it is added to baseline pressure growth and is separate from completion effects.",
+    "simulation_time": "Integer simulated seconds since Day 1 00:00, never wall time; 64,800 seconds is Day 1 18:00.",
+    "evidence": "A source-attributed record available to one person; learned time is distinct from the world time it describes.",
+    "evidence_kind": "Observed, reported, experienced, or generated evidence describes how this person acquired the record.",
+    "activity_outcome": "A person's own completed, failed, or interrupted timed activity; its value identifies the activity and outcome and includes a target or reason only when the source event establishes it.",
+    "activity_interruption": "The person's currently open activity, including its status, stage and remaining time, when a newly selected eligible action will interrupt it.",
+    "activity_outcome_value": "A JSON object with activity_code, outcome (completed, failed, or interrupted), and target_location_code; reason_code is included only when the source event identifies a reason the owner experienced. A meal-seat patience expiry also includes the elapsed wait in wait_duration_seconds and the originating service_window_code.",
+    "meal_seat_patience_expired": "This person's bounded wait for a meal seat ended before a seat opened. The wait did not create a meal order or satisfy hunger; its duration and service window come from the source event.",
+    "room_visit_request": "A time-bounded housekeeping request to enter a named guest room for a stated purpose; it is delivered only to its requester and each actual occupant and does not imply permission or establish occupancy.",
+    "room_visit_response": "This person's private allow, refuse, or ignore choice for a delivered room-entry request; silence or an unanswered timeout is not a response and reveals no other occupant's choice.",
+    "room_visit_result": "A refusal, timeout, or all-occupants-allowed outcome explicitly delivered to the housekeeper; it does not identify private individual responses unless the source event does.",
+    "understanding": "A person-specific projection of time-scoped claims from their own evidence; it preserves support, disagreement, and explicit correction without asserting world truth.",
+    "claim_status": "Consistent means all eligible sources for this time-scoped claim agree; disputed means they conflict; corrected means an explicit source-linked correction changed this person's view. None of these statuses asserts world truth.",
+    "evidence_correction": "A new evidence record explicitly supersedes one earlier evidence record for the same subject and predicate; the original record remains available.",
+    "intention": "A person's current broad purpose, distinct from its concrete activity. Its pressure and feasible options determine whether it remains supported; it grants no hidden knowledge or physical ability.",
+    "opportunity": "An engine-verified action that can address a current pressure or duty.",
+    "known_location": "A hotel location this person knows about; knowledge is separate from a route or permission to enter.",
+    "reachable_location": "A location connected by a currently available hotel route from the person's current position.",
+    "option": "A specific opportunity eligible for this person now and offered to Jev.",
+    "activity": "Timed engine work that carries out a selected option and can be interrupted.",
+    "activity_kind": "Personal pressure-backed activity or accepted staff work; each is timed through the shared lifecycle.",
+    "staff_work_definition": "A typed recurring work pattern describing eligible jobs, location, timing, duration, review interval, and completion meaning.",
+    "staff_task": "One scheduled occurrence of staff work with current availability, optional single owner, status, expiry, and causal source.",
+    "staff_task_action": "Accept claims an available task; resume restarts its paused activity; release clears its owner; defer retains ownership until a declared review time.",
+    "staff_task_status": "Scheduled, available, offered, claimed, paused, complete, failed, or expired; claimed and paused tasks have exactly one owner; offered tasks have one recipient and no owner.",
+    "staff_task_offer": "A time-bounded supervisor offer for an existing due task; it reserves the task but does not transfer ownership until the recipient accepts.",
+    "staff_task_offer_action": "Offer reserves due eligible work for one direct report; accept claims it; decline releases the reservation without claiming it.",
+    "staff_task_offer_conflict_reason": "A stable cause explaining why a frozen offer or response could not change the task.",
+    "staff_task_offer_expiry_outcome": "An expired offer either returns its task to the available pool or expires it at the task deadline.",
+    "direct_report": "A direct report's stable identity and catalogued job eligibility; it includes no live location, activity, needs, health, or private knowledge.",
+    "facility": "A place feature that makes one or more typed activities possible.",
+    "setting": "A codex-defined description of privacy and social opportunity at a location.",
+    "outcome": "The recorded result of resolving an activity or event.",
+    "observation": "A fact a person directly perceived; being nearby is not proof they noticed it.",
+    "report": "A sourced claim received from another person; it is not direct observation.",
+    "staff_profile": "A staff member's own catalogued job and department plus their one direct supervisor; it grants no access, trust, hidden knowledge, task acceptance, or information about other workers' live state.",
+    "staff_schedule": "This person's own canonical shift assignment, current duty state and remaining scheduled shift time; it exposes no coworker's roster or current state.",
+    "staff_duty_state": "Off shift means the scheduled shift is not active; on shift means work time is active; break available means the person's scheduled voluntary break window is open. A break is never forced.",
+    "remaining_shift_seconds": "Seconds remaining until this person's scheduled shift ends; absent while off duty.",
+    "staff_work_commitment": "Shift duty is real, suitable work accepted during a scheduled shift; voluntary help is a choice to take outstanding work while off duty and does not count as scheduled coverage.",
+    "may_precede_due_work": "A typed activity policy allowing one bounded pressure or safety action to happen before already-due shift work; the worker is reconsidered at that activity's expected completion.",
+    "staff_work_demand": "A person-scoped aggregate of queued orders and current cook-slot capacity, including oldest wait age and preparation time; it contains no diner identities or private need values.",
+    "meal_slot_capacity": "Maximum number of separate meal orders one cook can prepare concurrently while committed to an accepted kitchen task.",
+    "meal_preparation_seconds": "Simulated seconds each separate meal order takes to prepare; this is independent of cook slot count and provider latency.",
+    "staff_break_activity": "A fatigue or recreation activity in a staff-only setting that an on-shift employee may choose only while their break window is open; this does not interrupt active work.",
+    "meal_service_window": "A half-open simulated-time period when guest meal service accepts new requests; staff meals use the person's own scheduled break window.",
+    "job_code": "The stable identifier for a role in the canonical staff job catalog; its display title and department are derived from that catalog.",
+    "department": "The organizational area assigned by the canonical staff job catalog; it does not imply additional authority or room access.",
+    "reports_to": "The named direct supervisor this staff member knows; it does not include coworkers or subordinate state.",
+}
+
+PRESSURE_DEFINITIONS = {
+    PressureName.HUNGER: PressureDefinition(meaning="Unmet need for food", zero="No current hunger pressure",
+                                            one="Highest defined hunger urgency", offers_at=0.3,
+                                            growth_per_hour=0.055, model_field="hunger"),
+    PressureName.THIRST: PressureDefinition(meaning="Unmet need for non-alcoholic drink",
+                                            zero="No current thirst pressure",
+                                            one="Highest defined thirst urgency", offers_at=0.25,
+                                            growth_per_hour=0.06, model_field="thirst"),
+    PressureName.FATIGUE: PressureDefinition(meaning="Need for sleep or rest",
+                                            zero="No current fatigue pressure",
+                                            one="Highest defined fatigue urgency", offers_at=0.45,
+                                            growth_per_hour=0.035, model_field="fatigue"),
+    PressureName.RECREATION: PressureDefinition(meaning="Need for leisure or social diversion",
+                                               zero="No current recreation pressure",
+                                               one="Highest defined recreation urgency", offers_at=0.45,
+                                               growth_per_hour=0.05, model_field="recreation"),
+    PressureName.DANGER: PressureDefinition(meaning="Danger this person has perceived",
+                                           zero="No perceived danger", one="Highest defined perceived threat",
+                                           offers_at=0.2, growth_per_hour=0, model_field="perceived_danger"),
+}
+
+ACTIVITY_DEFINITIONS = {
+    ActivityName.EAT: ActivityDefinition(pressure=PressureName.HUNGER, duration_seconds=600,
+                                         effect={PressureName.HUNGER: -0.75}, verb="Eat",
+                                         shared_resource=ActivityResourceName.SEAT,
+                                         interruptible_wait_reasons=[ActivityWaitReasonName.SEATING],
+                                         meal_service=MealServiceRequirement(
+                                             guest_location_code="restaurant",
+                                             staff_location_code="staff-room",
+                                         ),
+                                         eligible_contexts=[
+                                             ActivityContextEligibility(role="guest", settings=[SettingName.DINING]),
+                                             ActivityContextEligibility(role="staff", settings=[SettingName.STAFF_ONLY]),
+                                         ],
+                                         local_label="Eat here", remote_label="Eat at {location}"),
+    ActivityName.DRINK_WATER: ActivityDefinition(pressure=PressureName.THIRST, duration_seconds=5,
+                                                 effect={PressureName.THIRST: -1.0}, local_only=True,
+                                                 may_precede_due_work=True,
+                                                 eligible_contexts=[
+                                                     ActivityContextEligibility(
+                                                         role="guest", settings=[SettingName.PRIVATE,
+                                                                                 SettingName.COMMUNAL,
+                                                                                 SettingName.DINING]),
+                                                     ActivityContextEligibility(
+                                                         role="staff", settings=[SettingName.COMMUNAL,
+                                                                                 SettingName.DINING,
+                                                                                 SettingName.STAFF_ONLY]),
+                                                 ],
+                                                 verb="Drink water", local_label="Drink water here",
+                                                 remote_label="Drink water at {location}"),
+    ActivityName.REST: ActivityDefinition(pressure=PressureName.FATIGUE, duration_seconds=1_200,
+                                          effect={PressureName.FATIGUE: -0.3},
+                                          ongoing_effects_per_hour={PressureName.FATIGUE: -0.14}, verb="Rest",
+                                          requires_staff_break_in_staff_space=True,
+                                          eligible_contexts=[
+                                              ActivityContextEligibility(role="guest", settings=[SettingName.PRIVATE]),
+                                              ActivityContextEligibility(role="staff", settings=[SettingName.STAFF_ONLY]),
+                                          ],
+                                          local_label="Rest here", remote_label="Rest at {location}"),
+    ActivityName.WATCH_TV: ActivityDefinition(pressure=PressureName.RECREATION, duration_seconds=1_800,
+                                              effect={PressureName.RECREATION: -0.3}, verb="Watch TV",
+                                              interruptible_by_decision=True,
+                                              discretionary=True,
+                                              requires_staff_break_in_staff_space=True,
+                                              eligible_contexts=[
+                                                  ActivityContextEligibility(role="guest", settings=[
+                                                      SettingName.PRIVATE, SettingName.COMMUNAL]),
+                                                  ActivityContextEligibility(role="staff", settings=[
+                                                      SettingName.STAFF_ONLY, SettingName.COMMUNAL]),
+                                              ],
+                                              local_label="Watch TV here", remote_label="Watch TV at {location}"),
+    ActivityName.READ: ActivityDefinition(pressure=PressureName.RECREATION, duration_seconds=1_200,
+                                          effect={PressureName.RECREATION: -0.2}, verb="Read",
+                                          interruptible_by_decision=True,
+                                          discretionary=True,
+                                          requires_staff_break_in_staff_space=True,
+                                          eligible_contexts=[
+                                              ActivityContextEligibility(role="guest", settings=[
+                                                  SettingName.PRIVATE, SettingName.COMMUNAL,
+                                                  SettingName.QUIET_PUBLIC]),
+                                              ActivityContextEligibility(role="staff", settings=[
+                                                  SettingName.STAFF_ONLY, SettingName.COMMUNAL,
+                                                  SettingName.QUIET_PUBLIC]),
+                                          ],
+                                          local_label="Read here", remote_label="Read at {location}"),
+    ActivityName.PLAY_GAMES: ActivityDefinition(pressure=PressureName.RECREATION, duration_seconds=1_800,
+                                                effect={PressureName.RECREATION: -0.25}, verb="Play games",
+                                                interruptible_by_decision=True,
+                                                discretionary=True,
+                                                eligible_contexts=[
+                                                    ActivityContextEligibility(role="guest", settings=[
+                                                        SettingName.COMMUNAL]),
+                                                    ActivityContextEligibility(role="staff", settings=[
+                                                        SettingName.COMMUNAL]),
+                                                ],
+                                                local_label="Play games here", remote_label="Play games at {location}"),
+    ActivityName.SHELTER: ActivityDefinition(pressure=PressureName.DANGER, duration_seconds=300,
+                                             effect={PressureName.DANGER: -0.1}, verb="Take shelter",
+                                             may_precede_due_work=True,
+                                             eligible_contexts=[
+                                                 ActivityContextEligibility(role="guest", settings=list(SettingName)),
+                                                 ActivityContextEligibility(role="staff", settings=list(SettingName)),
+                                             ],
+                                             local_label="Take shelter here", remote_label="Take shelter at {location}"),
+}
+
+
+def activity_is_interruptible(activity_code, status, wait_reason=None):
+    """Return whether this activity state may be interrupted by a new decision."""
+    definition = ACTIVITY_DEFINITIONS.get(ActivityName(activity_code))
+    if definition is None:
+        return False
+    if definition.interruptible_by_decision:
+        return True
+    return (ActivityStatusName(status) == ActivityStatusName.WAITING_RESOURCE
+            and wait_reason is not None
+            and ActivityWaitReasonName(wait_reason) in definition.interruptible_wait_reasons)
+SETTING_DEFINITIONS = {
+    SettingName.PRIVATE: SettingDefinition(meaning="Private activity with little expected social contact",
+                                           privacy=0.95, social_opportunity=0.05),
+    SettingName.COMMUNAL: SettingDefinition(meaning="Shared guest space where company may be present",
+                                            privacy=0.1, social_opportunity=0.9),
+    SettingName.QUIET_PUBLIC: SettingDefinition(meaning="Public hotel area with limited social expectation",
+                                                privacy=0.35, social_opportunity=0.25),
+    SettingName.DINING: SettingDefinition(meaning="Shared dining space with ordinary interaction possible",
+                                          privacy=0.1, social_opportunity=0.75),
+    SettingName.STAFF_ONLY: SettingDefinition(meaning="Shared staff space restricted to hotel staff",
+                                              privacy=0.2, social_opportunity=0.8),
+}
+NEED_MODEL_FIELDS = {definition.model_field: name.value for name, definition in PRESSURE_DEFINITIONS.items()}
+
+TRAIT_DEFINITIONS = {
+    TraitName.COMPOSURE: TraitDefinition(meaning="Stable ability to stay deliberate under pressure",
+                                         zero="Least able to stay deliberate", one="Most able to stay deliberate",
+                                         mechanical_effect="informs choice only"),
+    TraitName.RISK_TOLERANCE: TraitDefinition(meaning="Stable preference for more or less risk",
+                                              zero="Strongly prefers safer options",
+                                              one="Most willing to accept risk",
+                                              mechanical_effect="informs choice only"),
+    TraitName.PATIENCE: TraitDefinition(meaning="Stable tolerance for delay",
+                                        zero="Least tolerant of delay", one="Most tolerant of delay",
+                                        mechanical_effect="sets the bounded wait budget for a meal seat"),
+    TraitName.SOCIAL_PREFERENCE: TraitDefinition(meaning="Stable preference for social company",
+                                                 zero="Prefers solitude", one="Prefers company",
+                                                 mechanical_effect="informs choice only"),
+    TraitName.COOKING_SKILL: TraitDefinition(
+        meaning="Stable normalized ability that may influence how many separate orders a cook can manage concurrently",
+        zero="Lowest candidate concurrent-order capacity",
+        one="Highest candidate concurrent-order capacity",
+        mechanical_effect=("Candidate input to per-cook order-slot capacity only after fixed-capacity evaluation; "
+                           "it does not change per-order preparation time, food quality or job eligibility."),
+    ),
+}
+CONDITION_DEFINITIONS = {
+    ConditionName.WET: ConditionDefinition(type="boolean",
+                                           meaning="This person got wet while outside during the storm",
+                                           effect="descriptive condition only in this prototype"),
+}
+STAFF_JOB_DEFINITIONS = {
+    StaffJobName.HOTEL_MANAGER: StaffJobDefinition(title="Hotel Manager", department=DepartmentName.MANAGEMENT),
+    StaffJobName.RECEPTIONIST: StaffJobDefinition(title="Receptionist", department=DepartmentName.FRONT_DESK),
+    StaffJobName.HOUSEKEEPER: StaffJobDefinition(title="Housekeeper", department=DepartmentName.HOUSEKEEPING),
+    StaffJobName.SECURITY_OFFICER: StaffJobDefinition(title="Security Officer", department=DepartmentName.SECURITY),
+    StaffJobName.HEAD_CHEF: StaffJobDefinition(title="Head Chef", department=DepartmentName.KITCHEN),
+    StaffJobName.COOK: StaffJobDefinition(title="Cook", department=DepartmentName.KITCHEN),
+}
+STAFF_SHIFT_DEFINITIONS = {
+    StaffShiftName.DAY: StaffShiftDefinition(label="Day shift",
+                                             meaning="Scheduled on-duty coverage from 06:00 to 18:00.",
+                                             start_seconds=6 * 60 * 60,
+                                             end_seconds=18 * 60 * 60,
+                                             bootstrap_hotel_arrival_window=(3 * 60 * 60, 4 * 60 * 60),
+                                             bootstrap_meal_window=(4 * 60 * 60, 5 * 60 * 60)),
+    StaffShiftName.OVERNIGHT: StaffShiftDefinition(label="Overnight shift",
+                                                   meaning="Scheduled on-duty coverage from 18:00 to 06:00.",
+                                                   start_seconds=18 * 60 * 60,
+                                                   end_seconds=6 * 60 * 60,
+                                                   bootstrap_hotel_arrival_window=(16 * 60 * 60 + 15 * 60,
+                                                                                   17 * 60 * 60),
+                                                   bootstrap_wake_window=(14 * 60 * 60,
+                                                                          15 * 60 * 60 + 30 * 60),
+                                                   bootstrap_meal_window=(17 * 60 * 60, 18 * 60 * 60)),
+}
+STAFF_SCHEDULE_DEFINITIONS = {
+    StaffScheduleName.DAY_MANAGER: StaffScheduleDefinition(
+        shift=StaffShiftName.DAY, job_code=StaffJobName.HOTEL_MANAGER,
+        break_start_seconds=13 * 60 * 60, break_end_seconds=14 * 60 * 60),
+    StaffScheduleName.DAY_RECEPTIONIST: StaffScheduleDefinition(
+        shift=StaffShiftName.DAY, job_code=StaffJobName.RECEPTIONIST,
+        break_start_seconds=10 * 60 * 60, break_end_seconds=11 * 60 * 60),
+    StaffScheduleName.DAY_HOUSEKEEPER: StaffScheduleDefinition(
+        shift=StaffShiftName.DAY, job_code=StaffJobName.HOUSEKEEPER,
+        break_start_seconds=14 * 60 * 60, break_end_seconds=15 * 60 * 60),
+    StaffScheduleName.DAY_SECURITY: StaffScheduleDefinition(
+        shift=StaffShiftName.DAY, job_code=StaffJobName.SECURITY_OFFICER,
+        break_start_seconds=15 * 60 * 60, break_end_seconds=16 * 60 * 60),
+    StaffScheduleName.DAY_HEAD_CHEF: StaffScheduleDefinition(
+        shift=StaffShiftName.DAY, job_code=StaffJobName.HEAD_CHEF,
+        break_start_seconds=11 * 60 * 60, break_end_seconds=12 * 60 * 60),
+    StaffScheduleName.DAY_COOK_EARLY: StaffScheduleDefinition(
+        shift=StaffShiftName.DAY, job_code=StaffJobName.COOK,
+        break_start_seconds=10 * 60 * 60, break_end_seconds=11 * 60 * 60),
+    StaffScheduleName.DAY_COOK_LATE: StaffScheduleDefinition(
+        shift=StaffShiftName.DAY, job_code=StaffJobName.COOK,
+        break_start_seconds=14 * 60 * 60, break_end_seconds=15 * 60 * 60),
+    StaffScheduleName.OVERNIGHT_RECEPTIONIST: StaffScheduleDefinition(
+        shift=StaffShiftName.OVERNIGHT, job_code=StaffJobName.RECEPTIONIST,
+        break_start_seconds=0, break_end_seconds=60 * 60),
+    StaffScheduleName.OVERNIGHT_SECURITY: StaffScheduleDefinition(
+        shift=StaffShiftName.OVERNIGHT, job_code=StaffJobName.SECURITY_OFFICER,
+        break_start_seconds=2 * 60 * 60, break_end_seconds=3 * 60 * 60),
+    StaffScheduleName.OVERNIGHT_COOK_EARLY: StaffScheduleDefinition(
+        shift=StaffShiftName.OVERNIGHT, job_code=StaffJobName.COOK,
+        break_start_seconds=20 * 60 * 60, break_end_seconds=21 * 60 * 60),
+    StaffScheduleName.OVERNIGHT_COOK_LATE: StaffScheduleDefinition(
+        shift=StaffShiftName.OVERNIGHT, job_code=StaffJobName.COOK,
+        break_start_seconds=21 * 60 * 60, break_end_seconds=22 * 60 * 60),
+}
+
+
+def staff_duty_context(schedule_code: StaffScheduleName | str, simulation_time: int):
+    """Resolve one staff member's shift and break state from the canonical rota."""
+    schedule_name = StaffScheduleName(schedule_code)
+    schedule = STAFF_SCHEDULE_DEFINITIONS[schedule_name]
+    shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
+    clock_time = simulation_time % SECONDS_PER_DAY
+    if shift.start_seconds < shift.end_seconds:
+        on_shift = shift.start_seconds <= clock_time < shift.end_seconds
+        remaining = shift.end_seconds - clock_time if on_shift else 0
+    else:
+        on_shift = clock_time >= shift.start_seconds or clock_time < shift.end_seconds
+        remaining = ((SECONDS_PER_DAY - clock_time) + shift.end_seconds
+                     if clock_time >= shift.start_seconds else shift.end_seconds - clock_time) if on_shift else 0
+    on_break = (on_shift and schedule.break_start_seconds <= clock_time < schedule.break_end_seconds)
+    duty_state = (StaffDutyStateName.BREAK_AVAILABLE if on_break else
+                  StaffDutyStateName.ON_SHIFT if on_shift else StaffDutyStateName.OFF_SHIFT)
+    return schedule, duty_state, remaining
+
+
+def staff_work_fits_shift(schedule_code: StaffScheduleName | str, simulation_time: int,
+                          travel_seconds: int, service_seconds: int):
+    """Whether a new task can be reached and completed before this shift ends."""
+    _, duty_state, remaining = staff_duty_context(schedule_code, simulation_time)
+    return (duty_state != StaffDutyStateName.OFF_SHIFT
+            and travel_seconds >= 0 and service_seconds > 0
+            and travel_seconds + service_seconds <= remaining)
+
+def meal_service_windows_for(person):
+    """Add only this staff member's canonical break window to their decision packet."""
+    windows = MEAL_SERVICE_WINDOWS.copy()
+    profile = person.staff_profile
+    if profile is not None and profile.schedule_code is not None:
+        schedule = STAFF_SCHEDULE_DEFINITIONS[profile.schedule_code]
+        windows[MealWindowName.STAFF_BREAK] = MealServiceWindowDefinition(
+            label="Scheduled staff break",
+            start_seconds=schedule.break_start_seconds,
+            end_seconds=schedule.break_end_seconds,
+            meaning="This person's optional meal opportunity in the staff room during their scheduled break.",
+        )
+    return windows
+
+STAFF_WORK_DEFINITIONS = {
+    StaffWorkName.KITCHEN_PREPARATION: StaffWorkDefinition(
+        meaning="Prepare diner orders in the cook's independently timed open order slots.",
+        eligible_jobs=(StaffJobName.COOK,), target_scope=StaffWorkTargetScopeName.FIXED_LOCATION,
+        location_code="kitchen", duration_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
+        review_interval_seconds=900, creation_mode=StaffWorkCreationModeName.DEMAND_DRIVEN,
+        demand_expiry_seconds=SECONDS_PER_DAY,
+        completion_outcome="All currently assigned meal orders finished preparation.",
+    ),
+    StaffWorkName.GUEST_ROOM_CLEANING: StaffWorkDefinition(
+        meaning="Clean this guest room.",
+        eligible_jobs=(StaffJobName.HOUSEKEEPER,), target_scope=StaffWorkTargetScopeName.GUEST_ROOMS,
+        duration_seconds=600, review_interval_seconds=86_400,
+        first_available_at=LIVE_START + 15 * 60 * 60,
+        recurrence_interval_seconds=SECONDS_PER_DAY, occurrence_count=1,
+        completion_outcome="Guest room cleaning completed after access was permitted.",
+    ),
+}
+INTENTION_DEFINITIONS = {
+    IntentionName.OBTAIN_FOOD: IntentionDefinition(
+        pressure=PressureName.HUNGER, label="Get food", meaning="Reduce the person's hunger by eating."),
+    IntentionName.QUENCH_THIRST: IntentionDefinition(
+        pressure=PressureName.THIRST, label="Quench thirst",
+        meaning="Reduce thirst by drinking plentiful non-alcoholic water."),
+    IntentionName.REST: IntentionDefinition(
+        pressure=PressureName.FATIGUE, label="Rest", meaning="Reduce fatigue through a feasible rest activity."),
+    IntentionName.RECREATION: IntentionDefinition(
+        pressure=PressureName.RECREATION, label="Find recreation",
+        meaning="Reduce recreation pressure through a feasible leisure activity."),
+    IntentionName.REDUCE_PERCEIVED_DANGER: IntentionDefinition(
+        pressure=PressureName.DANGER, label="Respond to perceived danger",
+        meaning="Reduce perceived danger through a feasible shelter activity."),
+}
+INTENTION_FOR_PRESSURE = {definition.pressure: intention for intention, definition in INTENTION_DEFINITIONS.items()}
+
+
+def serialize_catalog(catalog):
+    """Serialize enum-keyed, validated definitions for JSON API boundaries."""
+    return {name.value: definition.model_dump(mode="json")
+            for name, definition in catalog.items()}
+
+
+class PersonState(TypedModel):
+    id: str
+    name: str
+    role: Literal["guest", "staff"]
+    staff_profile: StaffProfile | None = None
+    party_code: str | None = None
+    age: int = Field(ge=0, le=120)
+    gender: Literal["female", "male", "nonbinary"]
+    conditions: dict[str, StrictBool] = Field(default_factory=dict)
+    location_id: str
+    known_location_codes: list[str] = Field(default_factory=list)
+    needs: dict[str, NormalizedScalar]
+    traits: dict[str, NormalizedScalar]
+    intention: IntentionName | None = None
+    activity_id: str | None = None
+    pressure_deferrals: dict[PressureName, PressureDeferralState] = Field(default_factory=dict)
+
+    @field_validator("needs")
+    @classmethod
+    def declared_needs_only(cls, values):
+        if not set(values).issubset({item.value for item in PressureName}):
+            raise ValueError("person needs must use declared pressure names")
+        return values
+
+    @field_validator("traits")
+    @classmethod
+    def declared_traits_only(cls, values):
+        if not set(values).issubset({item.value for item in TraitName}):
+            raise ValueError("person traits must use declared trait names")
+        return values
+
+    @model_validator(mode="after")
+    def cooking_skill_is_cook_specific(self):
+        if (TraitName.COOKING_SKILL.value in self.traits
+                and (self.staff_profile is None or self.staff_profile.job_code != StaffJobName.COOK)):
+            raise ValueError("cooking skill is only present on eligible cook profiles")
+        return self
+
+    @field_validator("conditions")
+    @classmethod
+    def declared_conditions_only(cls, values):
+        if not set(values).issubset({item.value for item in ConditionName}):
+            raise ValueError("person conditions must use declared condition names")
+        return values
+
+    @field_validator("known_location_codes")
+    @classmethod
+    def unique_known_locations(cls, values):
+        if len(values) != len(set(values)):
+            raise ValueError("known location codes must be unique")
+        return values
+
+    @model_validator(mode="after")
+    def staff_profile_matches_role(self):
+        if self.role == "staff" and self.staff_profile is None:
+            raise ValueError("staff decision state must include its own staff profile")
+        if self.role == "guest" and self.staff_profile is not None:
+            raise ValueError("guest decision state cannot include a staff profile")
+        if self.role == "staff":
+            profile = self.staff_profile
+            if profile.job_code == StaffJobName.HOTEL_MANAGER:
+                if profile.reports_to is not None:
+                    raise ValueError("hotel manager must not have a direct supervisor")
+            else:
+                if profile.reports_to is None:
+                    raise ValueError("staff decision state must identify its direct supervisor")
+                if profile.reports_to.id == self.id:
+                    raise ValueError("staff member cannot report to themself")
+                expected_supervisor = (StaffJobName.HEAD_CHEF if profile.job_code == StaffJobName.COOK
+                                       else StaffJobName.HOTEL_MANAGER)
+                if profile.reports_to.job_code != expected_supervisor:
+                    raise ValueError("staff direct supervisor does not match the reporting structure")
+        return self
+
+
+class ActivityInterruptionContext(TypedModel):
+    activity_id: str
+    activity_code: ActivityName
+    status: ActivityStatusName
+    stage: ActivityStageName
+    remaining_seconds: StrictInt = Field(ge=0)
+    wait_reason: ActivityWaitReasonName | None = None
+
+
+class MealSeatWaitPolicy(TypedModel):
+    minimum_seconds: StrictInt = Field(gt=0)
+    maximum_seconds: StrictInt = Field(gt=0)
+
+    @model_validator(mode="after")
+    def maximum_exceeds_minimum(self):
+        if self.maximum_seconds < self.minimum_seconds:
+            raise ValueError("maximum seat wait must not be shorter than its minimum")
+        return self
+
+
+MEAL_SEAT_WAIT_POLICY = MealSeatWaitPolicy(minimum_seconds=300, maximum_seconds=1_800)
+
+
+def meal_seat_wait_seconds(patience, policy=MEAL_SEAT_WAIT_POLICY):
+    """Map normalized patience to its finite seat-wait budget using one linear policy."""
+    value = float(patience)
+    if not 0 <= value <= 1:
+        raise ValueError("patience must be normalized between zero and one")
+    policy = MealSeatWaitPolicy.model_validate(policy)
+    span = policy.maximum_seconds - policy.minimum_seconds
+    return policy.minimum_seconds + int(span * value)
+
+
+class MealSeatWaitContext(TypedModel):
+    activity_id: str
+    people_ahead: StrictInt = Field(ge=0)
+    requested_at: StrictInt = Field(ge=0)
+    deadline_at: StrictInt = Field(gt=0)
+    policy: MealSeatWaitPolicy = Field(
+        default_factory=lambda: MEAL_SEAT_WAIT_POLICY.model_copy(deep=True),
+    )
+
+
+class MealSeatWaitOption(TypedModel):
+    id: str
+    kind: Literal["meal_seat_wait"]
+    activity_id: str
+    action: Literal["continue_waiting"]
+    people_ahead: StrictInt = Field(ge=0)
+    deadline_at: StrictInt = Field(gt=0)
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[0] = 0
+
+
+class DecisionOption(TypedModel):
+    id: str
+    kind: str
+    target_location_id: str | None = None
+    service_window: MealWindowName | None = None
+    service_location_code: str | None = None
+    activity_code: str
+    interrupts_activity: "ActivityInterruptionContext | None" = None
+    intention_code: IntentionName
+    setting: str
+    reason: str
+    label: str
+    estimated_duration_seconds: int = Field(ge=0)
+
+    @field_validator("activity_code")
+    @classmethod
+    def declared_activity_only(cls, value):
+        if value not in {item.value for item in ActivityName}:
+            raise ValueError("option activity must use a declared activity name")
+        return value
+
+    @field_validator("setting")
+    @classmethod
+    def declared_setting_only(cls, value):
+        if value not in {item.value for item in SettingName}:
+            raise ValueError("option setting must use a declared setting name")
+        return value
+
+
+class StaffWorkDemandContext(TypedModel):
+    pending_orders: StrictInt = Field(ge=0)
+    orders_in_preparation: StrictInt = Field(ge=0)
+    oldest_wait_seconds: StrictInt = Field(ge=0)
+    free_slots: StrictInt = Field(ge=0)
+    slot_capacity: StrictInt = Field(ge=1, le=6)
+    preparation_seconds: StrictInt = Field(gt=0)
+
+
+class StaffWorkOption(TypedModel):
+    id: str
+    kind: Literal["task"]
+    action: StaffWorkActionName
+    task_id: str
+    task_code: StaffWorkName
+    task_status: StaffWorkStatusName
+    owner_person_id: str | None = None
+    commitment: StaffWorkCommitmentName | None = None
+    meal_demand: StaffWorkDemandContext | None = None
+    remaining_shift_seconds: StrictInt | None = Field(default=None, ge=0)
+    interrupts_activity: "ActivityInterruptionContext | None" = None
+    reason: str
+    label: str
+    estimated_duration_seconds: int = Field(ge=0)
+
+
+class StaffTaskOfferOption(TypedModel):
+    id: str
+    kind: Literal["staff_task_offer"]
+    action: StaffTaskOfferActionName
+    task_id: str
+    task_code: StaffWorkName
+    task_status: StaffWorkStatusName
+    owner_person_id: str | None = None
+    target_person_id: str
+    target_location_id: str
+    target_location_name: str
+    offered_by_person_id: str | None = None
+    offer_expires_at: int | None = Field(default=None, ge=0, strict=True)
+    reason: str
+    label: str
+    estimated_duration_seconds: int = Field(ge=0)
+
+
+class RoomVisitPrompt(TypedModel):
+    request_id: str
+    purpose: StaffWorkName
+    requested_at: int = Field(ge=0)
+    deadline_at: int = Field(gt=0)
+
+    @model_validator(mode="after")
+    def deadline_follows_request(self):
+        if self.deadline_at <= self.requested_at:
+            raise ValueError("room visit response deadline must follow the request")
+        return self
+
+
+class RoomVisitResponseOption(TypedModel):
+    id: str
+    kind: Literal["room_visit_response"]
+    request_id: str
+    action: RoomVisitResponseActionName
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[0] = 0
+
+
+class RoomVisitAccessPrompt(TypedModel):
+    request_id: str
+    task_id: str
+    target_location_id: str
+    deadline_at: int = Field(gt=0)
+    permission_granted: Literal[False] = False
+
+
+class RoomVisitAccessOption(TypedModel):
+    id: str
+    kind: Literal["room_visit_access"]
+    request_id: str
+    action: RoomVisitAccessActionName
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[0] = 0
+
+
+class DecisionPacket(TypedModel):
+    request_id: str
+    contract_id: str
+    contract_version: StrictInt
+    simulation_time: int = Field(ge=0)
+    meal_slot_capacity: StrictInt = Field(ge=1, le=6)
+    meal_preparation_seconds: StrictInt = Field(gt=0)
+    terms: dict[str, str]
+    person: PersonState
+    active_activity: "ActivityInterruptionContext | None" = None
+    meal_seat_wait: MealSeatWaitContext | None = None
+    direct_reports: list[StaffDirectReportContext] = Field(default_factory=list, max_length=20)
+    pressure_definitions: dict[PressureName, PressureDefinition]
+    pressure_deferral_policy: PressureDeferralPolicy
+    meal_service_windows: dict[MealWindowName, MealServiceWindowDefinition] = Field(
+        default_factory=lambda: MEAL_SERVICE_WINDOWS.copy(),
+    )
+    trait_definitions: dict[TraitName, TraitDefinition] = Field(default_factory=dict)
+    condition_definitions: dict[ConditionName, ConditionDefinition] = Field(default_factory=dict)
+    intention_definitions: dict[IntentionName, IntentionDefinition] = Field(default_factory=dict)
+    activity_definitions: dict[ActivityName, ActivityDefinition] = Field(default_factory=dict)
+    setting_definitions: dict[SettingName, SettingDefinition] = Field(default_factory=dict)
+    known_evidence: list[KnownEvidence] = Field(max_length=30)
+    known_understanding: list[KnownUnderstanding] = Field(default_factory=list, max_length=30)
+    staff_work_definitions: dict[StaffWorkName, StaffWorkDefinition] = Field(default_factory=dict)
+    room_visit_requests: list[RoomVisitPrompt] = Field(default_factory=list, max_length=255)
+    room_visit_access: list[RoomVisitAccessPrompt] = Field(default_factory=list, max_length=255)
+    options: list[DecisionOption | PressureDeferralOption | MealSeatWaitOption | StaffWorkOption | StaffTaskOfferOption |
+                  RoomVisitResponseOption | RoomVisitAccessOption] = Field(
+        min_length=1, max_length=255,
+    )
+
+    @model_validator(mode="after")
+    def intention_activity_pairs_are_supported(self):
+        expected_interruption = self.active_activity
+        if expected_interruption is not None:
+            definition = self.activity_definitions.get(expected_interruption.activity_code)
+            interruptible = bool(definition and (
+                definition.interruptible_by_decision
+                or (expected_interruption.status == ActivityStatusName.WAITING_RESOURCE
+                    and expected_interruption.wait_reason in definition.interruptible_wait_reasons)
+            ))
+            if (not interruptible
+                    or self.person.activity_id != expected_interruption.activity_id):
+                raise ValueError("active activity context must identify this person's interruptible activity")
+        seat_wait_options = [option for option in self.options if isinstance(option, MealSeatWaitOption)]
+        if seat_wait_options:
+            option = seat_wait_options[0]
+            wait = self.meal_seat_wait
+            if (len(seat_wait_options) != 1 or wait is None or expected_interruption is None
+                    or expected_interruption.activity_code != ActivityName.EAT
+                    or expected_interruption.status != ActivityStatusName.WAITING_RESOURCE
+                    or expected_interruption.wait_reason != ActivityWaitReasonName.SEATING
+                    or option.activity_id != wait.activity_id
+                    or option.activity_id != expected_interruption.activity_id
+                    or self.person.activity_id != option.activity_id
+                    or option.people_ahead != wait.people_ahead
+                    or option.deadline_at != wait.deadline_at
+                    or wait.deadline_at != wait.requested_at + meal_seat_wait_seconds(
+                        self.person.traits[TraitName.PATIENCE.value], wait.policy)):
+                raise ValueError("continue-waiting option must match this person's active seat wait")
+        elif self.meal_seat_wait is not None:
+            raise ValueError("seat-wait context requires a matching continue-waiting option")
+        visit_request_ids = {request.request_id for request in self.room_visit_requests}
+        if len(visit_request_ids) != len(self.room_visit_requests):
+            raise ValueError("room visit prompt identifiers must be unique within one packet")
+        for option in self.options:
+            if isinstance(option, PressureDeferralOption):
+                activity_options = [candidate for candidate in self.options
+                                    if isinstance(candidate, DecisionOption)]
+                deferral_options = [candidate for candidate in self.options
+                                    if isinstance(candidate, PressureDeferralOption)]
+                if (len(self.options) != 2 or len(deferral_options) != 1 or len(activity_options) != 1
+                        or self.person.needs.get(option.pressure.value, 0)
+                        < self.pressure_definitions[option.pressure].offers_at
+                        or self.person.pressure_deferrals.get(option.pressure, PressureDeferralState()).review_at
+                        not in (None, self.simulation_time)):
+                    raise ValueError("pressure deferral requires exactly two choices and one eligible activity "
+                                     "at a review boundary")
+                definition = self.activity_definitions[ActivityName(activity_options[0].activity_code)]
+                if definition.pressure != option.pressure:
+                    raise ValueError("pressure deferral must match the sole offered activity")
+                if option.review_interval_seconds != pressure_deferral_review_interval(
+                        self.person.pressure_deferrals.get(option.pressure, PressureDeferralState()).repeat_count):
+                    raise ValueError("pressure deferral review interval does not match the codex policy")
+                if option.review_at != self.simulation_time + option.review_interval_seconds:
+                    raise ValueError("pressure deferral review must follow the frozen decision time")
+                continue
+            if isinstance(option, MealSeatWaitOption):
+                continue
+            if isinstance(option, RoomVisitAccessOption):
+                access_ids = {request.request_id for request in self.room_visit_access}
+                if (self.person.role != "staff"
+                        or self.person.staff_profile.job_code != StaffJobName.HOUSEKEEPER
+                        or option.request_id not in access_ids):
+                    raise ValueError("room access choices require this housekeeper's timed-out visit")
+                continue
+            if isinstance(option, RoomVisitResponseOption):
+                if self.person.role != "guest" or option.request_id not in visit_request_ids:
+                    raise ValueError("room visit responses require this guest's own pending request")
+                continue
+            if isinstance(option, StaffWorkOption):
+                definition = self.staff_work_definitions.get(option.task_code)
+                if definition is None:
+                    raise ValueError(f"Task option {option.id!r} has no declared work definition")
+                if self.person.role != "staff" or self.person.staff_profile.job_code not in definition.eligible_jobs:
+                    raise ValueError(f"Task option {option.id!r} is not eligible for this person's job")
+                if option.action == StaffWorkActionName.ACCEPT:
+                    if option.task_status != StaffWorkStatusName.AVAILABLE or option.owner_person_id is not None:
+                        raise ValueError("only unowned available work can be accepted")
+                    expected_commitment = (
+                        StaffWorkCommitmentName.SHIFT_DUTY
+                        if self.person.staff_profile.duty_state in
+                        (StaffDutyStateName.ON_SHIFT, StaffDutyStateName.BREAK_AVAILABLE)
+                        else StaffWorkCommitmentName.VOLUNTARY
+                        if self.person.staff_profile.duty_state == StaffDutyStateName.OFF_SHIFT
+                        else None
+                    )
+                    if expected_commitment is None or option.commitment != expected_commitment:
+                        raise ValueError("work acceptance must distinguish scheduled duty from voluntary help")
+                    expected_remaining = (self.person.staff_profile.remaining_shift_seconds
+                                          if expected_commitment == StaffWorkCommitmentName.SHIFT_DUTY else None)
+                    if option.remaining_shift_seconds != expected_remaining:
+                        raise ValueError("work option remaining shift time must match the frozen staff profile")
+                    if option.interrupts_activity != expected_interruption:
+                        raise ValueError("work acceptance must preserve the frozen activity interruption context")
+                elif option.action in (StaffWorkActionName.RESUME, StaffWorkActionName.RELEASE,
+                                       StaffWorkActionName.DEFER):
+                    if (option.task_status != StaffWorkStatusName.PAUSED
+                            or option.owner_person_id != self.person.id):
+                        raise ValueError("paused work actions are only valid for the owning person")
+                    if option.interrupts_activity is not None:
+                        raise ValueError("paused work responses cannot interrupt another activity")
+                    if option.commitment is not None:
+                        raise ValueError("paused work responses do not carry a new work commitment")
+                else:
+                    raise ValueError("unsupported staff work action")
+                continue
+            if isinstance(option, DecisionOption):
+                required_interruption = (expected_interruption
+                                         if expected_interruption is not None and option.kind != "continue" else None)
+                if option.interrupts_activity != required_interruption:
+                    raise ValueError("activity choices must match the frozen interruption context")
+            if isinstance(option, StaffTaskOfferOption):
+                definition = self.staff_work_definitions.get(option.task_code)
+                if definition is None:
+                    raise ValueError(f"Task offer {option.id!r} has no declared work definition")
+                if self.person.role != "staff" or self.person.staff_profile is None:
+                    raise ValueError("task offers require a staff decision owner")
+                if option.action == StaffTaskOfferActionName.OFFER:
+                    direct_report = next((item for item in self.direct_reports
+                                          if item.id == option.target_person_id), None)
+                    if (option.task_status != StaffWorkStatusName.AVAILABLE
+                            or option.owner_person_id is not None or direct_report is None
+                            or direct_report.job_code not in definition.eligible_jobs
+                            or direct_report.id == self.person.id
+                            or option.offered_by_person_id is not None
+                            or option.offer_expires_at is not None):
+                        raise ValueError("offers require unowned available work and an eligible direct report")
+                elif option.action in (StaffTaskOfferActionName.ACCEPT,
+                                       StaffTaskOfferActionName.DECLINE):
+                    if (option.task_status != StaffWorkStatusName.OFFERED
+                            or option.owner_person_id is not None
+                            or option.target_person_id != self.person.id
+                            or self.person.staff_profile.job_code not in definition.eligible_jobs
+                            or self.person.staff_profile.reports_to is None
+                            or option.offered_by_person_id != self.person.staff_profile.reports_to.id
+                            or option.offer_expires_at is None
+                            or option.offer_expires_at <= self.simulation_time):
+                        raise ValueError("offer responses are only valid for this person's pending offer")
+                else:
+                    raise ValueError("unsupported task offer action")
+                continue
+            intention = self.intention_definitions.get(option.intention_code)
+            if intention is None:
+                raise ValueError(f"Option {option.id!r} has no declared intention definition")
+            activity = self.activity_definitions.get(ActivityName(option.activity_code))
+            if activity is None:
+                raise ValueError(f"Option {option.id!r} has no declared activity definition")
+            if not any(context.role == self.person.role
+                       and SettingName(option.setting) in context.settings
+                       for context in activity.eligible_contexts):
+                raise ValueError(f"Option {option.id!r} is not eligible for this person's role and setting")
+            if activity.pressure != intention.pressure:
+                raise ValueError(
+                    f"Option {option.id!r} activity pressure does not support its intention"
+                )
+            if activity.meal_service is not None:
+                meal = activity.meal_service
+                if self.person.role == "guest":
+                    expected_window = meal_window_at(self.simulation_time)
+                    expected_location = meal.guest_location_code
+                else:
+                    on_break = False
+                    if self.person.staff_profile and self.person.staff_profile.schedule_code:
+                        _, current_duty, _ = staff_duty_context(
+                            self.person.staff_profile.schedule_code, self.simulation_time,
+                        )
+                        on_break = current_duty == StaffDutyStateName.BREAK_AVAILABLE
+                    expected_window = (meal.staff_window
+                                       if (on_break and self.person.staff_profile is not None
+                                           and self.person.staff_profile.duty_state
+                                           == StaffDutyStateName.BREAK_AVAILABLE
+                                           and meal.requires_staff_break)
+                                       else None)
+                    expected_location = meal.staff_location_code
+                    if expected_window is not None:
+                        break_window = self.meal_service_windows.get(MealWindowName.STAFF_BREAK)
+                        schedule = STAFF_SCHEDULE_DEFINITIONS[self.person.staff_profile.schedule_code]
+                        if (break_window is None
+                                or break_window.start_seconds != schedule.break_start_seconds
+                                or break_window.end_seconds != schedule.break_end_seconds):
+                            raise ValueError("staff meal packet must include this person's scheduled break window")
+                actual_location = option.target_location_id or self.person.location_id
+                if (expected_window is None or option.service_window != expected_window
+                        or option.service_location_code != expected_location
+                        or actual_location != expected_location):
+                    raise ValueError(
+                        f"Option {option.id!r} does not match this person's current meal service"
+                    )
+            elif option.service_window is not None or option.service_location_code is not None:
+                raise ValueError(f"Option {option.id!r} includes metadata for a non-meal activity")
+        offer_target_ids = {
+            option.target_person_id for option in self.options
+            if isinstance(option, StaffTaskOfferOption) and option.action == StaffTaskOfferActionName.OFFER
+        }
+        direct_report_ids = [report.id for report in self.direct_reports]
+        if (len(direct_report_ids) != len(set(direct_report_ids))
+                or set(direct_report_ids) != offer_target_ids):
+            raise ValueError("direct-report context must match task offer choices")
+        return self
+
+    @field_validator("meal_slot_capacity")
+    @classmethod
+    def meal_slot_capacity_is_declared(cls, value):
+        if value not in MEAL_SLOT_CAPACITY_VALUES:
+            raise ValueError("meal slot capacity must be a declared experiment value")
+        return value
+
+    @field_validator("meal_preparation_seconds")
+    @classmethod
+    def meal_preparation_duration_is_declared(cls, value):
+        if value not in MEAL_PREPARATION_DURATION_OPTIONS_SECONDS:
+            raise ValueError("meal preparation duration must be a declared experiment value")
+        return value
+
+    @field_validator("contract_id")
+    @classmethod
+    def current_contract_id_only(cls, value):
+        if value != CONTRACT_ID:
+            raise ValueError("Decision packet contract identifier is unsupported")
+        return value
+
+    @field_validator("contract_version")
+    @classmethod
+    def current_contract_version_only(cls, value):
+        if value != CONTRACT_VERSION:
+            raise ValueError("Decision packet contract version is unsupported")
+        return value
+
+
+class ChoiceAnswer(TypedModel):
+    request_id: str
+    option_id: str
+    provider: str
+    model: str | None = None
+    probabilities: dict[str, float] = Field(default_factory=dict)
+    usage: dict = Field(default_factory=dict)

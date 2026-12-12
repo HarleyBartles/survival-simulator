@@ -1,0 +1,554 @@
+from django.db import models
+from django.db.models import F, Q
+
+from world.codex import (ActivityKindName, ActivityStageName, ActivityStatusName, ActivityWaitReasonName,
+                         DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
+                         MealPreparationStatusName,
+                         MealRequestStatusName, MealWindowName, SettingName,
+                         RoomVisitResponseStatusName, RoomVisitStatusName,
+                         StaffJobName, StaffScheduleName, StaffWorkName, StaffWorkStatusName,
+                         STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS)
+from world.knowledge import EVIDENCE_KIND_CHOICES, EVIDENCE_SUBJECT_KIND_CHOICES
+from world.pressures import PRESSURE_DECIMAL_PLACES
+from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER
+from world.scenario_contract import (BOOTSTRAP_RULESET_ID,
+                                     MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
+                                     MEAL_SLOT_CAPACITY_VALUES)
+
+
+def current_bootstrap_ruleset_id():
+    return BOOTSTRAP_RULESET_ID
+
+
+class Run(models.Model):
+    class Status(models.TextChoices):
+        READY = "ready", "Ready"
+        RUNNING = "running", "Running"
+        PAUSED = "paused", "Paused"
+        COMPLETE = "complete", "Complete"
+
+    scenario = models.CharField(max_length=120, default="storm_hotel")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.READY)
+    simulation_time = models.PositiveBigIntegerField(default=64_800)
+    revision = models.PositiveIntegerField(default=0)
+    seed = models.PositiveIntegerField(default=1)
+    bootstrap_ruleset = models.CharField(max_length=80, default=current_bootstrap_ruleset_id)
+    meal_slot_capacity = models.PositiveSmallIntegerField(
+        choices=[(value, str(value)) for value in MEAL_SLOT_CAPACITY_VALUES],
+        default=DEFAULT_MEAL_SLOT_CAPACITY,
+    )
+    meal_preparation_seconds = models.PositiveSmallIntegerField(
+        choices=[(value, str(value)) for value in MEAL_PREPARATION_DURATION_OPTIONS_SECONDS],
+        default=DEFAULT_MEAL_PREPARATION_SECONDS,
+    )
+    provider = models.CharField(
+        max_length=16,
+        choices=[(code.value, definition.label) for code, definition in DECISION_PROVIDER_CATALOG.items()],
+        default=DEFAULT_DECISION_PROVIDER.value,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class Location(models.Model):
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="locations")
+    code = models.CharField(max_length=80)
+    name = models.CharField(max_length=120)
+    floor = models.SmallIntegerField(default=0)
+    x = models.DecimalField(max_digits=7, decimal_places=2)
+    y = models.DecimalField(max_digits=7, decimal_places=2)
+    activities = models.JSONField(default=list)
+    capacities = models.JSONField(default=dict)
+    access_roles = models.JSONField(default=list)
+    known_to_roles = models.JSONField(default=list)
+    party_code = models.CharField(max_length=80, blank=True)
+    setting = models.CharField(max_length=24, choices=[(item.value, item.value) for item in SettingName],
+                               default=SettingName.QUIET_PUBLIC.value)
+    map_geometry = models.JSONField(default=dict)
+    occupant_capacity = models.PositiveSmallIntegerField(default=1)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["run", "code"], name="unique_run_location_code")]
+
+
+class Connection(models.Model):
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="connections")
+    origin = models.ForeignKey(Location, on_delete=models.CASCADE, related_name="outgoing")
+    destination = models.ForeignKey(Location, on_delete=models.CASCADE, related_name="incoming")
+    travel_seconds = models.PositiveIntegerField()
+    door = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["origin", "destination"], name="unique_route_edge")]
+        indexes = [models.Index(fields=["run", "origin"])]
+
+
+class Person(models.Model):
+    class Role(models.TextChoices):
+        GUEST = "guest", "Guest"
+        STAFF = "staff", "Staff"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="people")
+    code = models.CharField(max_length=80)
+    party_code = models.CharField(max_length=80, blank=True)
+    name = models.CharField(max_length=120)
+    role = models.CharField(max_length=16, choices=Role.choices)
+    job_code = models.CharField(max_length=32, null=True, blank=True,
+                                choices=[(job.value, STAFF_JOB_DEFINITIONS[job].title)
+                                         for job in StaffJobName])
+    staff_schedule_code = models.CharField(
+        max_length=32, null=True, blank=True,
+        choices=[(schedule.value, schedule.value.replace("_", " ").title())
+                 for schedule in StaffScheduleName],
+    )
+    supervisor = models.ForeignKey("self", on_delete=models.PROTECT, null=True, blank=True,
+                                   related_name="direct_reports")
+    age = models.PositiveSmallIntegerField()
+    gender = models.CharField(max_length=16)
+    conditions = models.JSONField(default=dict)
+    location = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="occupants")
+    hunger = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
+                                 decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
+    thirst = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
+                                 decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
+    fatigue = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
+                                  decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
+    recreation = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
+                                    decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
+    perceived_danger = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
+                                          decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
+    traits = models.JSONField(default=dict)
+    intention = models.CharField(max_length=120, blank=True)
+    known_location_codes = models.JSONField(default=list)
+    pressure_deferrals = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_person_code"),
+            models.CheckConstraint(
+                condition=(
+                    Q(role="guest", job_code__isnull=True, supervisor__isnull=True)
+                    | Q(role="staff", job_code=StaffJobName.HOTEL_MANAGER.value,
+                        supervisor__isnull=True)
+                    | Q(role="staff", job_code__in=[job.value for job in StaffJobName
+                                                     if job != StaffJobName.HOTEL_MANAGER],
+                        supervisor__isnull=False)
+                ),
+                name="person_role_staff_identity",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(role="guest", staff_schedule_code__isnull=True)
+                    | Q(role="staff", staff_schedule_code__isnull=False,
+                        staff_schedule_code__in=[schedule.value for schedule in StaffScheduleName])
+                ),
+                name="person_role_staff_schedule",
+            ),
+            *[
+                models.CheckConstraint(condition=Q(**{f"{field}__gte": 0, f"{field}__lte": 1}),
+                                       name=f"person_{field}_normalized")
+                for field in ("hunger", "thirst", "fatigue", "recreation", "perceived_danger")
+            ],
+        ]
+
+
+class Activity(models.Model):
+    class Status(models.TextChoices):
+        QUEUED = ActivityStatusName.QUEUED.value, "Queued"
+        RUNNING = ActivityStatusName.RUNNING.value, "Running"
+        WAITING_RESOURCE = ActivityStatusName.WAITING_RESOURCE.value, "Waiting for resource"
+        WAITING_ACCESS = ActivityStatusName.WAITING_ACCESS.value, "Waiting for room access"
+        COMPLETE = ActivityStatusName.COMPLETE.value, "Complete"
+        INTERRUPTED = ActivityStatusName.INTERRUPTED.value, "Interrupted"
+        FAILED = ActivityStatusName.FAILED.value, "Failed"
+        CANCELLED = ActivityStatusName.CANCELLED.value, "Cancelled"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="activities")
+    person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name="activities")
+    kind = models.CharField(max_length=40,
+                            choices=[(item.value, item.value) for item in ActivityKindName])
+    activity_code = models.CharField(max_length=40, blank=True)
+    service_window_code = models.CharField(
+        max_length=24, blank=True,
+        choices=[(item.value, item.value.replace("_", " ").title())
+                 for item in MealWindowName if item != MealWindowName.STAFF_BREAK],
+    )
+    wait_reason = models.CharField(
+        max_length=24, blank=True,
+        choices=[(item.value, item.value.replace("_", " ").title()) for item in ActivityWaitReasonName],
+    )
+    status = models.CharField(max_length=24, choices=Status.choices, default=Status.QUEUED)
+    origin = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="activities_from")
+    target = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="activities_to")
+    route = models.JSONField(default=list)
+    route_index = models.PositiveSmallIntegerField(default=0)
+    stage = models.CharField(max_length=24, default=ActivityStageName.TRAVEL.value)
+    created_sequence = models.PositiveIntegerField()
+    resource_requested_at = models.PositiveBigIntegerField(null=True, blank=True)
+    started_at = models.PositiveBigIntegerField()
+    due_at = models.PositiveBigIntegerField()
+    duration_seconds = models.PositiveIntegerField(default=0)
+    remaining_seconds = models.PositiveIntegerField(default=0)
+    completed_at = models.PositiveBigIntegerField(null=True, blank=True)
+    interrupted_at = models.PositiveBigIntegerField(null=True, blank=True)
+    open_token = models.CharField(max_length=80, null=True, blank=True)
+    causal_decision = models.ForeignKey("DecisionRequest", on_delete=models.SET_NULL,
+                                        null=True, blank=True, related_name="activities")
+    staff_task = models.ForeignKey("StaffTask", on_delete=models.PROTECT, null=True, blank=True,
+                                   related_name="activities")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "open_token"], name="one_open_activity_token_per_run"),
+        ]
+        indexes = [
+            models.Index(fields=["run", "status", "due_at"]),
+            models.Index(fields=["run", "person", "created_sequence"]),
+        ]
+
+
+class StaffTask(models.Model):
+    class Status(models.TextChoices):
+        SCHEDULED = StaffWorkStatusName.SCHEDULED.value, "Scheduled"
+        AVAILABLE = StaffWorkStatusName.AVAILABLE.value, "Available"
+        OFFERED = StaffWorkStatusName.OFFERED.value, "Offered"
+        CLAIMED = StaffWorkStatusName.CLAIMED.value, "Claimed"
+        PAUSED = StaffWorkStatusName.PAUSED.value, "Paused"
+        COMPLETE = StaffWorkStatusName.COMPLETE.value, "Complete"
+        FAILED = StaffWorkStatusName.FAILED.value, "Failed"
+        EXPIRED = StaffWorkStatusName.EXPIRED.value, "Expired"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="staff_tasks")
+    code = models.CharField(max_length=100)
+    template_code = models.CharField(max_length=40,
+                                     choices=[(item.value, item.value) for item in StaffWorkName])
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.SCHEDULED)
+    target = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="staff_tasks")
+    meal_service_location = models.ForeignKey(
+        Location, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="meal_service_tasks",
+    )
+    available_at = models.PositiveBigIntegerField()
+    expires_at = models.PositiveBigIntegerField()
+    owner = models.OneToOneField(Person, on_delete=models.PROTECT, null=True, blank=True,
+                                 related_name="owned_staff_task")
+    offered_by = models.ForeignKey(Person, on_delete=models.PROTECT, null=True, blank=True,
+                                   related_name="offered_staff_tasks")
+    offered_to = models.ForeignKey(Person, on_delete=models.PROTECT, null=True, blank=True,
+                                   related_name="received_staff_task_offers")
+    offer_expires_at = models.PositiveBigIntegerField(null=True, blank=True)
+    causal_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT, null=True, blank=True,
+                                     related_name="staff_tasks")
+    causal_decision = models.ForeignKey("DecisionRequest", on_delete=models.SET_NULL,
+                                        null=True, blank=True, related_name="claimed_staff_tasks")
+    completed_at = models.PositiveBigIntegerField(null=True, blank=True)
+    review_at = models.PositiveBigIntegerField(null=True, blank=True)
+    review_decision = models.ForeignKey("DecisionRequest", on_delete=models.SET_NULL,
+                                        null=True, blank=True, related_name="reviewed_staff_tasks")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_staff_task_code"),
+            models.CheckConstraint(
+                condition=(Q(status__in=[StaffWorkStatusName.CLAIMED.value,
+                                         StaffWorkStatusName.PAUSED.value], owner__isnull=False)
+                           | Q(status__in=[StaffWorkStatusName.SCHEDULED.value,
+                                          StaffWorkStatusName.AVAILABLE.value,
+                                          StaffWorkStatusName.OFFERED.value,
+                                          StaffWorkStatusName.COMPLETE.value,
+                                          StaffWorkStatusName.FAILED.value,
+                                          StaffWorkStatusName.EXPIRED.value], owner__isnull=True)),
+                name="staff_task_owner_matches_status",
+            ),
+            models.CheckConstraint(
+                condition=(Q(status=StaffWorkStatusName.OFFERED.value,
+                             offered_by__isnull=False, offered_to__isnull=False,
+                             offer_expires_at__isnull=False)
+                           | Q(status__in=[StaffWorkStatusName.SCHEDULED.value,
+                                          StaffWorkStatusName.AVAILABLE.value,
+                                          StaffWorkStatusName.CLAIMED.value,
+                                          StaffWorkStatusName.PAUSED.value,
+                                          StaffWorkStatusName.COMPLETE.value,
+                                          StaffWorkStatusName.FAILED.value,
+                                          StaffWorkStatusName.EXPIRED.value],
+                               offered_by__isnull=True, offered_to__isnull=True,
+                               offer_expires_at__isnull=True)),
+                name="staff_task_offer_fields_match_status",
+            ),
+        ]
+        indexes = [models.Index(fields=["run", "status", "available_at"])]
+
+
+class MealRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = MealRequestStatusName.PENDING.value, "Pending"
+        PREPARING = MealRequestStatusName.PREPARING.value, "Preparing"
+        READY = MealRequestStatusName.READY.value, "Ready"
+        SERVED = MealRequestStatusName.SERVED.value, "Served"
+        CANCELLED = MealRequestStatusName.CANCELLED.value, "Cancelled"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="meal_requests")
+    person = models.ForeignKey(Person, on_delete=models.PROTECT, related_name="meal_requests")
+    activity = models.OneToOneField(Activity, on_delete=models.PROTECT, related_name="meal_request")
+    service_location = models.ForeignKey(Location, on_delete=models.PROTECT,
+                                         related_name="meal_requests")
+    service_window = models.CharField(
+        max_length=24,
+        choices=[(item.value, item.value.replace("_", " ").title()) for item in MealWindowName],
+    )
+    requested_at = models.PositiveBigIntegerField()
+    sequence = models.PositiveIntegerField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    causal_decision = models.ForeignKey("DecisionRequest", on_delete=models.SET_NULL,
+                                        null=True, blank=True, related_name="meal_requests")
+    causal_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT,
+                                     related_name="meal_requests")
+    ready_at = models.PositiveBigIntegerField(null=True, blank=True)
+    served_at = models.PositiveBigIntegerField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "sequence"], name="unique_run_meal_request_sequence"),
+            models.CheckConstraint(
+                condition=(Q(status__in=[MealRequestStatusName.READY.value,
+                                         MealRequestStatusName.SERVED.value], ready_at__isnull=False)
+                           | Q(status__in=[MealRequestStatusName.PENDING.value,
+                                          MealRequestStatusName.PREPARING.value,
+                                          MealRequestStatusName.CANCELLED.value], ready_at__isnull=True)),
+                name="meal_request_ready_time_matches_status",
+            ),
+            models.CheckConstraint(
+                condition=(Q(status=MealRequestStatusName.SERVED.value, served_at__isnull=False)
+                           | Q(status__in=[MealRequestStatusName.PENDING.value,
+                                          MealRequestStatusName.PREPARING.value,
+                                          MealRequestStatusName.READY.value,
+                                          MealRequestStatusName.CANCELLED.value], served_at__isnull=True)),
+                name="meal_request_served_time_matches_status",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["run", "status", "requested_at", "sequence"]),
+        ]
+
+
+class MealCookSlot(models.Model):
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="meal_cook_slots")
+    cook = models.ForeignKey(Person, on_delete=models.PROTECT, related_name="meal_cook_slots")
+    slot_number = models.PositiveSmallIntegerField()
+    current_preparation = models.OneToOneField(
+        "MealPreparation", on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="occupied_slot",
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "cook", "slot_number"],
+                                    name="unique_run_cook_meal_slot"),
+            models.CheckConstraint(condition=Q(slot_number__gte=1, slot_number__lte=6),
+                                   name="meal_cook_slot_number_in_range"),
+        ]
+
+
+class MealPreparation(models.Model):
+    class Status(models.TextChoices):
+        PREPARING = MealPreparationStatusName.PREPARING.value, "Preparing"
+        PAUSED = MealPreparationStatusName.PAUSED.value, "Paused"
+        COMPLETE = MealPreparationStatusName.COMPLETE.value, "Complete"
+        FAILED = MealPreparationStatusName.FAILED.value, "Failed"
+        CANCELLED = MealPreparationStatusName.CANCELLED.value, "Cancelled"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="meal_preparations")
+    code = models.CharField(max_length=120)
+    sequence = models.PositiveIntegerField()
+    request = models.OneToOneField(MealRequest, on_delete=models.PROTECT, related_name="preparation")
+    task = models.ForeignKey(StaffTask, on_delete=models.PROTECT, related_name="meal_preparations")
+    slot = models.ForeignKey(MealCookSlot, on_delete=models.PROTECT, related_name="preparations")
+    status = models.CharField(max_length=16, choices=Status.choices)
+    started_at = models.PositiveBigIntegerField()
+    due_at = models.PositiveBigIntegerField(null=True, blank=True)
+    duration_seconds = models.PositiveSmallIntegerField()
+    remaining_seconds = models.PositiveSmallIntegerField()
+    completed_at = models.PositiveBigIntegerField(null=True, blank=True)
+    causal_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT,
+                                     related_name="meal_preparations")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_meal_preparation_code"),
+            models.UniqueConstraint(fields=["run", "sequence"], name="unique_run_meal_preparation_sequence"),
+            models.CheckConstraint(
+                condition=(Q(status=MealPreparationStatusName.COMPLETE.value, completed_at__isnull=False)
+                           | Q(status__in=[MealPreparationStatusName.PREPARING.value,
+                                           MealPreparationStatusName.PAUSED.value,
+                                           MealPreparationStatusName.FAILED.value,
+                                           MealPreparationStatusName.CANCELLED.value],
+                               completed_at__isnull=True)),
+                name="meal_preparation_completion_matches_status",
+            ),
+        ]
+        indexes = [models.Index(fields=["run", "status", "due_at", "sequence"]),
+                   models.Index(fields=["task", "status", "slot"])]
+
+
+class StaffTaskResponse(models.Model):
+    task = models.ForeignKey(StaffTask, on_delete=models.CASCADE, related_name="responses")
+    person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name="staff_task_responses")
+    deferred_until = models.PositiveBigIntegerField()
+    causal_decision = models.ForeignKey("DecisionRequest", on_delete=models.SET_NULL,
+                                        null=True, blank=True, related_name="deferred_staff_tasks")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["task", "person"], name="one_staff_task_response")]
+        indexes = [models.Index(fields=["person", "deferred_until"])]
+
+
+class RoomVisitRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = RoomVisitStatusName.PENDING.value, "Pending"
+        RESOLVED = RoomVisitStatusName.RESOLVED.value, "Resolved"
+        EXPIRED = RoomVisitStatusName.EXPIRED.value, "Expired"
+        CANCELLED = RoomVisitStatusName.CANCELLED.value, "Cancelled"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="room_visit_requests")
+    code = models.CharField(max_length=140)
+    task = models.ForeignKey(StaffTask, on_delete=models.PROTECT, related_name="room_visit_requests")
+    active_task = models.OneToOneField(StaffTask, on_delete=models.PROTECT, null=True, blank=True,
+                                       related_name="+")
+    activity = models.OneToOneField(Activity, on_delete=models.PROTECT, related_name="room_visit_request")
+    requester = models.ForeignKey(Person, on_delete=models.PROTECT, related_name="sent_room_visit_requests")
+    target = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="room_visit_requests")
+    purpose = models.CharField(max_length=40, choices=[(item.value, item.value) for item in StaffWorkName])
+    requested_at = models.PositiveBigIntegerField()
+    deadline_at = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    causal_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT, related_name="room_visit_requests")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_room_visit_code"),
+            models.CheckConstraint(
+                condition=(Q(status=RoomVisitStatusName.PENDING.value, active_task=F("task"))
+                           | Q(status__in=[RoomVisitStatusName.RESOLVED.value,
+                                          RoomVisitStatusName.EXPIRED.value,
+                                          RoomVisitStatusName.CANCELLED.value],
+                               active_task__isnull=True)),
+                name="room_visit_active_task_matches_status",
+            ),
+            models.CheckConstraint(condition=Q(deadline_at__gt=F("requested_at")),
+                                   name="room_visit_deadline_after_request"),
+        ]
+        indexes = [models.Index(fields=["run", "status", "deadline_at"])]
+
+
+class RoomVisitResponse(models.Model):
+    class Status(models.TextChoices):
+        PENDING = RoomVisitResponseStatusName.PENDING.value, "Pending"
+        ALLOWED = RoomVisitResponseStatusName.ALLOWED.value, "Allowed"
+        REFUSED = RoomVisitResponseStatusName.REFUSED.value, "Refused"
+        IGNORED = RoomVisitResponseStatusName.IGNORED.value, "Ignored"
+
+    request = models.ForeignKey(RoomVisitRequest, on_delete=models.CASCADE, related_name="responses")
+    person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name="room_visit_responses")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    responded_at = models.PositiveBigIntegerField(null=True, blank=True)
+    causal_decision = models.ForeignKey("DecisionRequest", on_delete=models.SET_NULL, null=True, blank=True,
+                                        related_name="room_visit_responses")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["request", "person"], name="one_room_visit_response_per_person"),
+            models.CheckConstraint(
+                condition=(Q(status=RoomVisitResponseStatusName.PENDING.value, responded_at__isnull=True)
+                           | Q(status__in=[RoomVisitResponseStatusName.ALLOWED.value,
+                                           RoomVisitResponseStatusName.REFUSED.value,
+                                           RoomVisitResponseStatusName.IGNORED.value],
+                               responded_at__isnull=False)),
+                name="room_visit_response_time_matches_status",
+            ),
+        ]
+        indexes = [models.Index(fields=["person", "status"])]
+
+
+class Boundary(models.Model):
+    class Status(models.TextChoices):
+        FROZEN = "frozen", "Frozen"
+        ANSWERED = "answered", "Answered"
+        APPLIED = "applied", "Applied"
+        STALE = "stale", "Stale"
+        FAILED = "failed", "Failed"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="boundaries")
+    sequence = models.PositiveIntegerField()
+    simulation_time = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.FROZEN)
+    base_revision = models.PositiveIntegerField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["run", "sequence"], name="unique_run_boundary")]
+
+
+class DecisionRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        CLAIMED = "claimed", "Claimed"
+        ANSWERED = "answered", "Answered"
+        FAILED = "failed", "Failed"
+        APPLIED = "applied", "Applied"
+
+    boundary = models.ForeignKey(Boundary, on_delete=models.CASCADE, related_name="decisions")
+    person = models.ForeignKey(Person, on_delete=models.PROTECT, related_name="decisions")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    packet = models.JSONField()
+    reasons = models.JSONField(default=list)
+    causal_event_sequences = models.JSONField(default=list)
+    answer = models.JSONField(null=True, blank=True)
+    provider_evidence = models.JSONField(default=dict)
+    attempt_count = models.PositiveSmallIntegerField(default=0)
+    claim_token = models.CharField(max_length=36, blank=True)
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    error_code = models.CharField(max_length=48, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["boundary", "person"], name="one_decision_per_boundary_person")]
+        indexes = [models.Index(fields=["boundary", "status", "id"])]
+
+
+class Evidence(models.Model):
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="evidence")
+    owner = models.ForeignKey(Person, on_delete=models.CASCADE, related_name="known_evidence")
+    subject_kind = models.CharField(max_length=16, choices=EVIDENCE_SUBJECT_KIND_CHOICES)
+    subject_code = models.CharField(max_length=80)
+    predicate = models.CharField(max_length=80)
+    value = models.JSONField()
+    kind = models.CharField(max_length=16, choices=EVIDENCE_KIND_CHOICES)
+    source = models.CharField(max_length=120)
+    learned_at = models.BigIntegerField()
+    effective_at = models.BigIntegerField()
+    event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT, null=True, blank=True)
+    corrects = models.ForeignKey("self", on_delete=models.RESTRICT, null=True, blank=True,
+                                 related_name="corrections")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=["event", "owner", "subject_kind", "subject_code", "predicate"],
+            name="evidence_event_owner_fact_unique",
+        )]
+        indexes = [
+            models.Index(fields=["run", "owner", "subject_kind", "subject_code", "predicate"]),
+            models.Index(fields=["run", "owner", "learned_at", "id"], name="evidence_asof_idx"),
+        ]
+
+
+class WorldEvent(models.Model):
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="events")
+    sequence = models.PositiveIntegerField()
+    simulation_time = models.BigIntegerField()
+    kind = models.CharField(max_length=80)
+    actors = models.JSONField(default=list)
+    location = models.ForeignKey(Location, on_delete=models.SET_NULL, null=True, blank=True)
+    causal_event_sequence = models.PositiveIntegerField(null=True, blank=True)
+    causal_decision = models.ForeignKey(DecisionRequest, on_delete=models.SET_NULL, null=True, blank=True)
+    payload = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["run", "sequence"], name="unique_run_event")]
+        indexes = [models.Index(fields=["run", "simulation_time", "sequence"])]

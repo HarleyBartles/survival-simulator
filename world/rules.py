@@ -1,0 +1,534 @@
+"""Deterministic eligibility and person-understanding projections."""
+
+import json
+
+from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
+                         DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
+                         CONTRACT_VERSION, INTENTION_DEFINITIONS, INTENTION_FOR_PRESSURE,
+                         PRESSURE_DEFINITIONS, SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS,
+                         meal_window_at, meal_service_windows_for,
+                         PRESSURE_DEFERRAL_POLICY, PressureDeferralOption, PressureDeferralState,
+                         pressure_deferral_review_interval,
+                         LIVE_START,
+                         TRAIT_DEFINITIONS, ActivityInterruptionContext, ActivityName,
+                         ActivityWaitReasonName, MealSeatWaitContext, MealSeatWaitOption,
+                         MealWindowName,
+                         activity_is_interruptible,
+                         DecisionOption, SettingName,
+                         DecisionPacket, PersonState, RoomVisitAccessActionName,
+                         RoomVisitAccessOption, StaffJobName, StaffWorkActionName,
+                          StaffWorkCommitmentName,
+                          RoomVisitResponseActionName, RoomVisitResponseOption, StaffWorkName,
+                          StaffTaskOfferActionName, StaffTaskOfferOption, StaffWorkOption,
+                          StaffWorkStatusName, SettingName, StaffDutyStateName,
+                          staff_work_fits_shift)
+from world.knowledge import (CLAIM_POLICIES, ClaimPredicate, ClaimResolution,
+                             EvidenceCitation, EvidenceRecord,
+                             KnownEvidence, KnownUnderstanding, UnderstandingStatus)
+
+
+def project_knowledge(owner_id, evidence, as_of):
+    """Return this person's evidence available by a simulation-time boundary."""
+    records = [EvidenceRecord.model_validate(item.model_dump() if hasattr(item, "model_dump") else item)
+               for item in evidence]
+    records = [item for item in records if item.owner_id == owner_id and item.learned_at <= as_of]
+    records.sort(key=lambda item: (item.learned_at, item.source, item.subject_id, item.predicate))
+    return [KnownEvidence.model_validate(item.model_dump(exclude={
+        "owner_id", "evidence_id", "correction_of_id"
+    }))
+            for item in records[-30:]]
+
+
+def project_understanding(owner_id, evidence, as_of):
+    """Summarize declared current claims without hiding conflicting sources."""
+    records = [EvidenceRecord.model_validate(item.model_dump() if hasattr(item, "model_dump") else item)
+               for item in evidence]
+    records = [item for item in records if item.owner_id == owner_id and item.learned_at <= as_of]
+    records.sort(key=lambda item: (item.learned_at, item.source, item.subject_id,
+                                   item.predicate, item.evidence_id or 0))
+    superseded = {item.correction_of_id for item in records
+                  if item.correction_of_id is not None}
+    active = [item for item in records if item.evidence_id not in superseded]
+
+    latest_effective = {}
+    for item in active:
+        try:
+            predicate = ClaimPredicate(item.predicate)
+        except ValueError:
+            continue
+        policy = CLAIM_POLICIES.get((item.subject_kind, predicate))
+        if policy is None or policy.resolution != ClaimResolution.LATEST_EFFECTIVE_TIME:
+            continue
+        key = (item.subject_kind, item.subject_id, predicate)
+        latest_effective[key] = max(latest_effective.get(key, item.effective_at), item.effective_at)
+
+    groups = {}
+    for item in active:
+        try:
+            predicate = ClaimPredicate(item.predicate)
+        except ValueError:
+            continue
+        policy = CLAIM_POLICIES.get((item.subject_kind, predicate))
+        if policy is None or policy.resolution != ClaimResolution.LATEST_EFFECTIVE_TIME:
+            continue
+        fact_key = (item.subject_kind, item.subject_id, predicate)
+        if item.effective_at == latest_effective.get(fact_key):
+            key = (*fact_key, item.effective_at)
+            groups.setdefault(key, []).append(item)
+
+    claims = []
+    for (subject_kind, subject_id, predicate, effective_at), sources in sorted(
+            groups.items(), key=lambda group: (group[0][3], group[0][0].value,
+                                                group[0][1], group[0][2].value)):
+        distinct_values = {json_value(item.value) for item in sources}
+        status = (UnderstandingStatus.DISPUTED if len(distinct_values) > 1 else
+                  UnderstandingStatus.CORRECTED if any(item.correction_of_id for item in sources) else
+                  UnderstandingStatus.CONSISTENT)
+        value = sources[0].value if len(distinct_values) == 1 else None
+        claims.append(KnownUnderstanding(
+            subject_kind=subject_kind, subject_id=subject_id, predicate=predicate,
+            effective_at=effective_at, status=status, value=value,
+            evidence=[EvidenceCitation(
+                value=item.value, kind=item.kind, source=item.source, learned_at=item.learned_at,
+                effective_at=item.effective_at, source_event_sequence=item.source_event_sequence,
+                corrects_event_sequence=item.corrects_event_sequence,
+            ) for item in sources],
+        ))
+    return claims
+
+
+def json_value(value):
+    """Return a stable representation for JSON scalar or structured claim values."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _value(item, key):
+    return getattr(item, key) if hasattr(item, key) else item[key]
+
+
+def build_options(person: PersonState, locations: list[dict], *, reachable_location_codes,
+                  simulation_time=LIVE_START, staff_tasks=None, direct_reports=None,
+                  room_visit_requests=None, room_visit_access=None, include_pressure_deferral=True,
+                  current_activity=None, meal_seat_wait=None,
+                  ) -> list[DecisionOption | StaffWorkOption | StaffTaskOfferOption |
+                            RoomVisitResponseOption | RoomVisitAccessOption | MealSeatWaitOption]:
+    """Match pressures to catalogued activities in accessible, reachable spaces."""
+    options = []
+    interruption = (ActivityInterruptionContext.model_validate(current_activity)
+                    if current_activity is not None else None)
+    current_activity_interruptible = bool(interruption and activity_is_interruptible(
+        interruption.activity_code, interruption.status, interruption.wait_reason,
+    ))
+    seat_wait = MealSeatWaitContext.model_validate(meal_seat_wait) if meal_seat_wait else None
+    if seat_wait is not None:
+        options.append(MealSeatWaitOption(
+            id=f"meal-seat-wait:{seat_wait.activity_id}:continue",
+            kind="meal_seat_wait", activity_id=seat_wait.activity_id,
+            action="continue_waiting", people_ahead=seat_wait.people_ahead,
+            deadline_at=seat_wait.deadline_at,
+            reason=(f"You are waiting for a meal seat. {seat_wait.people_ahead} people are ahead of you. "
+                    f"Your patience gives you until simulated second {seat_wait.deadline_at} to wait."),
+            label="Keep waiting for a meal seat", estimated_duration_seconds=0,
+        ))
+    staff_profile = person.staff_profile
+    active_role_work_obligation = bool(
+        person.role == "staff" and staff_profile is not None
+        and staff_profile.duty_state == StaffDutyStateName.ON_SHIFT
+        and any(
+            task.get("status") == StaffWorkStatusName.AVAILABLE.value
+            and task.get("owner_person_id") is None
+            and StaffJobName(staff_profile.job_code) in STAFF_WORK_DEFINITIONS[
+                StaffWorkName(task["template_code"])
+            ].eligible_jobs
+            and staff_profile.schedule_code is not None
+            and staff_work_fits_shift(
+                staff_profile.schedule_code, simulation_time,
+                task.get("travel_seconds", 0),
+                task.get("service_seconds",
+                         STAFF_WORK_DEFINITIONS[StaffWorkName(task["template_code"])].duration_seconds),
+            )
+            for task in staff_tasks or []
+        )
+    )
+    for location in sorted(locations, key=lambda item: item["id"]):
+        try:
+            setting_name = SettingName(location.get("setting"))
+            if setting_name not in SETTING_DEFINITIONS:
+                raise ValueError(setting_name.value)
+        except ValueError as error:
+            raise ValueError(f"Location {location['id']} uses undeclared setting {location.get('setting')!r}") from error
+        declared_activities = []
+        for activity_code in sorted(set(location.get("activities", []))):
+            try:
+                activity_name = ActivityName(activity_code)
+                if activity_name not in ACTIVITY_DEFINITIONS:
+                    raise ValueError(activity_code)
+                declared_activities.append((activity_code, activity_name))
+            except ValueError as error:
+                raise ValueError(f"Location {location['id']} offers undeclared activity {activity_code!r}") from error
+        if location["id"] not in person.known_location_codes:
+            continue
+        if location["id"] not in reachable_location_codes:
+            continue
+        if person.role not in location.get("access_roles", ["guest", "staff"]):
+            continue
+        if (person.role == "guest" and location.get("party_code")
+                and location["party_code"] != person.party_code):
+            continue
+        for activity_code, activity_name in declared_activities:
+            if (interruption is not None and interruption.activity_code == ActivityName.EAT
+                    and interruption.wait_reason == ActivityWaitReasonName.SEATING
+                    and activity_name == ActivityName.EAT):
+                continue
+            definition = ACTIVITY_DEFINITIONS[activity_name]
+            if active_role_work_obligation and not definition.may_precede_due_work:
+                continue
+            meal_service = definition.meal_service
+            service_window = None
+            service_location_code = None
+            if meal_service is not None:
+                if person.role == "guest":
+                    service_window = meal_window_at(simulation_time)
+                    service_location_code = meal_service.guest_location_code
+                    if service_window is None:
+                        continue
+                else:
+                    profile = person.staff_profile
+                    if (profile is None or not meal_service.requires_staff_break
+                            or profile.duty_state != StaffDutyStateName.BREAK_AVAILABLE):
+                        continue
+                    service_window = meal_service.staff_window
+                    service_location_code = meal_service.staff_location_code
+                if location["id"] != service_location_code:
+                    continue
+            if (person.role == "staff" and person.staff_profile is not None
+                    and definition.requires_staff_break_in_staff_space
+                    and setting_name == SettingName.STAFF_ONLY
+                    and person.staff_profile.duty_state == StaffDutyStateName.ON_SHIFT):
+                continue
+            if not any(eligibility.role == person.role and setting_name in eligibility.settings
+                       for eligibility in definition.eligible_contexts):
+                continue
+            same_location = location["id"] == person.location_id
+            if definition.local_only and not same_location:
+                continue
+            pressure_name = definition.pressure
+            deferral = person.pressure_deferrals.get(pressure_name)
+            if deferral is not None and deferral.review_at is not None and deferral.review_at > simulation_time:
+                continue
+            intention_name = INTENTION_FOR_PRESSURE.get(pressure_name)
+            if intention_name is None:
+                raise ValueError(f"No intention is declared for pressure {pressure_name.value!r}")
+            intention = INTENTION_DEFINITIONS[intention_name]
+            threshold = PRESSURE_DEFINITIONS[pressure_name].offers_at
+            pressure = person.needs.get(pressure_name)
+            if pressure is None or not threshold <= pressure <= 1:
+                continue
+            if same_location:
+                label = definition.local_label
+                option_kind = activity_name.value
+                target = None
+            else:
+                label = definition.remote_label.format(location=location["name"])
+                option_kind = "go_to_activity"
+                target = location["id"]
+            setting = setting_name.value
+            setting_definition = SETTING_DEFINITIONS[setting_name]
+            label = f"{label} ({setting_definition.meaning})"
+            continuing = (interruption is not None and current_activity_interruptible
+                          and interruption.activity_code == activity_name
+                          and same_location)
+            if continuing:
+                option_kind = "continue"
+            interrupts_activity = interruption if interruption is not None and not continuing else None
+            interruption_reason = (f" Selecting this interrupts your current {interruption.activity_code.value} "
+                                   f"activity and preserves {interruption.remaining_seconds} seconds remaining."
+                                   if interrupts_activity is not None else "")
+            meal_reason = ""
+            if service_window is not None:
+                window = meal_service_windows_for(person).get(service_window)
+                if window is None:
+                    raise ValueError(f"No meal service window is defined for {service_window.value!r}")
+                if service_window == MealWindowName.STAFF_BREAK:
+                    meal_reason = f"; this is the {window.label.lower()}"
+                else:
+                    meal_reason = (f"; the {window.label.lower()} window is open until "
+                                   f"{window.end_seconds // 3600:02}:"
+                                   f"{window.end_seconds % 3600 // 60:02}")
+            options.append(DecisionOption(
+                id=(f"continue:{interruption.activity_id}" if continuing else
+                    f"{activity_name.value}:{target or location['id']}"),
+                kind=option_kind,
+                target_location_id=target,
+                service_window=service_window,
+                service_location_code=service_location_code,
+                activity_code=activity_name.value,
+                interrupts_activity=interrupts_activity,
+                intention_code=intention_name,
+                setting=setting,
+                reason=(f"{pressure_name.value} pressure is {pressure:.2f}, meeting threshold {threshold:.2f}; "
+                        f"{activity_name.value} is offered in the {setting} setting at {location['name']}, "
+                        f"which this person knows and can reach and access; it pursues "
+                        f"{intention.label.lower()}"
+                        + meal_reason
+                        + interruption_reason),
+                label=label,
+                estimated_duration_seconds=definition.duration_seconds,
+            ))
+    task_options = []
+    if person.role == "staff" and person.staff_profile is not None:
+        locations_by_code = {location["id"]: location for location in locations}
+        owns_paused_task = any(
+            task["status"] == StaffWorkStatusName.PAUSED.value
+            and task.get("owner_person_id") == person.id
+            for task in staff_tasks or []
+        )
+        for task in sorted(staff_tasks or [], key=lambda item: item["code"]):
+            task_code = StaffWorkName(task["template_code"])
+            definition = STAFF_WORK_DEFINITIONS[task_code]
+            if person.staff_profile.job_code not in definition.eligible_jobs:
+                continue
+            target = locations_by_code.get(task["target_location_id"])
+            if (target is None or task["target_location_id"] not in reachable_location_codes
+                    or task["target_location_id"] not in person.known_location_codes
+                    or person.role not in target.get("access_roles", ["guest", "staff"])):
+                continue
+            status = StaffWorkStatusName(task["status"])
+            owner_id = task.get("owner_person_id")
+            actions = []
+            task_service_seconds = task.get("service_seconds", definition.duration_seconds)
+            task_travel_seconds = task.get("travel_seconds", 0)
+            duty_state = person.staff_profile.duty_state
+            task_fits_shift = (
+                duty_state == StaffDutyStateName.ON_SHIFT
+                and person.staff_profile.schedule_code is not None
+                and staff_work_fits_shift(person.staff_profile.schedule_code, simulation_time,
+                                          task_travel_seconds, task_service_seconds)
+            )
+            can_volunteer = (
+                duty_state == StaffDutyStateName.OFF_SHIFT
+                and task.get("expires_at", simulation_time) > simulation_time
+            )
+            can_fit_shift = task_fits_shift or can_volunteer
+            can_interrupt = interruption is None or current_activity_interruptible
+            if (status == StaffWorkStatusName.AVAILABLE and owner_id is None and not owns_paused_task
+                    and can_fit_shift and can_interrupt):
+                actions = [StaffWorkActionName.ACCEPT]
+            elif status == StaffWorkStatusName.PAUSED and owner_id == person.id:
+                actions = ([StaffWorkActionName.RESUME] if can_fit_shift else [])
+                actions.append(StaffWorkActionName.RELEASE)
+                if not options:
+                    actions.append(StaffWorkActionName.DEFER)
+            elif (status == StaffWorkStatusName.OFFERED
+                  and task.get("offered_to_person_id") == person.id
+                  and task.get("offer_expires_at") is not None
+                  and task["offer_expires_at"] > 0):
+                actions = ([StaffTaskOfferActionName.DECLINE] if owns_paused_task or not can_fit_shift
+                           or interruption is not None else
+                           [StaffTaskOfferActionName.ACCEPT, StaffTaskOfferActionName.DECLINE])
+            for action in actions:
+                if isinstance(action, StaffTaskOfferActionName):
+                    target_location_name = task["target_location_name"]
+                    task_options.append(StaffTaskOfferOption(
+                        id=f"task-offer:{task['code']}:{action.value}", kind="staff_task_offer",
+                        action=action, task_id=task["code"], task_code=task_code,
+                        task_status=status, owner_person_id=None, target_person_id=person.id,
+                        target_location_id=task["target_location_id"],
+                        target_location_name=target_location_name,
+                        offered_by_person_id=task.get("offered_by_person_id"),
+                        offer_expires_at=task.get("offer_expires_at"),
+                        reason=(f"Your direct supervisor offered this {definition.meaning} task at "
+                                f"{target_location_name}; the offer expires at simulated second "
+                                f"{task['offer_expires_at']}."),
+                        label=f"{action.value.title()}: {definition.meaning} at {target_location_name}",
+                        estimated_duration_seconds=task_travel_seconds + task_service_seconds,
+                    ))
+                    continue
+                duty_reason = (
+                    " You are on shift and this suitable work is currently due, so it takes priority over leisure."
+                    if active_role_work_obligation and action == StaffWorkActionName.ACCEPT else ""
+                )
+                meal_demand = task.get("meal_demand")
+                demand_reason = (
+                    f" There are {meal_demand['pending_orders']} unassigned meal orders and "
+                    f"{meal_demand['orders_in_preparation']} already in preparation; this cook has "
+                    f"{meal_demand['free_slots']} of {meal_demand['slot_capacity']} slots free. "
+                    f"Each order takes {meal_demand['preparation_seconds']} simulated seconds, and the oldest "
+                    f"unassigned order has waited {meal_demand['oldest_wait_seconds']} seconds."
+                    if meal_demand else ""
+                )
+                task_options.append(StaffWorkOption(
+                    id=f"task:{task['code']}:{action.value}", kind="task", action=action,
+                    task_id=task["code"], task_code=task_code, task_status=status,
+                    owner_person_id=owner_id,
+                    commitment=(StaffWorkCommitmentName.SHIFT_DUTY
+                                if action == StaffWorkActionName.ACCEPT
+                                and duty_state == StaffDutyStateName.ON_SHIFT else
+                                StaffWorkCommitmentName.VOLUNTARY
+                                if action == StaffWorkActionName.ACCEPT and can_volunteer else None),
+                    meal_demand=meal_demand,
+                    remaining_shift_seconds=(person.staff_profile.remaining_shift_seconds
+                                             if person.staff_profile.duty_state == StaffDutyStateName.ON_SHIFT
+                                             else None),
+                    interrupts_activity=(interruption if action == StaffWorkActionName.ACCEPT
+                                         and interruption is not None else None),
+                    reason=(f"{definition.meaning} This task is {status.value}, targets the "
+                            f"{task['target_location_id']}, and is eligible for the {task_code.value} job group."
+                            + demand_reason
+                            + (" Accepting is voluntary and does not count toward scheduled coverage."
+                               if action == StaffWorkActionName.ACCEPT and can_volunteer else "")
+                            + duty_reason
+                            + (f" Accepting it interrupts your current {interruption.activity_code.value} "
+                               f"activity and preserves {interruption.remaining_seconds} seconds remaining."
+                               if action == StaffWorkActionName.ACCEPT and interruption is not None else "")),
+                    label={StaffWorkActionName.ACCEPT: (
+                              f"Volunteer: {definition.meaning}" if can_volunteer
+                              else f"Accept: {definition.meaning}"),
+                           StaffWorkActionName.RESUME: f"Resume: {definition.meaning}",
+                           StaffWorkActionName.RELEASE: f"Release: {definition.meaning}",
+                           StaffWorkActionName.DEFER: f"Defer: {definition.meaning}"}[action],
+                    estimated_duration_seconds=task_travel_seconds + task_service_seconds,
+                ))
+        reports = sorted(direct_reports or [], key=lambda item: _value(item, "id"))
+        for task in sorted(staff_tasks or [], key=lambda item: item["code"]):
+            if (task["status"] != StaffWorkStatusName.AVAILABLE.value
+                    or task.get("owner_person_id") is not None):
+                continue
+            task_code = StaffWorkName(task["template_code"])
+            definition = STAFF_WORK_DEFINITIONS[task_code]
+            if person.staff_profile.duty_state == StaffDutyStateName.OFF_SHIFT:
+                continue
+            for report in reports:
+                report_id = _value(report, "id")
+                report_job = StaffJobName(_value(report, "job_code"))
+                if (report_job not in definition.eligible_jobs or report_id == person.id
+                        or ("eligible_task_codes" in report
+                            and task["code"] not in report["eligible_task_codes"])):
+                    continue
+                target_location_name = task["target_location_name"]
+                task_options.append(StaffTaskOfferOption(
+                    id=f"task-offer:{task['code']}:offer:{report_id}", kind="staff_task_offer",
+                    action=StaffTaskOfferActionName.OFFER, task_id=task["code"], task_code=task_code,
+                    task_status=StaffWorkStatusName.AVAILABLE, owner_person_id=None,
+                    target_person_id=report_id,
+                    target_location_id=task["target_location_id"],
+                    target_location_name=target_location_name,
+                    reason=(f"{definition.meaning} This task is available at {target_location_name} and "
+                            f"{_value(report, 'name')} is a direct report whose job is eligible for this work."),
+                    label=f"Offer {definition.meaning} at {target_location_name} to {_value(report, 'name')}",
+                    estimated_duration_seconds=report.get("report_estimates", {}).get(
+                        task["code"], definition.duration_seconds),
+                ))
+    options.extend(task_options)
+    if person.role == "guest":
+        for visit in sorted(room_visit_requests or [], key=lambda item: item["request_id"]):
+            purpose = StaffWorkName(visit["purpose"])
+            purpose_text = STAFF_WORK_DEFINITIONS[purpose].meaning
+            reason = ("Hotel housekeeping requests permission to enter this room. "
+                      f"Stated purpose: {purpose_text}")
+            for action, label in (
+                (RoomVisitResponseActionName.ALLOW, "Allow the housekeeping visit"),
+                (RoomVisitResponseActionName.REFUSE, "Refuse the housekeeping visit"),
+                (RoomVisitResponseActionName.IGNORE, "Ignore the knock"),
+            ):
+                options.append(RoomVisitResponseOption(
+                    id=f"room-visit:{visit['request_id']}:{action.value}",
+                    kind="room_visit_response", request_id=visit["request_id"], action=action,
+                    reason=reason, label=label, estimated_duration_seconds=0,
+                ))
+    if (person.role == "staff" and person.staff_profile
+            and person.staff_profile.job_code == StaffJobName.HOUSEKEEPER):
+        for visit in sorted(room_visit_access or [], key=lambda item: item["request_id"]):
+            reason = ("The response window ended without permission to enter. "
+                      "This does not say whether an occupant responded. "
+                      "Room occupancy is still unknown until the housekeeper uses the work key.")
+            for action, label in (
+                (RoomVisitAccessActionName.USE_KEY, "Use the work key"),
+                (RoomVisitAccessActionName.LEAVE, "Leave this room for now"),
+            ):
+                options.append(RoomVisitAccessOption(
+                    id=f"room-visit:{visit['request_id']}:{action.value}",
+                    kind="room_visit_access", request_id=visit["request_id"], action=action,
+                    reason=reason, label=label, estimated_duration_seconds=0,
+                ))
+    if include_pressure_deferral and len(options) == 1 and isinstance(options[0], DecisionOption):
+        activity_option = options[0]
+        activity = ACTIVITY_DEFINITIONS[ActivityName(activity_option.activity_code)]
+        pressure = activity.pressure
+        prior_deferral = person.pressure_deferrals.get(pressure, PressureDeferralState())
+        review_interval = pressure_deferral_review_interval(prior_deferral.repeat_count)
+        review_at = simulation_time + review_interval
+        pressure_value = person.needs[pressure.value]
+        options.append(PressureDeferralOption(
+            id=f"pressure-deferral:{pressure.value}", kind="pressure_deferral",
+            pressure=pressure, review_at=review_at, review_interval_seconds=review_interval,
+            reason=(f"{pressure.value} pressure is {pressure_value:.2f}; meeting the offer threshold makes "
+                    f"{activity_option.activity_code} available, but does not require it. You can keep your "
+                    f"current activity and location and reconsider at simulated second {review_at}."),
+            label=f"Defer {pressure.value} and reconsider in {review_interval // 60} minutes",
+            estimated_duration_seconds=0,
+        ))
+    return options
+
+
+def build_packet(request_id, simulation_time, person, locations, evidence, *,
+                 reachable_location_codes, current_evidence=None, staff_tasks=None,
+                 direct_reports=None, room_visit_requests=None, room_visit_access=None,
+                 current_activity=None, meal_seat_wait=None,
+                 meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
+                 meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS):
+    options = build_options(person, locations, reachable_location_codes=reachable_location_codes,
+                            simulation_time=simulation_time,
+                            staff_tasks=staff_tasks, direct_reports=direct_reports,
+                            room_visit_requests=room_visit_requests,
+                            room_visit_access=room_visit_access, current_activity=current_activity,
+                            meal_seat_wait=meal_seat_wait)
+    if not options:
+        raise ValueError("a person without an eligible opportunity has no decision packet")
+    offered_report_ids = {
+        option.target_person_id for option in options
+        if isinstance(option, StaffTaskOfferOption) and option.action == StaffTaskOfferActionName.OFFER
+    }
+    offered_reports = [{"id": _value(report, "id"), "name": _value(report, "name"),
+                        "job_code": _value(report, "job_code")} for report in (direct_reports or [])
+                       if _value(report, "id") in offered_report_ids]
+    return DecisionPacket(
+        request_id=request_id,
+        contract_id=CONTRACT_ID,
+        contract_version=CONTRACT_VERSION,
+        simulation_time=simulation_time,
+        terms=CODEX,
+        person=person,
+        active_activity=(ActivityInterruptionContext.model_validate(current_activity)
+                         if current_activity is not None else None),
+        meal_seat_wait=(MealSeatWaitContext.model_validate(meal_seat_wait)
+                        if meal_seat_wait is not None else None),
+        pressure_definitions=PRESSURE_DEFINITIONS,
+        pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
+        meal_service_windows=meal_service_windows_for(person),
+        trait_definitions=TRAIT_DEFINITIONS,
+        meal_slot_capacity=meal_slot_capacity,
+        meal_preparation_seconds=meal_preparation_seconds,
+        condition_definitions=CONDITION_DEFINITIONS,
+        intention_definitions={option.intention_code: INTENTION_DEFINITIONS[option.intention_code]
+                               for option in options if isinstance(option, DecisionOption)},
+        activity_definitions={
+            activity: ACTIVITY_DEFINITIONS[activity]
+            for activity in ({ActivityName(option.activity_code) for option in options
+                              if isinstance(option, DecisionOption)}
+                             | ({ActivityInterruptionContext.model_validate(current_activity).activity_code}
+                                if current_activity is not None else set()))
+        },
+        setting_definitions={SettingName(option.setting): SETTING_DEFINITIONS[SettingName(option.setting)]
+                             for option in options if isinstance(option, DecisionOption)},
+        staff_work_definitions={option.task_code: STAFF_WORK_DEFINITIONS[option.task_code]
+                                for option in options if isinstance(option, (StaffWorkOption,
+                                                                            StaffTaskOfferOption))},
+        direct_reports=offered_reports,
+        room_visit_requests=room_visit_requests or [],
+        room_visit_access=room_visit_access or [],
+        known_evidence=project_knowledge(person.id, evidence, as_of=simulation_time),
+        known_understanding=project_understanding(
+            person.id, evidence if current_evidence is None else current_evidence, as_of=simulation_time),
+        options=options,
+    )

@@ -1,0 +1,566 @@
+"""Seeded storm-hotel scenario and its no-Jev SimPy bootstrap."""
+
+import random
+import secrets
+from collections import defaultdict
+from heapq import heappop, heappush
+from dataclasses import dataclass
+
+from django.db import transaction
+from faker import Faker
+
+from world.bootstrap import EVENT as BOOTSTRAP_EVENT, simulate_bootstrap_day
+from world.codex import (ActivityName, DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
+                         StaffDutyStateName, StaffJobName, StaffScheduleName, StaffShiftName,
+                         TraitName,
+                         STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
+                         StaffWorkEventName, StaffWorkName,
+                         StaffWorkCreationModeName,
+                         STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS, StaffWorkStatusName,
+                         StaffWorkTargetScopeName, staff_duty_context)
+from world.models import Connection, Evidence, Location, MealCookSlot, Person, Run, StaffTask, WorldEvent
+from world.meal_capacity import (normalize_meal_preparation_seconds,
+                                 normalize_meal_slot_capacity, seeded_cooking_skill)
+from world.map_layout import doorway_between, grid_capacity
+from world.knowledge import EvidenceKind
+from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER, DecisionProviderCode
+from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START, STAFF_SERVICE_COVERAGE_WINDOWS,
+                                    STORM_START, STORM_START_EVENT_KEY)
+
+
+START_TIME = LIVE_START
+STORM_TIME = STORM_START
+FLOOR_COUNT = 3
+MAX_PERSON_COUNT = 100
+
+
+@dataclass(frozen=True)
+class StaffRosterMember:
+    code: str
+    job_code: StaffJobName
+    schedule_code: StaffScheduleName
+    gender: str
+    post_code: str
+    supervisor_code: str | None
+
+
+STAFF_ROSTER = (
+    StaffRosterMember("staff-manager", StaffJobName.HOTEL_MANAGER,
+                      StaffScheduleName.DAY_MANAGER, "male", "manager-office", None),
+    StaffRosterMember("staff-reception", StaffJobName.RECEPTIONIST,
+                      StaffScheduleName.DAY_RECEPTIONIST, "female", "reception", "staff-manager"),
+    StaffRosterMember("staff-reception-2", StaffJobName.RECEPTIONIST,
+                      StaffScheduleName.OVERNIGHT_RECEPTIONIST, "male", "reception", "staff-manager"),
+    StaffRosterMember("staff-housekeeping", StaffJobName.HOUSEKEEPER,
+                      StaffScheduleName.DAY_HOUSEKEEPER, "male", "corridor-f0", "staff-manager"),
+    StaffRosterMember("staff-security-1", StaffJobName.SECURITY_OFFICER,
+                      StaffScheduleName.DAY_SECURITY, "male", "security-post", "staff-manager"),
+    StaffRosterMember("staff-security-2", StaffJobName.SECURITY_OFFICER,
+                      StaffScheduleName.OVERNIGHT_SECURITY, "female", "lobby", "staff-manager"),
+    StaffRosterMember("staff-head-chef", StaffJobName.HEAD_CHEF,
+                      StaffScheduleName.DAY_HEAD_CHEF, "female", "kitchen", "staff-manager"),
+    StaffRosterMember("staff-cook-1", StaffJobName.COOK,
+                      StaffScheduleName.DAY_COOK_EARLY, "male", "kitchen", "staff-head-chef"),
+    StaffRosterMember("staff-cook-2", StaffJobName.COOK,
+                      StaffScheduleName.DAY_COOK_LATE, "female", "kitchen", "staff-head-chef"),
+    StaffRosterMember("staff-cook-3", StaffJobName.COOK,
+                      StaffScheduleName.OVERNIGHT_COOK_EARLY, "male", "kitchen", "staff-head-chef"),
+    StaffRosterMember("staff-cook-4", StaffJobName.COOK,
+                      StaffScheduleName.OVERNIGHT_COOK_LATE, "female", "kitchen", "staff-head-chef"),
+)
+STAFF_COUNT = len(STAFF_ROSTER)
+MINIMUM_PERSON_COUNT = STAFF_COUNT + 1
+
+
+def validate_staff_roster(roster=STAFF_ROSTER):
+    by_code = {member.code: member for member in roster}
+    if len(by_code) != len(roster):
+        raise ValueError("staff roster person codes must be unique")
+    if any(member.job_code not in STAFF_JOB_DEFINITIONS for member in roster):
+        raise ValueError("staff roster contains an unknown job code")
+    if any(member.schedule_code not in STAFF_SCHEDULE_DEFINITIONS for member in roster):
+        raise ValueError("staff roster contains an unknown schedule code")
+    if len({member.schedule_code for member in roster}) != len(roster):
+        raise ValueError("each staff member must have a person-specific schedule code")
+    for member in roster:
+        if STAFF_SCHEDULE_DEFINITIONS[member.schedule_code].job_code != member.job_code:
+            raise ValueError(f"staff schedule does not match the job for {member.code}")
+    shift_counts = {shift: sum(STAFF_SCHEDULE_DEFINITIONS[member.schedule_code].shift == shift
+                               for member in roster)
+                    for shift in StaffShiftName}
+    if shift_counts != {StaffShiftName.DAY: 7, StaffShiftName.OVERNIGHT: 4}:
+        raise ValueError("staff roster must cover seven day and four overnight schedules")
+    managers = [member for member in roster if member.job_code == StaffJobName.HOTEL_MANAGER]
+    if len(managers) != 1 or managers[0].supervisor_code is not None:
+        raise ValueError("staff roster must have one unsupervised hotel manager")
+    for member in roster:
+        if member is managers[0]:
+            continue
+        supervisor = by_code.get(member.supervisor_code)
+        if supervisor is None:
+            raise ValueError(f"staff supervisor is missing for {member.code}")
+        if member.supervisor_code == member.code:
+            raise ValueError(f"staff member cannot supervise themself: {member.code}")
+    for member in roster:
+        seen = set()
+        current = member
+        while current.supervisor_code is not None:
+            if current.code in seen:
+                raise ValueError("staff reporting graph cannot contain a cycle")
+            seen.add(current.code)
+            current = by_code.get(current.supervisor_code)
+            if current is None:
+                raise ValueError("staff supervisor is missing from the roster")
+    for member in roster:
+        if member is managers[0]:
+            continue
+        supervisor = by_code[member.supervisor_code]
+        expected_supervisor = (StaffJobName.HEAD_CHEF if member.job_code == StaffJobName.COOK
+                               else StaffJobName.HOTEL_MANAGER)
+        if supervisor.job_code != expected_supervisor:
+            raise ValueError(f"invalid direct supervisor for {member.code}")
+    for _, (window_start, window_end) in STAFF_SERVICE_COVERAGE_WINDOWS:
+        on_shift_cooks = []
+        for member in roster:
+            definition = STAFF_SCHEDULE_DEFINITIONS[member.schedule_code]
+            if member.job_code != StaffJobName.COOK:
+                continue
+            shift = STAFF_SHIFT_DEFINITIONS[definition.shift]
+            shift_covers_window = (shift.start_seconds < shift.end_seconds
+                                   and shift.start_seconds <= window_start
+                                   and shift.end_seconds >= window_end)
+            shift_covers_window |= (shift.start_seconds > shift.end_seconds
+                                    and (window_start >= shift.start_seconds
+                                         or window_end <= shift.end_seconds))
+            break_overlaps_window = (definition.break_start_seconds < window_end
+                                     and definition.break_end_seconds > window_start)
+            if shift_covers_window and not break_overlaps_window:
+                on_shift_cooks.append(member)
+        if not on_shift_cooks:
+            raise ValueError("staff schedules leave a meal-service window without an available cook")
+    return roster
+
+
+def _event(run, spec, sequence_by_key, locations):
+    payload = dict(spec["payload"])
+    presence_cause_key = payload.pop("presence_cause_key", None)
+    if presence_cause_key is not None:
+        payload["presence_cause_event_sequence"] = sequence_by_key[presence_cause_key]
+    for key_name, sequence_name in (
+            ("request_id", "request_event_sequence"),
+            ("activity_started_key", "activity_started_event_sequence"),
+            ("meal_request_key", "meal_request_event_sequence"),
+            ("preparation_completion_key", "preparation_completion_event_sequence")):
+        event_key = payload.pop(key_name, None)
+        if event_key is not None:
+            payload[sequence_name] = sequence_by_key[event_key]
+    for key_name, sequence_name in (
+            ("meal_request_keys", "meal_request_event_sequences"),
+            ("preparation_request_keys", "preparation_request_event_sequences")):
+        event_keys = payload.pop(key_name, None)
+        if event_keys is not None:
+            payload[sequence_name] = [sequence_by_key[event_key] for event_key in event_keys]
+    return WorldEvent(
+        run=run,
+        sequence=sequence_by_key[spec["key"]],
+        simulation_time=spec["time"],
+        kind=spec["kind"],
+        actors=spec["actors"],
+        location=locations.get(spec.get("location")),
+        causal_event_sequence=sequence_by_key.get(spec.get("causal_key")),
+        payload=payload,
+    )
+
+
+def _ordered_event_specs(event_specs):
+    """Order events by time, preserving causal parents before same-time children."""
+    by_key = {item["key"]: item for item in event_specs}
+    if len(by_key) != len(event_specs):
+        raise ValueError("Bootstrap event keys must be unique")
+    for item in event_specs:
+        causal_key = item.get("causal_key")
+        if causal_key is not None and causal_key not in by_key:
+            raise ValueError(f"Bootstrap event {item['key']!r} has unknown cause {causal_key!r}")
+
+    by_time = defaultdict(list)
+    for item in event_specs:
+        by_time[item["time"]].append(item)
+
+    ordered = []
+    event_time = {item["key"]: item["time"] for item in event_specs}
+    for item in event_specs:
+        causal_key = item.get("causal_key")
+        if causal_key is not None and event_time[causal_key] > item["time"]:
+            raise ValueError(f"Bootstrap event {item['key']!r} precedes its cause {causal_key!r}")
+
+    for time_at in sorted(by_time):
+        group = by_time[time_at]
+        group_keys = {item["key"] for item in group}
+        remaining = {item["key"]: item for item in group}
+        children = defaultdict(list)
+        ready = []
+        for item in group:
+            causal_key = item.get("causal_key")
+            if causal_key in group_keys:
+                children[causal_key].append(item["key"])
+            else:
+                heappush(ready, (item.get("priority", 2), item["key"]))
+        while ready:
+            _, item_key = heappop(ready)
+            item = remaining.pop(item_key)
+            ordered.append(item)
+            for child_key in children[item_key]:
+                child = remaining[child_key]
+                heappush(ready, (child.get("priority", 2), child_key))
+        if remaining:
+            raise ValueError(f"Bootstrap events at {time_at} contain a causal cycle")
+    return ordered
+
+
+@transaction.atomic
+def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
+                           meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
+                           meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS):
+    validate_staff_roster()
+    if not MINIMUM_PERSON_COUNT <= person_count <= MAX_PERSON_COUNT:
+        raise ValueError(f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_PERSON_COUNT}")
+    if seed is None:
+        seed = secrets.randbits(31)
+    if type(seed) is not int or not 0 <= seed < 2**31:
+        raise ValueError("seed must be an integer from 0 through 2147483647")
+    if provider is None:
+        provider = DEFAULT_DECISION_PROVIDER.value
+    if not isinstance(provider, str):
+        raise ValueError("provider must be selected from the decision provider catalog")
+    try:
+        provider = DecisionProviderCode(provider).value
+    except ValueError:
+        raise ValueError("provider must be selected from the decision provider catalog") from None
+    if provider not in {code.value for code in DECISION_PROVIDER_CATALOG}:
+        raise ValueError("provider must be selected from the decision provider catalog")
+    meal_slot_capacity = normalize_meal_slot_capacity(meal_slot_capacity)
+    meal_preparation_seconds = normalize_meal_preparation_seconds(meal_preparation_seconds)
+    run = Run.objects.create(seed=seed, provider=provider,
+                             meal_slot_capacity=meal_slot_capacity,
+                             meal_preparation_seconds=meal_preparation_seconds,
+                             simulation_time=START_TIME,
+                             bootstrap_ruleset=BOOTSTRAP_RULESET_ID)
+    rng = random.Random(seed)
+    fake = Faker("en_US")
+    fake.seed_instance(seed)
+
+    location_specs = [
+        ("lobby", "Lobby", 0, 800, 400, 300, 200, 100, ["read"], {}, ["guest", "staff"], "", "quiet_public"),
+        ("reception", "Reception", 0, 850, 250, 200, 150, 20, [], {}, ["guest", "staff"], "", "quiet_public"),
+        ("manager-office", "Manager's office", 0, 1050, 250, 220, 150, 8, [], {}, ["staff"], "", "staff_only"),
+        ("staff-room", "Staff room", 0, 600, 250, 250, 150, 12,
+         ["eat", "read", "watch_tv", "rest", ActivityName.DRINK_WATER.value],
+         {"eat": 4, "read": 4, "watch_tv": 4, "rest": 4, ActivityName.DRINK_WATER.value: 12},
+         ["staff"], "", "staff_only"),
+        ("kitchen", "Kitchen", 0, 600, 0, 250, 250, 24, [ActivityName.DRINK_WATER.value],
+         {ActivityName.DRINK_WATER.value: 24},
+         ["staff"], "", "staff_only"),
+        ("security-post", "Security post", 0, 500, 540, 300, 150, 12, [ActivityName.DRINK_WATER.value],
+         {ActivityName.DRINK_WATER.value: 12}, ["staff"], "", "staff_only"),
+        ("corridor-f0", "Ground floor corridor", 0, 220, 400, 580, 140, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
+        ("restaurant", "Restaurant", 0, 350, 0, 250, 400, 100,
+         ["eat", ActivityName.DRINK_WATER.value],
+         {"eat": 4, ActivityName.DRINK_WATER.value: 100}, ["guest", "staff"], "", "dining"),
+        ("lounge", "Lounge", 0, 100, 0, 250, 400, 100, ["drink_water", "watch_tv", "play_games", "read"],
+         {"drink_water": 100, "watch_tv": 4, "play_games": 4, "read": 4},
+         ["guest", "staff"], "", "communal"),
+        ("stairs-f0", "Ground floor stairs", 0, 0, 400, 220, 244, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
+    ]
+    for floor in range(1, FLOOR_COUNT):
+        location_specs.extend([
+            (f"stairs-f{floor}", f"Floor {floor} stairs", floor, 0, 400, 220, 244, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
+            (f"corridor-f{floor}", f"Floor {floor} corridor", floor, 220, 400, 100, 140, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
+        ])
+    locations = {
+        code: Location.objects.create(
+            run=run, code=code, name=name, floor=floor, x=x + width / 2, y=y + height / 2,
+            map_geometry={"x": x, "y": y, "width": width, "height": height},
+            occupant_capacity=occupant_capacity,
+            activities=sorted(set(activities)),
+            capacities=capacities,
+            access_roles=access_roles,
+            known_to_roles=[Person.Role.STAFF] if setting == "staff_only" else
+            [Person.Role.GUEST, Person.Role.STAFF],
+            party_code=party_code, setting=setting)
+        for code, name, floor, x, y, width, height, occupant_capacity, activities, capacities,
+        access_roles, party_code, setting in location_specs
+    }
+    edges = [
+        ("lobby", "corridor-f0", 45), ("reception", "lobby", 30),
+        ("manager-office", "reception", 30), ("staff-room", "reception", 30),
+        ("staff-room", "kitchen", 30), ("restaurant", "kitchen", 30),
+        ("security-post", "corridor-f0", 35),
+        ("corridor-f0", "restaurant", 50), ("corridor-f0", "lounge", 55),
+        ("corridor-f0", "stairs-f0", 35),
+    ]
+    for floor in range(1, FLOOR_COUNT):
+        edges.extend([(f"stairs-f{floor - 1}", f"stairs-f{floor}", 75),
+                      (f"stairs-f{floor}", f"corridor-f{floor}", 35)])
+
+    guest_count = person_count - STAFF_COUNT
+    parties = []
+    room_geometries_by_floor = {floor: [] for floor in range(1, FLOOR_COUNT)}
+    remaining = guest_count
+    room_index = 0
+    while remaining:
+        size = min(remaining, rng.choices([1, 2, 3], [5, 4, 1])[0])
+        party_code = f"party-{len(parties) + 1:03}"
+        surname = fake.last_name()
+        while any(party["surname"] == surname for party in parties):
+            surname = f"{fake.last_name()}-{len(parties) + 1}"
+        floor = 1 + room_index % (FLOOR_COUNT - 1)
+        room_code = f"room-{room_index + 1:03}"
+        floor_room_index = room_index // 2
+        column = floor_room_index // 2
+        is_upper = floor_room_index % 2 == 0
+        room_x = 220 + column * 105
+        room_y = 245 if is_upper else 540
+        room_geometry = {"x": room_x, "y": room_y, "width": 105, "height": 155}
+        if size > grid_capacity(room_geometry):
+            raise ValueError("A guest room footprint is too small for its party")
+        room_geometries_by_floor[floor].append(room_geometry)
+        locations[room_code] = Location.objects.create(
+            run=run, code=room_code, name=f"Room {room_index + 1}", floor=floor,
+            x=room_x + 52.5, y=room_y + 77.5,
+            map_geometry=room_geometry,
+            occupant_capacity=size,
+            activities=["rest", "watch_tv", "read", ActivityName.DRINK_WATER.value],
+            capacities={"rest": size, "watch_tv": size, "read": size,
+                        ActivityName.DRINK_WATER.value: size},
+            access_roles=["guest", "staff"], known_to_roles=[Person.Role.STAFF],
+            party_code=party_code, setting="private",
+        )
+        edges.append((room_code, f"corridor-f{floor}", 25 + rng.randrange(20)))
+        parties.append({"code": party_code, "surname": surname, "room": room_code, "size": size})
+        room_index += 1
+        remaining -= size
+
+    for floor, room_geometries in room_geometries_by_floor.items():
+        corridor = locations[f"corridor-f{floor}"]
+        geometry = corridor.map_geometry.copy()
+        if room_geometries:
+            geometry["width"] = max(item["x"] + item["width"] for item in room_geometries) - geometry["x"]
+        corridor.map_geometry = geometry
+        corridor.x = geometry["x"] + geometry["width"] / 2
+        corridor.occupant_capacity = min(corridor.occupant_capacity, grid_capacity(geometry))
+        corridor.save(update_fields=["map_geometry", "x", "occupant_capacity"])
+
+    if any(location.occupant_capacity > grid_capacity(location.map_geometry)
+           for location in locations.values()):
+        raise ValueError("A hotel space footprint is too small for its declared physical occupancy")
+
+    for origin, destination, duration in edges:
+        door = doorway_between(locations[origin].map_geometry, locations[destination].map_geometry)
+        Connection.objects.create(run=run, origin=locations[origin], destination=locations[destination],
+                                  travel_seconds=duration, door=door)
+        Connection.objects.create(run=run, origin=locations[destination], destination=locations[origin],
+                                  travel_seconds=duration, door=door)
+
+    public_locations = {"food": ["restaurant"], "recreation": ["lounge"]}
+    profiles = []
+    guest_number = 1
+    for party in parties:
+        for _ in range(party["size"]):
+            gender = rng.choice(["female", "male", "nonbinary"])
+            first_name = (fake.first_name_female() if gender == "female" else
+                          fake.first_name_male() if gender == "male" else fake.first_name())
+            traits = {name: round(rng.uniform(0.1, 0.95), 3)
+                      for name in ("composure", "risk_tolerance", "patience", "social_preference")}
+            profiles.append({"code": f"guest-{guest_number:03}", "party_code": party["code"],
+                             "name": f"{first_name} {party['surname']}", "role": Person.Role.GUEST,
+                             "job_code": None, "supervisor_code": None,
+                             "age": rng.randint(18, 78), "gender": gender,
+                             "room_code": party["room"], "traits": traits,
+                             "known_location_codes": sorted(
+                                 {location.code for location in locations.values()
+                                  if Person.Role.GUEST in location.known_to_roles}
+                                 | {party["room"]}),
+                             "bootstrap_public_locations": public_locations})
+            guest_number += 1
+
+    for member in STAFF_ROSTER:
+        name = fake.name_female() if member.gender == "female" else fake.name_male()
+        traits = {trait: round(rng.uniform(0.1, 0.95), 3)
+                  for trait in ("composure", "risk_tolerance", "patience", "social_preference")}
+        if member.job_code == StaffJobName.COOK:
+            traits[TraitName.COOKING_SKILL.value] = float(seeded_cooking_skill(seed, member.code))
+        profiles.append({"code": member.code, "party_code": "", "name": name, "role": Person.Role.STAFF,
+                         "job_code": member.job_code.value, "schedule_code": member.schedule_code.value,
+                         "supervisor_code": member.supervisor_code,
+                         "age": rng.randint(24, 62), "gender": member.gender,
+                         "post_code": member.post_code, "traits": traits,
+                         "known_location_codes": sorted(
+                             {location.code for location in locations.values()
+                              if Person.Role.STAFF in location.known_to_roles}
+                             | {member.post_code}),
+                         "bootstrap_public_locations": public_locations})
+
+    profile_inputs = [{**profile, "traits": profile["traits"]} for profile in profiles]
+    bootstrap = simulate_bootstrap_day(
+        profile_inputs,
+        [{"code": location.code, "name": location.name, "activities": location.activities,
+          "capacities": location.capacities, "access_roles": location.access_roles,
+          "known_to_roles": location.known_to_roles,
+          "party_code": location.party_code or None, "setting": location.setting}
+         for location in locations.values()],
+        [{"origin": origin, "destination": destination, "travel_seconds": duration}
+         for origin, destination, duration in edges]
+        + [{"origin": destination, "destination": origin, "travel_seconds": duration}
+           for origin, destination, duration in edges],
+        seed, meal_slot_capacity=meal_slot_capacity,
+        meal_preparation_seconds=meal_preparation_seconds,
+    )
+
+    people_by_code = {}
+    for profile in profiles:
+        state = bootstrap["people"][profile["code"]]
+        supervisor = people_by_code.get(profile.get("supervisor_code"))
+        people_by_code[profile["code"]] = Person.objects.create(
+            run=run, code=profile["code"], party_code=profile["party_code"], name=profile["name"],
+            role=profile["role"], job_code=profile["job_code"], supervisor=supervisor, age=profile["age"],
+            staff_schedule_code=profile.get("schedule_code"),
+            gender=profile["gender"], location=locations[state["location_code"]],
+            known_location_codes=profile["known_location_codes"],
+            conditions=state["conditions"], hunger=state["needs"]["hunger"],
+            thirst=state["needs"]["thirst"], fatigue=state["needs"]["fatigue"],
+            recreation=state["needs"]["recreation"], perceived_danger=state["needs"]["danger"],
+            traits=profile["traits"], intention=state.get("intention") or "",
+        )
+    MealCookSlot.objects.bulk_create([
+        MealCookSlot(run=run, cook=person, slot_number=slot_number)
+        for person in people_by_code.values() if person.job_code == StaffJobName.COOK.value
+        for slot_number in range(1, run.meal_slot_capacity + 1)
+    ])
+
+    event_specs = []
+    evidence_specs = []
+    for generated in bootstrap["events"]:
+        priority = 0 if generated["key"] == STORM_START_EVENT_KEY else 2
+        spec = {**generated, "priority": priority}
+        event_specs.append(spec)
+        if generated["actors"] and generated["kind"] in {
+                BOOTSTRAP_EVENT["STAY_STARTED"], BOOTSTRAP_EVENT["PRIOR_ROUTINE"],
+                BOOTSTRAP_EVENT["CHOICE"], BOOTSTRAP_EVENT["ACTIVITY_COMPLETED"],
+                BOOTSTRAP_EVENT["INTENTION_COMPLETED"], BOOTSTRAP_EVENT["INTENTION_UNSUPPORTED"],
+                BOOTSTRAP_EVENT["OUTING_STARTED"], BOOTSTRAP_EVENT["OUTING_RETURNED"],
+                BOOTSTRAP_EVENT["HOTEL_ARRIVAL"], BOOTSTRAP_EVENT["CHECKIN_COMPLETED"],
+                BOOTSTRAP_EVENT["STAFF_SHIFT_SCHEDULED"], BOOTSTRAP_EVENT["STAFF_SHIFT_IN_PROGRESS"],
+                BOOTSTRAP_EVENT["STAFF_SHIFT_STARTED"], BOOTSTRAP_EVENT["STAFF_SHIFT_ENDED"],
+                BOOTSTRAP_EVENT["STAFF_COMMUTE_STARTED"],
+                BOOTSTRAP_EVENT["STAFF_HOTEL_ARRIVAL"], BOOTSTRAP_EVENT["STAFF_OFFSITE_ARRIVAL"],
+                BOOTSTRAP_EVENT["WEATHER_EXPOSURE"],
+                BOOTSTRAP_EVENT["WOKE"]}:
+            actor = generated["actors"][0]
+            if actor in people_by_code:
+                evidence_specs.append({"event_key": generated["key"], "owner": people_by_code[actor],
+                                      "subject_kind": "event", "subject_code": generated["key"],
+                                      "predicate": generated["kind"], "value": generated["payload"],
+                                      "kind": EvidenceKind.EXPERIENCED.value,
+                                      "source": "seeded_bootstrap_simulation",
+                                      "learned_at": generated["time"],
+                                      "effective_at": generated["time"]})
+
+    manager = people_by_code["staff-manager"]
+    staff = [person for person in people_by_code.values() if person.role == Person.Role.STAFF and person != manager]
+    task_specs = []
+    for template_code, definition in STAFF_WORK_DEFINITIONS.items():
+        if definition.creation_mode == StaffWorkCreationModeName.DEMAND_DRIVEN:
+            continue
+        eligible_people = [person for person in people_by_code.values()
+                           if person.job_code in {job.value for job in definition.eligible_jobs}]
+        eligible_people.sort(key=lambda person: person.code)
+        if not eligible_people:
+            raise ValueError(f"Staff work {template_code.value!r} has no eligible staff in this scenario")
+        if definition.target_scope == StaffWorkTargetScopeName.FIXED_LOCATION:
+            target_codes = [definition.location_code]
+        elif definition.target_scope == StaffWorkTargetScopeName.GUEST_ROOMS:
+            target_codes = sorted(location.code for location in locations.values() if location.party_code)
+        else:
+            raise ValueError(f"Unsupported staff work target scope {definition.target_scope!r}")
+        if not target_codes:
+            raise ValueError(f"Staff work {template_code.value!r} resolved no target locations")
+        for target_code in target_codes:
+            for occurrence in range(definition.occurrence_count):
+                task_code = (f"{template_code.value}:{occurrence + 1:03}"
+                             if definition.target_scope == StaffWorkTargetScopeName.FIXED_LOCATION else
+                             f"{template_code.value}:{target_code}:{occurrence + 1:03}")
+                available_at = definition.first_available_at + occurrence * definition.recurrence_interval_seconds
+                expires_at = available_at + definition.recurrence_interval_seconds
+                event_key = f"task-available:{task_code}" if available_at == START_TIME else None
+                status = (StaffWorkStatusName.AVAILABLE.value if available_at <= START_TIME
+                          else StaffWorkStatusName.SCHEDULED.value)
+                task_specs.append({"code": task_code, "template_code": template_code.value,
+                                   "status": status, "target": target_code,
+                                   "available_at": available_at, "expires_at": expires_at,
+                                   "event_key": event_key})
+                if event_key:
+                    active_workers = [person for person in eligible_people
+                                      if staff_duty_context(person.staff_schedule_code, available_at)[1]
+                                      != StaffDutyStateName.OFF_SHIFT]
+                    active_worker_codes = {person.code for person in active_workers}
+                    active_supervisor_codes = {
+                        person.supervisor.code for person in active_workers if person.supervisor_id
+                        and staff_duty_context(person.supervisor.staff_schedule_code, available_at)[1]
+                        != StaffDutyStateName.OFF_SHIFT
+                    }
+                    event_specs.append({"key": event_key, "time": available_at, "priority": 8,
+                                        "kind": StaffWorkEventName.AVAILABLE.value,
+                                        "actors": sorted(active_worker_codes | active_supervisor_codes),
+                                        "location": target_code,
+                                        "payload": {"task_id": task_code, "task_code": template_code.value,
+                                                    "available_at": available_at}})
+    road_report_key = "road-closure-report"
+    event_specs.append({"key": road_report_key, "time": STORM_TIME, "priority": 1,
+                        "kind": "road_closure_report_received", "actors": [manager.code],
+                        "location": "manager-office",
+                        "payload": {"road_status": "closed", "source": "weather_service"}})
+    evidence_specs.append({"event_key": road_report_key, "owner": manager, "subject_kind": "world",
+                           "subject_code": "road", "predicate": "status", "value": "closed",
+                           "kind": EvidenceKind.REPORTED.value, "source": "weather_service_update",
+                           "learned_at": STORM_TIME, "effective_at": STORM_TIME})
+    staff_arrival_times = {
+        event["actors"][0]: event["time"] for event in bootstrap["events"]
+        if event["kind"] == BOOTSTRAP_EVENT["STAFF_HOTEL_ARRIVAL"]
+    }
+    briefing_key = "manager-staff-road-briefing"
+    briefing_time = max(STORM_TIME + 300, max(staff_arrival_times.values()))
+    event_specs.append({"key": briefing_key, "time": briefing_time, "priority": 3,
+                        "kind": "manager_shared_road_closure_internally",
+                        "actors": [manager.code, *(person.code for person in staff)],
+                        "location": None, "causal_key": road_report_key,
+                        "payload": {"road_status": "closed", "recipients": [person.code for person in staff]}})
+    for person in staff:
+        evidence_specs.append({"event_key": briefing_key, "owner": person, "subject_kind": "world",
+                               "subject_code": "road", "predicate": "status", "value": "closed",
+                               "kind": EvidenceKind.REPORTED.value, "source": "manager_internal_briefing",
+                               "learned_at": briefing_time, "effective_at": STORM_TIME})
+    event_specs.append({"key": "simulation-start", "time": START_TIME, "priority": 9,
+                        "kind": "simulation_started", "actors": [], "location": None,
+                        "payload": {"clock": "18:00:00", "storm_shelter": True,
+                                    "bootstrap_ruleset": BOOTSTRAP_RULESET_ID}})
+
+    event_specs = _ordered_event_specs(event_specs)
+    sequence_by_key = {item["key"]: sequence for sequence, item in enumerate(event_specs, start=1)}
+    WorldEvent.objects.bulk_create([_event(run, item, sequence_by_key, locations) for item in event_specs])
+    persisted_events = {event.sequence: event for event in run.events.all()}
+    event_by_key = {key: persisted_events[sequence] for key, sequence in sequence_by_key.items()}
+    StaffTask.objects.bulk_create([
+        StaffTask(run=run, code=item["code"], template_code=item["template_code"], status=item["status"],
+                  target=locations[item["target"]], available_at=item["available_at"],
+                  expires_at=item["expires_at"],
+                  causal_event=event_by_key.get(item["event_key"]))
+        for item in task_specs
+    ])
+    Evidence.objects.bulk_create([
+        Evidence(run=run, owner=item["owner"], event=event_by_key[item["event_key"]],
+                 subject_kind=item["subject_kind"], subject_code=item["subject_code"],
+                 predicate=item["predicate"], value=item["value"], kind=item["kind"],
+                 source=item["source"], learned_at=item["learned_at"], effective_at=item["effective_at"])
+        for item in evidence_specs
+    ])
+    return run
