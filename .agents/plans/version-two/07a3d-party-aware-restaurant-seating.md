@@ -1,11 +1,11 @@
 # Plan 07a.3d: Party-aware restaurant seating
 
 - Status: Gates A and B merged; Gate C waiting work is next
-- Base inspected: `main` / `origin/main` at `ad531da36756bf29556dda0f50789740b4626c44` (Gate A PR #99 merge)
+- Gate B base: `main` / `origin/main` at `ad531da36756bf29556dda0f50789740b4626c44` (Gate A PR #99 merge); Gate B merged in PR #101 at `3d7d94088599f3caba53f93d6700573736e5ce41`
 - Roadmap: Stage 7a.3d
 - Related design: [party-aware restaurant seating](../../../docs/v2/party-aware-restaurant-seating-design.md)
 - Related contracts: [simulation invariants](../../../docs/v2/simulation-invariants.md), [meal-service design](../../../docs/v2/meal-service-design.md), ADR-0029, ADR-0031, ADR-0034 and [ADR-0039](../../../docs/decisions/0039-explicit-party-meal-invitations.md)
-- Branch: `codex/party-meal-invitations` (fresh worktree from `main@ad531da`)
+- Gate B branch: `codex/party-meal-invitations` (merged through PR #101). Gate C must use a fresh branch/worktree from current main, at least `main@3d7d940` as of this closeout, after refreshing remote state.
 
 ## Goal and limits
 
@@ -23,7 +23,7 @@ The initiator's proposal expresses their own wish to invite; it does not select 
 
 ## Implementation sequence
 
-1. The current base is `main@ad531da`; refresh again before each implementation gate if main advances. Accommodation PR #98 and Gate A PR #99 are merged; Gate B adds migration `world/0043_party_meal_invitations.py` after `world/0042_active_restaurant_table_claim_key.py`. Preserve the isolated character-writing run/database and its scratch evidence.
+1. Gate B's base was `main@ad531da`; Accommodation PR #98 and Gate A PR #99 were merged then. Gate B added migration `world/0043_party_meal_invitations.py` after `world/0042_active_restaurant_table_claim_key.py` and merged in PR #101 at `main@3d7d940`. Before Gate C, refresh remote state and start a new branch/worktree from current main. Preserve the isolated character-writing run/database and its scratch evidence.
 2. Implement and validate ADR-0039, keeping service-window/order boundaries in ADR-0029/0031/0034 unless implementation establishes a durable amendment.
 3. Define a validated, immutable per-run table inventory with stable table IDs and positive seat capacities. Derive restaurant dining seats from that inventory; retain room occupancy as its own value. Keep the four-seat historical control available for matched comparisons. The current evaluation candidate is one 2-top plus one 4-top (six places), explicitly uncalibrated and subject to Gate E comparisons.
 4. Replace the seat-only resource allocation with deterministic table allocation: one party cohort per table, no splitting, no stranger-sharing, smallest-fitting available table, stable table tie-breaks. Cohort order uses simulated arrival time and stable party identity, never database row/callback order. Commit table claim, every accepted individual order, activities and causal events atomically.
