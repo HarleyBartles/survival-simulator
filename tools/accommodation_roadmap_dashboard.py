@@ -27,6 +27,12 @@ def task_counts(markdown):
     return sum(state.lower() == "x" for state in states), len(states)
 
 
+def plan_summary(markdown):
+    """Return the plan's compact Goal, Scope or Summary statement."""
+    match = re.search(r"(?m)^\*\*(?:Goal|Scope|Summary):\*\*\s*(.+?)\s*$", markdown)
+    return plain_text(match.group(1)).strip() if match else ""
+
+
 def plan_records(root):
     directory = root / PLAN_DIRECTORY
     plans = []
@@ -46,6 +52,7 @@ def plan_records(root):
         plans.append({
             "file": path.name,
             "title": title,
+            "summary": plan_summary(markdown),
             "checked": checked,
             "total": total,
             "status": status,
@@ -161,9 +168,13 @@ def render_dashboard(accommodation_root=ROOT):
         plan_note = ""
         if row["plan"]:
             plan = row["plan"]
-            plan_note = (f'<small>JIT checklist: {plan["checked"]} / {plan["total"]} '
-                         f'({percentage(plan["checked"], plan["total"])}%) - '
-                         f'{escape(plan["file"])}</small>')
+            summary = (f'<p class="plan-summary">{escape(plan["summary"])}</p>'
+                       if plan["summary"] else "")
+            plan_note = (
+                f'<div class="linked-plan"><strong>Linked plan: {escape(plan["title"])}</strong>'
+                f'{summary}<small>JIT checklist: {plan["checked"]} / {plan["total"]} '
+                f'({percentage(plan["checked"], plan["total"])}%) - {escape(plan["file"])}</small></div>'
+            )
         stage_cards.append(
             f'<article class="stage-card"><div class="stage-head">'
             f'<span class="stage-id">{escape(row["stage"])}</span>{badge(row["status"])}</div>'
@@ -215,6 +226,9 @@ def render_dashboard(accommodation_root=ROOT):
     .stage-head {{ display:flex; align-items:center; justify-content:space-between; }}
     .stage-id {{ font-weight:700; color:var(--blue); }}
     .stage-card small, td small {{ display:block; color:var(--muted); font-size:12px; }}
+    .linked-plan {{ border-left:3px solid var(--blue); margin-top:12px; padding:2px 0 2px 10px; font-size:13px; }}
+    .linked-plan strong {{ display:block; }}
+    .plan-summary {{ color:var(--muted); margin:5px 0; font-size:13px; }}
     details {{ border-top:1px solid var(--line); margin-top:12px; padding-top:8px; }}
     summary {{ color:var(--muted); cursor:pointer; font-size:12px; }}
     details p {{ font-size:13px; margin:8px 0 0; }}
