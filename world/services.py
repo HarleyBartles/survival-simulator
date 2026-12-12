@@ -1,7 +1,10 @@
 """Transactional persistence and immutable decision-boundary services."""
 
 import heapq
+import hashlib
 import inspect
+import json
+import logging
 import time
 import uuid
 from datetime import timedelta
@@ -90,6 +93,14 @@ OPEN_ACTIVITY_STATUSES = (Activity.Status.QUEUED, Activity.Status.RUNNING, Activ
                           Activity.Status.WAITING_ACCESS)
 OPEN_DECISION_STATUSES = (DecisionRequest.Status.PENDING, DecisionRequest.Status.CLAIMED,
                            DecisionRequest.Status.FAILED)
+logger = logging.getLogger(__name__)
+
+
+def _decision_packet_fingerprint(packet):
+    """Fingerprint decision-relevant packet content, ignoring its generated request id."""
+    normalized = {key: value for key, value in packet.items() if key != "request_id"}
+    canonical = json.dumps(normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 STAFF_TASK_OFFER_EVENT_NAMES = frozenset({
     StaffWorkEventName.OFFER_CREATED.value,
     StaffWorkEventName.OFFER_ACCEPTED.value,
@@ -1169,6 +1180,28 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
            reception_inquiry_need, reception_service_wait, notice_read_reason,
            request_id in candidate_contexts]
 
+    filtered_candidates = []
+    for person, packet in candidates:
+        previous = DecisionRequest.objects.filter(
+            person=person, boundary__run=run,
+            boundary__simulation_time=run.simulation_time,
+            status=DecisionRequest.Status.APPLIED,
+        ).order_by("-boundary__sequence", "-id").first()
+        if (previous is not None
+                and _decision_packet_fingerprint(previous.packet)
+                == _decision_packet_fingerprint(packet.model_dump(mode="json"))):
+            logger.warning(
+                "suppressing repeated same-time decision packet without decision-relevant change "
+                "run_id=%s person_id=%s simulation_time=%s previous_decision_id=%s packet_fingerprint=%s",
+                run.pk, person.code, run.simulation_time, previous.pk,
+                _decision_packet_fingerprint(previous.packet),
+            )
+            continue
+        filtered_candidates.append((person, packet))
+    candidates = filtered_candidates
+    if not candidates:
+        return None
+
     sequence = (current.sequence + 1) if current else 1
     boundary = Boundary.objects.create(run=run, sequence=sequence,
                                        simulation_time=run.simulation_time,
@@ -1381,14 +1414,30 @@ def _paused_task_service_seconds(task, definition):
             else definition.duration_seconds)
 
 
+def _frozen_offer_commitment(request, selected, definition):
+    if selected.commitment is not None or selected.action != StaffTaskOfferActionName.ACCEPT:
+        return selected.commitment
+    frozen_duty_state = request.packet.get("person", {}).get("staff_profile", {}).get("duty_state")
+    if frozen_duty_state == StaffDutyStateName.ON_SHIFT.value:
+        return StaffWorkCommitmentName.SHIFT_DUTY
+    if (frozen_duty_state == StaffDutyStateName.OFF_SHIFT.value
+            and definition.allow_off_shift_volunteer):
+        return StaffWorkCommitmentName.VOLUNTARY
+    return None
+
+
 def _record_staff_task_offer_conflict(run, task, person, request, sequence, selected, reason, actors):
+    definition = STAFF_WORK_DEFINITIONS[StaffWorkName(task.template_code)]
+    commitment = _frozen_offer_commitment(request, selected, definition)
     return WorldEvent.objects.create(
         run=run, sequence=sequence, simulation_time=run.simulation_time,
         kind=StaffWorkEventName.CLAIM_CONFLICT.value, actors=sorted(set(actors)), location=task.target,
         causal_event_sequence=task.causal_event.sequence if task.causal_event_id else None,
         causal_decision=request,
         payload={"task_id": task.code, "task_code": task.template_code,
-                 "task_action": selected.action.value, "conflict_reason": reason.value},
+                 "task_action": selected.action.value,
+                 "commitment": commitment.value if commitment else None,
+                 "conflict_reason": reason.value},
     )
 
 
@@ -1931,6 +1980,8 @@ def _apply_boundary(boundary_id):
                               "prior_intention": previous_intention}
             if not isinstance(selected, MealSeatWaitOption):
                 option_payload["reason"] = selected.reason
+            if isinstance(selected, StaffTaskOfferOption):
+                option_payload["commitment"] = selected.commitment.value if selected.commitment else None
             event_kind = DecisionEventName.APPLIED.value
             event_actors = [person.code]
             if isinstance(selected, MealSeatWaitOption):
@@ -2479,10 +2530,38 @@ def _apply_boundary(boundary_id):
                               )):
                             conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
                         else:
-                            conflict = _staff_task_shift_conflict(
-                                person, run.simulation_time, route, service_seconds,
-                                task.template_code,
+                            _, duty_state, _ = staff_duty_context(
+                                StaffScheduleName(person.staff_schedule_code), run.simulation_time,
                             )
+                            frozen_commitment = _frozen_offer_commitment(request, selected, definition)
+                            current_commitment = (
+                                StaffWorkCommitmentName.SHIFT_DUTY
+                                if duty_state == StaffDutyStateName.ON_SHIFT else
+                                StaffWorkCommitmentName.VOLUNTARY
+                                if duty_state == StaffDutyStateName.OFF_SHIFT
+                                and definition.allow_off_shift_volunteer else None
+                            )
+                            option_payload["commitment"] = (
+                                frozen_commitment.value if frozen_commitment else None
+                            )
+                            if current_commitment is None:
+                                conflict = (
+                                    StaffTaskOfferConflictName.STAFF_OFF_SHIFT
+                                    if duty_state == StaffDutyStateName.OFF_SHIFT else
+                                    StaffTaskOfferConflictName.WORK_COMMITMENT_CHANGED
+                                )
+                            elif frozen_commitment != current_commitment:
+                                conflict = (
+                                    StaffTaskOfferConflictName.STAFF_OFF_SHIFT
+                                    if frozen_commitment == StaffWorkCommitmentName.SHIFT_DUTY
+                                    and duty_state == StaffDutyStateName.OFF_SHIFT else
+                                    StaffTaskOfferConflictName.WORK_COMMITMENT_CHANGED
+                                )
+                            elif current_commitment == StaffWorkCommitmentName.SHIFT_DUTY:
+                                conflict = _staff_task_shift_conflict(
+                                    person, run.simulation_time, route, service_seconds,
+                                    task.template_code,
+                                )
                         if (conflict is None and task.meal_service_location_id is not None
                                 and not MealPreparation.objects.filter(task=task).exists()
                                 and not MealRequest.objects.filter(

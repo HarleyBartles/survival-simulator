@@ -11,7 +11,8 @@ from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIO
                                      MEAL_SLOT_CAPACITY_VALUES, MEAL_WINDOWS, SECONDS_PER_DAY)
 
 
-CONTRACT_VERSION = 32
+PREVIOUS_CONTRACT_VERSION = 32
+CONTRACT_VERSION = 33
 CONTRACT_ID = "hotel-person-decision"
 
 DEFAULT_MEAL_SLOT_CAPACITY = 4
@@ -790,6 +791,7 @@ CODEX = {
     "staff_task_status": "Scheduled, available, offered, claimed, paused, complete, failed, or expired; claimed and paused tasks have exactly one owner; offered tasks have one recipient and no owner.",
     "staff_task_offer": "A time-bounded supervisor offer for an existing due task; it reserves the task but does not transfer ownership until the recipient accepts.",
     "staff_task_offer_action": "Offer reserves due eligible work for one direct report; accept claims it; decline releases the reservation without claiming it.",
+    "staff_task_offer_commitment": "An accepted offer records scheduled shift duty or voluntary off-shift help; voluntary help never counts toward scheduled coverage.",
     "staff_task_offer_conflict_reason": "A stable cause explaining why a frozen offer or response could not change the task.",
     "staff_task_offer_expiry_outcome": "An expired offer either returns its task to the available pool or expires it at the task deadline.",
     "direct_report": "A direct report's stable identity and catalogued job eligibility; it includes no live location, activity, needs, health, or private knowledge.",
@@ -1421,6 +1423,7 @@ class StaffTaskOfferOption(TypedModel):
     task_id: str
     task_code: StaffWorkName
     task_status: StaffWorkStatusName
+    commitment: StaffWorkCommitmentName | None = None
     owner_person_id: str | None = None
     target_person_id: str
     target_location_id: str
@@ -1430,6 +1433,13 @@ class StaffTaskOfferOption(TypedModel):
     reason: str
     label: str
     estimated_duration_seconds: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def commitment_matches_offer_action(self):
+        if (self.action in (StaffTaskOfferActionName.OFFER, StaffTaskOfferActionName.DECLINE)
+                and self.commitment is not None):
+            raise ValueError("offer and decline actions do not carry an acceptance commitment")
+        return self
 
 
 class RoomVisitPrompt(TypedModel):
@@ -1743,6 +1753,21 @@ class DecisionPacket(TypedModel):
                             or option.offer_expires_at is None
                             or option.offer_expires_at <= self.simulation_time):
                         raise ValueError("offer responses are only valid for this person's pending offer")
+                    if self.contract_version == CONTRACT_VERSION and option.action == StaffTaskOfferActionName.ACCEPT:
+                        duty_state = self.person.staff_profile.duty_state
+                        expected_commitment = (
+                            StaffWorkCommitmentName.VOLUNTARY
+                            if duty_state == StaffDutyStateName.OFF_SHIFT
+                            and definition.allow_off_shift_volunteer else
+                            StaffWorkCommitmentName.SHIFT_DUTY
+                            if duty_state == StaffDutyStateName.ON_SHIFT else None
+                        )
+                        if expected_commitment is None or option.commitment != expected_commitment:
+                            raise ValueError("offer acceptance commitment must match current duty eligibility")
+                    elif option.action == StaffTaskOfferActionName.ACCEPT and option.commitment is not None:
+                        raise ValueError("legacy offer acceptance cannot carry a commitment")
+                    elif option.action == StaffTaskOfferActionName.DECLINE and option.commitment is not None:
+                        raise ValueError("declining an offer does not carry an acceptance commitment")
                 else:
                     raise ValueError("unsupported task offer action")
                 continue
@@ -1851,7 +1876,7 @@ class DecisionPacket(TypedModel):
     @field_validator("contract_version")
     @classmethod
     def current_contract_version_only(cls, value):
-        if value != CONTRACT_VERSION:
+        if value not in (PREVIOUS_CONTRACT_VERSION, CONTRACT_VERSION):
             raise ValueError("Decision packet contract version is unsupported")
         return value
 
