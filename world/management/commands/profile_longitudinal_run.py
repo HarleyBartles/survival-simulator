@@ -29,7 +29,7 @@ from world.scenario_contract import (MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      MEAL_SLOT_CAPACITY_VALUES)
 
 
-SCRIPTED_WALL_CAP_SECONDS = 5_400
+SCRIPTED_WALL_CAP_SECONDS = 28_800
 JEV_WALL_CAP_SECONDS = 900
 JEV_SIMULATION_CAP_SECONDS = 900
 JEV_CHOICE_CAP = 60
@@ -311,7 +311,7 @@ class Command(BaseCommand):
             except DecisionError as error:
                 raise CommandError(f"Jev is not configured: {error.code}") from error
         elif wall_limit > SCRIPTED_WALL_CAP_SECONDS:
-            raise CommandError("scripted profiling is limited to 5400 wall seconds")
+            raise CommandError("scripted profiling is limited to 28800 wall seconds")
         else:
             provider_timeout_seconds = None
 
