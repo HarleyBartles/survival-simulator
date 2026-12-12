@@ -9,6 +9,8 @@ from dataclasses import asdict, dataclass, field
 
 import httpx
 
+from world.notice_skills import NoticeSkillSnapshot, build_notice_prompt
+
 
 MAX_NOTICE_WORDS = 24
 MAX_NOTICE_OUTPUT_TOKENS = 80
@@ -292,9 +294,16 @@ def _generate_with_fallback(prompt, validator, *, max_tokens, local_url=None, lo
 
 
 def generate_notice(claims, *, local_url=None, local_model=None, hosted_model=None,
-                    hosted_api_key=None, timeout=90, transport=None):
+                    hosted_api_key=None, timeout=90, transport=None,
+                    skill_snapshot=None, audience="guests"):
     """Try local Qwen once, then the configured hosted Qwen once on failure."""
-    prompt = notice_prompt(claims)
+    if skill_snapshot is None:
+        prompt = notice_prompt(claims)
+    else:
+        if not isinstance(skill_snapshot, NoticeSkillSnapshot):
+            raise TypeError("Notice generation requires an application-owned skill snapshot")
+        prompt = build_notice_prompt(
+            claims, skill_snapshot, audience=audience, word_limit=MAX_NOTICE_WORDS)
     return _generate_with_fallback(
         prompt, _structural_error, max_tokens=MAX_NOTICE_OUTPUT_TOKENS,
         local_url=local_url, local_model=local_model, hosted_model=hosted_model,
