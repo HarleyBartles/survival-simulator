@@ -1,6 +1,6 @@
 # Notice-writing skill harness and experiment
 
-Status: Stage 6b completed as a scratch-only comparison, recorded in accommodation PR #93 at `fb97526`, after Stage 6a PR #88 merged at `ecfff43`. This is a follow-on experiment, not a retrospective gate for PR #88; no skill harness was selected or implemented. The 6b JIT plan is linked from the accommodation roadmap. The current v2 base remains `1ef6411`; preserve existing runs and the ongoing meal-service work.
+Status: Stage 6b completed as a scratch-only comparison, recorded in accommodation PR #93 at `fb97526`, after Stage 6a PR #88 merged at `ecfff43`. The temporary request builder was implemented for parity testing and removed at closure; no skill or runtime harness remains selected or in the engine. This is a follow-on experiment, not a retrospective gate for PR #88. The 6b JIT plan is linked from the accommodation roadmap. The current v2 base remains `1ef6411`; preserve existing runs and the ongoing meal-service work.
 
 ## Review against the current prototype
 

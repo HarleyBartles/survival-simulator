@@ -111,7 +111,7 @@
 
 - [x] Update evidence with exact case counts, adjudication coverage, score mismatches, cost/latency, model/settings and limits. All calls completed; five over-limit outputs are structural failures. Raw outputs remain in scratch, and synthetic labels are identified as assistant-proposed/user-approved rather than independent truth.
 - [x] Run `git diff --check`; run applicable repository hooks through normal commit. `git diff --check` passed for the final PR range. Commits completed without invoking a blocking local full gate; the plan does not authorize running the full gate locally.
-- [x] Obtain a fresh independent review of the exact final head, verify the current side-branch base, PR checks and protection/ruleset state. Independent whole-branch review and exact-head fix review were green at `ad9197e`. PR #93 merged to `codex/hotel-accommodation-coverage` at `fb97526`; GitHub reported no checks, the target was unprotected and no rulesets were returned.
+- [x] Obtain a fresh independent review of the exact final head, verify the current side-branch base, PR checks and protection/ruleset state. Whole-branch review at `6730632` found documentation issues; they were corrected, and the exact-head fix review was green at `ad9197e`. PR #93 merged to `codex/hotel-accommodation-coverage` at `fb97526`; GitHub reported no checks, the target was unprotected and no rulesets were returned.
 - [x] Mark Stage 6b's observed disposition and keep Stage 2/3b dependencies, Stage 6c manager/deputy coverage and later notice lifecycle distinct. Fetched upstream before the next slice: `codex/version-2-simpy` remained `1ef6411`; merged side branch was `fb97526`, based on that exact v2 head.
 
 ## Stage exit
