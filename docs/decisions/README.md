@@ -36,11 +36,14 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0026](0026-local-system-one-with-hosted-jev-fallback.md) | Use local System One first with hosted Jev fallback | Accepted |
 | [0027](0027-event-scoped-personal-evidence-identity.md) | Enforce event-scoped personal evidence identity | Accepted |
 | [0028](0028-purposeful-pressure-deferral-for-singleton-choices.md) | Offer purposeful pressure deferral for singleton choices | Accepted |
-| [0029](0029-durable-demand-backed-meal-service.md) | Persist meal demand and batch work as run state | Accepted |
+| [0029](0029-durable-demand-backed-meal-service.md) | Persist meal demand and production work as run state | Accepted, amended by 0031, 0032 and 0034 |
 | [0030](0030-active-role-obligations-for-demand-backed-work.md) | Keep demand-backed role obligations active during a shift | Accepted |
 | [0031](0031-purposeful-meal-seat-waiting.md) | Let diners choose whether to wait for a meal seat | Accepted, amends 0029 |
-| [0032](0032-personal-use-of-assigned-bedrooms.md) | Restrict personal use of bedrooms to assigned guests | Accepted, amends 0009 |
-| [0033](0033-seeded-live-guest-sleep.md) | Model live guest sleep as a seeded sustained activity | Accepted, amends 0022 |
+| [0032](0032-assign-meal-batches-after-cook-acceptance.md) | Assign meal batches after cook acceptance | Amended by 0034; typed service location and ownership remain active |
+| [0033](0033-record-run-meal-batch-capacity-policy.md) | Record the meal-batch capacity policy on each run | Superseded by 0034 |
+| [0034](0034-independent-meal-preparation-slots.md) | Model independent per-order meal preparation slots | Accepted; numeric tuning remains under evaluation |
+| [0035](0035-personal-use-of-assigned-bedrooms.md) | Restrict personal use of bedrooms to assigned guests | Accepted, amends 0009 |
+| [0036](0036-seeded-live-guest-sleep.md) | Model live guest sleep as a seeded sustained activity | Accepted, amends 0022 |
 
 ## Writing and changing decisions
 

@@ -1,4 +1,4 @@
-# ADR-0032: Restrict personal use of bedrooms to assigned guests
+# ADR-0035: Restrict personal use of bedrooms to assigned guests
 
 - Status: Accepted
 - Date: 2026-12-11

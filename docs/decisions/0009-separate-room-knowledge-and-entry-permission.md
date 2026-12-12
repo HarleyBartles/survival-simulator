@@ -4,7 +4,7 @@
 - Date: 2026-12-08
 - Supersedes: None
 - Amends: ADR-0007
-- Amended by: [ADR-0010](0010-shared-staff-tasks-and-housekeeping-entry.md), [ADR-0032](0032-personal-use-of-assigned-bedrooms.md)
+- Amended by: [ADR-0010](0010-shared-staff-tasks-and-housekeeping-entry.md), [ADR-0035](0035-personal-use-of-assigned-bedrooms.md)
 
 ## Context
 
