@@ -9,7 +9,6 @@ from dataclasses import asdict, dataclass, field
 
 import httpx
 
-from world.notice_skills import NoticeSkillSnapshot, build_notice_prompt
 
 
 MAX_NOTICE_WORDS = 24
@@ -89,15 +88,12 @@ class NoticeGenerationError(Exception):
         }
 
 
-def notice_prompt(claims, *, audience="guests"):
+def notice_prompt(claims):
     if not claims or any(not isinstance(claim, str) or not claim.strip() for claim in claims):
         raise ValueError("Notice wording requires at least one explicit source-grounded claim")
-    if not isinstance(audience, str) or not audience.strip():
-        raise ValueError("Notice wording requires a named audience")
     claim_lines = "\n".join(f"- {claim}" for claim in claims)
-    audience_label = {"guests": "hotel guests", "staff": "hotel staff"}.get(audience, audience)
     return (
-        f"Write one short notice for {audience_label} using only the claims below. "
+        "Write one short notice for hotel guests using only the claims below. "
         f"Use no more than {MAX_NOTICE_WORDS} whitespace-delimited words. "
         "Do not add advice, causes, promises, times, or facts that are not in the claims. "
         "Return the notice wording only.\n\nClaims:\n" + claim_lines
@@ -297,16 +293,9 @@ def _generate_with_fallback(prompt, validator, *, max_tokens, local_url=None, lo
 
 
 def generate_notice(claims, *, local_url=None, local_model=None, hosted_model=None,
-                    hosted_api_key=None, timeout=90, transport=None,
-                    skill_snapshot=None, audience="guests"):
+                    hosted_api_key=None, timeout=90, transport=None):
     """Try local Qwen once, then the configured hosted Qwen once on failure."""
-    if skill_snapshot is None:
-        prompt = notice_prompt(claims, audience=audience)
-    else:
-        if not isinstance(skill_snapshot, NoticeSkillSnapshot):
-            raise TypeError("Notice generation requires an application-owned skill snapshot")
-        prompt = build_notice_prompt(
-            claims, skill_snapshot, audience=audience, word_limit=MAX_NOTICE_WORDS)
+    prompt = notice_prompt(claims)
     return _generate_with_fallback(
         prompt, _structural_error, max_tokens=MAX_NOTICE_OUTPUT_TOKENS,
         local_url=local_url, local_model=local_model, hosted_model=hosted_model,
