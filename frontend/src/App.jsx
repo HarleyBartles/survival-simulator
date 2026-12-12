@@ -397,8 +397,11 @@ export default function App() {
   const [selectedId, setSelectedId] = useState(null)
   const [floor, setFloor] = useState(0)
   const [providerCatalog, setProviderCatalog] = useState(null)
+  const [scenarioConfiguration, setScenarioConfiguration] = useState(null)
   const [providerOverride, setProviderOverride] = useState(null)
   const [personCount, setPersonCount] = useState(12)
+  const [mealSlotCapacity, setMealSlotCapacity] = useState(4)
+  const [mealPreparationSeconds, setMealPreparationSeconds] = useState(900)
   const [seed, setSeed] = useState('')
   const [busy, setBusy] = useState(false)
   const [playing, setPlaying] = useState(false)
@@ -417,6 +420,19 @@ export default function App() {
   const refreshProviderCatalog = useCallback(async () => {
     const value = await api('/api/decision-providers/')
     setProviderCatalog(value)
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    api('/api/scenario-configuration/')
+      .then((value) => {
+        if (!active) return
+        setScenarioConfiguration(value)
+        setMealSlotCapacity(value.default_meal_slot_capacity)
+        setMealPreparationSeconds(value.default_meal_preparation_seconds)
+      })
+      .catch((reason) => active && setError(reason.message))
+    return () => { active = false }
   }, [])
 
   const loadRun = useCallback(async (id) => {
@@ -464,7 +480,9 @@ export default function App() {
   const createRun = async () => {
     setBusy(true); setError(''); setPlaying(false)
     try {
-      const request = { provider, person_count: personCount }
+      const request = { provider, person_count: personCount,
+        meal_slot_capacity: mealSlotCapacity,
+        meal_preparation_seconds: mealPreparationSeconds }
       if (seed !== '') request.seed = Number(seed)
       const value = await api('/api/runs/', { method: 'POST', body: JSON.stringify(request) })
       setRun(value); setFloor(floorWithMostPeople(value)); setSelectedId(null); setPersonDetail(null)
@@ -584,6 +602,21 @@ export default function App() {
             <option value={12}>12</option><option value={30}>30</option><option value={100}>100</option>
           </select>
         </label>
+        <label className="count-wrap"><span>COOK SLOTS</span>
+          <select value={mealSlotCapacity} onChange={(event) => setMealSlotCapacity(Number(event.target.value))}
+            disabled={!scenarioConfiguration}>
+            {(scenarioConfiguration?.meal_slot_capacity_values || []).map((value) =>
+              <option value={value} key={value}>{value} per cook</option>)}
+          </select>
+        </label>
+        <label className="count-wrap"><span>PREP TIME</span>
+          <select value={mealPreparationSeconds}
+            onChange={(event) => setMealPreparationSeconds(Number(event.target.value))}
+            disabled={!scenarioConfiguration}>
+            {(scenarioConfiguration?.meal_preparation_duration_seconds || []).map((value) =>
+              <option value={value} key={value}>{value / 60} min/order</option>)}
+          </select>
+        </label>
         <label className="seed-wrap"><span>SEED · blank is random</span>
           <input inputMode="numeric" type="number" min="0" max="2147483647" value={seed}
             onChange={(event) => setSeed(event.target.value)} placeholder="Random" />
@@ -600,7 +633,7 @@ export default function App() {
       <div className="welcome-notes"><span>SIMPY EVENT LOOP</span><span>DJANGO + MYSQL STATE</span><span>LOCAL SYSTEM ONE · HOSTED JEV FALLBACK</span></div>
     </section> : <>
       <section className="run-strip">
-        <div className="run-title"><div className="eyebrow">{run.scenario.replaceAll('_', ' ').toUpperCase()} · RUN {run.id} · SEED {run.seed} · {run.bootstrap_ruleset} · {runProviderDefinition?.label || run.provider}</div>
+        <div className="run-title"><div className="eyebrow">{run.scenario.replaceAll('_', ' ').toUpperCase()} · RUN {run.id} · SEED {run.seed} · {run.bootstrap_ruleset} · {runProviderDefinition?.label || run.provider} · {run.meal_slot_capacity} SLOTS · {run.meal_preparation_seconds / 60} MIN/ORDER</div>
           <h1>Storm shelter</h1></div>
         <div className="time-readout"><span>SIMULATION CLOCK</span><strong>{run.clock}</strong><small>DAY {run.day} · {run.simulation_time.toLocaleString()}s elapsed</small></div>
         <div className="run-status"><i className={`status-light ${run.status}`} />{run.status}</div>
@@ -693,7 +726,7 @@ export default function App() {
                 <div className="meal-status-grid">
                   <div><strong>{run.meal_service.orders.served}</strong><span>completed</span></div>
                   <div><strong>{run.meal_service.orders.cancelled}</strong><span>cancelled</span></div>
-                  <div><strong>{run.meal_service.batches.preparing}</strong><span>batches cooking</span></div>
+                  <div><strong>{run.meal_service.preparations.preparing}</strong><span>orders cooking</span></div>
                 </div>
                 <div className="meal-seat-list" aria-label="Restaurant and staff room occupancy and seat use">
                   {run.meal_service.seats.map((seat) => <div className="meal-seat-row" key={seat.location_code}>
@@ -701,11 +734,11 @@ export default function App() {
                     <span>{seat.in_use} / {seat.capacity} seats in use</span>
                   </div>)}
                 </div>
-                {run.meal_service.active_batches.length > 0 && <div className="meal-batch-list">
-                  {run.meal_service.active_batches.map((batch) => <div className="meal-seat-row" key={batch.code}>
-                    <strong>{batch.location} · {batch.status.replaceAll('_', ' ')}</strong>
-                    <span>{batch.owner_name ? `Cook: ${batch.owner_name}` : `Task: ${batch.task_status}`}</span>
-                    <span>{batch.request_count} portions</span>
+                {run.meal_service.active_preparations.length > 0 && <div className="meal-preparation-list">
+                  {run.meal_service.active_preparations.map((preparation) => <div className="meal-seat-row" key={preparation.code}>
+                    <strong>{preparation.location} · {preparation.status.replaceAll('_', ' ')}</strong>
+                    <span>Cook: {preparation.cook_name} · slot {preparation.slot_number}</span>
+                    <span>{preparation.remaining_seconds}s remaining</span>
                   </div>)}
                 </div>}
               </>}

@@ -4,7 +4,6 @@ import ctypes
 from ctypes import wintypes
 import hashlib
 import json
-import os
 from pathlib import Path
 import platform
 import re
@@ -23,8 +22,11 @@ from django.test import Client
 from django.db.models import TextField
 
 from world.decision import DecisionError, JevProvider
+from world.codex import DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY
 from world.models import Boundary, DecisionRequest, Run, WorldEvent
 from world.scenario import MAX_PERSON_COUNT, MINIMUM_PERSON_COUNT
+from world.scenario_contract import (MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
+                                     MEAL_SLOT_CAPACITY_VALUES)
 
 
 SCRIPTED_WALL_CAP_SECONDS = 5_400
@@ -269,6 +271,11 @@ class Command(BaseCommand):
         parser.add_argument("--person-count", type=int, required=True)
         parser.add_argument("--provider", choices=("scripted", "jev"), required=True)
         parser.add_argument("--seed", type=int, required=True)
+        parser.add_argument("--meal-slot-capacity", type=int, choices=MEAL_SLOT_CAPACITY_VALUES,
+                            default=DEFAULT_MEAL_SLOT_CAPACITY)
+        parser.add_argument("--meal-preparation-seconds", type=int,
+                            choices=MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
+                            default=DEFAULT_MEAL_PREPARATION_SECONDS)
         parser.add_argument("--max-simulation-seconds", type=int, required=True)
         parser.add_argument("--wall-seconds", type=int, required=True)
         parser.add_argument("--output-dir", type=Path, required=True)
@@ -324,7 +331,9 @@ class Command(BaseCommand):
         client = Client(HTTP_HOST="127.0.0.1")
         create, create_metrics = self._request(
             client, "post", "/api/runs/",
-            data={"provider": provider, "person_count": person_count, "seed": seed},
+            data={"provider": provider, "person_count": person_count, "seed": seed,
+                  "meal_slot_capacity": options["meal_slot_capacity"],
+                  "meal_preparation_seconds": options["meal_preparation_seconds"]},
             trace_sql=options["trace_sql"],
         )
         if create.status_code != 201:
@@ -343,8 +352,6 @@ class Command(BaseCommand):
         if initial_detail.status_code != 200:
             raise CommandError("created run could not be read through the API")
         detail = initial_detail.json()
-        previous_time = detail["simulation_time"]
-        previous_boundary = (detail.get("latest_boundary") or {}).get("sequence", 0)
         last_event_sequence = 0
         rows = []
         request_calls = [create_metrics, detail_metrics]
@@ -386,7 +393,7 @@ class Command(BaseCommand):
             if action == "resolve":
                 response, action_metrics = self._request(
                     client, "post", f"/api/runs/{run_id}/resolve/",
-                    data={"provider": provider}, trace_sql=options["trace_sql"],
+                    data={}, trace_sql=options["trace_sql"],
                     provider_attempts=provider_attempts, provider_deadline=deadline,
                 )
             else:
@@ -552,6 +559,8 @@ class Command(BaseCommand):
         metadata = {
             "run_id": run_id, "provider": provider, "seed": seed,
             "person_count": person_count, "scenario": run.scenario,
+            "meal_slot_capacity": run.meal_slot_capacity,
+            "meal_preparation_seconds": run.meal_preparation_seconds,
             "bootstrap_ruleset": run.bootstrap_ruleset, "code_revision": code_revision,
             "worktree_dirty": worktree_dirty, "profiler_sha256": profiler_sha256,
             "initial_simulation_time": start_simulation_time,

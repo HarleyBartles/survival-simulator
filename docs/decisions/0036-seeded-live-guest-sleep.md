@@ -1,4 +1,4 @@
-# ADR-0033: Model live guest sleep as a seeded sustained activity
+# ADR-0036: Model live guest sleep as a seeded sustained activity
 
 - Status: Accepted
 - Date: 2026-12-11
@@ -18,7 +18,7 @@ The live hotel starts at 18:00, but its fatigue activity `rest` lasts only 20 mi
 
 ## Decision
 
-Keep `rest` as the existing short activity. Add a separate live `sleep` activity available to guests only in the guest's currently assigned bedroom, using ADR-0032's personal-use authorization. The engine samples a duration from 6 through 9 simulated hours using a dedicated deterministic key derived from run seed, owner identity and simulation time. The exact duration is part of the frozen decision option and is reused on application and retries. It does not consume a shared scenario or bootstrap random stream.
+Keep `rest` as the existing short activity. Add a separate live `sleep` activity available to guests only in the guest's currently assigned bedroom, using ADR-0035's personal-use authorization. The engine samples a duration from 6 through 9 simulated hours using a dedicated deterministic key derived from run seed, owner identity and simulation time. The exact duration is part of the frozen decision option and is reused on application and retries. It does not consume a shared scenario or bootstrap random stream.
 
 While sleep is in its running service phase, fatigue changes at the bootstrap recovery rate of -0.072 per hour in addition to baseline pressure growth; completion applies no extra fatigue bonus. Hunger, thirst and recreation continue to accrue, but their thresholds do not wake a sleeping guest. The activity completes at its persisted sampled wake time, after which current pressures can ground the guest's next decision. No fixed bedtime, job-based override, staff sleeping permission, room-occupancy claim, or new wake channel is introduced. A future urgent event may interrupt sleep only when an explicit modeled delivery reaches that guest.
 

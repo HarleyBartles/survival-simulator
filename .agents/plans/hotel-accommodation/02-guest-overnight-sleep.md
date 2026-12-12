@@ -1,16 +1,16 @@
 # JIT plan: guest overnight sleep foundation
 
 **Branch:** `codex/guest-overnight-sleep`, from accommodation side branch merge `89fe1da` (PR #83).
-**Upstream:** v2 `95a2ae66bd8dd787cdd8605e9461faa67ac4a0f4`; fetched before planning on 2026-12-11. No open PR currently targets `codex/version-2-simpy`.
+**Upstream:** v2 `0d8a806`; fetched before planning on 2026-12-11. No open PR currently targets `codex/version-2-simpy`.
 **Design:** [hotel accommodation, sleep and management coverage](../../../docs/v2/hotel-accommodation-sleep-and-coverage.md).
-**Accepted decision:** ADR-0033, guest sleep follows the seeded 6-9 hour bootstrap convention.
+**Accepted decision:** ADR-0036, guest sleep follows the seeded 6-9 hour bootstrap convention.
 **Scope:** dependency-independent guest sleep using assigned guest bedrooms. Staff lodging, reception requests, room-sharing, physical sleeping-place claims, deputy coverage and staff sleep remain out of scope.
 
 ## Current code evidence and boundaries
 
 - `world/codex.py` defines fatigue growth at 0.035/hour, an offer threshold of 0.45, and `rest` as a 1,200-second activity with a -0.3 completion effect and -0.14/hour ongoing effect.
 - Rest is already guest-eligible in private settings and restricted to on-break staff in staff-only settings. It is not a demonstrated sleep schedule or overnight lifecycle.
-- Live simulation begins at 18:00. Guest bedrooms have persisted party assignments and personal-use checks from ADR-0032. There is no durable staff room grant, sleeping-place claim, or occupancy lifecycle.
+- Live simulation begins at 18:00. Guest bedrooms have persisted party assignments and personal-use checks from ADR-0035. There is no durable staff room grant, sleeping-place claim, or occupancy lifecycle.
 - Existing SimPy activity persistence supports staged work, completion, interruption, events, and replay. Verify the exact threshold wake behavior and whether rest can be interrupted before choosing the sleep implementation.
 - V2 7b reception is pending. Stage 2 staff room allocation is explicitly held until that queue or a reconciled shared precursor is available. Do not duplicate reception request/service behavior in this slice.
 
@@ -25,7 +25,7 @@ Demonstrate with falsifiable engine and service behavior that a guest can enter 
 - [x] Trace the current live option, SimPy threshold, activity completion, interruption, persistence and restart paths for guest `rest`; write a short ruling in this plan with exact code references and observed values.
 - [x] Use deterministic engine/service fixtures to measure whether repeated 1,200-second rests can represent an overnight interval, when fatigue crosses its next decision threshold, which other needs can wake the guest, and how many decisions occur between 18:00 and 08:00. Keep this separate from any local model run.
 - [x] Choose the smallest behavior that meets the exit criteria while preserving model choice and person-specific fatigue. Do not add a fixed bedtime, staff duty policy, or a new wake channel.
-- [x] Record whether this changes durable scenario semantics enough for an ADR amendment/new ADR. This adds durable live sleep timing/recovery semantics, so create a focused ADR before implementation, while keeping ADR-0032 as the room authorization boundary.
+- [x] Record whether this changes durable scenario semantics enough for an ADR amendment/new ADR. This adds durable live sleep timing/recovery semantics, so create a focused ADR before implementation, while keeping ADR-0035 as the room authorization boundary.
 
 #### Task 1 ruling and measured baseline
 
@@ -37,7 +37,7 @@ An isolated disposable-DB scripted trace (run 10, seed 61311, controlled guest f
 
 **Ruling:** Keep short `rest` for its current 20-minute recovery. Add a separate guest `sleep` activity, eligible only in the guest's currently assigned bedroom, with a seeded duration 6-9 hours from the moment the person chooses sleep. Match bootstrap's `0.072 fatigue/hour` ongoing recovery, with no additional sleep completion bonus. Hunger, thirst and recreation continue to accrue but do not wake the guest; sleep completes at its persisted wake time. A future delivered urgent event may interrupt sleep only after its real communication/request path exists. The local development set confirms these semantics align with generated hotel sleep history, and the user explicitly agreed to this recommendation. Derive sleep duration from a dedicated seed/person/simulation-time namespace, freeze the exact sampled duration in the option, and do not consume a shared random stream. This is an accepted spike rule, not a claim that the rates or 6-9 hour range are calibrated.
 
-This adds durable live activity timing and recovery semantics, so add a focused ADR before implementation. ADR-0032 continues to own assigned-bedroom personal-use authorization. Staff sleep and new wake channels remain deferred.
+This adds durable live activity timing and recovery semantics, so add a focused ADR before implementation. ADR-0035 continues to own assigned-bedroom personal-use authorization. Staff sleep and new wake channels remain deferred.
 
 ### Task 2: Implement the guest sleep behavior
 
@@ -54,7 +54,7 @@ This adds durable live activity timing and recovery semantics, so add a focused 
 - [x] Run a scripted guest-only trace from live 18:00 through next-day 08:00 on two seeds with a high-fatigue target. The harness applied the eligible frozen sleep option at 18:00; subsequent decisions used the scripted provider. Run 12 (seed 61311) slept 25,227 seconds and woke at 90,027; run 13 (seed 61312) slept 26,025 seconds and woke at 90,825. Each first sleep had one completion event at the saved wake time, no interruption, and two ordinary owner threshold events during that sleep; a third threshold occurred during the next sleep interval. The persisted activity durations matched the frozen options. The service reconstructed and advanced persisted boundaries; no duplicate completion occurred. Both guests chose another sustained sleep after waking, which is permitted while fatigue remains above threshold.
 - [x] Keep live run data outside the repository in the dedicated `survival_test` DB and scripts under `Z:\_agent-scratch\survival-simulator-4b5047d9\codex-guest-overnight-sleep-004c5844\02-guest-overnight-sleep\`. Each trace ended at simulated 08:02:08 next day. Owner decision counts were two per scripted run, the largest owner packets were 31,095 and 43,485 bytes, and the completion event remained owner-attributed. Engine tests separately verify fatigue reaches 0.578 from 0.8 after six hours asleep while hunger, thirst and recreation rise.
 - [x] After scripted behavior passed, make one bounded local System One choice sample with the hosted Jev fallback configured. Run 14 (seed 61313) offered `rest` and `sleep`; local d1:3b selected `rest` with probability 0.8902 and assigned `sleep` probability 0.1098. The call took 6,088 ms and no fallback was used. This is a single choice signal, not calibrated preference or full overnight provider evidence.
-- [x] Refresh `docs/v2/feature-map.md`, this accommodation roadmap, design and ADR references from observed behavior. Upstream remains at v2 `95a2ae66bd8dd787cdd8605e9461faa67ac4a0f4`; no open PR supplies reception 7b, so Stage 2 retains its dependency hold.
+- [x] Refresh `docs/v2/feature-map.md`, this accommodation roadmap, design and ADR references from observed behavior. Upstream remains at v2 `0d8a806`; no open PR supplies reception 7b, so Stage 2 retains its dependency hold.
 - [x] Run focused rules, engine and service tests, Django system check, migration check and diff whitespace check; no schema migration was needed. Keep the full local gate for the repository hook and preserve all existing simulation runs.
 - [x] Obtain a fresh independent review and merge PR #84 into `codex/hotel-accommodation-coverage` at `9432cde`. The independent review returned no findings. GitHub reported no checks for the branch and no required status-check protection on the accommodation base; focused tests and Django/migration checks were green. Do not merge this branch directly into v2.
 
