@@ -68,9 +68,14 @@ class NoticeGenerationTests(unittest.TestCase):
 
     def test_notice_prompt_supports_explicit_staff_audience_without_changing_guest_default(self):
         from world.communication import notice_prompt
+        from world.notice_skills import BASELINE_NOTICE_SKILL, build_notice_prompt
 
         self.assertIn("for hotel guests", notice_prompt(self.claims))
         self.assertIn("for hotel staff", notice_prompt(self.claims, audience="staff"))
+        self.assertEqual(
+            notice_prompt(self.claims, audience="staff"),
+            build_notice_prompt(self.claims, BASELINE_NOTICE_SKILL, audience="staff"),
+        )
 
     def test_local_qwen_writes_one_bounded_notice_without_hosted_call(self):
         requests = []

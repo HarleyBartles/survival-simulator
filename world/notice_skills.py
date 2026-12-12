@@ -106,7 +106,7 @@ def build_notice_prompt(claims, skill_snapshot, *, audience="guests", word_limit
     if not isinstance(skill_snapshot, NoticeSkillSnapshot):
         raise TypeError("Notice wording requires an application-owned skill snapshot")
 
-    audience_label = "hotel guests" if audience == "guests" else audience
+    audience_label = {"guests": "hotel guests", "staff": "hotel staff"}.get(audience, audience)
     prompt = (
         f"Write one short notice for {audience_label} using only the claims below. "
         f"Use no more than {word_limit} whitespace-delimited words. "
