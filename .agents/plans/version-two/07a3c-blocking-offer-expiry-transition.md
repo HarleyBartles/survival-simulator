@@ -1,6 +1,6 @@
 # JIT fix: expire an unavailable offered meal task atomically
 
-**Status:** Ready to execute as a narrow prerequisite to closing Stage 7a.3c.
+**Status:** In review as a narrow prerequisite to closing Stage 7a.3c.
 
 **Base:** `codex/version-2-simpy` at `0d8a806`, refreshed 12 December 2026. The observed failing boundary is preserved in disposable local Run 215 on the throughput-evaluation checkout; do not alter it while using it to diagnose recovery.
 
