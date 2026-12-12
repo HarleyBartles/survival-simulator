@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass, field
 import httpx
 
 
+
 MAX_NOTICE_WORDS = 24
 MAX_NOTICE_OUTPUT_TOKENS = 80
 LOCAL_NOTICE_MODEL = "qwen3.5:4b"
