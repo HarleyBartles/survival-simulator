@@ -37,6 +37,18 @@ The initiator's choice expresses their own wish to invite; it does not select an
 
 ## Files and seams to inspect/update
 
+### Implementation gates
+
+The numbered sequence above is grouped into independently reviewable gates, not one combined behavior change:
+
+- **A - Tables:** immutable typed inventory; smallest-fit deterministic allocation; atomic no-split/no-stranger cohort claims; release on last meal completion, separate from room departure; restart/replay and overlapping claim proof.
+- **B - Invitations:** durable source-linked invitation, response and plan states; owner-eligible response boundary; explicit accept/decline, expiry at service opening, cancellation and frozen accepted membership. Shared table consent requires an accepted plan; co-arrival, room assignment, and party membership never imply consent. Each member independently chooses a meal. No passive wakeups.
+- **C - Waiting:** estimate only from own observed place, visible table availability and a published typical-turnover range; store source/time/value separately from actual wait. No hidden kitchen backlog or other diner identities. Return intent has a specific reconsideration time and no capacity promise.
+- **D - Window edges:** informed pre-open entrance wait without order/table claim; complete pre-close cohorts only during a bounded tail; explicit close/release/claim phase order; no new arrivals during grace.
+- **E - Bootstrap and calibration:** seeded individual choices and accepted cohorts; controlled matched arrival profiles before integrated paired seeds; retain 7a.3c controls and report queue and kitchen waits separately.
+
+Do not start a later gate until the prior gate has a fresh exact-head review and its required behavior evidence. On branch refresh, resolve the exact eligible-response predicate, one-boundary cohort cutoff semantics, event uniqueness keys, and public typical-turnover source against current v2 contracts before implementation. No repository code has begun on this branch.
+
 - Typed scenario and persistence: `world/codex.py`, `world/scenario.py`, `world/scenario_contract.py`, `world/models.py`, and a new migration.
 - Eligibility and same-time mechanics: `world/rules.py`, `world/decision.py`, `world/engine.py`, `world/bootstrap.py`.
 - Atomic persistence and owner projections: `world/services.py`, `world/views.py`, `frontend/src/App.jsx`.
