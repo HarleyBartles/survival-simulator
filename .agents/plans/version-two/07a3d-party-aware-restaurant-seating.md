@@ -1,6 +1,6 @@
 # Plan 07a.3d: Party-aware restaurant seating
 
-- Status: implementation active; Gate A merged and Gate B is in progress
+- Status: Gates A and B merged; Gate C waiting work is next
 - Base inspected: `main` / `origin/main` at `ad531da36756bf29556dda0f50789740b4626c44` (Gate A PR #99 merge)
 - Roadmap: Stage 7a.3d
 - Related design: [party-aware restaurant seating](../../../docs/v2/party-aware-restaurant-seating-design.md)
@@ -56,6 +56,8 @@ Do not start a later gate until the prior gate has fresh review and required beh
 - Product records: party seating design, meal-service design, roadmap, feature map, ADR and ADR index when a durable decision is made.
 
 ## Gate B implementation contract and verification
+
+Gate B completed in PR #101 at `3d7d940`, from reviewed head `9051bb6`. The independent exact-head review passed. Focused in-memory SQLite validation passed 79 party-plan/rules tests; compilation, migration autodetection and base-range whitespace checks passed. GitHub reported no hosted checks, and MySQL-backed migration/API validation was unavailable. Same-boundary duplicate proposals and cancellation/response conflicts resolve deterministically and have focused behavior tests. No table cohort or wait behavior is claimed by this gate.
 
 Implement only the invitation lifecycle and owner-scoped knowledge needed to make invitations legitimate. Do not implement group seating/allocation in this gate. Persist at most one plan for a party and named meal window, one invitation per addressed guest, and separate per-recipient response state. The initiator's plan creation is their own consent; invitees independently accept or decline, and an accepter may withdraw at a later eligible decision boundary before opening. Pending invitations are visible only to their recipient at an already scheduled eligible decision boundary before service opening. Creating or receiving an invitation must not enqueue a decision, interrupt an activity, or reveal another recipient's state. At service opening, unanswered invitations expire and accepted membership becomes immutable. Cancellation before opening closes pending invitations and the accepted plan; stale, repeated, cross-owner, post-opening and replayed answers cannot mutate it. If two members propose the same party/window in one frozen boundary, the stable `person_id` order selects the plan initiator and each later proposal is recorded as superseded. If cancellation and an invitee's response share a boundary, cancellation takes precedence when applied first and the response is recorded as superseded; neither conflict can roll back the whole boundary.
 
