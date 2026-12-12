@@ -435,26 +435,44 @@ class DecisionProviderTests(SimpleTestCase):
             ProviderAttemptOutcome.ANSWERED.value,
         ])
 
-    def test_local_choice_limit_uses_jev_without_removing_the_offered_option(self):
+    def test_single_option_is_resolved_without_local_or_hosted_provider_calls(self):
         typed = packet()
         typed = typed.model_copy(update={"options": [typed.options[0]]})
+
+        local_calls = []
+
+        class LocalProvider:
+            name = "system_one"
+            model = "d1:3b"
+
+            async def choose(self, _received):
+                local_calls.append(True)
+                raise AssertionError("a single option must not call System One")
+
+        hosted_calls = []
 
         class HostedProvider:
             name = "jev"
 
             async def choose(self, received):
+                hosted_calls.append(received.request_id)
                 return (ChoiceAnswer(request_id=received.request_id, option_id=received.options[0].id,
                                      provider=self.name, model="jev-test"), {})
 
         provider = SystemOneWithJevFallback(
-            local_provider=SystemOneProvider(transport=httpx.MockTransport(lambda _request: httpx.Response(500))),
+            local_provider=LocalProvider(),
             hosted_provider=HostedProvider(), deadline_seconds=2,
         )
         answer, evidence = async_to_sync(provider.choose)(typed)
 
         self.assertEqual(answer.option_id, typed.options[0].id)
-        self.assertEqual([item["provider"] for item in evidence["attempts"]], ["system_one", "jev"])
-        self.assertEqual(evidence["attempts"][0]["outcome"], ProviderAttemptOutcome.CHOICE_LIMIT.value)
+        self.assertEqual(answer.provider, "system_one")
+        self.assertEqual(answer.probabilities, {typed.options[0].id: 1.0})
+        self.assertEqual(local_calls, [])
+        self.assertEqual(hosted_calls, [])
+        self.assertEqual(evidence["attempts"], [])
+        self.assertEqual(evidence["resolution"], "engine_sole_option")
+        self.assertEqual(evidence["winner"]["probabilities"], {typed.options[0].id: 1.0})
 
     def test_system_one_retries_one_invalid_answer_before_falling_back(self):
         typed = packet()
