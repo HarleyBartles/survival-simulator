@@ -17,6 +17,9 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          NoticeReadOption, NoticeReadReasonName, MealWindowName,
                          ReceptionServiceWaitContext, ReceptionServiceWaitOption,
                          ReceptionServiceWaitActionName,
+                         PartyMealActionName, PartyMealInvitationStatusName,
+                         PartyMealProposalContext, PartyMealProposalOption,
+                         PartyMealResponseOption, PartyMealCancellationOption,
                          activity_is_interruptible,
                          DecisionOption, SettingName,
                          DecisionPacket, PersonState, RoomVisitAccessActionName,
@@ -130,9 +133,12 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                   room_visit_requests=None, room_visit_access=None, include_pressure_deferral=True,
                   current_activity=None, meal_seat_wait=None, notice_read_reason=None,
                   reception_inquiry_need=None, reception_service_wait=None, run_seed=0,
+                  party_meal_proposal=None, party_meal_invitations=None,
+                  cancellable_party_meal_plans=None,
                   ) -> list[DecisionOption | StaffWorkOption | StaffTaskOfferOption |
                             RoomVisitResponseOption | RoomVisitAccessOption | MealSeatWaitOption |
-                            NoticeReadOption | ReceptionInquiryOption]:
+                            NoticeReadOption | ReceptionInquiryOption | PartyMealProposalOption |
+                            PartyMealResponseOption | PartyMealCancellationOption]:
     """Match pressures to catalogued activities in accessible, reachable spaces."""
     options = []
     interruption = (ActivityInterruptionContext.model_validate(current_activity)
@@ -595,6 +601,44 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             label=f"Defer {pressure.value} and reconsider in {review_interval // 60} minutes",
             estimated_duration_seconds=0,
         ))
+    if party_meal_proposal is not None and person.role == "guest":
+        proposal = PartyMealProposalContext.model_validate(party_meal_proposal)
+        options.append(PartyMealProposalOption(
+            id=f"party-meal:propose:{proposal.service_window.value}:{proposal.opening_at}",
+            kind="party_meal", action=PartyMealActionName.PROPOSE,
+            service_window=proposal.service_window, opening_at=proposal.opening_at,
+            invitee_ids=proposal.invitee_ids, roster_evidence_id=proposal.roster_evidence_id,
+            schedule_evidence_id=proposal.schedule_evidence_id,
+            reason=(f"You intend to coordinate a meal for {proposal.service_window.value}; "
+                    "each invited person will decide privately, and acceptance will not choose their meal."),
+            label=f"Invite your party to plan {proposal.service_window.value}",
+            estimated_duration_seconds=0,
+        ))
+    if person.role == "guest":
+        for invitation in party_meal_invitations or []:
+            invitation_status = PartyMealInvitationStatusName(invitation["status"])
+            response_actions = (
+                ((PartyMealActionName.ACCEPT, "Accept the meal invitation"),
+                 (PartyMealActionName.DECLINE, "Decline the meal invitation"))
+                if invitation_status == PartyMealInvitationStatusName.PENDING else
+                ((PartyMealActionName.WITHDRAW, "Withdraw from the meal plan"),)
+                if invitation_status == PartyMealInvitationStatusName.ACCEPTED else ()
+            )
+            options.extend(PartyMealResponseOption(
+                id=f"party-meal:invitation:{invitation['invitation_id']}:{action.value}",
+                kind="party_meal", action=action, invitation_id=invitation["invitation_id"],
+                reason=(f"{invitation['initiator_name']} invited you to plan {invitation['service_window']}. "
+                        "This records company and timing only; your meal remains your choice."),
+                label=label, estimated_duration_seconds=0,
+            ) for action, label in response_actions)
+        for plan in cancellable_party_meal_plans or []:
+            options.append(PartyMealCancellationOption(
+                id=f"party-meal:cancel:{plan['plan_id']}", kind="party_meal",
+                action=PartyMealActionName.CANCEL, plan_id=plan["plan_id"],
+                reason="Cancel your pending shared-meal plan before its service window opens.",
+                label=f"Cancel your {plan['service_window']} meal plan",
+                estimated_duration_seconds=0,
+            ))
     if reception_service_wait is not None and person.role == "guest":
         if any(isinstance(option, ReceptionServiceWaitOption) for option in options):
             return [option for option in options if isinstance(option, ReceptionServiceWaitOption)]
@@ -606,6 +650,8 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  direct_reports=None, room_visit_requests=None, room_visit_access=None,
                  current_activity=None, meal_seat_wait=None, notice_read_reason=None,
                  reception_inquiry_need=None, reception_service_wait=None, run_seed=0,
+                 party_meal_proposal=None, party_meal_invitations=None,
+                 cancellable_party_meal_plans=None,
                  meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
                  meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS):
     options = build_options(person, locations, reachable_location_codes=reachable_location_codes,
@@ -616,6 +662,9 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                             meal_seat_wait=meal_seat_wait, notice_read_reason=notice_read_reason,
                             reception_inquiry_need=reception_inquiry_need,
                             reception_service_wait=reception_service_wait,
+                            party_meal_proposal=party_meal_proposal,
+                            party_meal_invitations=party_meal_invitations,
+                            cancellable_party_meal_plans=cancellable_party_meal_plans,
                             run_seed=run_seed)
     if not options:
         raise ValueError("a person without an eligible opportunity has no decision packet")
@@ -643,6 +692,7 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                                 if offered_reception_inquiry else None),
         reception_service_wait=(ReceptionServiceWaitContext.model_validate(reception_service_wait)
                                 if offered_reception_wait else None),
+        party_meal_invitations=party_meal_invitations or [],
         pressure_definitions=PRESSURE_DEFINITIONS,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         meal_service_windows=meal_service_windows_for(person),

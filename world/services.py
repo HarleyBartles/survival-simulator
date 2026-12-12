@@ -41,6 +41,11 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          StaffWorkOption, StaffDutyStateName, StaffScheduleName, ScenarioEventName,
                          NOTICE_CLAIM_BUNDLES, NOTICE_CLAIM_TEXT, NoticeEventName,
                          ReceptionInquiryOption, ReceptionServiceEventName,
+                         PartyMealActionName, PartyMealInvitationStatusName,
+                         PartyMealPlanStatusName, PartyMealProposalOption,
+                         PartyMealResponseOption, PartyMealCancellationOption,
+                         PartyMealEventName,
+                         MEAL_SERVICE_WINDOWS,
                          ReceptionQuestionName,
                          ReceptionServiceWaitActionName, ReceptionServiceWaitContext,
                          ReceptionServiceWaitOption, ReceptionWaitPolicy,
@@ -63,6 +68,7 @@ from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, Evidence
 from world.map_layout import marker_grid_for
 from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, DecisionRequest, Evidence,
                           MealCookSlot, MealPreparation, MealRequest,
+                          PartyMealInvitation, PartyMealPlan,
                           ReceptionInquiryNeed, ReceptionServiceRequest,
                           Location, Person, RestaurantTable, RestaurantTableClaim,
                           RoomVisitRequest, RoomVisitResponse,
@@ -587,6 +593,74 @@ def _guest_notice_read_reason(run, person, latest_notice):
     return None
 
 
+def _party_meal_proposal_context(run, person, *, evidence_by_owner=None,
+                                member_codes_by_party=None, existing_plan_keys=None):
+    """Return only a next-window proposal supported by this owner's check-in evidence."""
+    if (person.role != Person.Role.GUEST or not person.party_code
+            or person.intention != "obtain_food"):
+        return None
+    if evidence_by_owner is None:
+        records = Evidence.objects.filter(
+            run=run, owner=person, subject_kind=EvidenceSubjectKind.WORLD.value,
+            predicate__in=(EvidencePredicate.PARTY_ROSTER.value,
+                           EvidencePredicate.MEAL_SERVICE_SCHEDULE.value),
+            learned_at__lte=run.simulation_time,
+        ).order_by("-learned_at", "-id")
+        evidence = {}
+        for record in records:
+            key = (record.predicate, record.subject_code)
+            evidence.setdefault(key, record)
+    else:
+        evidence = evidence_by_owner.get(person.pk, {})
+    roster = evidence.get((EvidencePredicate.PARTY_ROSTER.value, person.party_code))
+    schedule = evidence.get((EvidencePredicate.MEAL_SERVICE_SCHEDULE.value, "hotel"))
+    if (roster is None or schedule is None
+            or roster.source != "hotel_checkin_information"
+            or schedule.source != "hotel_checkin_information"):
+        return None
+    member_codes = roster.value.get("member_codes") if isinstance(roster.value, dict) else None
+    if (not isinstance(member_codes, list) or len(member_codes) not in (2, 3)
+            or len(set(member_codes)) != len(member_codes) or person.code not in member_codes):
+        return None
+    if member_codes_by_party is None:
+        actual_members = list(run.people.filter(
+            role=Person.Role.GUEST, party_code=person.party_code, code__in=member_codes,
+        ).order_by("code").values_list("code", flat=True))
+    else:
+        actual_members = [code for code in member_codes_by_party.get(person.party_code, [])
+                          if code in member_codes]
+    if sorted(member_codes) != actual_members:
+        return None
+    day_start = run.simulation_time - run.simulation_time % SECONDS_PER_DAY
+    windows = []
+    schedule_value = schedule.value if isinstance(schedule.value, dict) else {}
+    for window_name, definition in MEAL_SERVICE_WINDOWS.items():
+        if window_name == MealWindowName.STAFF_BREAK:
+            continue
+        published = schedule_value.get(window_name.value)
+        if (not isinstance(published, dict)
+                or published.get("opens_at_seconds") != definition.start_seconds
+                or published.get("closes_at_seconds") != definition.end_seconds):
+            continue
+        opening_at = day_start + definition.start_seconds
+        if opening_at <= run.simulation_time:
+            opening_at += SECONDS_PER_DAY
+        windows.append((opening_at, window_name))
+    if not windows:
+        return None
+    opening_at, window_name = min(windows)
+    plan_key = (person.party_code, window_name.value, opening_at)
+    if (plan_key in existing_plan_keys if existing_plan_keys is not None else
+            PartyMealPlan.objects.filter(
+                run=run, party_code=person.party_code, service_window=window_name.value,
+                opening_at=opening_at,
+            ).exists()):
+        return None
+    return {"service_window": window_name, "opening_at": opening_at,
+            "invitee_ids": [code for code in sorted(member_codes) if code != person.code],
+            "roster_evidence_id": roster.pk, "schedule_evidence_id": schedule.pk}
+
+
 def _reachable_locations(person, locations, graph):
     return [location for location in locations
             if route_between(graph, person.location.code, location.code) is not None]
@@ -745,6 +819,41 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
     people_query = run.people.select_related("location", "supervisor").order_by("id")
     if person_codes is not None:
         people_query = people_query.filter(code__in=person_codes)
+    boundary_people = list(people_query)
+    party_evidence_by_owner = {}
+    for record in Evidence.objects.filter(
+            run=run, owner__in=boundary_people,
+            subject_kind=EvidenceSubjectKind.WORLD.value,
+            predicate__in=(EvidencePredicate.PARTY_ROSTER.value,
+                           EvidencePredicate.MEAL_SERVICE_SCHEDULE.value),
+            learned_at__lte=run.simulation_time,
+    ).order_by("-learned_at", "-id"):
+        party_evidence_by_owner.setdefault(record.owner_id, {}).setdefault(
+            (record.predicate, record.subject_code), record,
+        )
+    member_codes_by_party = {}
+    for member in run.people.filter(role=Person.Role.GUEST).only("code", "party_code"):
+        if member.role == Person.Role.GUEST and member.party_code:
+            member_codes_by_party.setdefault(member.party_code, []).append(member.code)
+    member_codes_by_party = {code: sorted(members)
+                             for code, members in member_codes_by_party.items()}
+    existing_plan_keys = set(PartyMealPlan.objects.filter(run=run).values_list(
+        "party_code", "service_window", "opening_at",
+    ))
+    invites_by_recipient = {}
+    for invitation in (PartyMealInvitation.objects.filter(
+            run=run, recipient__in=boundary_people,
+            status__in=(PartyMealInvitation.Status.PENDING, PartyMealInvitation.Status.ACCEPTED),
+            plan__status=PartyMealPlan.Status.PENDING, plan__opening_at__gt=run.simulation_time,
+    ).select_related("causal_event", "plan__initiator", "plan__causal_event")
+            .order_by("plan__opening_at", "code")):
+        invites_by_recipient.setdefault(invitation.recipient_id, []).append(invitation)
+    plans_by_initiator = {}
+    for plan in PartyMealPlan.objects.filter(
+            run=run, initiator__in=boundary_people, status=PartyMealPlan.Status.PENDING,
+            opening_at__gt=run.simulation_time,
+    ).order_by("opening_at", "code"):
+        plans_by_initiator.setdefault(plan.initiator_id, []).append(plan)
     reception_needs_by_person = {}
     for need in ReceptionInquiryNeed.objects.filter(
             run=run, status=ReceptionInquiryNeed.Status.OPEN, requester__in=people_query,
@@ -851,7 +960,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
             "deadline_at": visit.deadline_at,
             "permission_granted": False,
         })
-    for person in people_query:
+    for person in boundary_people:
         if person.pk in in_service_requester_ids:
             continue
         active_activity = open_activities_by_person.get(person.pk)
@@ -896,6 +1005,21 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         notice_read_reason = _guest_notice_read_reason(run, person, latest_guest_notice)
         person_room_visits = room_responses_by_person.get(person.pk, [])
         person_room_access = room_access_by_person.get(person.pk, [])
+        person_party_invites = [{
+            "invitation_id": item.code, "plan_id": item.plan.code,
+            "initiator_id": item.plan.initiator.code,
+            "initiator_name": item.plan.initiator.name,
+            "service_window": item.plan.service_window,
+            "opening_at": item.plan.opening_at,
+            "source_event_sequence": item.causal_event.sequence,
+            "status": item.status,
+        } for item in invites_by_recipient.get(person.pk, [])]
+        person_cancellable_plans = [{"plan_id": item.code, "service_window": item.service_window}
+            for item in plans_by_initiator.get(person.pk, [])]
+        party_meal_proposal = _party_meal_proposal_context(
+            run, person, evidence_by_owner=party_evidence_by_owner,
+            member_codes_by_party=member_codes_by_party, existing_plan_keys=existing_plan_keys,
+        )
         access_task_codes = {visit["task_id"] for visit in person_room_access}
         person_tasks = []
         direct_reports = reports_by_supervisor.get(person.pk, [])
@@ -989,7 +1113,10 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                                 meal_seat_wait=meal_seat_wait,
                                 reception_inquiry_need=reception_inquiry_need,
                                 reception_service_wait=reception_service_wait,
-                                notice_read_reason=notice_read_reason, run_seed=run.seed)
+                                notice_read_reason=notice_read_reason, run_seed=run.seed,
+                                party_meal_proposal=party_meal_proposal,
+                                party_meal_invitations=person_party_invites,
+                                cancellable_party_meal_plans=person_cancellable_plans)
         if not options:
             continue
         if len(options) == 1 and isinstance(options[0], MealSeatWaitOption):
@@ -1003,6 +1130,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         request_id = str(uuid.uuid4())
         candidate_contexts.append((person, state, visible_locations, reachable_codes, person_tasks,
                                    direct_reports, person_room_visits, person_room_access,
+                                   party_meal_proposal, person_party_invites,
+                                   person_cancellable_plans,
                                    current_activity, meal_seat_wait, reception_inquiry_need,
                                    reception_service_wait, notice_read_reason, request_id))
     if not candidate_contexts:
@@ -1023,6 +1152,9 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         direct_reports=direct_reports,
         room_visit_requests=person_room_visits,
         room_visit_access=person_room_access,
+        party_meal_proposal=party_meal_proposal,
+        party_meal_invitations=person_party_invites,
+        cancellable_party_meal_plans=person_cancellable_plans,
         current_activity=current_activity,
         meal_seat_wait=meal_seat_wait,
         reception_inquiry_need=reception_inquiry_need,
@@ -1032,7 +1164,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
     )) for person, state, visible_locations, reachable_codes, person_tasks, direct_reports,
-           person_room_visits, person_room_access, current_activity, meal_seat_wait,
+           person_room_visits, person_room_access, party_meal_proposal,
+           person_party_invites, person_cancellable_plans, current_activity, meal_seat_wait,
            reception_inquiry_need, reception_service_wait, notice_read_reason,
            request_id in candidate_contexts]
 
@@ -1077,6 +1210,13 @@ def _snapshot(run):
         ).values_list("service_task_id", "code", "deadline_at", "status")
     }
     scenario_events, restaurant_meal_service_unavailable_at = _scenario_event_schedule(run)
+    scenario_events.extend({
+        "time": item.opening_at, "kind": PartyMealEventName.PLAN_OPENING.value,
+        "actor_ids": [], "location_id": None,
+        "payload": {"plan_code": item.code, "service_window": item.service_window},
+    } for item in PartyMealPlan.objects.filter(
+        run=run, status=PartyMealPlan.Status.PENDING, opening_at__gte=run.simulation_time,
+    ).order_by("opening_at", "code"))
     return {
         "simulation_time": run.simulation_time,
         "meal_slot_capacity": run.meal_slot_capacity,
@@ -1811,6 +1951,175 @@ def _apply_boundary(boundary_id):
                     raise DecisionError("stale_meal_seat_wait", "The frozen seat wait is no longer active")
                 option_payload.update({"meal_seat_wait_action": selected.action,
                                        "activity_id": str(activity.pk)})
+            elif isinstance(selected, PartyMealProposalOption):
+                current_proposal = _party_meal_proposal_context(run, person)
+                if (current_proposal is None
+                        or current_proposal["opening_at"] != selected.opening_at
+                        or current_proposal["service_window"] != selected.service_window
+                        or current_proposal["roster_evidence_id"] != selected.roster_evidence_id
+                        or current_proposal["schedule_evidence_id"] != selected.schedule_evidence_id
+                        or current_proposal["invitee_ids"] != selected.invitee_ids):
+                    raise DecisionError("stale_party_meal_plan", "The sourced party roster or meal window changed")
+                roster = Evidence.objects.select_for_update().get(
+                    pk=selected.roster_evidence_id, run=run, owner=person,
+                )
+                schedule = Evidence.objects.select_for_update().get(
+                    pk=selected.schedule_evidence_id, run=run, owner=person,
+                )
+                plan_code = f"meal-plan-{uuid.uuid4().hex}"
+                plan_event = WorldEvent.objects.create(
+                    run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
+                    kind=PartyMealEventName.PLAN_PROPOSED.value,
+                    actors=[person.code], location=person.location,
+                    causal_decision=request,
+                    payload={"plan_id": plan_code, "service_window": selected.service_window.value,
+                             "opening_at": selected.opening_at,
+                             "roster_evidence_id": roster.pk,
+                             "schedule_evidence_id": schedule.pk},
+                )
+                next_event_sequence += 1
+                plan = PartyMealPlan.objects.create(
+                    run=run, code=plan_code, party_code=person.party_code, initiator=person,
+                    service_window=selected.service_window.value, opening_at=selected.opening_at,
+                    roster_evidence=roster, schedule_evidence=schedule, causal_event=plan_event,
+                )
+                for invitee_code in selected.invitee_ids:
+                    invitee = Person.objects.select_for_update().get(
+                        run=run, code=invitee_code, role=Person.Role.GUEST,
+                        party_code=person.party_code,
+                    )
+                    invitation_code = f"meal-invite-{uuid.uuid4().hex}"
+                    invitation_event = WorldEvent.objects.create(
+                        run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
+                        kind=PartyMealEventName.INVITATION_SENT.value,
+                        actors=[person.code, invitee.code],
+                        location=person.location, causal_event_sequence=plan_event.sequence,
+                        causal_decision=request,
+                        payload={"invitation_id": invitation_code, "plan_id": plan.code,
+                                 "service_window": plan.service_window, "opening_at": plan.opening_at,
+                                 "initiator_id": person.code, "initiator_name": person.name},
+                    )
+                    next_event_sequence += 1
+                    invitation = PartyMealInvitation.objects.create(
+                        run=run, plan=plan, recipient=invitee, code=invitation_code,
+                        causal_event=invitation_event,
+                    )
+                    Evidence.objects.create(
+                        run=run, owner=invitee, subject_kind=EvidenceSubjectKind.EVENT.value,
+                        subject_code=invitation.code,
+                        predicate=EvidencePredicate.PARTY_MEAL_INVITATION.value,
+                        value={"plan_id": plan.code, "service_window": plan.service_window,
+                               "opening_at": plan.opening_at, "initiator_id": person.code,
+                               "initiator_name": person.name},
+                        kind=EvidenceKind.REPORTED.value, source="direct_party_meal_invitation",
+                        learned_at=run.simulation_time, effective_at=run.simulation_time,
+                        event=invitation_event,
+                    )
+                event_kind = PartyMealEventName.PLAN_PROPOSED.value
+                option_payload.update({"plan_id": plan.code,
+                                       "service_window": plan.service_window,
+                                       "opening_at": plan.opening_at})
+            elif isinstance(selected, PartyMealResponseOption):
+                invitation = PartyMealInvitation.objects.select_for_update().select_related(
+                    "plan", "causal_event",
+                ).filter(run=run, code=selected.invitation_id, recipient=person,
+                         status__in=(PartyMealInvitation.Status.PENDING,
+                                     PartyMealInvitation.Status.ACCEPTED),
+                         plan__status=PartyMealPlan.Status.PENDING,
+                         plan__opening_at__gt=run.simulation_time).first()
+                packet_invitations = {item.invitation_id: item for item in packet.party_meal_invitations}
+                context = packet_invitations.get(selected.invitation_id)
+                if (invitation is None or context is None
+                        or context.plan_id != invitation.plan.code
+                        or context.source_event_sequence != invitation.causal_event.sequence
+                        or context.status.value != invitation.status):
+                    raise DecisionError("stale_party_meal_invitation",
+                                        "This invitation is no longer active for this person")
+                valid_statuses = {
+                    PartyMealActionName.ACCEPT: (PartyMealInvitation.Status.PENDING,
+                                                 PartyMealInvitation.Status.ACCEPTED),
+                    PartyMealActionName.DECLINE: (PartyMealInvitation.Status.PENDING,
+                                                  PartyMealInvitation.Status.DECLINED),
+                    PartyMealActionName.WITHDRAW: (PartyMealInvitation.Status.ACCEPTED,
+                                                   PartyMealInvitation.Status.WITHDRAWN),
+                }
+                expected_status, status = valid_statuses[selected.action]
+                if invitation.status != expected_status:
+                    raise DecisionError("stale_party_meal_invitation",
+                                        "The frozen invitation response no longer matches its status")
+                response_event = WorldEvent.objects.create(
+                    run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
+                    kind={PartyMealInvitation.Status.ACCEPTED: PartyMealEventName.INVITATION_ACCEPTED.value,
+                          PartyMealInvitation.Status.DECLINED: PartyMealEventName.INVITATION_DECLINED.value,
+                          PartyMealInvitation.Status.WITHDRAWN: PartyMealEventName.INVITATION_WITHDRAWN.value}[status],
+                    actors=[person.code], location=person.location,
+                    causal_event_sequence=invitation.causal_event.sequence,
+                    causal_decision=request,
+                    payload={"invitation_id": invitation.code, "plan_id": invitation.plan.code,
+                             "response": status},
+                )
+                next_event_sequence += 1
+                invitation.status = status
+                invitation.responded_at = run.simulation_time
+                invitation.response_event = response_event
+                invitation.save(update_fields=["status", "responded_at", "response_event"])
+                Evidence.objects.create(
+                    run=run, owner=person, subject_kind=EvidenceSubjectKind.EVENT.value,
+                    subject_code=invitation.code, predicate=EvidencePredicate.PARTY_MEAL_RESPONSE.value,
+                    value={"response": status, "plan_id": invitation.plan.code},
+                    kind=EvidenceKind.EXPERIENCED.value, source="own_party_meal_decision",
+                    learned_at=run.simulation_time, effective_at=run.simulation_time,
+                    event=response_event,
+                )
+                event_kind = response_event.kind
+                option_payload.update({"invitation_id": invitation.code,
+                                       "plan_id": invitation.plan.code, "response": status})
+            elif isinstance(selected, PartyMealCancellationOption):
+                plan = PartyMealPlan.objects.select_for_update().filter(
+                    run=run, code=selected.plan_id, initiator=person,
+                    status=PartyMealPlan.Status.PENDING, opening_at__gt=run.simulation_time,
+                ).first()
+                if plan is None:
+                    raise DecisionError("stale_party_meal_plan", "This plan can no longer be cancelled")
+                cancellation_event = WorldEvent.objects.create(
+                    run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
+                    kind=PartyMealEventName.PLAN_CANCELLED.value,
+                    actors=[person.code], location=person.location,
+                    causal_event_sequence=plan.causal_event.sequence, causal_decision=request,
+                    payload={"plan_id": plan.code, "service_window": plan.service_window,
+                             "opening_at": plan.opening_at},
+                )
+                next_event_sequence += 1
+                plan.status = PartyMealPlan.Status.CANCELLED
+                plan.cancelled_event = cancellation_event
+                plan.save(update_fields=["status", "cancelled_event"])
+                participants = list(plan.invitations.select_for_update().select_related(
+                    "recipient", "causal_event",
+                ).filter(status__in=(PartyMealInvitation.Status.PENDING,
+                                     PartyMealInvitation.Status.ACCEPTED)).order_by("recipient__code"))
+                for invitation in participants:
+                    if invitation.status == PartyMealInvitation.Status.PENDING:
+                        invitation.status = PartyMealInvitation.Status.CANCELLED
+                        invitation.save(update_fields=["status"])
+                    notice = WorldEvent.objects.create(
+                        run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
+                        kind=PartyMealEventName.CANCELLATION_DELIVERED.value,
+                        actors=[person.code, invitation.recipient.code], location=person.location,
+                        causal_event_sequence=cancellation_event.sequence, causal_decision=request,
+                        payload={"plan_id": plan.code, "recipient_id": invitation.recipient.code,
+                                 "initiator_id": person.code},
+                    )
+                    next_event_sequence += 1
+                    Evidence.objects.create(
+                        run=run, owner=invitation.recipient,
+                        subject_kind=EvidenceSubjectKind.EVENT.value, subject_code=plan.code,
+                        predicate=EvidencePredicate.PARTY_MEAL_PLAN_CANCELLATION.value,
+                        value={"plan_id": plan.code, "initiator_id": person.code},
+                        kind=EvidenceKind.REPORTED.value, source="direct_party_meal_cancellation",
+                        learned_at=run.simulation_time, effective_at=run.simulation_time, event=notice,
+                    )
+                event_kind = cancellation_event.kind
+                option_payload.update({"plan_id": plan.code, "service_window": plan.service_window})
             elif isinstance(selected, ReceptionInquiryOption):
                 inquiry = ReceptionInquiryNeed.objects.select_for_update().select_related(
                     "requester", "trigger_event",
@@ -3231,6 +3540,51 @@ def advance_run(run):
                     next_event_sequence += 1
             next_event_sequence += 1
         WorldEvent.objects.bulk_create(event_rows)
+        for item in result["events"]:
+            if item["kind"] != PartyMealEventName.PLAN_OPENING.value:
+                continue
+            plan = PartyMealPlan.objects.select_for_update().filter(
+                run=current_run, code=item.get("plan_code"),
+                status=PartyMealPlan.Status.PENDING,
+                opening_at=item["time"], service_window=item.get("service_window"),
+            ).first()
+            if plan is None:
+                continue
+            opening_row = next((event for event in event_rows
+                                if event.kind == PartyMealEventName.PLAN_OPENING.value
+                                and event.payload.get("plan_code") == plan.code), None)
+            opening_event = (current_run.events.filter(sequence=opening_row.sequence).first()
+                             if opening_row is not None else None)
+            if opening_event is None or opening_event.simulation_time != plan.opening_at:
+                raise DecisionError("party_meal_opening_event_missing",
+                                    "A meal plan must freeze at its recorded service opening")
+            invitations = list(plan.invitations.select_for_update().filter(
+                status__in=(PartyMealInvitation.Status.PENDING,
+                            PartyMealInvitation.Status.ACCEPTED,
+                            PartyMealInvitation.Status.DECLINED),
+            ).select_related("recipient").order_by("recipient__code"))
+            accepted = False
+            for invitation in invitations:
+                if invitation.status == PartyMealInvitation.Status.PENDING:
+                    invitation.status = PartyMealInvitation.Status.EXPIRED
+                    invitation.responded_at = plan.opening_at
+                    invitation.save(update_fields=["status", "responded_at"])
+                if invitation.status == PartyMealInvitation.Status.ACCEPTED:
+                    accepted = True
+                Evidence.objects.get_or_create(
+                    run=current_run, owner=invitation.recipient, event=opening_event,
+                    subject_kind=EvidenceSubjectKind.EVENT.value, subject_code=plan.code,
+                    predicate=EvidencePredicate.PARTY_MEAL_PLAN_OPENING.value,
+                    defaults={"value": {"plan_id": plan.code,
+                                         "service_window": plan.service_window,
+                                         "own_invitation_status": invitation.status},
+                              "kind": EvidenceKind.EXPERIENCED.value,
+                              "source": "hotel_meal_plan_opening",
+                              "learned_at": plan.opening_at, "effective_at": plan.opening_at},
+                )
+            plan.status = PartyMealPlan.Status.FROZEN if accepted else PartyMealPlan.Status.EXPIRED
+            plan.opened_event = opening_event
+            plan.save(update_fields=["status", "opened_event"])
         for item in result["events"]:
             if item["kind"] != ScenarioEventName.RECEPTION_INQUIRY_PROMPT.value:
                 continue

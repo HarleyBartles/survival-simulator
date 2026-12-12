@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator,
+from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator,
                       model_validator)
 
 from world.knowledge import KnownEvidence, KnownUnderstanding
@@ -11,7 +11,7 @@ from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIO
                                      MEAL_SLOT_CAPACITY_VALUES, MEAL_WINDOWS, SECONDS_PER_DAY)
 
 
-CONTRACT_VERSION = 31
+CONTRACT_VERSION = 32
 CONTRACT_ID = "hotel-person-decision"
 
 DEFAULT_MEAL_SLOT_CAPACITY = 4
@@ -42,6 +42,30 @@ class MealWindowName(StrEnum):
     LUNCH = "lunch"
     DINNER = "dinner"
     STAFF_BREAK = "staff_break"
+
+
+class PartyMealPlanStatusName(StrEnum):
+    PENDING = "pending"
+    FROZEN = "frozen"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
+
+
+class PartyMealInvitationStatusName(StrEnum):
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    DECLINED = "declined"
+    WITHDRAWN = "withdrawn"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
+
+
+class PartyMealActionName(StrEnum):
+    PROPOSE = "propose"
+    ACCEPT = "accept"
+    DECLINE = "decline"
+    WITHDRAW = "withdraw"
+    CANCEL = "cancel"
 
 
 class ActivityStatusName(StrEnum):
@@ -116,6 +140,18 @@ class MealServiceEventName(StrEnum):
     SEAT_QUEUE_JOINED = "meal_seat_queue_joined"
     SEAT_WAIT_EXPIRED = "meal_seat_wait_expired"
     TABLE_RELEASED = "restaurant_table_released"
+
+
+class PartyMealEventName(StrEnum):
+    CHECKIN_INFORMATION_PROVIDED = "guest_checkin_information_provided"
+    PLAN_PROPOSED = "party_meal_plan_proposed"
+    INVITATION_SENT = "party_meal_invitation_sent"
+    INVITATION_ACCEPTED = "party_meal_invitation_accepted"
+    INVITATION_DECLINED = "party_meal_invitation_declined"
+    INVITATION_WITHDRAWN = "party_meal_invitation_withdrawn"
+    PLAN_OPENING = "party_meal_plan_opening"
+    PLAN_CANCELLED = "party_meal_plan_cancelled"
+    CANCELLATION_DELIVERED = "party_meal_plan_cancellation_delivered"
 
 
 class ScenarioEventName(StrEnum):
@@ -717,6 +753,13 @@ CODEX = {
     "activity_shared_resource": "A typed scarce facility an activity must claim while using it; no declared resource means no shared queue.",
     "seat": "One physical place at a dining table, held from seating and order placement through meal completion.",
     "meal_request": "One person's meal order, created atomically with their seat claim after reaching service; it remains tied to that eater and supplies no other person.",
+    "party_meal_plan": "One guest's time-bounded proposal to coordinate a named meal window; it records shared intent but does not choose another person's meal or reserve a table.",
+    "party_meal_invitation": "A private, source-linked request for one guest to accept or decline a proposed shared meal before it opens; no response expires at opening.",
+    "party_roster": "This guest's source-linked understanding of which named guests share their check-in party; the persisted grouping alone is not personal knowledge or dining consent.",
+    "meal_service_schedule": "Meal service opening and closing times provided to this guest by hotel check-in information, with simulated seconds from the day's start.",
+    "party_meal_response": "This recipient's own accepted, declined or withdrawn response to one source-linked meal invitation.",
+    "party_meal_plan_opening": "The named meal plan's opening boundary and this recipient's own invitation status; it does not disclose other recipients' responses.",
+    "party_meal_plan_cancellation": "A direct notice to an invited participant that the initiator cancelled the pending shared-meal plan.",
     "activity_ongoing_effect": "An additional signed per-hour pressure change applied only while the activity is in its running service phase; it is added to baseline pressure growth and is separate from completion effects.",
     "simulation_time": "Integer simulated seconds since Day 1 00:00, never wall time; 64,800 seconds is Day 1 18:00.",
     "evidence": "A source-attributed record available to one person; learned time is distinct from the world time it describes.",
@@ -1410,6 +1453,60 @@ class RoomVisitResponseOption(TypedModel):
     estimated_duration_seconds: Literal[0] = 0
 
 
+class PartyMealProposalContext(TypedModel):
+    service_window: MealWindowName
+    opening_at: StrictInt = Field(gt=0)
+    invitee_ids: list[StrictStr] = Field(min_length=1, max_length=2)
+    roster_evidence_id: StrictInt = Field(gt=0)
+    schedule_evidence_id: StrictInt = Field(gt=0)
+
+
+class PartyMealProposalOption(TypedModel):
+    id: str
+    kind: Literal["party_meal"]
+    action: Literal[PartyMealActionName.PROPOSE]
+    service_window: MealWindowName
+    opening_at: StrictInt = Field(gt=0)
+    invitee_ids: list[StrictStr] = Field(min_length=1, max_length=2)
+    roster_evidence_id: StrictInt = Field(gt=0)
+    schedule_evidence_id: StrictInt = Field(gt=0)
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[0] = 0
+
+
+class PartyMealInvitationContext(TypedModel):
+    invitation_id: StrictStr
+    plan_id: StrictStr
+    initiator_id: StrictStr
+    initiator_name: StrictStr
+    service_window: MealWindowName
+    opening_at: StrictInt = Field(gt=0)
+    source_event_sequence: StrictInt = Field(gt=0)
+    status: PartyMealInvitationStatusName
+
+
+class PartyMealResponseOption(TypedModel):
+    id: str
+    kind: Literal["party_meal"]
+    action: Literal[PartyMealActionName.ACCEPT, PartyMealActionName.DECLINE,
+                    PartyMealActionName.WITHDRAW]
+    invitation_id: StrictStr
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[0] = 0
+
+
+class PartyMealCancellationOption(TypedModel):
+    id: str
+    kind: Literal["party_meal"]
+    action: Literal[PartyMealActionName.CANCEL]
+    plan_id: StrictStr
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[0] = 0
+
+
 class RoomVisitAccessPrompt(TypedModel):
     request_id: str
     task_id: str
@@ -1480,8 +1577,10 @@ class DecisionPacket(TypedModel):
     staff_work_definitions: dict[StaffWorkName, StaffWorkDefinition] = Field(default_factory=dict)
     room_visit_requests: list[RoomVisitPrompt] = Field(default_factory=list, max_length=255)
     room_visit_access: list[RoomVisitAccessPrompt] = Field(default_factory=list, max_length=255)
+    party_meal_invitations: list[PartyMealInvitationContext] = Field(default_factory=list, max_length=255)
     options: list[DecisionOption | PressureDeferralOption | MealSeatWaitOption | NoticeReadOption |
                   StaffWorkOption | StaffTaskOfferOption | RoomVisitResponseOption | RoomVisitAccessOption |
+                  PartyMealProposalOption | PartyMealResponseOption | PartyMealCancellationOption |
                   ReceptionInquiryOption | ReceptionServiceWaitOption] = Field(
         min_length=1, max_length=255,
     )
@@ -1521,6 +1620,24 @@ class DecisionPacket(TypedModel):
         if len(visit_request_ids) != len(self.room_visit_requests):
             raise ValueError("room visit prompt identifiers must be unique within one packet")
         for option in self.options:
+            if isinstance(option, PartyMealResponseOption):
+                invitation_contexts = {item.invitation_id: item for item in self.party_meal_invitations}
+                context = invitation_contexts.get(option.invitation_id)
+                expected_status = (PartyMealInvitationStatusName.ACCEPTED
+                                   if option.action == PartyMealActionName.WITHDRAW
+                                   else PartyMealInvitationStatusName.PENDING)
+                if (self.person.role != "guest" or context is None
+                        or context.status != expected_status):
+                    raise ValueError("party meal responses must match this guest's own invitation state")
+                continue
+            if isinstance(option, PartyMealCancellationOption):
+                if self.person.role != "guest":
+                    raise ValueError("only a guest can cancel their own party meal plan")
+                continue
+            if isinstance(option, PartyMealProposalOption):
+                if self.person.role != "guest" or self.person.party_code is None:
+                    raise ValueError("party meal proposals require a guest with an introduced party roster")
+                continue
             if isinstance(option, PressureDeferralOption):
                 activity_options = [candidate for candidate in self.options
                                     if isinstance(candidate, DecisionOption)]

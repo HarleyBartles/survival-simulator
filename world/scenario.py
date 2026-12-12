@@ -13,6 +13,7 @@ from faker import Faker
 from world.bootstrap import EVENT as BOOTSTRAP_EVENT, simulate_bootstrap_day
 from world.codex import (ActivityName, DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
                          StaffDutyStateName, StaffJobName, StaffScheduleName, StaffShiftName,
+                         PartyMealEventName,
                          TraitName,
                          STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
                          StaffWorkEventName, StaffWorkName,
@@ -24,14 +25,14 @@ from world.models import (Connection, Evidence, Location, MealCookSlot, Person, 
 from world.meal_capacity import (normalize_meal_preparation_seconds,
                                  normalize_meal_slot_capacity, seeded_cooking_skill)
 from world.map_layout import doorway_between, grid_capacity
-from world.knowledge import EvidenceKind
+from world.knowledge import EvidenceKind, EvidencePredicate
 from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER, DecisionProviderCode
 from world.room_inventory import make_room_inventory
 from world.restaurant_tables import (DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                                      restaurant_table_definitions)
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START, STAFF_SERVICE_COVERAGE_WINDOWS,
                                     INJECTED_RECEPTION_INQUIRY_AT,
-                                    STORM_START, STORM_START_EVENT_KEY, ScenarioName)
+                                    STORM_START, STORM_START_EVENT_KEY, ScenarioName, MEAL_WINDOWS)
 
 
 START_TIME = LIVE_START
@@ -515,6 +516,39 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                                       "source": "seeded_bootstrap_simulation",
                                       "learned_at": generated["time"],
                                       "effective_at": generated["time"]})
+
+    guest_parties = defaultdict(list)
+    for person in people_by_code.values():
+        if person.role == Person.Role.GUEST and person.party_code:
+            guest_parties[person.party_code].append(person)
+    meal_schedule = {name: {"opens_at_seconds": window[0], "closes_at_seconds": window[1]}
+                     for name, window in MEAL_WINDOWS}
+    for party_code, members in sorted(guest_parties.items()):
+        members.sort(key=lambda person: person.code)
+        member_codes = [person.code for person in members]
+        event_key = f"guest-checkin-information:{party_code}"
+        event_specs.append({"key": event_key, "time": START_TIME, "priority": 7,
+                            "kind": PartyMealEventName.CHECKIN_INFORMATION_PROVIDED.value,
+                            "actors": member_codes,
+                            "location": None,
+                            "payload": {"party_code": party_code, "party_member_codes": member_codes,
+                                        "meal_service_schedule": meal_schedule,
+                                        "source": "hotel_checkin_information"}})
+        for person in members:
+            evidence_specs.extend((
+                {"event_key": event_key, "owner": person,
+                 "subject_kind": "world", "subject_code": party_code,
+                 "predicate": EvidencePredicate.PARTY_ROSTER.value,
+                 "value": {"member_codes": member_codes},
+                 "kind": EvidenceKind.REPORTED.value, "source": "hotel_checkin_information",
+                 "learned_at": START_TIME, "effective_at": START_TIME},
+                {"event_key": event_key, "owner": person,
+                 "subject_kind": "world", "subject_code": "hotel",
+                 "predicate": EvidencePredicate.MEAL_SERVICE_SCHEDULE.value,
+                 "value": meal_schedule,
+                 "kind": EvidenceKind.REPORTED.value, "source": "hotel_checkin_information",
+                 "learned_at": START_TIME, "effective_at": START_TIME},
+            ))
 
     manager = people_by_code["staff-manager"]
     staff = [person for person in people_by_code.values() if person.role == Person.Role.STAFF and person != manager]

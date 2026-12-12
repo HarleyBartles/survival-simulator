@@ -24,6 +24,12 @@ class EvidencePredicate(StrEnum):
     ROOM_VISIT_REQUEST = "room_visit_request"
     ROOM_VISIT_RESPONSE = "room_visit_response"
     ROOM_VISIT_RESULT = "room_visit_result"
+    PARTY_ROSTER = "party_roster"
+    MEAL_SERVICE_SCHEDULE = "meal_service_schedule"
+    PARTY_MEAL_INVITATION = "party_meal_invitation"
+    PARTY_MEAL_RESPONSE = "party_meal_response"
+    PARTY_MEAL_PLAN_OPENING = "party_meal_plan_opening"
+    PARTY_MEAL_PLAN_CANCELLATION = "party_meal_plan_cancellation"
 
 
 class ActivityExperienceOutcome(StrEnum):
