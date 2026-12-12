@@ -1,6 +1,6 @@
 # JIT plan: refresh accommodation branch after v2 PR #91
 
-**Status:** Refresh merged and revalidated; final independent review of rebased Stage 6a PR #88 is pending. This is a branch-history and compatibility refresh, not a new accommodation behavior slice.
+**Status:** Refresh merged, revalidated and independently reviewed. Stage 6a remains a separate draft with semantic-evaluation work open. This is a branch-history and compatibility refresh, not a new accommodation behavior slice.
 
 **Base:** `codex/hotel-accommodation-coverage` at `f82f05f` (PR #89). The branch's recorded v2 source is `0d8a806`; the current v2 integration head is `1ef6411` (PR #91).
 
@@ -21,7 +21,7 @@ PR #91 changes `world/services.py` so an offered meal task that expires after it
 5. [x] Update the accommodation roadmap's source commit and refresh note.
 6. [x] Obtain fresh independent review of PR #92 at `471e772`; no actionable findings. GitHub reported no checks, no branch protection or repository rulesets were configured, and the PR was clean. Mark PR #92 ready and merge it to `codex/hotel-accommodation-coverage` at merge commit `5b3c1ef`.
 7. [x] Rebase the active Stage 6a branch from `31ed143` onto side-branch head `5b3c1ef`. The documentation roadmap needed reconciliation; the `world/services.py` update applied without conflict. The refreshed combined communication, engine, rules, API, bootstrap, room, service, decision and staff-offer suite passed 356 tests in 148.681 seconds on a disposable MySQL test database, which was destroyed normally. `manage.py check`, `makemigrations --check --dry-run` and `git diff --check` also passed.
-8. [ ] Obtain fresh independent review of the rebased Stage 6a PR #88 head and update the PR/roadmap status. Do not merge Stage 6a while its separate semantic evaluation tasks remain open.
+8. [x] Obtain fresh independent review of rebased Stage 6a PR #88 head `96206aa`; no actionable findings. Update its PR and roadmap to record the review. Keep Stage 6a draft while its separate semantic-evaluation tasks remain open.
 
 ## Acceptance evidence
 

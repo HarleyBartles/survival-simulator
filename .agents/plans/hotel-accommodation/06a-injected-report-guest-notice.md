@@ -93,7 +93,8 @@
 - [x] Obtain fresh independent review of the corrected head. Review confirmed the closure-history and same-time ordering fixes, real-engine reception-read reachability, known-board eligibility, failure/resume path, hosted fallback evidence and advanced-state replay fix. Pre-report reopening remains explicitly unsupported/deferred. The review-driven replay test failed on the old behavior (time 117030 became 117000, manager location and revision rolled back), then passed after the whole-boundary replay no-op was added.
 - [x] Open draft PR #88 into `codex/hotel-accommodation-coverage`; include scope, limits, evidence and open semantic/check gates.
 - [ ] If estimating judge error trade-offs, add genuinely held-out or prospectively adjudicated cases that were not reused during prompt development. Compare available scores against the current approved synthetic labels only as explicitly exploratory results; do not select a permanent cutoff.
-- [ ] Obtain fresh independent review of the post-PR #92 exact head and resolve findings. GitHub currently reports no checks for PR #88; verify branch protection and exact-head status before any merge and do not describe absent checks as green. Keep PR #88 draft while the open semantic-evaluation tasks remain; merge only after the Stage 6a exit evidence is complete and review/check status is clear.
+- [x] Obtain fresh independent review of post-PR #92 exact head `96206aa`; the reviewer found no actionable findings. GitHub reports no checks, the target branch is not protected and no repository rulesets were returned. Keep PR #88 draft while semantic-evaluation tasks remain open; request another review after final task changes and merge only after Stage 6a exit evidence and exact-head review/check state are clear.
+- [ ] Complete the remaining semantic-evaluation work, then obtain a fresh review of the resulting final head before any merge.
 
 ## Explicit non-goals
 
