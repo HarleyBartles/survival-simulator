@@ -42,4 +42,11 @@ This is an unauthenticated local development application. Keep both web services
    npm run dev
    ```
 
+   The Vite API proxy defaults to `http://127.0.0.1:8011`. To use a separate local API, set `VITE_API_TARGET` before starting Vite, for example:
+
+   ```powershell
+   $env:VITE_API_TARGET = 'http://127.0.0.1:8012'
+   npm run dev -- --host 127.0.0.1 --port 5174
+   ```
+
 The bootstrap starts at Day 1 00:00 and hands the seeded world to the live simulation at 18:00. See the roadmap and feature map for current scope and evidence. The server-side prototype is not production-ready: endpoints have no authentication and several state-changing routes are CSRF-exempt. Those risks are acceptable only while bound to loopback for local iteration.
