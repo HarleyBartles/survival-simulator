@@ -12,12 +12,16 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import argparse
+import os
 import re
+import subprocess
+import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN_DIRECTORY = ROOT / ".agents" / "plans" / "version-two"
 ROADMAP = ROOT / "docs" / "v2" / "roadmap.md"
+COORDINATION = Path(os.environ.get("SURVIVAL_COORDINATION_ROOT", "Z:/_agent-scratch/survival-simulator/roadmap-coordination"))
 CHECKBOX = re.compile(r"(?m)^\s*-\s+\[([ xX])\]")
 TABLE_ROW = re.compile(r"^\|\s*(.*?)\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|$")
 
@@ -52,31 +56,8 @@ def plan_records():
 
 
 def roadmap_records(markdown, plans):
+    """Use explicit roadmap status; old plan filenames are not stage identities."""
     rows = []
-    plans_by_stage = {}
-    for plan in plans:
-        plans_by_stage.setdefault(plan["stage"], []).append(plan)
-
-    def aggregate_status(matched_plans):
-        states = {plan["status"] for plan in matched_plans}
-        if "in progress" in states:
-            return "active"
-        if states == {"complete"}:
-            return "complete"
-        return "pending"
-
-    def evidence_status(evidence):
-        normalized = evidence.lower()
-        if normalized.startswith("complete"):
-            return "complete"
-        if normalized.startswith("future"):
-            return "future"
-        if normalized.startswith("pending"):
-            return "pending"
-        if any(word in normalized for word in ("in progress", "is next", "next;", "next,")):
-            return "active"
-        return "pending"
-
     in_table = False
     for line in markdown.splitlines():
         if line.startswith("## Current sequence"):
@@ -87,52 +68,49 @@ def roadmap_records(markdown, plans):
         if not in_table:
             continue
         match = TABLE_ROW.match(line)
-        if not match or match.group(1).strip().lower() == "stage" or match.group(2).strip() == "---":
+        if not match:
             continue
         stage, scope, evidence = (part.strip() for part in match.groups())
-        stage_match = re.match(r"([0-9]+[a-z]?(?:\.[0-9]+[a-z]?)*)", stage.strip())
-        stage_id = stage_match.group(1) if stage_match else stage.strip()
-        compact_stage_id = stage_id.replace(".", "")
-        exact_plans = plans_by_stage.get(compact_stage_id, [])
-        child_suffixes = re.findall(
-            rf"(?<![0-9a-z]){re.escape(stage_id)}\.(\d+[a-z]?(?:\.\d+[a-z]?)*)",
-            scope.lower(),
-        )
-        child_stages = [f"{stage_id}.{suffix}".replace(".", "")
-                        for suffix in dict.fromkeys(child_suffixes)]
-        child_plan_groups = [plans_by_stage.get(child_stage, [])
-                             for child_stage in child_stages]
-        child_plans = [plan for group in child_plan_groups for plan in group]
-
-        if exact_plans:
-            status = aggregate_status(exact_plans)
-            if status == "pending":
-                # An unchecked JIT plan can still be the current roadmap work
-                # while its implementation checklist is waiting to start.
-                status = evidence_status(evidence)
-                if status == "complete":
-                    status = "pending"
-            active_plan = next((plan for plan in exact_plans
-                                if plan["status"] == "in progress"), None)
-        elif child_stages:
-            every_child_has_a_plan = all(child_plan_groups)
-            status = aggregate_status(child_plans) if every_child_has_a_plan else "pending"
-            active_plan = next((plan for plan in child_plans
-                                if plan["status"] == "in progress"), None)
-            if active_plan:
-                status = "active"
-        else:
-            status = evidence_status(evidence)
-            active_plan = None
-        rows.append({
-            "stage": stage,
-            "stage_id": stage_id,
-            "scope": scope,
-            "evidence": evidence,
-            "status": status,
-            "active_plan": active_plan["title"] if active_plan else None,
-        })
+        stage_match = re.match(r"(\d+)\.", stage)
+        if not stage_match:
+            continue
+        status_text = evidence.lower()
+        status = next((value for value in ("active", "paused", "pending", "complete", "future")
+                       if status_text.startswith(value)), "pending")
+        rows.append({"stage": stage, "stage_id": stage_match.group(1), "scope": scope,
+                     "evidence": evidence, "status": status, "active_plan": None})
     return rows
+
+
+def canonical_roadmap():
+    """Read the locally fetched main reference, independent of checkout branch."""
+    try:
+        revision = subprocess.run(["git", "rev-parse", "refs/remotes/origin/main"], cwd=ROOT,
+                                  check=True, capture_output=True, text=True).stdout.strip()
+        body = subprocess.run(["git", "show", f"{revision}:docs/v2/roadmap.md"], cwd=ROOT,
+                              check=True, capture_output=True, encoding="utf-8").stdout
+    except (OSError, subprocess.CalledProcessError) as error:
+        return None, f"Fetched origin/main unavailable: {error}"
+    return body, f"Fetched origin/main at {revision}; fetch to update this local reference"
+
+
+def session_cards(directory):
+    """Read each owner's current card; modification time is not verified activity."""
+    sessions = directory / "sessions"
+    if not sessions.is_dir():
+        return None
+    cards = []
+    for path in sorted(sessions.glob("*.md")):
+        try:
+            body = path.read_text(encoding="utf-8")
+            modified = datetime.fromtimestamp(path.stat().st_mtime).astimezone()
+        except (OSError, UnicodeError):
+            cards.append({"name": path.stem, "modified": "unknown", "path": str(path),
+                          "body": "Unable to read this session card; verify with its owner."})
+            continue
+        cards.append({"name": path.stem, "modified": modified.strftime("%Y-%m-%d %H:%M:%S %Z"),
+                      "path": str(path), "body": body})
+    return cards
 
 
 def percentage(done, total):
@@ -155,29 +133,21 @@ def progress_bar(done, total, label):
 
 
 def render_dashboard():
-    plans = plan_records()
-    roadmap = roadmap_records(ROADMAP.read_text(encoding="utf-8"), plans)
-    complete_plans = sum(plan["status"] == "complete" for plan in plans)
-    active_plans = sum(plan["status"] == "in progress" for plan in plans)
-    todo_plans = sum(plan["status"] == "todo" for plan in plans)
-    tasks_done = sum(plan["checked"] for plan in plans)
-    tasks_total = sum(plan["total"] for plan in plans)
+    roadmap_text, roadmap_source = canonical_roadmap()
+    if roadmap_text is None:
+        roadmap_text = ""
+    roadmap = roadmap_records(roadmap_text, [])
+    sessions = session_cards(COORDINATION)
+    try:
+        resource_lines = (COORDINATION / "resources.md").read_text(encoding="utf-8").splitlines()
+        resources = "\n".join(resource_lines[-40:])
+    except (OSError, UnicodeError):
+        resources = "Resource ledger unavailable. Verify ownership before using a shared resource."
     generated = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
     stage_counts = {
         state: sum(row["status"] == state for row in roadmap)
-        for state in ("complete", "active", "pending", "future")
+        for state in ("complete", "active", "paused", "pending", "future")
     }
-
-    plan_rows = []
-    for plan in plans:
-        plan_rows.append(
-            f'<tr><td><a href="../../.agents/plans/version-two/{escape(plan["file"])}">'
-            f'{escape(plan["title"])}</a><small>{escape(plan["file"])}</small></td>'
-            f'<td>{badge(plan["status"])}</td>'
-            f'<td class="count">{plan["checked"]} / {plan["total"]}</td>'
-            f'<td>{progress_bar(plan["checked"], plan["total"], plan["title"])}</td>'
-            f'<td class="percent">{percentage(plan["checked"], plan["total"])}%</td></tr>'
-        )
 
     stage_cards = []
     for row in roadmap:
@@ -190,6 +160,15 @@ def render_dashboard():
             f'<details><summary>Completion evidence</summary><p>{escape(row["evidence"])}</p></details>'
             f'</article>'
         )
+
+    source_match = re.search(r"\b[0-9a-f]{40}\b", roadmap_source)
+    roadmap_link = (f'<a href="https://github.com/HarleyBartles/survival-simulator/blob/{source_match.group()}/docs/v2/roadmap.md">Open full roadmap, future work and history</a>'
+                    if source_match else "Full roadmap unavailable")
+    session_html = ("<p>Shared coordination board unavailable. Set SURVIVAL_COORDINATION_ROOT to its path.</p>"
+                    if sessions is None else "".join(
+                        f'<details><summary>{escape(c["name"])} (file updated {escape(c["modified"])})</summary>'
+                        f'<p>{escape(c["path"])}</p><pre style="white-space:pre-wrap">{escape(c["body"])}</pre></details>'
+                        for c in sessions))
 
     return f'''<!doctype html>
 <html lang="en">
@@ -254,28 +233,16 @@ def render_dashboard():
 <body>
 <main>
   <header>
-    <div><p>Survival Simulator / v2</p><h1>Roadmap progress</h1></div>
-    <div class="freshness">Source scan: {escape(generated)}<br>Refreshes every 20 seconds</div>
+    <div><p>Survival Simulator</p><h1>Calm-hotel roadmap</h1></div>
+    <div class="freshness">Source scan: {escape(generated)}<br>Roadmap: {escape(roadmap_source)}<br>Dashboard checkout: {escape(str(ROOT))}<br>Refreshes every 20 seconds</div>
   </header>
-  <section class="cards" aria-label="Progress summary">
-    <div class="metric"><strong>{complete_plans} / {len(plans)}</strong><span>Plans complete</span></div>
-    <div class="metric"><strong>{active_plans}</strong><span>Plans in progress</span></div>
-    <div class="metric"><strong>{todo_plans}</strong><span>Plans not started</span></div>
-    <div class="metric"><strong>{tasks_done} / {tasks_total}</strong><span>Plan checklist items complete ({percentage(tasks_done, tasks_total)}%)</span></div>
-  </section>
   <section class="panel">
     <div class="panel-head"><h2>Roadmap stages</h2>
       <p>{stage_counts['complete']} complete · {stage_counts['active']} active ·
-         {stage_counts['pending']} pending · {stage_counts['future']} future</p></div>
-    <div class="stage-grid">{''.join(stage_cards)}</div>
+         {stage_counts['paused']} paused · {stage_counts['pending']} pending · {stage_counts['future']} future</p></div>
+    <div class="stage-grid">{''.join(stage_cards)}</div><p>{roadmap_link}</p>
   </section>
-  <section class="panel">
-    <div class="panel-head"><h2>Implementation plans</h2>
-      <p>Progress counts checked plan boxes; it is not an estimate of effort.</p></div>
-    <table><thead><tr><th>Plan</th><th>Status</th><th>Tasks</th><th>Progress</th><th></th></tr></thead>
-      <tbody>{''.join(plan_rows)}</tbody></table>
-    <p class="note">Every request rescans the roadmap and JIT plan files. Values are derived from current Markdown checkboxes.</p>
-  </section>
+  <section class="panel"><div class="panel-head"><h2>Session handoffs</h2><p>Shared board: {escape(str(COORDINATION))}. File times show edits, not verified live status; read the owner card and verify before acting.</p></div>{session_html}<details><summary>Recent shared resource ledger</summary><pre style="white-space:pre-wrap">{escape(resources)}</pre></details></section>
 </main>
 </body>
 </html>'''
@@ -304,6 +271,8 @@ def main():
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
     if not args.serve:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
         print(render_dashboard())
         return
     server = ThreadingHTTPServer(("127.0.0.1", args.port), DashboardHandler)

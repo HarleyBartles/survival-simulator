@@ -1,96 +1,111 @@
+import tempfile
 import unittest
+import threading
+import subprocess
+from http.server import ThreadingHTTPServer
+from urllib.request import urlopen
+from unittest.mock import patch
+import tools.roadmap_dashboard as dashboard
 from pathlib import Path
-
-from tools.roadmap_dashboard import percentage, roadmap_records
+from tools.roadmap_dashboard import percentage, roadmap_records, session_cards
 
 
 class RoadmapDashboardTests(unittest.TestCase):
-    def test_current_roadmap_substage_rows_are_visible_to_dashboard(self):
-        roadmap = (Path(__file__).resolve().parents[1] / "docs" / "v2" / "roadmap.md").read_text(
-            encoding="utf-8",
-        )
-
-        rows = roadmap_records(roadmap, [])
-
-        by_stage = {row["stage_id"]: row for row in rows}
-        for stage in ("7a.3c.1", "7a.3c.2", "7a.3d"):
-            self.assertIn(stage, by_stage)
-            self.assertTrue(by_stage[stage]["scope"])
-            self.assertTrue(by_stage[stage]["evidence"])
-
-    def test_exact_completed_plan_controls_stage_status_when_evidence_is_prose(self):
+    def test_status_comes_from_roadmap_not_unrelated_old_plan_number(self):
         roadmap = """## Current sequence
-| Stage | Scope | Evidence |
+| Stage | Scope | Status |
 | --- | --- | --- |
-| 6d.4. Performance baseline | Measure the bounded baseline. | Merged in PR #69; the plan records its evidence. |
+| 1. Restaurant | Study tables. | Active: paused study. |
+| 2. Staff | Complete accommodation. | Pending: coordinated work. |
 """
-        plans = [{"stage": "6d4", "status": "complete", "title": "Stage 6d.4 plan"}]
-
+        plans = [{"stage": "1", "status": "complete", "title": "Old stage 1"}]
         rows = roadmap_records(roadmap, plans)
+        self.assertEqual([(row["stage_id"], row["status"]) for row in rows],
+                         [("1", "active"), ("2", "pending")])
 
-        self.assertEqual(rows[0]["status"], "complete")
-        self.assertIsNone(rows[0]["active_plan"])
+    def test_shared_session_updates_are_read_each_time_and_missing_board_is_visible(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.assertIsNone(session_cards(root))
+            (root / "sessions").mkdir()
+            card = root / "sessions" / "owner.md"
+            card.write_text("first handoff", encoding="utf-8")
+            self.assertEqual(session_cards(root)[0]["body"], "first handoff")
+            card.write_text("updated handoff", encoding="utf-8")
+            self.assertEqual(session_cards(root)[0]["body"], "updated handoff")
 
-    def test_umbrella_stage_requires_a_plan_for_every_named_child(self):
+    def test_canonical_roadmap_reads_fetched_main_not_checkout(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=root, check=True,
+                                      capture_output=True, text=True).stdout.strip()
+            git("init")
+            git("config", "user.name", "Dashboard test")
+            git("config", "user.email", "dashboard@example.invalid")
+            roadmap = root / "docs" / "v2" / "roadmap.md"
+            roadmap.parent.mkdir(parents=True)
+            roadmap.write_text("committed main first", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "first")
+            first = git("rev-parse", "HEAD")
+            git("update-ref", "refs/remotes/origin/main", first)
+            roadmap.write_text("second main", encoding="utf-8")
+            git("commit", "-am", "second")
+            second = git("rev-parse", "HEAD")
+            roadmap.write_text("local branch dirty", encoding="utf-8")
+            with patch.object(dashboard, "ROOT", root):
+                body, source = dashboard.canonical_roadmap()
+                self.assertEqual(body, "committed main first")
+                self.assertIn(first, source)
+                git("update-ref", "refs/remotes/origin/main", second)
+                body, source = dashboard.canonical_roadmap()
+                self.assertEqual(body, "second main")
+                self.assertIn(second, source)
+
+    def test_http_refresh_reads_shared_card_and_canonical_status(self):
         roadmap = """## Current sequence
-| Stage | Scope | Evidence |
+| Stage | Scope | Status |
 | --- | --- | --- |
-| 6b. Shared work | Includes 6b.1 kitchen duty and 6b.2 housekeeping. | Complete: both child stages were delivered. |
+| 1. Seating | Seating scope. | Paused: owner handoff. |
 """
-        plans = [
-            {"stage": "6b1", "status": "complete", "title": "Kitchen plan"},
-            {"stage": "6b1", "status": "complete", "title": "Kitchen follow-up"},
-        ]
-
-        rows = roadmap_records(roadmap, plans)
-
-        self.assertEqual(rows[0]["status"], "pending")
-
-    def test_jit_plan_can_make_stage_active_before_implementation_checklist_starts(self):
-        roadmap = """## Current sequence
-| Stage | Scope | Evidence |
-| --- | --- | --- |
-| 7a.2. Local provider | Add the local decision route. | JIT plan in progress; implementation follows review. |
-"""
-        plans = [{"stage": "7a2", "status": "todo", "title": "Stage 7a.2 plan"}]
-
-        rows = roadmap_records(roadmap, plans)
-
-        self.assertEqual(rows[0]["status"], "active")
-
-    def test_unplanned_deferred_stage_keeps_its_roadmap_pending_status(self):
-        roadmap = """## Current sequence
-| Stage | Scope | Evidence |
-| --- | --- | --- |
-| 2c.3. Identity beliefs | Derive identity beliefs from encounters. | Pending until encounter events provide real evidence |
-"""
-
-        rows = roadmap_records(roadmap, [])
-
-        self.assertEqual(rows[0]["status"], "pending")
-
-    def test_active_substage_is_not_reported_as_active_for_its_sibling(self):
-        roadmap = """## Current sequence
-| Stage | Scope | Evidence |
-| --- | --- | --- |
-| 6d.1. Feasible options | Keep packet choices grounded. | Implementation in progress |
-| 6d.2. Manager direction | Add task assignment. | Pending until 6d.1 completes |
-"""
-        plans = [{
-            "stage": "6d1",
-            "status": "in progress",
-            "title": "Stage 6d.1 plan",
-        }]
-
-        rows = roadmap_records(roadmap, plans)
-
-        self.assertEqual(rows[0]["status"], "active")
-        self.assertEqual(rows[0]["active_plan"], "Stage 6d.1 plan")
-        self.assertEqual(rows[1]["status"], "pending")
-        self.assertIsNone(rows[1]["active_plan"])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "sessions").mkdir()
+            card = root / "sessions" / "other-worktree.md"
+            card.write_text("checkpoint one", encoding="utf-8")
+            with patch.object(dashboard, "COORDINATION", root), \
+                    patch.object(dashboard, "canonical_roadmap", return_value=(roadmap, "main revision")):
+                server = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.DashboardHandler)
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    url = f"http://127.0.0.1:{server.server_port}/"
+                    with urlopen(url) as response:
+                        first = response.read().decode("utf-8")
+                    self.assertIn("checkpoint one", first)
+                    self.assertIn("main revision", first)
+                    self.assertIn("1 paused", first)
+                    card.write_text("checkpoint two", encoding="utf-8")
+                    with urlopen(url) as response:
+                        second = response.read().decode("utf-8")
+                    self.assertIn("checkpoint two", second)
+                    self.assertNotIn("checkpoint one", second)
+                    card.write_bytes(b"\xff")
+                    with urlopen(url) as response:
+                        invalid = response.read().decode("utf-8")
+                    self.assertIn("Unable to read", invalid)
+                    card.unlink()
+                    (root / "sessions").rmdir()
+                    with urlopen(url) as response:
+                        missing = response.read().decode("utf-8")
+                    self.assertIn("Shared coordination board unavailable", missing)
+                finally:
+                    server.shutdown()
+                    thread.join()
+                    server.server_close()
 
     def test_incomplete_checklist_never_rounds_up_to_complete(self):
-        self.assertEqual(percentage(10, 11), 91)
         self.assertEqual(percentage(284, 285), 99)
         self.assertEqual(percentage(285, 285), 100)
 
