@@ -53,6 +53,18 @@ def _retain_future_interruptions(state, boundary_time):
         state.pop("interruptions", None)
 
 
+def _is_personal_room_occupant(person, location):
+    """A physical bedroom presence consumes a personal slot only with personal entry context."""
+    if (person.get("location_id") != location.get("id")
+            or person.get("room_entry_activity_kind") == ActivityKindName.STAFF_WORK.value):
+        return False
+    if person.get("role") == "guest":
+        return bool(location.get("party_code")
+                    and person.get("party_code") == location.get("party_code"))
+    return (person.get("role") == "staff"
+            and person.get("personal_room_code") == location.get("id"))
+
+
 def _record_seat_queue_observations(state, activities, boundary_time):
     for activity in activities:
         observation = activity.pop("_seat_queue_observation", None)
@@ -245,6 +257,75 @@ def advance_to_next_boundary(snapshot):
     active = [activity for activity in state["activities"]
               if activity["status"] in (ActivityStatusName.RUNNING.value,
                                          ActivityStatusName.WAITING_RESOURCE.value)]
+    in_transit_people = {
+        activity["person_id"] for activity in active
+        if activity.get("stage") == ActivityStageName.TRAVEL.value
+        and activity.get("route_index", 0) < len(activity.get("route", []))
+    }
+    personal_room_occupants = defaultdict(set)
+    for person in people.values():
+        location = locations.get(person.get("location_id"))
+        if location is None or location.get("sleeping_capacity") is None:
+            continue
+        if (person["id"] not in in_transit_people
+                and _is_personal_room_occupant(person, location)):
+            personal_room_occupants[location["id"]].add(person["id"])
+    bedroom_admission_batches = {}
+
+    def resolve_bedroom_admission_batch(batch_time, batch):
+        # Drain due travel continuations, including zero-duration route segments,
+        # before applying any admission in this logical-time phase.
+        yield env.timeout(0)
+        while True:
+            queued_candidate_ids = {item["activity"]["id"] for item in batch["candidates"]}
+            other_due_travel = any(
+                activity["id"] not in queued_candidate_ids
+                and activity["status"] in (ActivityStatusName.RUNNING.value,
+                                            ActivityStatusName.WAITING_RESOURCE.value)
+                and activity.get("stage") == ActivityStageName.TRAVEL.value
+                and activity.get("_stage_due_at") == batch_time
+                for activity in active
+            )
+            if not other_due_travel:
+                break
+            yield env.timeout(0)
+        for candidate in sorted(batch["candidates"],
+                                key=lambda item: (item["person"]["id"], item["activity"]["id"])):
+            activity = candidate["activity"]
+            person = candidate["person"]
+            location = candidate["location"]
+            occupants = personal_room_occupants[location["id"]]
+            if len(occupants) >= location["occupant_capacity"]:
+                activity["status"] = ActivityStatusName.FAILED.value
+                activity["remaining_seconds"] = 0
+                activity["resource_requested_at"] = None
+                activity["open_token"] = None
+                state["events"].append({
+                    "kind": ActivityEventName.FAILED.value, "time": batch_time,
+                    "person_id": person["id"], "activity_id": activity["id"],
+                    "activity_code": activity["activity_code"],
+                    "location_id": location["id"],
+                    "reason_code": ActivityFailureReason.BEDROOM_OCCUPANCY_FULL.value,
+                })
+                candidate["admitted"] = False
+                continue
+            occupants.add(person["id"])
+            candidate["admitted"] = True
+        batch["done"].succeed()
+
+    def queue_bedroom_admission(person, activity, location):
+        batch_time = env.now
+        batch = bedroom_admission_batches.get(batch_time)
+        if batch is None:
+            batch = {"candidates": [], "done": env.event()}
+            bedroom_admission_batches[batch_time] = batch
+            env.process(resolve_bedroom_admission_batch(batch_time, batch))
+        candidate = {"person": person, "activity": activity, "location": location,
+                     "admitted": None}
+        batch["candidates"].append(candidate)
+        yield batch["done"]
+        return candidate["admitted"]
+
     processes = {}
     completed_activities = []
     meal_ready_events = {
@@ -282,6 +363,9 @@ def advance_to_next_boundary(snapshot):
         try:
             while (activity["stage"] == ActivityStageName.TRAVEL.value
                    and activity["route_index"] < len(route)):
+                current_location = locations.get(person.get("location_id"))
+                if current_location is not None:
+                    personal_room_occupants[current_location["id"]].discard(person["id"])
                 segment = route[activity["route_index"]]
                 remaining = activity.get("remaining_seconds")
                 duration = (remaining if remaining is not None and (remaining > 0 or process_current_deadlines)
@@ -325,7 +409,18 @@ def advance_to_next_boundary(snapshot):
                         "reason_code": ActivityFailureReason.ROOM_ASSIGNMENT_CHANGED.value,
                     })
                     return
+                if (not staff_task
+                        and activity.get("kind") == ActivityKindName.PERSONAL_ACTIVITY.value
+                        and destination is not None
+                        and destination.get("sleeping_capacity") is not None):
+                    admitted = yield from queue_bedroom_admission(person, activity, destination)
+                    if not admitted:
+                        return
                 person["location_id"] = segment["to"]
+                person["room_entry_activity_kind"] = (
+                    activity.get("kind") if destination is not None
+                    and destination.get("sleeping_capacity") is not None else None
+                )
                 activity["route_index"] += 1
                 activity["remaining_seconds"] = 0
                 state["events"].append({"kind": "person_arrived", "time": env.now,
