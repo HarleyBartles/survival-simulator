@@ -2,7 +2,7 @@
 
 **Goal:** Make the existing exact repeated-packet diagnostic visible in the selected run, while keeping it a presentation signal only. Do not pause, suppress, remove, or alter any person decision.
 
-**Base:** `origin/main@35c78f59278f59e51db36ac43f961ac7b8397be6` (includes Stage 7 bounded event/person-history, fallback diagnostics, constructed-only offline decision-loop study, read-only recorded-event playback PR #148, and Stage 2 offer-expiry closeout PR #147).
+**Base:** `origin/main@09ddf1227451901fb2eab262b8ad4769614abbf2` (includes Stage 7 bounded event/person-history, fallback diagnostics, constructed-only offline decision-loop study, read-only recorded-event playback PR #148, Stage 2 offer-expiry closeout PR #147, and Stage 2 reception-accessibility evidence plan PR #150).
 
 **Roadmap:** Stage 7 in [the v2 roadmap](../../../docs/v2/roadmap.md). Related signal semantics are in [decision-loop observability](../../../docs/v2/decision-loop-observability.md); preserve the [simulation invariants](../../../docs/v2/simulation-invariants.md), especially frozen-decision and causal-history requirements.
 
@@ -13,7 +13,7 @@
 - `serialize_run` already loads the latest boundary and exposes all of its current `pending_decisions`, including their frozen packets and status. It currently has no operator-visible repeat signal. The run detail response can add an optional field without changing decision packets, stored events, or the simulation engine.
 - `Boundary` has per-run sequence, simulation time and status. `DecisionRequest` has owner, boundary, packet, answer and status. A read-only signal can compare latest-boundary decisions only with the latest prior applied decision for the same owner and same logical time.
 - The main simulation UI uses `run.pending_decisions` for status and resolve controls; the repeated-input signal must not remove or disable those options. Stage 7 playback is already a separate loaded-event control and is not part of this change.
-- Stage 1 confirmed no planned `App.jsx`, frontend or provider-diagnostics edits. Stage 2's active next item is JIT-only; it has no frontend edits. Stage 3's current PR #144 changes only its JIT files. Recheck cards and source ownership before implementation and before any shared documentation edit.
+- Stage 1 confirmed no planned `App.jsx`, frontend or provider-diagnostics edits. Stage 2's active next item is JIT-only; it has no frontend edits. Stage 3's current PR #144 changes only its JIT files. Stage 2 PR #150 adds a reception-accessibility plan and one Stage 2 roadmap link, with no source/frontend or Stage 7 row change. Recheck cards and source ownership before implementation and before any shared documentation edit.
 
 ## Intended signal contract
 
