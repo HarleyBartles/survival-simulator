@@ -14,7 +14,7 @@
 - The current header `Play` calls the live pulse path, which invokes `/advance/` or `/resolve/`; `Pause playback` is also live simulation auto-advance. There is no historical playback control. Run detail and the map/person panel represent current persisted state.
 - The engine records discrete arrivals such as `person_arrived` with the actual arrival time and location. Event history is not a complete historical world snapshot: it does not establish a full map/person state at every time, and a planned route is not an observed arrival. Do not derive a historical map position, continuous path or missing event from current `Person`/`Activity` rows.
 - The frontend currently has Node's built-in `node:test` pattern in `frontend/src/floorUtils.test.js`; `frontend/package.json` has lint/build scripts but no test script. Use this existing test mechanism without adding a test framework.
-- Coordination as of implementation start: Stage 1 reports no active/planned App.jsx, App.css or frontend-test edit; Stage 2 reports backend-only edits; Stage 3 confirmed its source slice is limited to settings/provider catalog/readiness/diagnostics, backend tests, `.env.example` and docs, with no frontend files. Recheck cards/owners before any later source overlap or shared-doc update.
+- Coordination as of implementation start: Stage 1 reports no active/planned edits to `frontend/src/App.jsx`, `frontend/src/index.css` or frontend tests; Stage 2 reports backend-only edits and no planned `index.css` or frontend-test changes; Stage 3 confirmed its source slice is limited to settings/provider catalog/readiness/diagnostics, backend tests, `.env.example` and docs, with no frontend files. Recheck cards/owners before any later source overlap or shared-doc update.
 
 ## Intended behavior
 
@@ -27,7 +27,7 @@
 
 ## Scope and non-goals
 
-Likely files: `frontend/src/App.jsx`, `frontend/src/App.css`, `frontend/src/eventPlayback.js`, `frontend/src/eventPlayback.test.js`, and optionally the frontend `test` script in `frontend/package.json` if it directly invokes Node's built-in test runner.
+Likely files: `frontend/src/App.jsx`, `frontend/src/index.css`, `frontend/src/eventPlayback.js`, `frontend/src/eventPlayback.test.js`, and optionally the frontend `test` script in `frontend/package.json` if it directly invokes Node's built-in test runner.
 
 - No Django, API, model, schema, event-payload, engine, decision, or simulation-time changes.
 - No database, worktree DB, saved run, provider, model, Ollama, Docker or shared inference resource access.
@@ -47,7 +47,7 @@ Likely files: `frontend/src/App.jsx`, `frontend/src/App.css`, `frontend/src/even
 ## JIT sequence and gates
 
 1. Obtain fresh independent exact-plan review against this base; fix all actionable findings before implementation.
-2. Recheck the Stage 1/2/3 coordination cards and exact frontend ownership. If a planned source change overlaps `App.jsx` or styles, agree the merge order before editing.
+2. Recheck the Stage 1/2/3 coordination cards and exact frontend ownership. If a planned source change overlaps `App.jsx`, `index.css` or frontend tests, agree the merge order before editing.
 3. Implement the pure snapshot/step helpers and falsifiable tests first, then the UI controls and explicit current-state/event-history labels. Do not add backend or historical-state reconstruction.
 4. Run the targeted mutation proofs, frontend checks and mocked browser smoke. Verify the mock request log contains only the existing read requests needed to load the screen, with no simulation mutation endpoint from recorded-event playback.
 5. Refresh from the latest `origin/main`, update the base in this JIT and repeat exact review if upstream changes affect the UI/API contract. Obtain a fresh independent exact-head review, publish a focused draft PR to `main`, and merge only after review and required checks are green.
