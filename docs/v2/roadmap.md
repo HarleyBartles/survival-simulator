@@ -12,6 +12,10 @@ Earlier numbering remains in historical designs and active branch plans. The old
 
 Use the [coordination board](../../.agents/coordination/README.md) before claiming overlapping work or shared resources. Each active session records its scope, branch, PR, dependencies, overlapping files, resources and next handoff. Route routine updates and merge order through the session manager; contact another owner directly only to resolve a concrete shared interface or blocking dependency. Do not require completed sessions to remain available. A finished session records its result, unresolved work, artifact locations and released leases before closing its row. If a roadmap stage remains open, the owner sets a new goal for its next unblocked slice. A session may use a completed handoff without waiting for its author.
 
+### Stage 2 follow-up candidate: physical room capacity
+
+The `Location.occupant_capacity` field is used to validate room geometry and is serialized for the UI; no current engine movement or arrival path enforces that limit. Treat this as an unverified behavior gap within Stage 2. Initial design should distinguish physical occupants from activity-resource capacity and sleeping capacity, define when an arrival claims space, define deterministic same-time handling when arrivals compete for the last place, and specify what the arriving person can observe and do when the room is full. Check that occupancy survives engine reconstruction and replay. Keep sharing, time-sharing and room handover outside this slice unless the occupancy contract requires them. This is a design candidate, not an executable implementation plan.
+
 ## Current sequence
 
 | Stage | Scope and dependencies | Status |
