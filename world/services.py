@@ -17,7 +17,8 @@ from django.utils import timezone
 from pydantic import ValidationError
 
 from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
-                         DEFAULT_MEAL_SLOT_CAPACITY, INTENTION_DEFINITIONS, ActivityEventName,
+                         DEFAULT_MEAL_SLOT_CAPACITY, DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
+                         INTENTION_DEFINITIONS, ActivityEventName,
                          ActivityInterruptionReasonName,
                          ActivityInterruptionContext,
                          ActivityKindName, ActivityStageName, ActivityStatusName, ActivityName,
@@ -703,13 +704,15 @@ def create_run(*, person_count=12, seed=None, provider=None,
                meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
                meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
                restaurant_table_capacities=DEFAULT_RESTAURANT_TABLE_CAPACITIES,
-               scenario=STORM_HOTEL_SCENARIO, schedule=None, observation_end_seconds=None):
+               scenario=STORM_HOTEL_SCENARIO, schedule=None, observation_end_seconds=None,
+               staff_room_offer_response_seconds=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS):
     run = create_storm_hotel_run(person_count=person_count, seed=seed, provider=provider,
                                  meal_slot_capacity=meal_slot_capacity,
                                  meal_preparation_seconds=meal_preparation_seconds,
                                  restaurant_table_capacities=restaurant_table_capacities,
                                   scenario=scenario, schedule=schedule,
-                                  observation_end_seconds=observation_end_seconds)
+                                  observation_end_seconds=observation_end_seconds,
+                                  staff_room_offer_response_seconds=staff_room_offer_response_seconds)
     if observation_end_seconds is not None:
         _record_observation_window_started(run, LIVE_START, observation_end_seconds)
     freeze_decisions(run)
@@ -984,10 +987,11 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
     staff_room_offers_by_person = {}
     for offer in StaffRoomOffer.objects.filter(
             run=run, status=StaffRoomOffer.Status.PENDING, owner__in=people_query,
+            expires_at__gt=run.simulation_time,
     ).select_related("owner", "room").order_by("offered_at", "code"):
         staff_room_offers_by_person.setdefault(offer.owner_id, {
             "offer_id": offer.code, "owner_id": offer.owner.code,
-            "room_code": offer.room.code,
+            "room_code": offer.room.code, "expires_at": offer.expires_at,
         })
     candidate_contexts = []
     tasks = list(run.staff_tasks.filter(status__in=(StaffTask.Status.AVAILABLE, StaffTask.Status.PAUSED,
@@ -1542,6 +1546,14 @@ def _snapshot(run):
             "causal_decision_id": item.causal_decision_id,
         } for item in run.staff_work_offers.filter(status=StaffWorkOfferStatusName.PENDING.value)
             .select_related("offered_by", "offered_to", "causal_event").order_by("expires_at", "code")],
+        "staff_room_offers": [{
+            "id": code, "status": status, "expires_at": expires_at,
+            "causal_event_sequence": causal_event_sequence,
+        } for code, status, expires_at, causal_event_sequence in run.staff_room_offers.filter(
+            status=StaffRoomOffer.Status.PENDING, expires_at__gte=run.simulation_time,
+        ).order_by("expires_at", "code").values_list(
+            "code", "status", "expires_at", "causal_event__sequence",
+        )],
         "room_visit_requests": [{
             "id": item.code,
             "status": item.status,
@@ -2809,6 +2821,7 @@ def _apply_boundary(boundary_id):
                         or offer.request.inquiry.question_code
                         != ReceptionQuestionName.STAFF_ACCOMMODATION.value
                         or offer.status != StaffRoomOffer.Status.PENDING
+                        or offer.expires_at <= run.simulation_time
                         or offer.room.code != selected.room_code):
                     raise DecisionError("stale_staff_room_offer",
                                         "The staff room offer is no longer available to this person")
@@ -4276,6 +4289,7 @@ def advance_run(run):
         available_event_sequences = {}
         task_causal_event_sequences = {}
         category_offer_event_sequences = {}
+        room_offer_expiry_sequences = {}
         for item in result["events"]:
             if item.get("_skip_persist"):
                 continue
@@ -4355,6 +4369,12 @@ def advance_run(run):
             ))
             if item["kind"] == StaffWorkEventName.AVAILABLE.value:
                 available_event_sequences[item["task_id"]] = next_event_sequence
+            elif item["kind"] == StaffAccommodationEventName.ROOM_EXPIRED.value:
+                source_sequence = item.get("causal_event_sequence")
+                if type(source_sequence) is not int or source_sequence <= 0:
+                    raise DecisionError("invalid_staff_room_expiry",
+                                        "A room expiry must link to its delivery event")
+                room_offer_expiry_sequences[source_sequence] = next_event_sequence
             elif item["kind"] == ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value:
                 recipient_code = item.get("recipient_code")
                 affected.add(recipient_code)
@@ -4402,6 +4422,35 @@ def advance_run(run):
                         independently_affected.add(participant.code)
             next_event_sequence += 1
         WorldEvent.objects.bulk_create(event_rows)
+        for item in result["events"]:
+            if item["kind"] != StaffAccommodationEventName.ROOM_EXPIRED.value:
+                continue
+            source_sequence = item["causal_event_sequence"]
+            expiry_sequence = room_offer_expiry_sequences.get(source_sequence)
+            if expiry_sequence is None:
+                raise DecisionError("staff_room_expiry_event_missing",
+                                    "A room expiry event was not persisted")
+            offer = StaffRoomOffer.objects.select_for_update().select_related("owner").filter(
+                run=current_run, causal_event__sequence=source_sequence,
+                status=StaffRoomOffer.Status.PENDING, expires_at=item["time"],
+            ).first()
+            if offer is None or item["time"] != current_run.simulation_time:
+                raise DecisionError("stale_staff_room_expiry",
+                                    "The staff room offer is no longer pending at its deadline")
+            offer.status = StaffRoomOffer.Status.EXPIRED
+            offer.save(update_fields=["status"])
+            expiry_event = current_run.events.get(sequence=expiry_sequence)
+            Evidence.objects.get_or_create(
+                run=current_run, owner=offer.owner, event=expiry_event,
+                subject_kind=EvidenceSubjectKind.EVENT.value, subject_code=offer.code,
+                predicate=EvidencePredicate.STAFF_ACCOMMODATION_OUTCOME.value,
+                defaults={
+                    "value": {"offer_id": offer.code, "outcome": "no_response"},
+                    "kind": EvidenceKind.EXPERIENCED.value,
+                    "source": StaffAccommodationEventName.ROOM_EXPIRED.value,
+                    "learned_at": item["time"], "effective_at": item["time"],
+                },
+            )
         if result.get("observation_window_ended"):
             current_run.status = Run.Status.PAUSED
             current_run.save(update_fields=["status"])
@@ -4837,6 +4886,7 @@ def advance_run(run):
                 StaffRoomOffer.objects.create(
                     run=current_run, code=response["offer_id"], request=request,
                     owner=requester, room=offered_room, offered_at=item["time"],
+                    expires_at=item["time"] + current_run.staff_room_offer_response_seconds,
                     causal_event=response_event,
                 )
             request.status = ReceptionServiceRequest.Status.DELIVERED
@@ -5402,6 +5452,7 @@ def serialize_run(run):
         "seed": run.seed, "bootstrap_ruleset": run.bootstrap_ruleset,
         "schedule": run_schedule.model_dump(mode="json"),
         "observation_end_seconds": run.observation_end_seconds,
+        "staff_room_offer_response_seconds": run.staff_room_offer_response_seconds,
         "observation_window_ended": (run.observation_end_seconds is not None
                                       and run.simulation_time >= run.observation_end_seconds),
         "day": run.simulation_time // SECONDS_PER_DAY + 1,

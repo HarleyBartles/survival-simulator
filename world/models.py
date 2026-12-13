@@ -3,6 +3,7 @@ from django.db.models import F, Q
 
 from world.codex import (ActivityKindName, ActivityStageName, ActivityStatusName, ActivityWaitReasonName,
                          DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
+                         DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
                          MealPreparationStatusName,
                          MealRequestStatusName, MealWindowName, SettingName,
                          PartyMealInvitationStatusName, PartyMealPlanStatusName,
@@ -42,6 +43,9 @@ class Run(models.Model):
     schedule = models.JSONField(default=default_run_schedule_data)
     observation_end_seconds = models.PositiveBigIntegerField(null=True, blank=True)
     observation_boundary_pending_at = models.PositiveBigIntegerField(null=True, blank=True)
+    staff_room_offer_response_seconds = models.PositiveBigIntegerField(
+        default=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
+    )
     meal_slot_capacity = models.PositiveSmallIntegerField(
         choices=[(value, str(value)) for value in MEAL_SLOT_CAPACITY_VALUES],
         default=DEFAULT_MEAL_SLOT_CAPACITY,
@@ -71,6 +75,8 @@ class Run(models.Model):
                                    name="run_reception_wait_min_positive"),
             models.CheckConstraint(condition=Q(reception_wait_max_seconds__gt=F("reception_wait_min_seconds")),
                                    name="run_reception_wait_range_order"),
+            models.CheckConstraint(condition=Q(staff_room_offer_response_seconds__gt=0),
+                                   name="run_staff_room_offer_response_positive"),
         ]
 
 
@@ -161,6 +167,7 @@ class StaffRoomOffer(models.Model):
         ACCEPTED = "accepted", "Accepted"
         DECLINED = "declined", "Declined"
         UNAVAILABLE = "unavailable", "Unavailable"
+        EXPIRED = "expired", "Expired"
 
     run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="staff_room_offers")
     code = models.CharField(max_length=140)
@@ -169,6 +176,7 @@ class StaffRoomOffer(models.Model):
     owner = models.ForeignKey("Person", on_delete=models.PROTECT, related_name="staff_room_offers")
     room = models.ForeignKey("Location", on_delete=models.PROTECT, related_name="staff_room_offers")
     offered_at = models.PositiveBigIntegerField()
+    expires_at = models.PositiveBigIntegerField()
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
     responded_at = models.PositiveBigIntegerField(null=True, blank=True)
     causal_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT,
@@ -178,11 +186,14 @@ class StaffRoomOffer(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["run", "code"], name="unique_run_staff_room_offer_code"),
             models.CheckConstraint(
-                condition=(Q(status="pending", responded_at__isnull=True)
+                condition=(Q(status__in=["pending", "expired"], responded_at__isnull=True)
                            | Q(status__in=["accepted", "declined", "unavailable"],
-                               responded_at__isnull=False)),
+                               responded_at__isnull=False,
+                               responded_at__lt=F("expires_at"))),
                 name="staff_room_offer_response_matches_status",
             ),
+            models.CheckConstraint(condition=Q(expires_at__gt=F("offered_at")),
+                                   name="staff_room_offer_expiry_after_offer"),
         ]
 
 

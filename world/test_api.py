@@ -666,7 +666,8 @@ class HotelRunApiTests(TestCase):
         response = self.client.post(
             reverse("run-list"),
             data=json.dumps({"provider": "scripted", "seed": 2203, "schedule": schedule,
-                             "observation_end_seconds": 23 * 3_600}),
+                             "observation_end_seconds": 23 * 3_600,
+                             "staff_room_offer_response_seconds": 240}),
             content_type="application/json",
         )
 
@@ -675,12 +676,30 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(run.schedule["meal_windows"]["dinner"], schedule["meal_windows"]["dinner"])
         self.assertEqual(run.schedule["staff_breaks"]["overnight_cook_late"],
                          schedule["staff_breaks"]["overnight_cook_late"])
+        self.assertEqual(run.staff_room_offer_response_seconds, 240)
+        self.assertEqual(response.json()["staff_room_offer_response_seconds"], 240)
+        self.assertEqual(self.client.get(reverse("run-detail", args=[run.pk])).json()
+                         ["staff_room_offer_response_seconds"], 240)
+        listed = self.client.get(reverse("run-list")).json()["runs"]
+        self.assertEqual(listed[0]["staff_room_offer_response_seconds"], 240)
         self.assertEqual(run.observation_end_seconds, 23 * 3_600)
         self.assertEqual(response.json()["schedule"], run.schedule)
         self.assertEqual(run.events.filter(kind="observation_window_started").count(), 1)
         packet = response.json()["pending_decisions"][0]["packet"]
         self.assertEqual(packet["meal_service_windows"]["dinner"]["start_seconds"], 20 * 3_600)
         self.assertEqual(packet["meal_service_windows"]["dinner"]["end_seconds"], 22 * 3_600)
+
+    def test_run_creation_rejects_invalid_offer_response_duration(self):
+        for value in (0, -1, True, 1.5):
+            with self.subTest(value=value):
+                response = self.client.post(
+                    reverse("run-list"),
+                    data=json.dumps({"provider": "scripted",
+                                     "staff_room_offer_response_seconds": value}),
+                    content_type="application/json",
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["error"], "invalid_request")
 
     def test_ended_observation_requires_an_explicit_continuation_boundary(self):
         created = self.client.post(

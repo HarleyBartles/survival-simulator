@@ -60,6 +60,53 @@ def staff_schedule_snapshot(now, schedule_codes, staff_tasks=None):
 
 
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_pending_staff_room_offer_expires_at_its_persisted_deadline_without_owner_identity(self):
+        state = {
+            "simulation_time": 100,
+            "people": [], "locations": [], "connections": [], "activities": [],
+            "staff_room_offers": [{
+                "id": "room-offer:private-owner:17", "status": "pending", "expires_at": 160,
+                "causal_event_sequence": 12,
+            }],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 160)
+        self.assertEqual(result["events"], [{
+            "kind": "staff_room_offer_expired", "time": 160,
+            "causal_event_sequence": 12, "actor_ids": [],
+        }])
+
+    def test_room_offer_expiry_at_exclusive_cap_waits_for_explicit_continuation(self):
+        end = 160
+        state = {
+            "simulation_time": 100, "observation_end_seconds": end,
+            "observation_interval_start_seconds": 100,
+            "people": [], "locations": [], "connections": [], "activities": [],
+            "staff_room_offers": [{
+                "id": "room-offer:private-owner:18", "status": "pending", "expires_at": end,
+                "causal_event_sequence": 13,
+            }],
+        }
+
+        paused = advance_to_next_boundary(state)
+
+        self.assertEqual(paused["simulation_time"], end)
+        self.assertTrue(paused["observation_window_ended"])
+        self.assertEqual([item["kind"] for item in paused["events"]], ["observation_window_ended"])
+        self.assertEqual(paused["staff_room_offers"][0]["status"], "pending")
+
+        paused["observation_end_seconds"] = None
+        paused["observation_boundary_pending_at"] = end
+        continued = advance_to_next_boundary(paused)
+
+        expiry_events = [item for item in continued["events"]
+                         if item["kind"] == "staff_room_offer_expired"]
+        self.assertEqual(len(expiry_events), 1)
+        self.assertEqual(expiry_events[0]["time"], end)
+        self.assertEqual(expiry_events[0]["causal_event_sequence"], 13)
+
     def test_exclusive_observation_end_defers_exact_scenario_event_until_continuation(self):
         end = 3_600
         state = {
