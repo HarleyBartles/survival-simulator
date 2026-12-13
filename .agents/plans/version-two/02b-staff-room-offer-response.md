@@ -2,7 +2,7 @@
 
 **Roadmap:** Stage 2, follow-up to the merged staff accommodation/sleep slice.
 **Branch:** `codex/stage2-accommodation-outcome-closure`.
-**Base:** `main@ad1a5b431e4a8a7c876daaed7988e70d15b89317` (PR #129 merged after this JIT was integrated in PR #128).
+**Base:** `main@424a70c475ecbbfab53942bb8cb6ec85a3307af1` (refreshed after PR #132; this JIT still requires a source/interface refresh after the overlapping Stage 1 schedule work merges).
 **Scope:** Close only the unanswered delivered staff-room offer lifecycle. This plan does not add room sharing, time-sharing, allocation release, alarms, new communication channels, manager/deputy coverage, room-service charges, or calibration.
 **Design and constraints:** [Stage 2 design](../../../docs/v2/hotel-accommodation-sleep-and-coverage.md), [V2 invariants](../../../docs/v2/simulation-invariants.md), [roadmap](../../../docs/v2/roadmap.md), [feature map](../../../docs/v2/feature-map.md), ADR-0037/0038/0042 and the merged [staff accommodation JIT](02-staff-accommodation-and-sleep.md).
 
@@ -31,10 +31,10 @@ Close this slice when a delivered offer has a finite simulated-time response win
 
 ## Scope coordination and overlap
 
-- Session 1's Stage 1 branch `codex/stage1-predinner-start` is based on an earlier main and currently has uncommitted edits in `world/models.py`, `world/codex.py`, `world/scenario.py`, `world/bootstrap.py`, `world/rules.py`, `world/services.py`, `world/engine.py`, `world/restaurant_seating.py`, `world/views.py`, migration 0048, and schedule/API tests. This plan may be reviewed now, but implementation in overlapping source files waits for Session 1's exact PR merge or explicit function/hunk coordination, then refreshes from main and re-enters exact-head review.
+- Session 1's Stage 1 branch `codex/stage1-predinner-start` was last observed at `d3f3796`, based on `main@7b70077` and four commits behind current `main@424a70c`. It has uncommitted edits in `world/models.py`, `world/codex.py`, `world/scenario.py`, `world/bootstrap.py`, `world/rules.py`, `world/services.py`, `world/engine.py`, `world/restaurant_seating.py`, `world/views.py`, migration 0048, schedule/API tests, the ADR/JIT, runbook, feature map and roadmap. No PR was open at the last check. Its schedule work changes `advance_to_next_boundary`, `_snapshot`, `_apply_boundary`, `advance_run` and run serialization, so keep implementation in these source paths parked until its reviewed PR merges or both owners agree on exact functions/hunks. Then refresh and re-enter exact-head review.
 - Expected Stage 2 source seams are `StaffRoomOffer` in `world/models.py`; the run snapshot in `world/services.py::_snapshot`; SimPy deadline ordering in `world/engine.py::advance_to_next_boundary`; event/status/evidence persistence in `world/services.py::_apply_boundary`; and offer serialization in `world/services.py::advance_run` / the relevant run serializer. Session 1's run-schedule work also expects call-site changes in `advance_to_next_boundary`, `_apply_boundary` and `advance_run`. Treat all three as overlapping until inspected after its edits; do not edit unrelated code in those functions.
-- Session 4's Stage 3 route baseline uses existing run-detail API and a separate DB/API. It does not report source edits to the accommodation service. Preserve its resources and ask before changing shared API projections.
-- The Stage 2 branch is refreshed to `main@ad1a5b43`. Stage 1 migration 0048 remains unmerged; verify actual `origin/main` and every intervening migration after its merge before selecting our migration number.
+- Session 4's Stage 3 work remains in its own branch, database and API, with an incomplete preserved run and a context-fit follow-up under study. It reports no Stage 2 source edits; preserve its resources and coordinate before using shared inference endpoints or changing shared API projections.
+- The Stage 2 branch was fast-forwarded and pushed to `main@424a70c`. PR #132 adds bounded person-history inspection and changes `serialize_person` and `person_detail`; it adds no migration and does not alter the planned accommodation functions, but recheck exact service/view hunks after Stage 1. Stage 1 migration 0048 remains unmerged; verify actual `origin/main` and every intervening migration after its merge before selecting our migration number.
 - The worktree owns only its helper-created DB project/volume. Do not inspect, migrate, restart or clean other sessions' resources. No model/provider call is required.
 
 ## Review and validation gates
