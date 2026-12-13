@@ -2,7 +2,7 @@ import json
 from unittest.mock import patch
 
 import httpx
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
 from world.models import Run
@@ -81,8 +81,8 @@ class ProviderReadinessApiTests(TestCase):
     @patch("world.views.decision_provider_readiness")
     def test_provider_readiness_is_separate_from_database_health_and_has_no_secrets(self, probe):
         probe.return_value = {
-            "status": "ready", "version": "0.40.21", "model": "d1:3b",
-            "expected_context_tokens": 16384, "loaded_context_tokens": 16384,
+            "status": "ready", "version": "0.40.21", "model": "d1:3b-v2-32768",
+            "expected_context_tokens": 32768, "loaded_context_tokens": 32768,
             "fallback_ready": True, "action": "Ready for local decisions.",
         }
 
@@ -99,21 +99,24 @@ class ProviderReadinessApiTests(TestCase):
         probe.assert_called_once()
 
 
-class SystemOneReadinessProbeTests(TestCase):
-    def _transport(self, *, version="0.40.21", model_present=True, loaded=True, context=16384):
+class SystemOneReadinessProbeTests(SimpleTestCase):
+    def _transport(self, *, version="0.40.21", model_present=True, loaded=True, context=32768,
+                   request_urls=None):
         calls = []
 
         def respond(request):
             calls.append(request.url.path)
+            if request_urls is not None:
+                request_urls.append(str(request.url))
             if request.url.path == "/api/version":
                 return httpx.Response(200, json={"version": version})
             if request.url.path == "/api/tags":
-                models = [{"name": "d1:3b", "digest": "8c2d9ddae4413c38b183644320b6f4bca4c5f629ae9e5104c3b13a150ed85e7e"}] if model_present else []
+                models = [{"name": "d1:3b-v2-32768", "digest": "b914d2c69dc5c8ab442dc7ebbdd53c3d0abaa2fdc8a1b8a4c4248be33c250ffa"}] if model_present else []
                 return httpx.Response(200, json={"models": models})
             if request.url.path == "/api/show":
-                return httpx.Response(200, json={"model_info": {}, "serving_context_length": 16384})
+                return httpx.Response(200, json={"model_info": {}, "serving_context_length": 32768})
             if request.url.path == "/api/ps":
-                models = [{"name": "d1:3b", "context_length": context}] if loaded else []
+                models = [{"name": "d1:3b-v2-32768", "context_length": context}] if loaded else []
                 return httpx.Response(200, json={"models": models})
             return httpx.Response(404)
 
@@ -123,15 +126,26 @@ class SystemOneReadinessProbeTests(TestCase):
     def test_ready_requires_exact_profile_and_loaded_context(self, verify_profile):
         from world.provider_readiness import probe_system_one
 
-        transport, calls = self._transport()
-        result = probe_system_one(base_url="http://ollama.test", transport=transport)
+        request_urls = []
+        transport, calls = self._transport(request_urls=request_urls)
+        with override_settings(
+                SYSTEM_ONE_OLLAMA_BASE_URL="http://system-one.test",
+                OLLAMA_BASE_URL="http://qwen.test",
+        ):
+            result = probe_system_one(transport=transport)
 
         self.assertEqual(result["status"], "ready")
-        self.assertEqual(result["loaded_context_tokens"], 16384)
+        self.assertEqual(result["loaded_context_tokens"], 32768)
         self.assertEqual(calls, ["/api/version", "/api/tags", "/api/show", "/api/ps"])
+        self.assertEqual(request_urls, [
+            "http://system-one.test/api/version",
+            "http://system-one.test/api/tags",
+            "http://system-one.test/api/show",
+            "http://system-one.test/api/ps",
+        ])
         verify_profile.assert_called_once_with(
-            model="d1:3b", model_digest="8c2d9ddae4413c38b183644320b6f4bca4c5f629ae9e5104c3b13a150ed85e7e",
-            template=None, context_tokens=16384, version="0.40.21",
+            model="d1:3b-v2-32768", model_digest="b914d2c69dc5c8ab442dc7ebbdd53c3d0abaa2fdc8a1b8a4c4248be33c250ffa",
+            template=None, context_tokens=32768, version="0.40.21",
         )
 
     def test_newly_installed_model_reports_not_loaded_without_loading_it(self):

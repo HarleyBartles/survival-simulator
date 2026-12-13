@@ -1,6 +1,6 @@
 # Stage 3 d1 serving-context profile follow-up
 
-> **Status:** The maintenance procedure, execution record and source scope passed exact-head review at `a03c2a4c2c39fcd9c460f61d11f5d706ff12e89a`, and the context-boundary fixture extension passed at `5649c9eb8d7009ddc6d9e8e61d6b6c3a73c97757`. PR #140 advanced main after that review. This refreshed-base revision is awaiting exact-head review. The exclusive lease is released; no inference is authorized.
+> **Status:** The refreshed maintenance procedure and source scope passed exact-head review and merged in PR #131 at `main@34dcf6b0c1028b03daa5d85e8a9b658f30f0f9f6`; the context-boundary fixture extension was included in that reviewed plan. The exclusive lease is released. Source integration is in progress; no inference is authorized until the source change merges and the route-baseline JIT is refreshed and independently reviewed.
 
 **Goal:** Make the unchanged Stage 3 decision that was rejected at 16,620 estimated input tokens fit the exact pinned d1 serving profile, then return to the unforced route-baseline JIT. Preserve the System One request, state, criteria, evidence, option set, order, and simulation mechanics.
 

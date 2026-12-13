@@ -51,13 +51,13 @@ class SystemOneVerificationProfile(TypedModel):
 
 
 SYSTEM_ONE_VERIFIED_PROFILE = SystemOneVerificationProfile(
-    model="d1:3b",
-    model_digest="8c2d9ddae4413c38b183644320b6f4bca4c5f629ae9e5104c3b13a150ed85e7e",
+    model="d1:3b-v2-32768",
+    model_digest="b914d2c69dc5c8ab442dc7ebbdd53c3d0abaa2fdc8a1b8a4c4248be33c250ffa",
     server_version="0.40.21",
     template_sha256="b47201d762e02dcc447fe22f76d7375deb341d3f52714f2689b4c70e1de67a7e",
     tokenizer_revision="da1fe36a861f24690f27f622dca1d8688503d113",
     tokenizer_sha256="8096ecb9f54599d756c8de728a598a340bc1e43c0deb77ddd62456c38349fcee",
-    context_tokens=16_384,
+    context_tokens=32_768,
     output_reserve_tokens=1,
 )
 

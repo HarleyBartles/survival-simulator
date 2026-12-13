@@ -1,4 +1,4 @@
-"""Fail-closed context admission for the measured local d1:3b System One pair."""
+"""Fail-closed context admission for the verified local d1 System One profile."""
 
 import hashlib
 import json

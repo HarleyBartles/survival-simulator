@@ -46,6 +46,7 @@ DIAGNOSTIC_QUEUE_CAPACITY = 64
 
 KNOWN_MODEL_IDENTIFIERS = frozenset({
     "d1:3b",
+    "d1:3b-v2-32768",
     "jev-latest",
     "typesafe/jev-1.13",
 })
