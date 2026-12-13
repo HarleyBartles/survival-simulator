@@ -376,7 +376,10 @@ class ProviderFallbackDiagnosticFileTests(SimpleTestCase):
 
     def test_inspection_works_after_disposable_run_directory_is_removed(self):
         from world.provider_catalog import DecisionProviderCode, ProviderAttemptOutcome
-        from world.provider_diagnostics import ProviderFallbackDiagnostics
+        from world.provider_diagnostics import (
+            ProviderFallbackDiagnostics,
+            read_recent_provider_fallback_diagnostics,
+        )
 
         decision_packet = packet()
         evidence = {
@@ -405,12 +408,15 @@ class ProviderFallbackDiagnosticFileTests(SimpleTestCase):
             try:
                 diagnostics.record(decision_packet, evidence, answer)
                 shutil.rmtree(disposable_run)
-                entries = diagnostics.read_recent(limit=5)
+                entries = read_recent_provider_fallback_diagnostics(limit=5, path=diagnostics.path)
+                diagnostics.record(decision_packet, evidence, answer)
+                entries_after_second_write = diagnostics.read_recent(limit=5)
             finally:
                 diagnostics.close()
 
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["choice_result"]["status"], "selected")
+        self.assertEqual(len(entries_after_second_write), 2)
 
     def test_failed_fallback_has_bounded_unanswered_result(self):
         from world.provider_catalog import DecisionProviderCode, ProviderAttemptOutcome

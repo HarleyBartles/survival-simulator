@@ -348,8 +348,7 @@ def read_recent_provider_fallback_diagnostics(limit=20, *, path=None):
         from django.conf import settings
 
         path = Path(settings.BASE_DIR) / ".local" / "diagnostics" / "provider-fallbacks.jsonl"
-    diagnostics = ProviderFallbackDiagnostics(path)
-    try:
-        return diagnostics.read_recent(limit=limit)
-    finally:
-        diagnostics.close()
+    reader = object.__new__(ProviderFallbackDiagnostics)
+    reader.path = Path(path)
+    reader.backup_count = DIAGNOSTIC_BACKUP_COUNT
+    return reader.read_recent(limit=limit)
