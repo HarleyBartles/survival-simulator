@@ -145,7 +145,6 @@ def _identity(root: Path) -> dict[str, object]:
 
 def _reserved_worktree_ports(root: Path, identity: dict[str, object]) -> set[int]:
     current_root = root.resolve()
-    common_dir = Path(str(identity["git_common_dir"])).resolve()
     reserved: set[int] = set()
     for registered in _registered_worktree_paths(root):
         if registered == current_root:
@@ -156,20 +155,32 @@ def _reserved_worktree_ports(root: Path, identity: dict[str, object]) -> set[int
         try:
             manifest = json.loads(marker_path.read_text(encoding="utf-8"))
             if not isinstance(manifest, dict):
-                continue
-            if Path(str(manifest.get("worktree_root", ""))).resolve() != registered:
-                continue
-            if Path(str(manifest.get("git_common_dir", ""))).resolve() != common_dir:
-                continue
-            for key in ("database_port", "django_port", "vite_port"):
-                try:
-                    port = int(manifest[key])
-                except (KeyError, TypeError, ValueError):
-                    continue
-                if 1 <= port <= 65535:
-                    reserved.add(port)
-        except (OSError, UnicodeError, json.JSONDecodeError, RuntimeError):
-            continue
+                raise ValueError("marker must be a JSON object")
+            expected = _identity(registered)
+            if any(manifest.get(key) != value for key, value in expected.items()):
+                raise ValueError("marker does not match its registered worktree")
+            ports = {
+                key: int(manifest[key])
+                for key in ("database_port", "django_port", "vite_port")
+            }
+            if any(not 1 <= port <= 65535 for port in ports.values()) or len(
+                set(ports.values())
+            ) != len(ports):
+                raise ValueError("marker ports are invalid or duplicated")
+            reserved.update(ports.values())
+        except (
+            OSError,
+            UnicodeError,
+            json.JSONDecodeError,
+            RuntimeError,
+            KeyError,
+            TypeError,
+            ValueError,
+            WorktreeEnvironmentError,
+        ) as error:
+            raise WorktreeEnvironmentError(
+                f"Cannot safely allocate ports because registered sibling worktree {registered} has an invalid environment marker"
+            ) from error
     return reserved
 
 

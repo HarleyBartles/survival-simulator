@@ -85,6 +85,13 @@ def test_new_environment_reserves_ports_recorded_by_registered_sibling(
         "database_name": "survival_simulator_wt_sibling",
         "database_user": "sim_wt_sibling",
     }
+    monkeypatch.setattr(
+        lifecycle,
+        "_identity",
+        lambda candidate: identity
+        if Path(candidate).resolve() == root.resolve()
+        else sibling_identity,
+    )
     (sibling / ".worktree-local.json").write_text(
         json.dumps(
             {
@@ -109,6 +116,30 @@ def test_new_environment_reserves_ports_recorded_by_registered_sibling(
         manifest["django_port"],
         manifest["vite_port"],
     }.isdisjoint({43101, 43102, 43103})
+
+
+def test_new_environment_refuses_ports_when_sibling_marker_is_invalid(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _ = worktree
+    sibling = root.parent / "sibling"
+    sibling.mkdir()
+    (sibling / ".worktree-local.json").write_text("{broken", encoding="utf-8")
+    monkeypatch.setattr(
+        lifecycle,
+        "_registered_worktree_paths",
+        lambda _: {root.resolve(), sibling.resolve()},
+    )
+    allocate = Mock(side_effect=AssertionError("ports must not be allocated"))
+    monkeypatch.setattr(lifecycle, "_allocate_ports", allocate)
+
+    with pytest.raises(
+        lifecycle.WorktreeEnvironmentError,
+        match="registered sibling worktree.*invalid environment marker",
+    ):
+        lifecycle._new_environment(root, lifecycle._identity(root))
+
+    allocate.assert_not_called()
 
 
 def test_new_environment_preserves_existing_env_and_marker(
