@@ -24,6 +24,10 @@ from world.provider_catalog import (DECISION_PROVIDER_CATALOG,
                                     DecisionResolutionSource,
                                     ProviderAttempt, ProviderAttemptOutcome,
                                     ProviderUsage, ProviderWinner)
+from world.provider_diagnostics import (
+    note_provider_fallback_diagnostic_failure,
+    schedule_provider_fallback_diagnostic,
+)
 
 
 ROUTES = {
@@ -507,6 +511,29 @@ class SystemOneWithJevFallback:
 
     async def choose(self, packet: DecisionPacket) -> tuple[ChoiceAnswer, dict]:
         packet = DecisionPacket.model_validate(packet)
+        try:
+            result = await self._choose_with_deadline(packet)
+        except DecisionError as error:
+            self._schedule_fallback_diagnostic(packet, error.provider_evidence, None)
+            raise
+        answer, evidence = result
+        self._schedule_fallback_diagnostic(packet, evidence, answer)
+        return result
+
+    def _schedule_fallback_diagnostic(self, packet, evidence, answer):
+        if not isinstance(evidence, dict):
+            return
+        attempts = evidence.get("attempts")
+        if not isinstance(attempts, list) or not any(
+                isinstance(item, dict) and item.get("provider") == DecisionProviderCode.JEV.value
+                for item in attempts):
+            return
+        try:
+            schedule_provider_fallback_diagnostic(packet, evidence, answer)
+        except Exception:
+            note_provider_fallback_diagnostic_failure()
+
+    async def _choose_with_deadline(self, packet: DecisionPacket) -> tuple[ChoiceAnswer, dict]:
         if len(packet.options) == 1:
             option = packet.options[0]
             probabilities = {option.id: 1.0}
