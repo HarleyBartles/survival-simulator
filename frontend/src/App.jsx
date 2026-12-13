@@ -197,7 +197,69 @@ function HotelMap({ run, floor, onSelectPerson, selectedId }) {
   )
 }
 
-function PersonPanel({ person, detail, onClose }) {
+function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }) {
+  const [historyLoading, setHistoryLoading] = useState({})
+  const [historyError, setHistoryError] = useState('')
+  const [visibleHistoryCount, setVisibleHistoryCount] = useState({
+    decision_history: 6, activities: 6, events: 8,
+  })
+  const selectedPersonKey = `${runId}:${person?.id || ''}`
+  const selectedPersonKeyRef = useRef(selectedPersonKey)
+  useEffect(() => { selectedPersonKeyRef.current = selectedPersonKey }, [selectedPersonKey])
+
+  const loadOlder = async (stream) => {
+    if (!detail || historyLoading[stream]) return
+    const field = { decisions: 'decision_history', activities: 'activities', events: 'events' }[stream]
+    const pageSize = stream === 'events' ? 8 : 6
+    const visibleCount = visibleHistoryCount[field] || pageSize
+    if (visibleCount < (detail[field]?.length || 0)) {
+      setVisibleHistoryCount((previous) => ({ ...previous, [field]: visibleCount + pageSize }))
+      return
+    }
+    const first = detail[field]?.[0]
+    if (!first || !detail.history_has_older?.[field]) return
+
+    const query = new URLSearchParams({ limit: '50' })
+    if (stream === 'decisions') query.set('before_id', String(first.id))
+    if (stream === 'activities') {
+      query.set('before_created_sequence', String(first.created_sequence))
+      query.set('before_id', String(first.id))
+    }
+    if (stream === 'events') query.set('before_sequence', String(first.sequence))
+
+    const requestKey = selectedPersonKey
+    setHistoryLoading((previous) => ({ ...previous, [stream]: true }))
+    setHistoryError('')
+    try {
+      const page = await api(`/api/runs/${runId}/people/${person.id}/history/${stream}/?${query}`)
+      if (selectedPersonKeyRef.current !== requestKey) return
+      onDetailUpdate((previous) => {
+        if (previous?._runId !== runId || previous?._personCode !== person.id) return previous
+        const keyFor = (record) => stream === 'decisions' ? record.id
+          : stream === 'activities' ? record.id : record.sequence
+        const seen = new Set((previous[field] || []).map(keyFor))
+        const merged = [...page.records.filter((record) => !seen.has(keyFor(record))), ...(previous[field] || [])]
+        merged.sort((left, right) => {
+          if (stream === 'decisions') return left.id - right.id
+          if (stream === 'activities') return left.created_sequence - right.created_sequence || left.id - right.id
+          return left.sequence - right.sequence
+        })
+        return {
+          ...previous,
+          [field]: merged,
+          history_has_older: { ...previous.history_has_older, [field]: page.has_older },
+        }
+      })
+      setVisibleHistoryCount((previous) => ({ ...previous, [field]: visibleCount + page.records.length }))
+    } catch (reason) {
+      if (selectedPersonKeyRef.current === requestKey) setHistoryError(reason.message)
+    } finally {
+      if (selectedPersonKeyRef.current === requestKey) {
+        setHistoryLoading((previous) => ({ ...previous, [stream]: false }))
+      }
+    }
+  }
+
   if (!person) return <section className="panel person-panel empty-panel">
     <div className="empty-icon">◌</div><h2>Select a person</h2>
     <p>Inspect their current needs, intention, activity and the facts they personally know.</p>
@@ -357,7 +419,7 @@ function PersonPanel({ person, detail, onClose }) {
             </article>)}</div>}
       <h3>Decision and activity trail</h3>
       {!detail ? null : <div className="fact-list">
-        {detail.decision_history.slice(-6).reverse().map((item, index) => {
+        {detail.decision_history.slice(-visibleHistoryCount.decision_history).reverse().map((item, index) => {
           const evidence = item.provider_evidence
           const rawAttempts = evidence?.attempts
           const attempts = Array.isArray(rawAttempts)
@@ -377,7 +439,7 @@ function PersonPanel({ person, detail, onClose }) {
                 : rawAttempts === undefined || Array.isArray(rawAttempts)
                   ? 'Provider attempts'
                   : 'Provider evidence unavailable'
-          return <article className="fact-card" key={`d-${index}`}>
+          return <article className="fact-card" key={`d-${item.id ?? index}`}>
             <div className="fact-main"><strong>{item.selected_option?.label || item.answer?.option_id || 'Choice pending'}</strong>
               <span>{item.status} · {item.time}s</span></div>
             <div className="fact-source">{item.reasons.join(' · ')}</div>
@@ -399,27 +461,36 @@ function PersonPanel({ person, detail, onClose }) {
             </div>}
           </article>
         })}
-        {detail.activities.slice(-6).reverse().map((item, index) => <article className="fact-card" key={`a-${index}`}>
+        {detail.activities.slice(-visibleHistoryCount.activities).reverse().map((item, index) => <article className="fact-card" key={`a-${item.id ?? index}`}>
           <div className="fact-main"><strong>{item.activity_code || item.kind}</strong><span>{item.status}</span></div>
           <div className="fact-source">Started {item.started_at}s · caused by decision {item.causal_decision_id || '—'}</div>
         </article>)}
-        {detail.events.filter((item) => item.is_staff_task_offer_event).slice(-8).reverse().map((item) =>
-          <article className="fact-card" key={`offer-${item.sequence}`}>
+        {detail.events.slice(-visibleHistoryCount.events).reverse().map((item) =>
+          <article className="fact-card" key={`person-event-${item.sequence}`}>
             <div className="fact-main"><strong>{item.kind.replaceAll('_', ' ')}</strong>
               <span>{formatSimulationTime(item.time)}</span></div>
-            <div className="fact-source">Task {item.payload.task_id}
+            <div className="fact-source">Recorded event involving this person
+              {item.is_staff_task_offer_event ? ' · staff-work offer event' : ''}
+              {item.is_pressure_deferral_event ? ' · pressure deferral event' : ''}
               {item.causal_event_sequence ? ` · follows event ${item.causal_event_sequence}` : ''}
               {item.causal_decision_id ? ` · decision ${item.causal_decision_id}` : ''}</div>
           </article>)}
-        {detail.events.filter((item) => item.is_pressure_deferral_event).slice(-8).reverse().map((item) =>
-          <article className="fact-card" key={`pressure-deferral-${item.sequence}`}>
-            <div className="fact-main"><strong>{item.payload.pressure.replaceAll('_', ' ')} · {item.kind.replaceAll('_', ' ')}</strong>
-              <span>{formatSimulationTime(item.time)}</span></div>
-            <div className="fact-source">{item.payload.cleared_because
-              ? item.payload.cleared_because.replaceAll('_', ' ')
-              : `Reconsidered after deferral ${item.payload.repeat_count || 0}`}
-              {item.causal_decision_id ? ` · decision ${item.causal_decision_id}` : ''}</div>
-          </article>)}
+        {(detail.history_has_older?.decision_history
+          || visibleHistoryCount.decision_history < detail.decision_history.length) && <button className="control-button"
+          disabled={historyLoading.decisions} onClick={() => loadOlder('decisions')}>
+          {historyLoading.decisions ? 'Loading older decisions…' : 'Load older decisions'}
+        </button>}
+        {(detail.history_has_older?.activities
+          || visibleHistoryCount.activities < detail.activities.length) && <button className="control-button"
+          disabled={historyLoading.activities} onClick={() => loadOlder('activities')}>
+          {historyLoading.activities ? 'Loading older activities…' : 'Load older activities'}
+        </button>}
+        {(detail.history_has_older?.events
+          || visibleHistoryCount.events < detail.events.length) && <button className="control-button"
+          disabled={historyLoading.events} onClick={() => loadOlder('events')}>
+          {historyLoading.events ? 'Loading older recorded events…' : 'Load older recorded events involving this person'}
+        </button>}
+        {historyError && <p className="error-message">{historyError}</p>}
       </div>}
       {detail?.room_visits?.length > 0 && <>
         <h3>Housekeeping visits</h3>
@@ -537,8 +608,8 @@ export default function App() {
   useEffect(() => {
     if (!selectedId || !runId) return undefined
     let active = true
-    api(`/api/runs/${runId}/people/${selectedId}/`)
-      .then((value) => active && setPersonDetail({ ...value, _runId: runId }))
+    api(`/api/runs/${runId}/people/${selectedId}/?history=bounded`)
+      .then((value) => active && setPersonDetail({ ...value, _runId: runId, _personCode: selectedId }))
       .catch((reason) => active && setError(reason.message))
     return () => { active = false }
   }, [selectedId, runId, run?.revision])
@@ -877,7 +948,9 @@ export default function App() {
           </div>
         </section>
         <aside className="side-column">
-          <PersonPanel person={selectedPerson} detail={selectedPersonDetail} onClose={() => setSelectedId(null)} />
+          <PersonPanel key={`${runId}:${selectedId}`} runId={runId} person={selectedPerson}
+            detail={selectedPersonDetail} onDetailUpdate={setPersonDetail}
+            onClose={() => setSelectedId(null)} />
         </aside>
       </div>
       <footer className="app-footer"><span>SIMPY CLOCK · {run.simulation_time}s</span>

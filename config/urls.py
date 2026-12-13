@@ -28,6 +28,8 @@ urlpatterns = [
     path('api/runs/<int:run_id>/', views.run_detail, name='run-detail'),
     path('api/runs/<int:run_id>/events/', history_views.run_event_history, name='run-event-history'),
     path('api/runs/<int:run_id>/people/<str:person_code>/', views.person_detail, name='person-detail'),
+    path('api/runs/<int:run_id>/people/<str:person_code>/history/<str:stream>/',
+         history_views.person_history, name='person-history'),
     path('api/runs/<int:run_id>/resolve/', views.run_resolve, name='run-resolve'),
     path('api/runs/<int:run_id>/advance/', views.run_advance, name='run-advance'),
     path('api/runs/<int:run_id>/pause/', views.run_pause, name='run-pause'),

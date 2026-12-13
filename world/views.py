@@ -163,7 +163,11 @@ def person_detail(request, run_id, person_code):
     run = Run.objects.filter(pk=run_id).first()
     if run is None:
         return JsonResponse({"error": "not_found"}, status=404)
-    result = serialize_person(run, person_code)
+    history_modes = request.GET.getlist("history")
+    if len(history_modes) > 1 or (history_modes and history_modes[0] != "bounded"):
+        return JsonResponse({"error": "invalid_request", "message": "history must be bounded when supplied"},
+                            status=400)
+    result = serialize_person(run, person_code, bounded_history=bool(history_modes))
     return JsonResponse(result) if result is not None else JsonResponse({"error": "not_found"}, status=404)
 
 
