@@ -1415,12 +1415,15 @@ class DriveDrivenOptionsTests(SimpleTestCase):
 
 class StaffAccommodationAndSleepEligibilityTests(SimpleTestCase):
     def _staff(self, *, duty=StaffDutyStateName.OFF_SHIFT, fatigue=0.8,
-               location_id="lobby", personal_room_code=None):
+               location_id="lobby", personal_room_code=None,
+               personal_room_allocation_event_sequence=None, is_asleep=False):
         return PersonState(
             id="staff-cook", name="Casey Cook", role="staff", age=30, gender="female",
             location_id=location_id,
             known_location_codes=["lobby", "reception", "staff-bedroom"],
             personal_room_code=personal_room_code,
+            personal_room_allocation_event_sequence=personal_room_allocation_event_sequence,
+            is_asleep=is_asleep,
             needs={"hunger": 0.1, "thirst": 0.1, "fatigue": fatigue,
                    "recreation": 0.1, "danger": 0},
             traits={"composure": 0.5, "risk_tolerance": 0.5, "social_preference": 0.5},
@@ -1518,7 +1521,7 @@ class StaffAccommodationAndSleepEligibilityTests(SimpleTestCase):
     def test_pending_room_offer_replaces_a_second_accommodation_request(self):
         staff = self._staff()
         offer = {"offer_id": "room-offer-1", "owner_id": staff.id,
-                 "room_code": "staff-bedroom"}
+                 "room_code": "staff-bedroom", "expires_at": 80_900}
 
         options = build_options(staff, self._rooms(), simulation_time=80_000,
                                 staff_accommodation_policy_known=True,
@@ -1528,3 +1531,35 @@ class StaffAccommodationAndSleepEligibilityTests(SimpleTestCase):
                              for item in options))
         self.assertEqual({item.action.value for item in options if item.kind == "staff_room_offer"},
                          {"accept", "decline"})
+
+    def test_rested_staff_outside_their_allocated_room_can_choose_to_release_it(self):
+        staff = self._staff(fatigue=0.2, location_id="lobby", personal_room_code="staff-bedroom",
+                            personal_room_allocation_event_sequence=17)
+
+        options = build_options(staff, self._rooms(), simulation_time=80_000)
+
+        release_options = [item for item in options if item.kind == "staff_room_release"]
+        self.assertEqual(len(release_options), 1)
+        self.assertEqual(release_options[0].room_code, "staff-bedroom")
+        self.assertEqual(release_options[0].allocation_event_sequence, 17)
+
+    def test_staff_room_release_requires_a_live_grant_and_resting_owner_outside_awake(self):
+        cases = (
+            ("inside room", self._staff(fatigue=0.2, location_id="staff-bedroom",
+                                          personal_room_code="staff-bedroom",
+                                          personal_room_allocation_event_sequence=17)),
+            ("asleep", self._staff(fatigue=0.2, location_id="lobby",
+                                    personal_room_code="staff-bedroom",
+                                    personal_room_allocation_event_sequence=17, is_asleep=True)),
+            ("fatigue at threshold", self._staff(fatigue=0.45, location_id="lobby",
+                                                  personal_room_code="staff-bedroom",
+                                                  personal_room_allocation_event_sequence=17)),
+            ("no room grant", self._staff(fatigue=0.2, location_id="lobby")),
+            ("missing generation", self._staff(fatigue=0.2, location_id="lobby",
+                                                personal_room_code="staff-bedroom")),
+        )
+
+        for label, staff in cases:
+            with self.subTest(label=label):
+                options = build_options(staff, self._rooms(), simulation_time=80_000)
+                self.assertFalse(any(item.kind == "staff_room_release" for item in options))

@@ -14,6 +14,7 @@ from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, MealSeatW
                          RoomVisitAccessOption,
                          RoomVisitResponseOption, ReceptionInquiryOption,
                          StaffRoomOfferOption, StaffAccommodationRequestOption,
+                         StaffRoomReleaseOption,
                          ReceptionServiceWaitActionName, ReceptionServiceWaitOption,
                          PartyMealCancellationOption, PartyMealProposalOption,
                          PartyMealResponseOption,
@@ -39,7 +40,8 @@ DECISION_INSTRUCTIONS = (
     "Given this person's profile, needs, knowledge, situation and current options, choose the one offered option "
     "that best fits them. Options may wait for or leave a reception queue, continue waiting for a meal seat, "
     "start an activity or work, handle a task offer or room-visit response or "
-    "access choice, or defer one pressure until a scheduled review. Meal options are eligible only during "
+    "access choice, release a personal staff room, or defer one pressure until a scheduled review. "
+    "Meal options are eligible only during "
     "the named guest service window or the person's own scheduled staff break, at the specified service location. "
     "A pressure deferral leaves the person's "
     "current activity and location unchanged; it does not satisfy the pressure, and the engine will reconsider "
@@ -128,6 +130,11 @@ def build_decision_body(packet, model):
             description = [f"Staff room offer: {action} the room {option.room_code} offered to you by reception.",
                            option.label, f"Eligible because: {option.reason}",
                            "Only acceptance grants your personal room permission, after an availability recheck."]
+        elif isinstance(option, StaffRoomReleaseOption):
+            description = ["Personal staff room: choose whether to release the exclusive room currently granted to you.",
+                           option.label, f"Eligible because: {option.reason}",
+                           "Release ends your personal room permission immediately. If you need a room later, "
+                           "you must make a new eligible request through reception."]
         elif isinstance(option, RoomVisitResponseOption):
             description = ["A housekeeping request is waiting at this guest's room.",
                            option.label, f"Eligible because: {option.reason}",
@@ -216,7 +223,8 @@ class ScriptedProvider:
                 and item.action == ReceptionServiceWaitActionName.WAIT else
                 0 if isinstance(item, StaffWorkOption) else
                 0 if isinstance(item, RoomVisitResponseOption) and item.action.value == "allow" else
-                0 if isinstance(item, RoomVisitAccessOption) and item.action.value == "leave" else 1,
+                0 if isinstance(item, RoomVisitAccessOption) and item.action.value == "leave" else
+                2 if isinstance(item, StaffRoomReleaseOption) else 1,
                 item.id,
             ))
         evidence = {"provider": self.name, "model": "stable-pressure-policy", "attempts": 0,
