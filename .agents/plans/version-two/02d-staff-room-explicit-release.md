@@ -68,4 +68,5 @@ Applying the choice atomically removes the active grant and emits a source-linke
 - [x] Implement owner grant/sleep derivation and exact live-state release validation without a schema migration.
 - [x] Verify owner-only causal event/evidence, no automatic redecision, cross-run cause rejection, and later room reoffer through the existing reception service path.
 - [x] Run the focused MySQL suite, migration autodetection, py_compile and diff-check on the isolated worktree.
-- [ ] Refresh the branch onto latest main, run final post-rebase focused checks, then obtain exact-head code review and green required checks before PR merge.
+- [x] Refresh the branch onto latest main `2ac58729` and rerun focused MySQL, migration-autodetection, compile and whitespace checks.
+- [ ] Publish the implementation branch for an exact-head independent code review, address findings, and meet required checks before PR merge.
