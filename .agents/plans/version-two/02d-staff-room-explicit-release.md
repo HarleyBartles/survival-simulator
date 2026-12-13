@@ -6,11 +6,11 @@
 **Status:** Owner approved ADR-0044 in chat on 2026-12-13. Implementation is gated on fresh exact-main JIT review and coordination with active source owners. ADR-0044 remains marked Proposed on main until the implementation PR records its accepted status.
 **Goal:** Let an owner voluntarily return their own exclusive staff-room grant to available stock after they are rested and have left the room, without automatic release, transfer, sharing, or notification to other people.
 
-## Proposed behavior
+## Accepted behavior
 
 The accepted durable boundary is in [ADR-0044](../../../docs/decisions/0044-voluntary-staff-room-release.md). The current main source still retains run-long grants until this implementation merges.
 
-If accepted, a release choice is owner-only and available at an existing natural decision boundary when the person:
+A release choice is owner-only and available at an existing natural decision boundary when the person:
 
 - is staff and has an active `StaffRoomAllocation`;
 - is not asleep and is physically outside the allocated room; and
@@ -28,7 +28,7 @@ Applying the choice atomically removes the active grant and emits a source-linke
 - `world/test_rules.py::StaffAccommodationAndSleepEligibilityTests`, `world/test_decision.py`, and focused reception/service integration tests cover eligibility, packet compatibility, stale apply, owner-only event/evidence, replay reconstruction, no wake/offer to others, and later ordinary reoffer. Confirm exact class/test placement after refreshing source.
 - Update ADR-0044 to Accepted, its index, ADR-0042 consequences, Stage 2 design, roadmap and feature map in the implementation PR. Keep other Stage 2 items pending.
 
-## Acceptance evidence if approved
+## Acceptance evidence
 
 - Failure-first rules tests prove eligibility and suppression while asleep, while in the room, at or above the fatigue threshold, without a grant, for guests, and for a different owner's grant. Prove each new test fails when its eligibility condition is deliberately broken, then restore.
 - A persisted integration test proves release removes only the owner's grant, preserves the original allocation event, records exactly one causal release event and owner-only outcome, and survives snapshot reconstruction.
@@ -40,14 +40,14 @@ Applying the choice atomically removes the active grant and emits a source-linke
 
 ## Coordination and sequencing
 
-- Session 1's Stage 1 dinner study is provisioning five isolated run databases and has no current source edits/provider requests. Coordinate before edits to `world/rules.py` or `world/services.py`, especially if the study produces a kitchen-capacity code fix.
+- Session 1 owns five isolated dinner-study databases; do not query or modify them. Coordinate before edits to `world/rules.py` or `world/services.py` if study evidence prompts a kitchen-capacity code fix. This release slice requires no provider/model calls.
 - Session 7 has uncommitted `world/services.py` serializer and test changes in its isolated worktree. Stage 2 may start in `world/codex.py`, `world/rules.py`, `world/decision.py` and their focused tests after this JIT passes, but must wait for Session 7's exact PR head to merge before editing `_apply_boundary`; then refresh and re-review shared hunks.
-- This deterministic slice needs no provider/model calls. Use a new owned MySQL worktree DB only if implementing after acceptance; do not reuse the retained Stage 2 volume without checking the local simulation operations runbook and owner identity.
+- This deterministic slice needs no provider/model calls. Use a new owned MySQL worktree DB after exact JIT review; do not reuse the retained Stage 2 volume without checking the local simulation operations runbook and owner identity.
 
 ## Gates
 
 1. Confirm the user's acceptance of ADR-0044 (complete: explicit approval in chat on 2026-12-13).
-2. Refresh `origin/main` and request exact-main JIT review before source edits (pending). Stage 4 PR #153 changed only its own two Stage 3 JITs. Stage 1 reports no current code edits or provider requests; Stage 7 has uncommitted changes in `world/services.py` and its test worktree, so wait to edit `_apply_boundary` until its reviewed PR merges.
+2. Refresh `origin/main` (done at `697e1c5c`) and request exact-main JIT review before source edits (pending). Stage 4 PR #153 changed only its own two Stage 3 JITs. Stage 1's five isolated databases remain under its ownership. Stage 7 has uncommitted changes in `world/services.py` and its test worktree, so wait to edit `_apply_boundary` until its reviewed PR merges.
 3. Implement only the accepted release boundary. Add behavior-breaking tests before source changes, then run focused MySQL, API/contract and migration checks on a uniquely owned database.
 4. Obtain a fresh independent exact-head code review and green required checks before PR merge. Fast-forward main before selecting another Stage 2 item.
 
@@ -56,5 +56,5 @@ Applying the choice atomically removes the active grant and emits a source-linke
 - [x] Confirm migration 0049 and offer-expiry behavior are integrated through PR #146.
 - [x] Read current ADR-0042, Stage 2 design, roadmap and active `StaffRoomAllocation`/offer paths.
 - [x] Obtain user acceptance of ADR-0044; record its Accepted status with implementation.
-- [x] Refresh current main to `c2cd1779` and establish isolated implementation branch/worktree.
+- [x] Refresh current main to `697e1c5c` and establish isolated implementation branch/worktree.
 - [ ] Complete fresh exact-main JIT review. Coordinate with Session 1 before edits to `rules.py` and wait for Session 7's exact service PR merge before `_apply_boundary` edits.
