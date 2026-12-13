@@ -1180,12 +1180,20 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
            reception_inquiry_need, reception_service_wait, notice_read_reason,
            request_id in candidate_contexts]
 
+    candidate_person_ids = [person.pk for person, _ in candidates]
+    previous_decisions = DecisionRequest.objects.filter(
+        person_id__in=candidate_person_ids, boundary__run=run,
+        boundary__simulation_time=run.simulation_time,
+        status=DecisionRequest.Status.APPLIED,
+    ).select_related("boundary").order_by(
+        "person_id", "-boundary__sequence", "-id",
+    )
+    previous_by_person = {}
+    for previous in previous_decisions:
+        previous_by_person.setdefault(previous.person_id, previous)
+
     for person, packet in candidates:
-        previous = DecisionRequest.objects.filter(
-            person=person, boundary__run=run,
-            boundary__simulation_time=run.simulation_time,
-            status=DecisionRequest.Status.APPLIED,
-        ).order_by("-boundary__sequence", "-id").first()
+        previous = previous_by_person.get(person.pk)
         fingerprint = _decision_packet_fingerprint(packet.model_dump(mode="json"))
         if (previous is not None
                 and _decision_packet_fingerprint(previous.packet) == fingerprint):

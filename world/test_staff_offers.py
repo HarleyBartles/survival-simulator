@@ -532,10 +532,12 @@ class StaffTaskOfferPacketTests(TestCase):
         )
         self.assertEqual(accepted_event.payload["commitment"], StaffWorkCommitmentName.VOLUNTARY.value)
 
-    def test_previous_contract_offer_packet_remains_readable(self):
+    def test_previous_contract_off_shift_acceptance_uses_frozen_commitment(self):
         cook = self.run.people.get(code="staff-cook-1")
         chef = self.run.people.get(code="staff-head-chef")
         task = self.run.staff_tasks.get(code="kitchen_preparation:001")
+        self.run.simulation_time = 18 * 3_600
+        self.run.save(update_fields=["simulation_time"])
         offer_event = WorldEvent.objects.create(
             run=self.run, sequence=self.run.events.order_by("-sequence").first().sequence + 1,
             simulation_time=self.run.simulation_time, kind=StaffWorkEventName.OFFER_CREATED.value,
@@ -549,7 +551,8 @@ class StaffTaskOfferPacketTests(TestCase):
         task.causal_event = offer_event
         task.save(update_fields=["status", "offered_by", "offered_to", "offer_expires_at", "causal_event"])
         boundary = freeze_decisions(self.run, person_codes=[cook.code])
-        packet = json.loads(json.dumps(boundary.decisions.get(person=cook).packet))
+        decision = boundary.decisions.get(person=cook)
+        packet = json.loads(json.dumps(decision.packet))
         packet["contract_version"] = PREVIOUS_CONTRACT_VERSION
         packet["terms"].pop("staff_task_offer_commitment")
         for option in packet["options"]:
@@ -562,6 +565,22 @@ class StaffTaskOfferPacketTests(TestCase):
                           if option.kind == "staff_task_offer"
                           and option.action == StaffTaskOfferActionName.ACCEPT)
         self.assertIsNone(acceptance.commitment)
+        self.assertEqual(packet["person"]["staff_profile"]["duty_state"], "off_shift")
+        decision.packet = packet
+        decision.save(update_fields=["packet"])
+        self._answer(decision, next(option for option in decision.packet["options"]
+                                    if option["kind"] == "staff_task_offer"
+                                    and option["action"] == StaffTaskOfferActionName.ACCEPT.value))
+
+        _apply_boundary(boundary.pk)
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(task.owner_id, cook.pk)
+        self.assertTrue(self.run.events.filter(
+            kind=StaffWorkEventName.OFFER_ACCEPTED.value,
+            causal_decision=decision,
+        ).exists())
 
     def test_repeated_packet_is_logged_but_not_suppressed(self):
         cook = self.run.people.get(code="staff-cook-1")

@@ -30,7 +30,7 @@ Update `StaffTaskOfferOption`, staff-offer option construction, offer-acceptance
 - The diagnostic test verifies a changed person state yields a different packet and does not trigger the exact-repeat warning.
 - The test passes after the fix and demonstrates task ownership, activity creation, causal linkage and absence of an off-shift conflict.
 - Existing on-shift acceptance, decline, stale-after-shift-end and packet-validation behavior remains covered.
-- Existing version-32 frozen packets remain readable and resolve with their saved duty context.
+- Existing version-32 frozen packets remain readable and an off-shift acceptance resolves from its saved duty context.
 - Fresh independent review of the exact PR head is green; configured required checks are green.
 - Merge the focused PR into `main`, then record its merge SHA in this plan and feature map.
 
@@ -42,6 +42,6 @@ Preserve [V2 simulation invariants](../../../docs/v2/simulation-invariants.md), 
 
 - [x] Reproduce and trace the repeated conflict on the preserved run.
 - [x] Implement the typed commitment, mechanics alignment, and non-blocking exact-repeat warning.
-- [x] Demonstrate the original off-shift acceptance regression and missing-warning regression fail without their fixes; three focused adjacent staff-offer checks pass.
+- [x] Demonstrate the original off-shift acceptance regression and missing-warning regression fail without their fixes; focused tests cover version-32 off-shift application and adjacent staff-offer behavior.
 - [ ] Complete fresh independent review of the exact PR head and check the preserved run recovery implications.
 - [ ] Merge the focused PR into `main` and record the SHA.
