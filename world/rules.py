@@ -27,7 +27,8 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                           StaffWorkCommitmentName,
                           RoomVisitResponseActionName, RoomVisitResponseOption, StaffWorkName,
                           StaffTaskOfferActionName, StaffTaskOfferOption, StaffWorkOption,
-                          StaffWorkStatusName, SettingName, StaffDutyStateName,
+                          StaffWorkOfferStatusName,
+                          StaffWorkStatusName, StaffDutyStateName,
                          ReceptionInquiryNeedContext, ReceptionInquiryOption,
                          ReceptionInquiryStatusName, ReceptionQuestionName,
                          staff_work_fits_shift, staff_work_fits_shift_and_break)
@@ -130,6 +131,7 @@ def _value(item, key):
 
 def build_options(person: PersonState, locations: list[dict], *, reachable_location_codes,
                   simulation_time=LIVE_START, staff_tasks=None, direct_reports=None,
+                  staff_work_offers=None,
                   room_visit_requests=None, room_visit_access=None, include_pressure_deferral=True,
                   current_activity=None, meal_seat_wait=None, notice_read_reason=None,
                   reception_inquiry_need=None, reception_service_wait=None, run_seed=0,
@@ -386,6 +388,7 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                 reason=labels[reason_code], label="Check the reception information board",
             ))
     task_options = []
+    room_cleaning_candidates = []
     if person.role == "staff" and person.staff_profile is not None:
         locations_by_code = {location["id"]: location for location in locations}
         owns_paused_task = any(
@@ -450,6 +453,11 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                                if task_code == StaffWorkName.GUEST_NOTICE_POSTING
                                and action == StaffWorkActionName.ACCEPT else (None,))
             ]
+            if (task_code == StaffWorkName.GUEST_ROOM_CLEANING
+                    and status == StaffWorkStatusName.AVAILABLE and owner_id is None
+                    and actions == [StaffWorkActionName.ACCEPT]):
+                room_cleaning_candidates.append((task, task_travel_seconds + task_service_seconds))
+                continue
             for action, communication_intent in task_actions:
                 if isinstance(action, StaffTaskOfferActionName):
                     target_location_name = task["target_location_name"]
@@ -537,7 +545,38 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                     label=base_label,
                     estimated_duration_seconds=task_travel_seconds + task_service_seconds,
                 ))
+        if room_cleaning_candidates:
+            candidate_ids = sorted(task["code"] for task, _ in room_cleaning_candidates)
+            definition = STAFF_WORK_DEFINITIONS[StaffWorkName.GUEST_ROOM_CLEANING]
+            on_shift = person.staff_profile.duty_state == StaffDutyStateName.ON_SHIFT
+            can_volunteer = (person.staff_profile.duty_state == StaffDutyStateName.OFF_SHIFT
+                             and definition.allow_off_shift_volunteer)
+            commitment = (StaffWorkCommitmentName.SHIFT_DUTY if on_shift else
+                          StaffWorkCommitmentName.VOLUNTARY if can_volunteer else None)
+            if commitment is not None:
+                task_options.append(StaffWorkOption(
+                    id=f"task-category:{StaffWorkName.GUEST_ROOM_CLEANING.value}:accept",
+                    kind="task", action=StaffWorkActionName.ACCEPT, task_id=None,
+                    candidate_task_ids=candidate_ids,
+                    task_code=StaffWorkName.GUEST_ROOM_CLEANING,
+                    task_status=StaffWorkStatusName.AVAILABLE, owner_person_id=None,
+                    commitment=commitment,
+                    remaining_shift_seconds=(person.staff_profile.remaining_shift_seconds
+                                             if on_shift else None),
+                    interrupts_activity=(interruption if interruption is not None else None),
+                    reason=(f"{len(candidate_ids)} room-cleaning tasks are due, reachable and eligible for "
+                            "your housekeeping role. The engine will assign a concrete room after acceptance."
+                            + (" Accepting is voluntary and does not count toward scheduled coverage."
+                               if can_volunteer else "")
+                            + (f" Accepting interrupts your current {interruption.activity_code.value} activity "
+                               f"and preserves {interruption.remaining_seconds} seconds remaining."
+                               if interruption is not None else "")),
+                    label=("Volunteer: clean an eligible guest room" if can_volunteer
+                           else "Accept: clean an eligible guest room"),
+                    estimated_duration_seconds=max(seconds for _, seconds in room_cleaning_candidates),
+                ))
         reports = sorted(direct_reports or [], key=lambda item: _value(item, "id"))
+        category_offer_candidates = {}
         for task in sorted(staff_tasks or [], key=lambda item: item["code"]):
             if (task["status"] != StaffWorkStatusName.AVAILABLE.value
                     or task.get("owner_person_id") is not None):
@@ -553,6 +592,11 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                         or ("eligible_task_codes" in report
                             and task["code"] not in report["eligible_task_codes"])):
                     continue
+                if task_code == StaffWorkName.GUEST_ROOM_CLEANING:
+                    if report.get("has_open_task", False):
+                        continue
+                    category_offer_candidates.setdefault((report_id, task_code), []).append(task)
+                    continue
                 target_location_name = task["target_location_name"]
                 task_options.append(StaffTaskOfferOption(
                     id=f"task-offer:{task['code']}:offer:{report_id}", kind="staff_task_offer",
@@ -566,6 +610,62 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                     label=f"Offer {definition.meaning} at {target_location_name} to {_value(report, 'name')}",
                     estimated_duration_seconds=report.get("report_estimates", {}).get(
                         task["code"], definition.duration_seconds),
+                ))
+        for (report_id, task_code), candidates in sorted(
+                category_offer_candidates.items(), key=lambda item: (item[0][0], item[0][1].value)):
+            report = next(item for item in reports if _value(item, "id") == report_id)
+            candidate_ids = sorted(task["code"] for task in candidates)
+            definition = STAFF_WORK_DEFINITIONS[task_code]
+            estimates = report.get("report_estimates", {})
+            task_options.append(StaffTaskOfferOption(
+                id=f"task-category-offer:{task_code.value}:{report_id}", kind="staff_task_offer",
+                action=StaffTaskOfferActionName.OFFER, task_id=None, candidate_task_ids=candidate_ids,
+                task_code=task_code, task_status=StaffWorkStatusName.AVAILABLE,
+                owner_person_id=None, target_person_id=report_id,
+                reason=(f"{_value(report, 'name')} is your direct report and is eligible for "
+                        f"{len(candidate_ids)} room-cleaning tasks. The housekeeper will receive a concrete "
+                        "room only after accepting."),
+                label=f"Offer room-cleaning work to {_value(report, 'name')}",
+                estimated_duration_seconds=max(
+                    (estimates.get(task_id, definition.duration_seconds) for task_id in candidate_ids),
+                    default=definition.duration_seconds,
+                ),
+            ))
+        for offer in sorted(staff_work_offers or [], key=lambda item: _value(item, "code")):
+            if (_value(offer, "status") != StaffWorkOfferStatusName.PENDING.value
+                    or _value(offer, "offered_to_person_id") != person.id
+                    or _value(offer, "expires_at") <= simulation_time):
+                continue
+            task_code = StaffWorkName(_value(offer, "template_code"))
+            definition = STAFF_WORK_DEFINITIONS[task_code]
+            duty_state = person.staff_profile.duty_state
+            commitment = (StaffWorkCommitmentName.SHIFT_DUTY
+                          if duty_state == StaffDutyStateName.ON_SHIFT else
+                          StaffWorkCommitmentName.VOLUNTARY
+                          if duty_state == StaffDutyStateName.OFF_SHIFT
+                          and definition.allow_off_shift_volunteer else None)
+            can_interrupt = interruption is None or current_activity_interruptible
+            already_owns_task = any(task.get("owner_person_id") == person.id
+                                    for task in staff_tasks or [])
+            actions = ([StaffTaskOfferActionName.ACCEPT, StaffTaskOfferActionName.DECLINE]
+                       if commitment is not None and can_interrupt and not already_owns_task else
+                       [StaffTaskOfferActionName.DECLINE])
+            for action in actions:
+                task_options.append(StaffTaskOfferOption(
+                    id=f"work-offer:{_value(offer, 'code')}:{action.value}",
+                    kind="staff_task_offer", action=action, task_id=None,
+                    offer_id=_value(offer, "code"), task_code=task_code,
+                    task_status=StaffWorkStatusName.OFFERED, owner_person_id=None,
+                    target_person_id=person.id, offered_by_person_id=_value(offer, "offered_by_person_id"),
+                    offer_expires_at=_value(offer, "expires_at"), commitment=(commitment
+                                                                                if action == StaffTaskOfferActionName.ACCEPT
+                                                                                else None),
+                    reason=(f"Your direct supervisor offered room-cleaning work until simulated second "
+                            f"{_value(offer, 'expires_at')}. The engine will choose an eligible room only "
+                            "after you accept."),
+                    label=("Accept room-cleaning offer" if action == StaffTaskOfferActionName.ACCEPT
+                           else "Decline room-cleaning offer"),
+                    estimated_duration_seconds=definition.duration_seconds,
                 ))
     options.extend(task_options)
     if person.role == "guest":
@@ -662,7 +762,8 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
 
 def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  reachable_location_codes, current_evidence=None, staff_tasks=None,
-                 direct_reports=None, room_visit_requests=None, room_visit_access=None,
+                 direct_reports=None, staff_work_offers=None, room_visit_requests=None,
+                 room_visit_access=None,
                  current_activity=None, meal_seat_wait=None, notice_read_reason=None,
                  reception_inquiry_need=None, reception_service_wait=None, run_seed=0,
                  party_meal_proposal=None, party_meal_invitations=None,
@@ -672,6 +773,7 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
     options = build_options(person, locations, reachable_location_codes=reachable_location_codes,
                             simulation_time=simulation_time,
                             staff_tasks=staff_tasks, direct_reports=direct_reports,
+                            staff_work_offers=staff_work_offers,
                             room_visit_requests=room_visit_requests,
                             room_visit_access=room_visit_access, current_activity=current_activity,
                             meal_seat_wait=meal_seat_wait, notice_read_reason=notice_read_reason,

@@ -95,10 +95,11 @@ def build_decision_body(packet, model):
             recipient_name = recipient.name if recipient else packet.person.name
             description = [f"Work: {definition.meaning}", option.label,
                            f"Task action: {option.action.value}",
-                           f"Task location: {option.target_location_name} ({option.target_location_id})",
                            f"Recipient: {recipient_name}",
                            f"Eligible because: {option.reason}",
                            f"Estimated duration: {option.estimated_duration_seconds} simulated seconds"]
+            if option.target_location_name is not None:
+                description.insert(3, f"Task location: {option.target_location_name} ({option.target_location_id})")
             supervisor = packet.person.staff_profile.reports_to if packet.person.staff_profile else None
             if option.offered_by_person_id and supervisor and supervisor.id == option.offered_by_person_id:
                 description.append(f"Offered by: {supervisor.name}")

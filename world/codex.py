@@ -11,8 +11,9 @@ from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIO
                                      MEAL_SLOT_CAPACITY_VALUES, MEAL_WINDOWS, SECONDS_PER_DAY)
 
 
-PREVIOUS_CONTRACT_VERSION = 32
-CONTRACT_VERSION = 33
+PREVIOUS_CONTRACT_VERSION = 33
+MIN_SUPPORTED_CONTRACT_VERSION = 32
+CONTRACT_VERSION = 34
 CONTRACT_ID = "hotel-person-decision"
 
 DEFAULT_MEAL_SLOT_CAPACITY = 4
@@ -412,6 +413,14 @@ class StaffTaskOfferExpiryOutcomeName(StrEnum):
     TASK_EXPIRED = "task_expired"
 
 
+class StaffWorkOfferStatusName(StrEnum):
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    DECLINED = "declined"
+    EXPIRED = "expired"
+    UNAVAILABLE = "unavailable"
+
+
 class RoomVisitResponseActionName(StrEnum):
     ALLOW = "allow"
     REFUSE = "refuse"
@@ -469,6 +478,7 @@ class StaffWorkEventName(StrEnum):
     OFFER_ACCEPTED = "staff_task_offer_accepted"
     OFFER_DECLINED = "staff_task_offer_declined"
     OFFER_EXPIRED = "staff_task_offer_expired"
+    CATEGORY_OFFER_EXPIRED = "staff_work_category_offer_expired"
 
 
 class TypedModel(BaseModel):
@@ -1394,7 +1404,8 @@ class StaffWorkOption(TypedModel):
     id: str
     kind: Literal["task"]
     action: StaffWorkActionName
-    task_id: str
+    task_id: str | None
+    candidate_task_ids: list[str] = Field(default_factory=list)
     task_code: StaffWorkName
     task_status: StaffWorkStatusName
     communication_intent: NoticeIntentName | None = None
@@ -1413,6 +1424,15 @@ class StaffWorkOption(TypedModel):
                            and self.action == StaffWorkActionName.ACCEPT)
         if requires_intent != (self.communication_intent is not None):
             raise ValueError("accepting guest notice work requires one communication intent")
+        if self.candidate_task_ids:
+            if (self.task_id is not None or self.task_code != StaffWorkName.GUEST_ROOM_CLEANING
+                    or self.action != StaffWorkActionName.ACCEPT
+                    or self.task_status != StaffWorkStatusName.AVAILABLE
+                    or self.owner_person_id is not None
+                    or self.candidate_task_ids != sorted(set(self.candidate_task_ids))):
+                raise ValueError("category work choices require stable unowned room-cleaning candidates")
+        elif self.task_id is None:
+            raise ValueError("concrete work choices require a task ID")
         return self
 
 
@@ -1420,14 +1440,16 @@ class StaffTaskOfferOption(TypedModel):
     id: str
     kind: Literal["staff_task_offer"]
     action: StaffTaskOfferActionName
-    task_id: str
+    task_id: str | None
+    offer_id: str | None = None
+    candidate_task_ids: list[str] = Field(default_factory=list)
     task_code: StaffWorkName
     task_status: StaffWorkStatusName
     commitment: StaffWorkCommitmentName | None = None
     owner_person_id: str | None = None
     target_person_id: str
-    target_location_id: str
-    target_location_name: str
+    target_location_id: str | None = None
+    target_location_name: str | None = None
     offered_by_person_id: str | None = None
     offer_expires_at: int | None = Field(default=None, ge=0, strict=True)
     reason: str
@@ -1439,6 +1461,20 @@ class StaffTaskOfferOption(TypedModel):
         if (self.action in (StaffTaskOfferActionName.OFFER, StaffTaskOfferActionName.DECLINE)
                 and self.commitment is not None):
             raise ValueError("offer and decline actions do not carry an acceptance commitment")
+        if self.candidate_task_ids:
+            if (self.action != StaffTaskOfferActionName.OFFER or self.task_id is not None
+                    or self.task_code != StaffWorkName.GUEST_ROOM_CLEANING or self.offer_id is not None
+                    or self.target_location_id is not None or self.target_location_name is not None
+                    or self.candidate_task_ids != sorted(set(self.candidate_task_ids))):
+                raise ValueError("category work offers require stable room-cleaning candidates")
+        elif self.task_id is None:
+            if (self.offer_id is None or self.action not in (StaffTaskOfferActionName.ACCEPT,
+                                                             StaffTaskOfferActionName.DECLINE)
+                    or self.task_code != StaffWorkName.GUEST_ROOM_CLEANING
+                    or self.target_location_id is not None or self.target_location_name is not None):
+                raise ValueError("category responses require a pending work offer")
+        elif self.target_location_id is None or self.target_location_name is None:
+            raise ValueError("concrete task offers require a target location")
         return self
 
 
@@ -1753,7 +1789,8 @@ class DecisionPacket(TypedModel):
                             or option.offer_expires_at is None
                             or option.offer_expires_at <= self.simulation_time):
                         raise ValueError("offer responses are only valid for this person's pending offer")
-                    if self.contract_version == CONTRACT_VERSION and option.action == StaffTaskOfferActionName.ACCEPT:
+                    if (self.contract_version >= 33
+                            and option.action == StaffTaskOfferActionName.ACCEPT):
                         duty_state = self.person.staff_profile.duty_state
                         expected_commitment = (
                             StaffWorkCommitmentName.VOLUNTARY
@@ -1876,7 +1913,7 @@ class DecisionPacket(TypedModel):
     @field_validator("contract_version")
     @classmethod
     def current_contract_version_only(cls, value):
-        if value not in (PREVIOUS_CONTRACT_VERSION, CONTRACT_VERSION):
+        if not MIN_SUPPORTED_CONTRACT_VERSION <= value <= CONTRACT_VERSION:
             raise ValueError("Decision packet contract version is unsupported")
         return value
 

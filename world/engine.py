@@ -13,6 +13,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          MealPreparationStatusName, MealServiceEventName, MealWindowName, PressureName, PressureDeferralEventName,
                          ReceptionServiceRequestStatusName,
                          StaffWorkEventName,
+                         StaffWorkOfferStatusName,
                          RoomVisitEventName, StaffTaskOfferExpiryOutcomeName,
                          StaffScheduleEventName, StaffScheduleName, StaffWorkName,
                          StaffWorkStatusName, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
@@ -834,6 +835,10 @@ def advance_to_next_boundary(snapshot):
     earliest_threshold = min((item[0] for item in threshold_deadlines), default=float("inf"))
     earliest_deferral = min((item[0] for item in pressure_deferral_deadlines), default=float("inf"))
     earliest_task_time = min(task_deadlines, default=float("inf"))
+    category_offer_deadlines = [offer["expires_at"] for offer in state.get("staff_work_offers", [])
+                                if offer["status"] == StaffWorkOfferStatusName.PENDING.value
+                                and offer["expires_at"] > now]
+    earliest_category_offer = min(category_offer_deadlines, default=float("inf"))
     visit_deadlines = [(request["deadline_at"], request) for request in room_visits
                        if request["status"] == "pending" and request["deadline_at"] >= now]
     earliest_visit_time = min((item[0] for item in visit_deadlines), default=float("inf"))
@@ -842,7 +847,8 @@ def advance_to_next_boundary(snapshot):
                            ]
     earliest_reception_deadline = min(reception_deadlines, default=float("inf"))
     next_time = min(physical_next_time, earliest_threshold, earliest_deferral,
-                    earliest_task_time, earliest_visit_time, earliest_reception_deadline)
+                    earliest_task_time, earliest_category_offer, earliest_visit_time,
+                    earliest_reception_deadline)
     staff_transitions = _staff_schedule_transitions(state["people"], now)
     earliest_staff_transition = min((item[0] for item in staff_transitions), default=float("inf"))
     next_time = min(next_time, earliest_staff_transition)
@@ -936,6 +942,19 @@ def advance_to_next_boundary(snapshot):
             state["events"].append({"kind": StaffWorkEventName.EXPIRED.value, "time": next_time,
                                     "task_id": task["id"], "task_code": task["template_code"],
                                     "location_id": task["target_location_id"]})
+    for offer in sorted(state.get("staff_work_offers", []), key=lambda item: item["id"]):
+        if (offer["status"] == StaffWorkOfferStatusName.PENDING.value
+                and offer["expires_at"] == next_time):
+            offer["status"] = StaffWorkOfferStatusName.EXPIRED.value
+            state["events"].append({
+                "kind": StaffWorkEventName.CATEGORY_OFFER_EXPIRED.value, "time": next_time,
+                "category_offer_id": offer["id"], "task_code": offer["template_code"],
+                "offered_by_person_id": offer["offered_by_person_id"],
+                "offered_to_person_id": offer["offered_to_person_id"],
+                "actor_ids": sorted({offer["offered_by_person_id"], offer["offered_to_person_id"]}),
+                "causal_event_sequence": offer.get("causal_event_sequence"),
+                "causal_decision_id": offer.get("causal_decision_id"),
+            })
     for task in sorted(state.get("staff_tasks", []), key=lambda item: (item["available_at"], item["id"])):
         if task["status"] == StaffWorkStatusName.PAUSED.value and task.get("review_at") == next_time:
             task["review_at"] = None
