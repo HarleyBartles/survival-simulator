@@ -2,13 +2,19 @@
 
 This map carries valuable behavior and questions from v1 into the replacement application. It separates what v1 did from what was only decided or proposed, and records what v2 has actually built so far.
 
-Audit baselines: v1 `main@33e223691841d72af9505b4cb6a6f27ec11f533d`; v2 source head `codex/version-2-simpy@4b99456` after PR #96. V2 was promoted through PR #97 from `4fb6580` to `main@ca735b6`; `main` has advanced through PR #100 to `d9c9ad7`. Calm-hotel acceptance and the isolated main-based 24-hour provider/recovery proof remain open. Stage 6c is closed as a bounded diagnostic in PR #64; Stage 6d.1 proved one short 100-person Jev wave fits the packet guard, and 6d.2 added voluntary, traceable supervisor task offers. See the [full audit](first-version-audit.md), [roadmap](roadmap.md), [simulation invariants](simulation-invariants.md) and [codex/personal-knowledge design](codex-and-personal-knowledge-design.md).
+Audit baselines: v1 `main@33e223691841d72af9505b4cb6a6f27ec11f533d`; v2 source head `codex/version-2-simpy@4b99456` after PR #96. V2 was promoted through PR #97 from `4fb6580` to `main@ca735b6`; current source is `main@6c86b89` after PRs #100-#102. Calm-hotel acceptance and the isolated main-based provider/recovery proof remain open; the proof is paused after a same-time decision loop and is not a successful 24-hour run. Stage 6c is closed as a bounded diagnostic in PR #64; Stage 6d.1 proved one short 100-person Jev wave fits the packet guard, and 6d.2 added voluntary, traceable supervisor task offers. See the [full audit](first-version-audit.md), [roadmap](roadmap.md), [simulation invariants](simulation-invariants.md) and [codex/personal-knowledge design](codex-and-personal-knowledge-design.md).
 
 ## Evidence and disposition terms
 
 - **Active v1**: present on the final v18 run path. **Historical v1**: code exists in older versioned modules but is not active in that run. **Design**: accepted ADR, specification or proposal without proof of active end-to-end behavior. **Measured**: a bounded experiment with its workload and limits. **Observed**: a particular recorded run or operator report. These labels are not interchangeable.
 - **Keep**: preserve the behavior contract. **Adapt**: preserve the value but rebuild the implementation. **Defer**: retain the requirement for a later stage. **Reconsider**: gather new evidence before deciding. **Drop**: no current v2 value identified.
 - **V2 present** means source exists, not that the capability passed its complete acceptance gate. **Partial** means only part of the behavior exists. **Future** does not approve immediate implementation.
+
+## No-progress decision-loop finding
+
+The preserved main-promotion Run 2 (seed `846320131`) reached simulation time `151200`, then failed to settle its same-time boundary. It emitted 150 distinct `staff_task_claim_conflict` events, all tied to causal event `18839`, for the same housekeeper, room-cleaning task and `staff_off_shift` outcome. The frozen choice was retried at the same logical time without a decision-relevant state change. The run was paused and preserved at revision `10248` with one pending request; this is not a completed 24-hour closeout.
+
+The engine offered an off-shift recipient acceptance when the task definition allowed voluntary help, but the offer-acceptance handler applied scheduled-shift eligibility and rejected it. The focused fix carries `shift_duty` or `voluntary` in the typed offer choice and revalidates that frozen commitment. Contract version 33 adds the field while retaining version-32 packet reads from their saved duty context. An exact-repeat diagnostic fingerprints packets without generated request ID and warns when the same person receives identical provider-visible packet content at the same logical time after an applied choice. It does not prove the choice had no mechanical effect and does not suppress a new choice. Outcome-linked loop detection, operator delivery, and any durable recoverable pause remain future evaluation work; no automatic suppression policy is approved. Implementation and independent review are pending PR.
 
 ## Stage 6d.1 packet scale and outcome
 
