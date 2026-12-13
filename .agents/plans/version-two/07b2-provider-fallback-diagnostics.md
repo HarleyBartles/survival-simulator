@@ -1,6 +1,6 @@
 # Stage 7b.2: Persistent provider-fallback diagnostics
 
-Status: JIT plan for `main@7af92928f2d4547bc2d1d9a64d8630bbc2a6151f`. Independent review passed at `fa0a7a748ad54d291a1fc22e769326d674972259`; the reviewer confirmed the topology wording cleanup does not block implementation. This is an operational diagnostic slice, not a simulation behavior or decision-loop policy change.
+Status: Implementation is in draft [PR #123](https://github.com/HarleyBartles/survival-simulator/pull/123); exact-head independent review is pending. The JIT plan passed independent review at `fa0a7a748ad54d291a1fc22e769326d674972259`; topology wording was clarified in `c62182a2a1b07f933c5e2e27e592f9562f292a37`. This is an operational diagnostic slice, not a simulation behavior or decision-loop policy change.
 
 ## Goal
 
