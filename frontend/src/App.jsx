@@ -452,11 +452,27 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [playing, setPlaying] = useState(false)
   const [error, setError] = useState('')
+  const [eventHistory, setEventHistory] = useState({
+    runId: null, events: [], limit: 16, hasOlder: null, loading: false,
+  })
   const playLock = useRef(false)
+  const historyRunId = useRef(null)
   const selectedPerson = run?.people.find((person) => person.id === selectedId)
   const runId = run?.id
   const selectedPersonDetail = personDetail?.id === selectedId && personDetail?._runId === runId
     ? personDetail : null
+  const currentEventHistory = eventHistory.runId === runId
+    ? eventHistory
+    : { runId, events: [], limit: 16, hasOlder: null, loading: false }
+  const timelineEvents = run
+    ? [...new Map([...run.events, ...currentEventHistory.events]
+      .map((event) => [event.sequence, event])).values()]
+      .sort((left, right) => left.sequence - right.sequence)
+      .slice(-currentEventHistory.limit)
+    : []
+  const hasOlderEvents = currentEventHistory.hasOlder ?? Boolean(
+    run && run.counts.events > timelineEvents.length,
+  )
 
   const refreshRuns = useCallback(async () => {
     const value = await api('/api/runs/')
@@ -492,7 +508,11 @@ export default function App() {
   const selectRun = async (id) => {
     if (!id) return
     setError('')
-    try { await loadRun(id) }
+    try {
+      await loadRun(id)
+      historyRunId.current = id
+      setEventHistory({ runId: id, events: [], limit: 16, hasOlder: null, loading: false })
+    }
     catch (reason) { setError(reason.message) }
   }
 
@@ -532,6 +552,8 @@ export default function App() {
       if (seed !== '') request.seed = Number(seed)
       const value = await api('/api/runs/', { method: 'POST', body: JSON.stringify(request) })
       setRun(value); setFloor(floorWithMostPeople(value)); setSelectedId(null); setPersonDetail(null)
+      historyRunId.current = value.id
+      setEventHistory({ runId: value.id, events: [], limit: 16, hasOlder: null, loading: false })
       await refreshRuns()
     } catch (reason) { setError(reason.message) }
     finally { setBusy(false) }
@@ -596,6 +618,33 @@ export default function App() {
     const action = run.status === 'paused' ? 'resume' : 'pause'
     try { await api(`/api/runs/${run.id}/${action}/`, { method: 'POST', body: '{}' }); await loadRun(run.id) }
     catch (reason) { setError(reason.message) }
+  }
+
+  const loadOlderEvents = async () => {
+    if (!run || currentEventHistory.loading || !hasOlderEvents) return
+    const activeRunId = run.id
+    const cursor = timelineEvents[0]?.sequence
+    if (!cursor) return
+    setEventHistory({ ...currentEventHistory, runId: activeRunId, loading: true })
+    try {
+      const page = await api(`/api/runs/${activeRunId}/events/?limit=50&before_sequence=${cursor}`)
+      if (historyRunId.current !== activeRunId) return
+      setEventHistory((previous) => {
+        const existing = previous.runId === activeRunId ? previous.events : []
+        const merged = new Map([...existing, ...page.events].map((event) => [event.sequence, event]))
+        return {
+          runId: activeRunId,
+          events: [...merged.values()].sort((left, right) => left.sequence - right.sequence),
+          limit: currentEventHistory.limit + page.events.length,
+          hasOlder: page.has_older,
+          loading: false,
+        }
+      })
+    } catch (reason) {
+      if (historyRunId.current !== activeRunId) return
+      setEventHistory((previous) => ({ ...previous, runId: activeRunId, loading: false }))
+      setError(reason.message)
+    }
   }
 
   const selectPerson = (id) => { setSelectedId(id); setPersonDetail(null) }
@@ -810,7 +859,7 @@ export default function App() {
               <div className="section-head"><div><div className="eyebrow">CAUSAL HISTORY</div><h2>Recent events</h2></div>
                 <span className="count-pill">{run.counts.events}</span></div>
               <div className="timeline-list">
-                {[...run.events].reverse().slice(0, 16).map((event) => <article className="timeline-item" key={event.sequence}>
+                {[...timelineEvents].reverse().map((event) => <article className="timeline-item" key={event.sequence}>
                   <div className="timeline-marker"><i className={event.kind.includes('decision') ? 'decision' : ''} /></div>
                   <div><div className="timeline-top"><strong>{event.kind.replaceAll('_', ' ')}</strong><time>{event.clock}</time></div>
                     <p>{event.actors.map((code) => run.people.find((person) => person.id === code)?.name || code).join(', ') || event.location || 'World event'}</p>
@@ -820,6 +869,10 @@ export default function App() {
                   </div>
                 </article>)}
               </div>
+              {hasOlderEvents && <button className="control-button" onClick={loadOlderEvents}
+                disabled={currentEventHistory.loading}>
+                {currentEventHistory.loading ? 'Loading recorded events…' : 'Load older recorded events'}
+              </button>}
             </section>
           </div>
         </section>
