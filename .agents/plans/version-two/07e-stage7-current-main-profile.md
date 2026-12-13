@@ -2,7 +2,7 @@
 
 **Goal:** Measure current Stage 7 engine, API-read, SQL, memory and serialized-history costs on fresh isolated scripted runs, then compare the bounded results with the earlier Stage 6d.4 baseline without claiming a causal code-only comparison.
 
-**Base:** `main@34d8cf2f91a1fa6f48a4afc23f07eeb68db978d4`, including the bounded event/person-history APIs, recorded-event playback, repeated-input signal, the quiet-progress completion fix merged in PR #162, the Stage 1 run/coordination guidance merged in PR #159, and current Stage 2 room-capacity roadmap/design notes. This JIT changes no simulation code.
+**Base:** `main@4c4043b9a228846d9e0b4b0800947fe3c88e8c5d`, including the bounded event/person-history APIs, recorded-event playback, repeated-input signal, the quiet-progress completion fix merged in PR #162, the Stage 1 run/coordination guidance merged in PR #159, Stage 2 room-capacity roadmap/design notes, and the current dashboard/coordination guidance. This JIT changes no simulation code.
 
 ## Execution disposition
 
@@ -10,7 +10,7 @@ The original JIT was independently reviewed and its first profile was run on cod
 
 Replacement Run 213 (seed `61501`, 100 people, scripted, current default settings) ran on code revision `e6681c639858c05e804b8afcd7d6c93666e1d5ed`, based on `main@9dbee4bca5a4aa111cf70949c0825997ec61c2a7`. It reached `terminal_reason=simulation_limit` and final status `paused` at sim time `68,405` (3,605 seconds after the 18:00 bootstrap), five seconds past the 3,600-second cap. It took 495.282 wall seconds across 541 recorded pulses; provider attempts were zero. It reached the one-hour target with a reported five-second boundary overrun. Summary metrics: 1,627 requests; 96,275 traced SQL queries / 197.103 seconds SQL time; 543 run-detail reads / 150,836,418 response bytes. The JSONL and summary are preserved at `Z:\_agent-scratch\survival-simulator\stage7-current-main-profile\post-fix-e2890f1\seed-61501-1h\` (summary SHA256 `11BD806912EB0F52EC15592051E5860AEC9C2847842064BAFCB1F05F150C5410`; trace SHA256 `F18B95C26DA37140EEE5D497356A416CEDD901D8EE1F89C602537F1072BF2429`). Run 212 and its old output remain untouched and excluded.
 
-The remaining three replacement profiles are still required: one-hour seeds `61502` and `61503`, plus the extended seed `61501` profile. This refreshed JIT is pinned to current main at `34d8cf2f91a1fa6f48a4afc23f07eeb68db978d4`, including current Stage 1 and Stage 2 operations/design notes. Do not repeat Run 213 or reuse its output directory.
+The remaining three replacement profiles are still required: one-hour seeds `61502` and `61503`, plus the extended seed `61501` profile. This refreshed JIT is pinned to current main at `4c4043b9a228846d9e0b4b0800947fe3c88e8c5d`, including current Stage 1 run guidance, Stage 2 room-capacity design, and dashboard/coordination guidance. The post-Run-213 updates since that run's base affect documentation and the dashboard, not the simulation or profiler path. Do not repeat Run 213 or reuse its output directory.
 
 ## Design and fixed inputs
 
@@ -31,7 +31,7 @@ The command's SQL execute-wrapper adds observer overhead. Mark all traced timing
 
 ## Gates, custody and stop rules
 
-- Obtain fresh independent exact-head review of this refreshed JIT against `main@34d8cf2f91a1fa6f48a4afc23f07eeb68db978d4` before creating the remaining three runs. The review must confirm the merged completion behavior is included, Run 213 reached the planned one-hour target, and the remaining profiles are warranted.
+- Obtain fresh independent exact-head review of this refreshed JIT against `main@4c4043b9a228846d9e0b4b0800947fe3c88e8c5d` before creating the remaining three runs. The review must confirm the merged completion behavior is included, Run 213 reached the planned one-hour target, and the remaining profiles are warranted.
 - Recheck the coordination cards and shared resource ledger before starting. Do not inspect or use Stage 1's paused runs or any other session's database. Do not use Ollama, Jev, GPU or provider credentials.
 - Read the managed worktree environment identity without printing secrets. Confirm the exact worktree Compose project/database and that the database is healthy and isolated. Confirm the migration graph is fully applied and the schema is current before any run creation; do not clear or migrate another worktree database.
 - Inventory existing run IDs read-only before the batch. Preserve Run 212 and completed Run 213; stop if any other run is unrecognized or belongs to another task. Do not resume, mutate, or repair Run 212 or rerun Run 213. Check that each remaining output directory is absent or empty before its command. Never call `clear_simulation_runs` in this study.
