@@ -46,8 +46,8 @@ Close this slice when a delivered offer has a finite simulated-time response win
 
 ## Checklist
 
-- [ ] Confirm current Session 1/4 branch, file, migration, DB and provider ownership.
-- [ ] Obtain fresh independent exact-plan review; resolve findings and commit the JIT.
+- [x] Confirm current Session 1/4 branch, file, migration, DB and provider ownership. Session 1's pre-dinner source work overlaps the planned engine/service call sites; implementation is sequenced after its short PR. Session 4's Stage 3 source and resources are isolated.
+- [x] Obtain fresh independent exact-plan review; resolve findings and commit the JIT. PASS at `7cdc787d0afe4aa485cf0be8109d8211e0429798`.
 - [ ] Refresh from latest main after overlapping Stage 1 work and recheck migration order.
 - [ ] Implement only the finite staff-room offer response expiry lifecycle.
 - [ ] Prove expiry/acceptance/tie/restart/privacy behavior with failure-first focused tests.
