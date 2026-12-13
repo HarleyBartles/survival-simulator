@@ -2,7 +2,7 @@
 
 **Roadmap:** Stage 2, first implementation slice (staff accommodation and sleep/wake).
 **Branch:** `codex/stage2-staff-accommodation`.
-**Initial base:** `main@7af92928f2d4547bc2d1d9a64d8630bbc2a6151f`; refresh target is current `origin/main@503bba1f9df1225eeb55646965c956f17b2f8f41`.
+**Initial base:** `main@7af92928f2d4547bc2d1d9a64d8630bbc2a6151f`; current integrated main is `origin/main@3d7ef403404ebc5514f06f54e1e0087dd8c4530a` (PR #125), with the final migration refresh still dependent on PR #121.
 **Design:** [Hotel accommodation, sleep and management coverage](../../../docs/v2/hotel-accommodation-sleep-and-coverage.md).
 **Governing constraints:** [V2 invariants](../../../docs/v2/simulation-invariants.md), [feature map](../../../docs/v2/feature-map.md), [roadmap](../../../docs/v2/roadmap.md), ADR-0009, ADR-0010, ADR-0015, ADR-0025, ADR-0030, ADR-0035, ADR-0036, ADR-0037, ADR-0038 and ADR-0042.
 **Coordination:** Session 1 owns Stage 1 PR #121 (`codex/dinner-table-mix-study-plan`), current head `96a3ffe99e6fc619502b2bad245a3e19db8b62d5` on base `main@7af92928f2d4547bc2d1d9a64d8630bbc2a6151f`, still draft and unmerged. Its current diff changes `world/engine.py` in `advance_to_next_boundary`; `world/models.py` restaurant table/claim fields; and `world/services.py` in `_snapshot`, `_ensure_meal_work` and `advance_run`. The exact PR head and these hunk boundaries were rechecked before implementation. Do not edit the Stage 1 branch, run artifacts or databases. Coordinate before any Stage 2 edit to these shared files/functions outside staff accommodation/sleep blocks. Refresh and independently review the implementation after a Stage 1 merge if overlapping hunks exist.
