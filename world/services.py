@@ -5372,9 +5372,8 @@ def advance_run(run):
                                             for item in result["events"]
                                             if item["kind"] == MealServiceEventName.SEAT_QUEUE_JOINED.value
                                         })
-        if not result["events"] and not new_boundary:
-            current_run.status = Run.Status.COMPLETE
-            current_run.save(update_fields=["status"])
+        # Empty output at this boundary is not proof that the engine has no future work.
+        # advance_run marks completion only from advance_to_next_boundary's explicit signal.
     persisted_engine_event_count = sum(not item.get("_skip_persist") for item in result["events"])
     return {"simulation_time": result["simulation_time"], "event_count": persisted_engine_event_count,
             "new_decisions": new_boundary.decisions.count() if new_boundary else 0,
