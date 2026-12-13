@@ -1,13 +1,13 @@
 # JIT plan: Shared-party table allocation and temporary two-top joining
 
-- Status: design only; requires exact-tree independent review before code changes
+- Status: implementation is in progress on a separate branch based on `main@d33f3d9`; refresh from main after this documentation promotion and reconcile this JIT before continuing. ADR-0041 accepts bounded two-top joining; implementation, focused validation, and independent review remain incomplete.
 - Roadmap: Stage 7a.3d, shared cohort/table allocation prerequisite for integrated capacity study
 - Base: `main@d33f3d901a2753684159a26874b10d271afa445f`
-- Related: [party-aware restaurant seating](../../../docs/v2/party-aware-restaurant-seating-design.md), [meal service](../../../docs/v2/meal-service-design.md), [invariants](../../../docs/v2/simulation-invariants.md), ADR-0029, ADR-0031, ADR-0034, ADR-0039, table-mix study JIT `07a3d-dinner-table-mix-study.md`
+- Related: [party-aware restaurant seating](../../../docs/v2/party-aware-restaurant-seating-design.md), [meal service](../../../docs/v2/meal-service-design.md), [invariants](../../../docs/v2/simulation-invariants.md), ADR-0029, ADR-0031, ADR-0034, ADR-0039, [ADR-0041](../../../docs/decisions/0041-party-table-joining.md), table-mix study JIT `07a3d-dinner-table-mix-study.md`
 
 ## Goal
 
-Implement and verify the smallest production behavior needed to evaluate table inventories for actual guest-party dinner demand. A guest party may share a table only through an accepted, source-linked party-meal plan and only when every seated member independently selects a meal and arrives within the declared arrival cohort window. Individual meal choices, hunger eligibility, orders and served outcomes remain individual. This JIT also compares allocating a single fitting table with temporarily claiming two free 2-tops as one 4-seat table for a cohort of three or four. It does not model geometry; the user's explicit assumption is that two free 2-tops can be pushed together.
+Implement and verify the smallest production behavior needed to evaluate table inventories for actual guest-party dinner demand. A guest party may share a table only through an accepted, source-linked party-meal plan and only when every seated member independently selects a meal and arrives within the declared arrival cohort window. Individual meal choices, hunger eligibility, orders and served outcomes remain individual. Accepted ADR-0041 permits a cohort of three or four to claim any two free 2-tops as one four-seat allocation only when no single table fits. No geometry or adjacency model is required. This plan describes unimplemented behavior; the controlled synthetic joining arm is not production allocator evidence.
 
 Do not use party membership, co-location or room assignment as consent. Do not force absent or unaccepted members, split a committed cohort, let strangers share, or combine occupied tables. A cohort larger than four has no combined-two-top option. The study's synthetic single-table-only arm remains a capacity control and is not production behavior.
 
@@ -17,7 +17,8 @@ Do not use party membership, co-location or room assignment as consent. Do not f
 - `world/engine.py` currently claims one table token per eating activity and creates `solo-<activity_id>` claims.
 - `RestaurantTableClaim` currently has one row per `(run, cohort_code)` and one active table per row. This does not represent one cohort claiming two physical tables.
 - `world/services.py` releases a table claim when the meal activity tied to that claim completes. Joined tables instead need to remain reserved until every individual order in the shared cohort is served, then both claims release at one logical boundary before new same-time claims persist.
-- The controlled study output is at `Z:/_agent-scratch/survival-simulator/dinner-table-mix-20261213/controlled-sweep.json`, code `d33f3d9`, script hash `edea332c71023d3f9efbe61bfff4f661ed5e581bb2d8e3741901a72789cd171a`. It favors integrated comparison of the 10-seat `(2,2,2,4)` and 12-seat `(2,2,2,2,4)` candidates against current `(2,4)`; this is a single designed workload, not calibration.
+- The updated 45-case deterministic study is at `Z:/_agent-scratch/survival-simulator/dinner-table-mix-20261213/controlled-sweep-45-quiet.json`, code `41f83d8`, script SHA-256 `7a80c7ee3777e28df2e6c729788e188eb334d8a517ca4a5fdc32d20ed2de799e`, output SHA-256 `4898a60660ffc3f7a3bc872ec7c11a3cf4b62461a0c60dce58184fb981339f5c`. It supports carrying the 10-seat `(2,2,2,4)` and 12-seat `(2,2,2,2,4)` candidates against current `(2,4)` into integrated dinner comparison; it is not calibration or production allocator evidence.
+- Current generated guest-party roster sizes are one to three. Triples are the only naturally seeded joining case; four-person joining is a constructed allocator/persistence fixture. Integrated evidence must report the cohort funnel and cannot establish joining if no eligible triple cohort actually joins.
 
 ## Required behavior design before implementation
 

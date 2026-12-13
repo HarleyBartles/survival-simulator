@@ -51,6 +51,9 @@ def _arrival_trace(kind: str, cohort: bool) -> list[Party]:
     elif kind == "dinner_spread":
         # 24 arrivals with mixed party sizes across peak, quieter middle and close.
         arrivals = [0] * 8 + [900] * 4 + [2400] * 2 + [3600] * 2 + [4800] * 4 + [6000] * 4
+    elif kind == "quiet_interval":
+        # A bounded lower-load trace with an explicit gap between arrivals.
+        arrivals = [0] * 3 + [900] * 2 + [3600] + [6000] * 2
     else:
         raise ValueError(kind)
     sizes = ([1, 2, 3, 1, 2, 1] * 6) if cohort else [1] * len(arrivals)
@@ -261,7 +264,7 @@ def _simulate(inventory: tuple[int, ...], trace_name: str, cohort: bool,
 def run_sweep() -> dict:
     rows = []
     for name, inventory in INVENTORIES.items():
-        for trace_name in ("opening_rush", "dinner_spread"):
+        for trace_name in ("opening_rush", "dinner_spread", "quiet_interval"):
             for cohort, combine in ((False, False), (True, False), (True, True)):
                 rows.append({"case": name, **_simulate(inventory, trace_name, cohort, combine)})
     return {"study": "dinner_table_mix_controlled_sweep",

@@ -48,6 +48,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0038](0038-idempotent-boundary-provider-work.md) | Claim provider work for an engine boundary | Accepted; amends 0003 |
 | [0039](0039-explicit-party-meal-invitations.md) | Coordinate party meals through explicit invitations | Accepted; amends 0029, 0031 and 0034 |
 | [0040](0040-category-level-housekeeping-work.md) | Offer housekeeping work by category | Accepted; amends 0010 |
+| [0041](0041-party-table-joining.md) | Temporarily join restaurant two-tops for an accepted party | Accepted; amends 0039 |
 
 ## Writing and changing decisions
 
