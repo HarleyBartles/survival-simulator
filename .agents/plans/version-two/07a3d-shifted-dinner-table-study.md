@@ -1,6 +1,6 @@
 # JIT: Shifted dinner table inventory and party-sharing study
 
-- Status: Stage 3 profile PR #143 merged at `main@19583942d4ae8dc704213c266b58c0ccd1c7565c`. This JIT pins that exact source/tree and is awaiting fresh independent review. It is not executable until exact-head review passes and live preflight verifies both provider paths and run ownership. Later docs-only commits may advance `main` without changing the source pin; any runtime, provider, schema, migration or configuration change after the pin requires a fresh JIT review.
+- Status: The refreshed JIT passed independent exact-head review at commit `fa89c22f6b7f935ead200e3716ff980a464bd309` (PR #145). It is not run authorization: no worktrees, runs or provider requests are allowed until the source pin, live provider/resource preflight and run-configuration gates below pass.
 - Roadmap: Stage 1, restaurant seating and meal service
 - Exact source pin: `main@19583942d4ae8dc704213c266b58c0ccd1c7565c`, tree `dbefa4b5b0687c41202d22fe093b1c4cf1eb617b`. All arms use this same detached source. The plan-only merge that carries this JIT may advance `main` without changing the runtime source pin; report the code SHA and JIT SHA separately.
 - Purpose: compare the current `(2,4)` restaurant inventory with the four user-proposed inventories, and observe whether naturally proposed/accepted party meals use joined two-top tables during the same dinner
