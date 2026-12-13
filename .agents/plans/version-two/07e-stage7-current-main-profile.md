@@ -38,23 +38,40 @@ Prior profiles on the old source reached one-hour caps in 403-495 wall seconds, 
 
 ## Exact invocation sequence
 
-Run from this worktree root using its managed virtual environment. The profile command creates a fresh run record; do not wrap the sequence in an automatic retry. Before each command, verify its output directory does not exist or is empty. Stop before the next arm if the current summary is incomplete, anomalous, or reports nonzero provider attempts. Use these invocations in order:
+Run from this worktree root using its managed virtual environment. Execute exactly one arm at a time. Do not paste/run the four command blocks together. After each command, inspect that arm's summary and JSONL before deciding whether to start the next arm. The profile command creates a fresh run record; do not wrap any invocation in an automatic retry. Before each command, verify its output directory does not exist or is empty.
+
+Set these PowerShell variables once:
 
 ```powershell
-$profilePython = '.\.venv\Scripts\python.exe'
-$profileRoot = 'Z:\_agent-scratch\survival-simulator\stage7-current-main-profile\post-bedroom-occupancy-57919192'
-& $profilePython manage.py profile_longitudinal_run --person-count 100 --provider scripted --seed 61501 --meal-slot-capacity 4 --meal-preparation-seconds 900 --max-simulation-seconds 3600 --wall-seconds 3600 --output-dir "$profileRoot\seed-61501-1h" --trace-sql
-if ($LASTEXITCODE -ne 0) { throw 'Seed 61501 one-hour profile failed; preserve evidence and stop.' }
-& $profilePython manage.py profile_longitudinal_run --person-count 100 --provider scripted --seed 61502 --meal-slot-capacity 4 --meal-preparation-seconds 900 --max-simulation-seconds 3600 --wall-seconds 3600 --output-dir "$profileRoot\seed-61502-1h" --trace-sql
-if ($LASTEXITCODE -ne 0) { throw 'Seed 61502 one-hour profile failed; preserve evidence and stop.' }
-& $profilePython manage.py profile_longitudinal_run --person-count 100 --provider scripted --seed 61503 --meal-slot-capacity 4 --meal-preparation-seconds 900 --max-simulation-seconds 3600 --wall-seconds 3600 --output-dir "$profileRoot\seed-61503-1h" --trace-sql
-if ($LASTEXITCODE -ne 0) { throw 'Seed 61503 one-hour profile failed; preserve evidence and stop.' }
-& $profilePython manage.py profile_longitudinal_run --person-count 100 --provider scripted --seed 61501 --meal-slot-capacity 4 --meal-preparation-seconds 900 --max-simulation-seconds 50400 --wall-seconds 28800 --output-dir "$profileRoot\seed-61501-14h" --trace-sql
-if ($LASTEXITCODE -ne 0) { throw 'Seed 61501 extended profile failed; preserve evidence and stop.' }
+$profilePython = '.\\.venv\\Scripts\\python.exe'
+$profileRoot = 'Z:\\_agent-scratch\\survival-simulator\\stage7-current-main-profile\\post-bedroom-occupancy-57919192'
 ```
 
-The command returns a zero exit code for a preserved wall-cap stop as well as for a simulation-cap stop, so inspect each emitted summary's `terminal_reason`, `actual_simulation_seconds`, `simulation_limit_overrun_seconds`, `choice_requests_issued` and provider-attempt totals before proceeding to the next arm. These post-command checks are mandatory; a successful shell exit alone does not authorize continuing the group.
+Run arm 1:
 
+```powershell
+& $profilePython manage.py profile_longitudinal_run --person-count 100 --provider scripted --seed 61501 --meal-slot-capacity 4 --meal-preparation-seconds 900 --max-simulation-seconds 3600 --wall-seconds 3600 --output-dir "$profileRoot\\seed-61501-1h" --trace-sql
+```
+
+Only after reviewing arm 1 and confirming `terminal_reason=simulation_limit`, `actual_simulation_seconds >= 3600`, zero `choice_requests_issued`, and zero provider attempts in every pulse, run arm 2:
+
+```powershell
+& $profilePython manage.py profile_longitudinal_run --person-count 100 --provider scripted --seed 61502 --meal-slot-capacity 4 --meal-preparation-seconds 900 --max-simulation-seconds 3600 --wall-seconds 3600 --output-dir "$profileRoot\\seed-61502-1h" --trace-sql
+```
+
+Apply the same summary/JSONL gate before arm 3:
+
+```powershell
+& $profilePython manage.py profile_longitudinal_run --person-count 100 --provider scripted --seed 61503 --meal-slot-capacity 4 --meal-preparation-seconds 900 --max-simulation-seconds 3600 --wall-seconds 3600 --output-dir "$profileRoot\\seed-61503-1h" --trace-sql
+```
+
+Apply the same gate before the extended arm. Require the three one-hour summaries to be accepted and the manager's quiet slot to remain open:
+
+```powershell
+& $profilePython manage.py profile_longitudinal_run --person-count 100 --provider scripted --seed 61501 --meal-slot-capacity 4 --meal-preparation-seconds 900 --max-simulation-seconds 50400 --wall-seconds 28800 --output-dir "$profileRoot\\seed-61501-14h" --trace-sql
+```
+
+A zero shell exit code is insufficient: wall-cap and other incomplete summaries may also exit zero. If `terminal_reason` is not `simulation_limit`, the simulation target is short, any choice/provider attempt is nonzero, or API/schema/host anomalies appear, preserve that run and outputs and stop before the next arm. Do not retry or repair it. `choice_requests_issued` is in the summary; provider attempts are recorded per pulse in the JSONL `provider_attempts` field, not as one top-level provider total.
 ## Measures and interpretation
 
 Report wall time separately from API time, SimPy engine time, SQL time/query count, diagnostic work, process working set, per-endpoint call count/latency/response bytes, decision/event counts, simulation gaps, run-owned model row counts and JSON payload bytes. Compare the three one-hour current-main seeds and the extended run's successive logical-time windows. Include aggregate bedroom-related event and failure counts where available from profiler output or a bounded run-scoped read-only query; do not include person names, raw packets or credentials. Review slowest endpoint/query fingerprints and representative activity/event distributions.
