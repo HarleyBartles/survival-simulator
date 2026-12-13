@@ -93,7 +93,7 @@ def _resource_key(activity):
     return f"{activity['target_location_id']}:{resource.value}" if resource is not None else None
 
 
-def _meal_window_close_at(person, activity):
+def _meal_window_close_at(person, activity, meal_windows=None, staff_break_windows=None):
     started_at = activity.get("started_at")
     if started_at is None:
         started_at = activity.get("_engine_now", 0)
@@ -103,16 +103,31 @@ def _meal_window_close_at(person, activity):
         schedule_code = person.get("staff_schedule_code")
         if not schedule_code:
             raise ValueError("a staff meal must retain its owner's break schedule")
-        window_end = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(schedule_code)].break_end_seconds
+        schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(schedule_code)]
+        _, window_end = _break_window(schedule_code, schedule, staff_break_windows)
     else:
-        window_end = MEAL_SERVICE_WINDOWS[window_name].end_seconds
+        window = (MEAL_SERVICE_WINDOWS if meal_windows is None else meal_windows)[window_name]
+        window_end = getattr(window, "end_seconds", window["end_seconds"]
+                             if isinstance(window, dict) else None)
     close_at = day_start + window_end
     if close_at <= started_at:
         close_at += SECONDS_PER_DAY
     return close_at
 
 
-def _staff_schedule_transitions(people, now):
+def _break_window(schedule_code, schedule, staff_break_windows=None):
+    if staff_break_windows is None:
+        return schedule.break_start_seconds, schedule.break_end_seconds
+    schedule_name = StaffScheduleName(schedule_code)
+    override = staff_break_windows.get(schedule_name, staff_break_windows.get(schedule_name.value))
+    if override is None:
+        return schedule.break_start_seconds, schedule.break_end_seconds
+    if isinstance(override, dict):
+        return override["start_seconds"], override["end_seconds"]
+    return override.start_seconds, override.end_seconds
+
+
+def _staff_schedule_transitions(people, now, staff_break_windows=None, include_current=False):
     day_start = now - (now % SECONDS_PER_DAY)
     transitions = []
     for person in people:
@@ -120,26 +135,28 @@ def _staff_schedule_transitions(people, now):
             continue
         schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(person["staff_schedule_code"])]
         shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
+        break_start, break_end = _break_window(person["staff_schedule_code"], schedule,
+                                               staff_break_windows)
         daily_transitions = (
             (shift.end_seconds, StaffScheduleEventName.SHIFT_ENDED),
-            (schedule.break_end_seconds, StaffScheduleEventName.BREAK_CLOSED),
+            (break_end, StaffScheduleEventName.BREAK_CLOSED),
             (shift.start_seconds, StaffScheduleEventName.SHIFT_STARTED),
-            (schedule.break_start_seconds, StaffScheduleEventName.BREAK_OPENED),
+            (break_start, StaffScheduleEventName.BREAK_OPENED),
         )
         for clock_time, event_name in daily_transitions:
             due_at = day_start + clock_time
-            if due_at <= now:
+            if due_at < now or (due_at == now and not include_current):
                 due_at += SECONDS_PER_DAY
             transitions.append((due_at, person["id"], event_name.value,
                                 person["staff_schedule_code"]))
     return transitions
 
 
-def _staff_is_on_shift(person, simulation_time):
+def _staff_is_on_shift(person, simulation_time, staff_break_windows=None):
     schedule_code = person.get("staff_schedule_code")
     if person.get("role") != "staff" or not schedule_code:
         return False
-    _, duty_state, _ = staff_duty_context(schedule_code, simulation_time)
+    _, duty_state, _ = staff_duty_context(schedule_code, simulation_time, staff_break_windows)
     return duty_state != StaffDutyStateName.OFF_SHIFT
 
 
@@ -151,6 +168,12 @@ def advance_to_next_boundary(snapshot):
     """
     state = deepcopy(snapshot)
     now = state["simulation_time"]
+    process_current_deadlines = state.get("observation_boundary_pending_at") == now
+    observation_end = state.get("observation_end_seconds")
+    if observation_end is not None and (type(observation_end) is not int or observation_end <= now):
+        raise ValueError("observation end must be an integer later than the current simulation time")
+    meal_windows = state.get("meal_windows")
+    staff_break_windows = state.get("staff_breaks")
     env = simpy.Environment(initial_time=now)
     people = {person["id"]: person for person in state["people"]}
     locations = {location["id"]: location for location in state["locations"]}
@@ -238,7 +261,7 @@ def advance_to_next_boundary(snapshot):
             target = locations.get(activity["target_location_id"])
             if target and activity["activity_code"] in target.get("activities", []):
                 meal_window_closes[activity["id"]] = _meal_window_close_at(
-                    people[activity["person_id"]], activity,
+                    people[activity["person_id"]], activity, meal_windows, staff_break_windows,
                 )
 
     def work(activity):
@@ -260,7 +283,9 @@ def advance_to_next_boundary(snapshot):
             while (activity["stage"] == ActivityStageName.TRAVEL.value
                    and activity["route_index"] < len(route)):
                 segment = route[activity["route_index"]]
-                duration = activity.get("remaining_seconds") or segment["seconds"]
+                remaining = activity.get("remaining_seconds")
+                duration = (remaining if remaining is not None and (remaining > 0 or process_current_deadlines)
+                            else segment["seconds"])
                 activity["remaining_seconds"] = duration
                 activity["_stage_started_at"] = env.now
                 activity["_stage_due_at"] = env.now + duration
@@ -405,7 +430,9 @@ def advance_to_next_boundary(snapshot):
                 table_store = _resource_key(activity) in table_resource_keys
                 if table_store:
                     activity["_restaurant_service_close_at"] = meal_window_closes.get(activity["id"])
-                    activity["meal_occurrence_opening_at"] = meal_occurrence_opening_at(activity)
+                    activity["meal_occurrence_opening_at"] = meal_occurrence_opening_at(
+                        activity, meal_windows,
+                    )
                 if (table_store and meal_request is not None
                         and meal_request.get("table_code") is not None):
                     table_token = restaurant_tables_by_code.get(meal_request["table_code"])
@@ -561,7 +588,8 @@ def advance_to_next_boundary(snapshot):
             if meal_request is not None and meal_request["status"] != MealRequestStatusName.READY.value:
                 activity["status"] = ActivityStatusName.WAITING_RESOURCE.value
                 activity["wait_reason"] = ActivityWaitReasonName.MEAL_PREPARATION.value
-                activity["remaining_seconds"] = activity.get("remaining_seconds") or activity["duration_seconds"]
+                activity["remaining_seconds"] = (activity.get("remaining_seconds")
+                                                  or activity["duration_seconds"])
                 ready_event = meal_ready_events.get(str(activity["id"]))
                 if ready_event is None:
                     raise ValueError("A seated meal waiting for preparation requires a ready event")
@@ -606,7 +634,9 @@ def advance_to_next_boundary(snapshot):
                         "activity_id": activity["id"],
                         "location_id": activity["target_location_id"],
                     })
-            duration = activity.get("remaining_seconds") or activity["duration_seconds"]
+            remaining = activity.get("remaining_seconds")
+            duration = (remaining if remaining is not None and (remaining > 0 or process_current_deadlines)
+                        else activity["duration_seconds"])
             activity["remaining_seconds"] = duration
             activity["_stage_started_at"] = env.now
             activity["_stage_due_at"] = env.now + duration
@@ -805,7 +835,7 @@ def advance_to_next_boundary(snapshot):
     close_groups = defaultdict(list)
     active_by_id = {item["id"]: item for item in active}
     for activity_id, close_at in meal_window_closes.items():
-        if close_at > now:
+        if close_at > now or (process_current_deadlines and close_at == now):
             activity = active_by_id[activity_id]
             close_groups[(close_at, activity["service_window_code"])].append(activity_id)
 
@@ -886,20 +916,27 @@ def advance_to_next_boundary(snapshot):
     physical_next_time = env.peek()
     task_deadlines = []
     for task in state.get("staff_tasks", []):
-        if task["status"] == StaffWorkStatusName.SCHEDULED.value and task["available_at"] > now:
+        if (task["status"] == StaffWorkStatusName.SCHEDULED.value
+                and (task["available_at"] > now
+                     or (process_current_deadlines and task["available_at"] == now))):
             task_deadlines.append(task["available_at"])
         elif (task["status"] == StaffWorkStatusName.AVAILABLE.value
-              and task["owner_person_id"] is None and task["expires_at"] > now):
+              and task["owner_person_id"] is None
+              and (task["expires_at"] > now
+                   or (process_current_deadlines and task["expires_at"] == now))):
             task_deadlines.append(task["expires_at"])
         elif (task["status"] == StaffWorkStatusName.OFFERED.value
-              and task.get("offer_expires_at") is not None and task["offer_expires_at"] > now):
+              and task.get("offer_expires_at") is not None
+              and (task["offer_expires_at"] > now
+                   or (process_current_deadlines and task["offer_expires_at"] == now))):
             task_deadlines.append(task["offer_expires_at"])
         if task["status"] == StaffWorkStatusName.PAUSED.value and task.get("review_at", None) is not None:
-            if task["review_at"] > now:
+            if task["review_at"] > now or (process_current_deadlines and task["review_at"] == now):
                 task_deadlines.append(task["review_at"])
         if task["status"] == StaffWorkStatusName.AVAILABLE.value:
             task_deadlines.extend(response["deferred_until"] for response in task.get("responses", [])
-                                  if response["deferred_until"] > now)
+                                  if response["deferred_until"] > now
+                                  or (process_current_deadlines and response["deferred_until"] == now))
     threshold_deadlines = []
     pressure_deferral_deadlines = []
     for person in state["people"]:
@@ -910,9 +947,16 @@ def advance_to_next_boundary(snapshot):
             )
             if deadline is not None:
                 threshold_deadlines.append((now + deadline, person["id"], need))
+            elif (process_current_deadlines
+                  and (person["id"], need) in {
+                      (item["person_id"], item["pressure"])
+                      for item in state.get("observation_deferred_thresholds", [])
+                  }):
+                threshold_deadlines.append((now, person["id"], need))
         for pressure, deferral in person.get("pressure_deferrals", {}).items():
             review_at = deferral.get("review_at")
-            if review_at is not None and review_at > now:
+            if (review_at is not None and (review_at > now
+                                           or (process_current_deadlines and review_at == now))):
                 pressure_deferral_deadlines.append((review_at, person["id"], pressure,
                                                     deferral.get("causal_decision_id")))
     earliest_threshold = min((item[0] for item in threshold_deadlines), default=float("inf"))
@@ -920,7 +964,8 @@ def advance_to_next_boundary(snapshot):
     earliest_task_time = min(task_deadlines, default=float("inf"))
     category_offer_deadlines = [offer["expires_at"] for offer in state.get("staff_work_offers", [])
                                 if offer["status"] == StaffWorkOfferStatusName.PENDING.value
-                                and offer["expires_at"] > now]
+                                and (offer["expires_at"] > now
+                                     or (process_current_deadlines and offer["expires_at"] == now))]
     earliest_category_offer = min(category_offer_deadlines, default=float("inf"))
     visit_deadlines = [(request["deadline_at"], request) for request in room_visits
                        if request["status"] == "pending" and request["deadline_at"] >= now]
@@ -932,19 +977,27 @@ def advance_to_next_boundary(snapshot):
     next_time = min(physical_next_time, earliest_threshold, earliest_deferral,
                     earliest_task_time, earliest_category_offer, earliest_visit_time,
                     earliest_reception_deadline)
-    staff_transitions = _staff_schedule_transitions(state["people"], now)
+    staff_transitions = _staff_schedule_transitions(
+        state["people"], now, staff_break_windows, include_current=process_current_deadlines,
+    )
     earliest_staff_transition = min((item[0] for item in staff_transitions), default=float("inf"))
     next_time = min(next_time, earliest_staff_transition)
     if scenario_event_at_current_time:
         # Run same-time pressure, task, threshold, and schedule finalization with the injected event.
         next_time = now
+    capped_at_observation_end = observation_end is not None and (
+        next_time == float("inf") or observation_end <= next_time
+    )
+    if capped_at_observation_end:
+        next_time = observation_end
     if next_time == float("inf"):
         state["no_future_work"] = True
         return state
-    while env.peek() <= next_time:
+    while (env.peek() < next_time if capped_at_observation_end else env.peek() <= next_time):
         env.step()
-    _record_seat_queue_observations(state, active, next_time)
-    for request in reception_requests:
+    if not capped_at_observation_end:
+        _record_seat_queue_observations(state, active, next_time)
+    for request in (() if capped_at_observation_end else reception_requests):
         if (request["status"] == ReceptionServiceRequestStatusName.QUEUED.value
                 and request["deadline_at"] <= next_time
                 and not any(event["kind"] == ReceptionServiceEventName.SERVICE_STARTED.value
@@ -968,6 +1021,29 @@ def advance_to_next_boundary(snapshot):
     for preparation in meal_preparations:
         if preparation["status"] == MealPreparationStatusName.PREPARING.value:
             preparation["remaining_seconds"] = max(0, preparation["remaining_seconds"] - elapsed)
+
+    if capped_at_observation_end:
+        for activity in active:
+            if activity["status"] == ActivityStatusName.RUNNING.value:
+                activity["remaining_seconds"] = max(
+                    0, activity.get("_stage_due_at", observation_end) - observation_end,
+                )
+            activity.pop("_stage_started_at", None)
+            activity.pop("_stage_due_at", None)
+        _retain_future_interruptions(state, observation_end)
+        deferred_thresholds = [
+            {"person_id": person_id, "pressure": pressure}
+            for due_at, person_id, pressure in threshold_deadlines
+            if due_at == observation_end
+        ]
+        state["events"].append({
+            "kind": "observation_window_ended", "time": observation_end,
+            "interval_start_seconds": state.get("observation_interval_start_seconds", now),
+            "interval_end_seconds": observation_end,
+            "deferred_thresholds": deferred_thresholds,
+        })
+        state["observation_window_ended"] = True
+        return state
 
     for activity in completed_activities:
         person = people[activity["person_id"]]
@@ -1113,10 +1189,13 @@ def advance_to_next_boundary(snapshot):
                         if person.get("role") == "staff"
                         and person.get("job_code") in {job.value for job in definition.eligible_jobs}]
             on_shift = {person["id"] for person in state["people"]
-                        if person["id"] in eligible and _staff_is_on_shift(person, next_time)}
+                        if person["id"] in eligible and _staff_is_on_shift(
+                            person, next_time, staff_break_windows,
+                        )}
             supervisors = [person["supervisor_id"] for person in state["people"]
                            if person["id"] in on_shift and person.get("supervisor_id") in people
-                           and _staff_is_on_shift(people[person["supervisor_id"]], next_time)]
+                           and _staff_is_on_shift(people[person["supervisor_id"]], next_time,
+                                                  staff_break_windows)]
             state["events"].append({"kind": StaffWorkEventName.AVAILABLE.value, "time": next_time,
                                     "task_id": task["id"], "task_code": task["template_code"],
                                     "actor_ids": sorted(set(eligible) | set(supervisors)),

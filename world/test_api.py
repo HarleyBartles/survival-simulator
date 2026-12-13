@@ -18,7 +18,8 @@ from world.communication import (NoticeGenerationAttempt, NoticeGenerationError,
                                  NoticeGenerationResult, NoticeInterpretationResult)
 from world.engine import advance_to_next_boundary
 from world.map_layout import SELECTED_MARKER_RADIUS, grid_capacity, marker_grid_for
-from world.models import (Activity, AdvanceProviderWork, Boundary, DecisionRequest, Evidence, MealRequest, Person,
+from world.models import (Activity, AdvanceProviderWork, Boundary, DecisionRequest, Evidence, Location,
+                          MealRequest, Person,
                           ReceptionInquiryNeed, ReceptionServiceRequest,
                           RoomVisitRequest, RoomVisitResponse, Run,
                           StaffTask, WorldEvent)
@@ -30,7 +31,7 @@ from world.services import (_apply_boundary, _current_evidence_for_people, _know
                             _advance_has_notice_provider_work,
                             _claim_advance_provider_work,
                             _scenario_event_schedule,
-                            _snapshot, advance_run, create_room_visit_request, create_run, freeze_decisions,
+                            _snapshot, advance_run, continue_run, create_room_visit_request, create_run, freeze_decisions,
                             record_corrective_evidence, resolve_decisions,
                             route_between, DECISION_CLAIM_LEASE)
 from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO, create_storm_hotel_run)
@@ -649,6 +650,135 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(Run.objects.get(pk=ordinary.json()["id"]).scenario, "storm_hotel")
         self.assertEqual(Run.objects.get(pk=prototype.json()["id"]).scenario,
                          "injected_breakfast_report")
+
+    def test_run_creation_persists_custom_meal_and_cook_break_schedule(self):
+        schedule = {
+            "meal_windows": {"dinner": {"start_seconds": 20 * 3_600,
+                                         "end_seconds": 22 * 3_600}},
+            "staff_breaks": {
+                "overnight_cook_early": {"start_seconds": 22 * 3_600,
+                                          "end_seconds": 23 * 3_600},
+                "overnight_cook_late": {"start_seconds": 23 * 3_600,
+                                         "end_seconds": 24 * 3_600},
+            },
+        }
+
+        response = self.client.post(
+            reverse("run-list"),
+            data=json.dumps({"provider": "scripted", "seed": 2203, "schedule": schedule,
+                             "observation_end_seconds": 23 * 3_600}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.json())
+        run = Run.objects.get(pk=response.json()["id"])
+        self.assertEqual(run.schedule["meal_windows"]["dinner"], schedule["meal_windows"]["dinner"])
+        self.assertEqual(run.schedule["staff_breaks"]["overnight_cook_late"],
+                         schedule["staff_breaks"]["overnight_cook_late"])
+        self.assertEqual(run.observation_end_seconds, 23 * 3_600)
+        self.assertEqual(response.json()["schedule"], run.schedule)
+        self.assertEqual(run.events.filter(kind="observation_window_started").count(), 1)
+        packet = response.json()["pending_decisions"][0]["packet"]
+        self.assertEqual(packet["meal_service_windows"]["dinner"]["start_seconds"], 20 * 3_600)
+        self.assertEqual(packet["meal_service_windows"]["dinner"]["end_seconds"], 22 * 3_600)
+
+    def test_ended_observation_requires_an_explicit_continuation_boundary(self):
+        created = self.client.post(
+            reverse("run-list"),
+            data=json.dumps({"provider": "scripted", "seed": 2204,
+                             "observation_end_seconds": 23 * 3_600}),
+            content_type="application/json",
+        )
+        self.assertEqual(created.status_code, 201, created.json())
+        run = Run.objects.get(pk=created.json()["id"])
+        end = 23 * 3_600
+        run.simulation_time = end
+        run.status = Run.Status.PAUSED
+        run.save(update_fields=["simulation_time", "status"])
+        WorldEvent.objects.create(
+            run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
+            simulation_time=end, kind="observation_window_ended", actors=[], location=None,
+            payload={"interval_start_seconds": 18 * 3_600, "interval_end_seconds": end,
+                     "deferred_thresholds": [{"person_id": "guest-001", "pressure": "hunger"}]},
+        )
+
+        missing = self.client.post(reverse("run-resume", args=[run.pk]), data="{}",
+                                   content_type="application/json")
+        self.assertEqual(missing.status_code, 409)
+        self.assertEqual(missing.json()["error"], "observation_window_ended")
+        run.refresh_from_db()
+        self.assertEqual(run.status, Run.Status.PAUSED)
+
+        continued = self.client.post(
+            reverse("run-resume", args=[run.pk]),
+            data=json.dumps({"observation_end_seconds": None}),
+            content_type="application/json",
+        )
+        self.assertEqual(continued.status_code, 200, continued.json())
+        run.refresh_from_db()
+        self.assertEqual(run.status, Run.Status.RUNNING)
+        self.assertIsNone(run.observation_end_seconds)
+        self.assertEqual(run.observation_boundary_pending_at, end)
+        start = run.events.filter(kind="observation_window_started").order_by("-sequence").first()
+        self.assertEqual(start.simulation_time, end)
+        self.assertEqual(start.payload["deferred_thresholds"],
+                         [{"person_id": "guest-001", "pressure": "hunger"}])
+
+    def test_advance_persists_observation_end_and_pauses_without_freezing_decisions(self):
+        start = 18 * 3_600
+        end = 19 * 3_600
+        run = Run.objects.create(
+            simulation_time=start, status=Run.Status.RUNNING,
+            observation_end_seconds=end,
+        )
+        room = Location.objects.create(
+            run=run, code="room-001", name="Room 001", x=0, y=0,
+            activities=[ActivityName.REST.value], access_roles=[Person.Role.GUEST],
+            known_to_roles=[Person.Role.GUEST],
+        )
+        guest = Person.objects.create(
+            run=run, code="guest-001", name="Guest 001", role=Person.Role.GUEST,
+            age=30, gender="nonbinary", location=room, traits={"patience": 0.5},
+        )
+        activity = Activity.objects.create(
+            run=run, person=guest, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.REST.value, status=Activity.Status.RUNNING,
+            origin=room, target=room, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=1,
+            started_at=start, due_at=end, duration_seconds=end - start,
+            remaining_seconds=end - start, open_token=guest.code,
+        )
+
+        result = advance_run(run)
+
+        run.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(result["simulation_time"], end)
+        self.assertTrue(result["observation_window_ended"])
+        self.assertEqual(run.status, Run.Status.PAUSED)
+        self.assertFalse(Boundary.objects.filter(run=run).exists())
+        self.assertEqual(activity.status, Activity.Status.RUNNING)
+        self.assertEqual(activity.remaining_seconds, 0)
+        self.assertFalse(run.events.filter(kind=ActivityEventName.COMPLETED.value).exists())
+        ended = run.events.get(kind="observation_window_ended")
+        self.assertEqual(ended.simulation_time, end)
+        self.assertEqual(ended.payload["interval_start_seconds"], start)
+        self.assertEqual(ended.payload["interval_end_seconds"], end)
+
+        continue_run(run, observation_end_seconds=None)
+        run.refresh_from_db()
+        self.assertEqual(run.observation_boundary_pending_at, end)
+        resumed = advance_run(run)
+
+        activity.refresh_from_db()
+        run.refresh_from_db()
+        self.assertGreaterEqual(resumed["simulation_time"], end)
+        self.assertEqual(activity.status, Activity.Status.COMPLETE)
+        self.assertEqual(activity.completed_at, end)
+        self.assertIsNone(run.observation_boundary_pending_at)
+        completion = run.events.get(kind=ActivityEventName.COMPLETED.value,
+                                    actors=[guest.code])
+        self.assertEqual(completion.simulation_time, end)
 
     def test_run_creation_rejects_unknown_scenario_before_persisting(self):
         response = self.client.post(

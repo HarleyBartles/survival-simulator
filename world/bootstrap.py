@@ -205,7 +205,8 @@ def _initial_history(profile, rng, stay_days, events):
 
 def simulate_bootstrap_day(profiles, locations, connections, seed,
                            meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
-                           meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS):
+                           meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
+                           meal_windows=None):
     """Simulate compressed prior history and day one 00:00-18:00 without Jev.
 
     `profiles` contain identity, role, assigned room or staff post, and traits.
@@ -214,6 +215,9 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
     """
     meal_slot_capacity = normalize_meal_slot_capacity(meal_slot_capacity)
     meal_preparation_seconds = normalize_meal_preparation_seconds(meal_preparation_seconds)
+    bootstrap_meal_windows = (BOOTSTRAP_MEAL_WINDOWS if meal_windows is None else tuple(
+        (name, window) for name, window in meal_windows if window[1] < LIVE_START
+    ))
     people = {profile["code"]: deepcopy(profile) for profile in profiles}
     location_by_code = {item["code"]: item for item in locations}
     graph = {}
@@ -440,7 +444,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
 
     def offsite_meal(profile, meal_window, latest_completion_at, decision_parent):
         """Roll a need-weighted meal choice while the person is outside the hotel."""
-        window_start, window_end = dict(BOOTSTRAP_MEAL_WINDOWS)[meal_window]
+        window_start, window_end = dict(bootstrap_meal_windows)[meal_window]
         duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds
         earliest = max(env.now, window_start)
         latest = min(window_end - duration, latest_completion_at - duration)
@@ -556,7 +560,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
             seconds = seconds_to_threshold(value, threshold, _RATES_PER_HOUR.get(need, 0))
             if seconds is not None:
                 waits.append(seconds)
-        waits.extend(start - env.now for _, (start, _) in BOOTSTRAP_MEAL_WINDOWS if start > env.now)
+        waits.extend(start - env.now for _, (start, _) in bootstrap_meal_windows if start > env.now)
         return min(waits, default=LIVE_START - env.now)
 
     def meal_window_for(profile, option):
@@ -575,7 +579,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
         queue_delay = (occupied // capacity) * duration
         service_start = env.now + travel_seconds + queue_delay
         service_end = service_start + duration
-        return next((name for name, (start, end) in BOOTSTRAP_MEAL_WINDOWS
+        return next((name for name, (start, end) in bootstrap_meal_windows
                      if start <= service_start and service_end <= end), None)
 
     def sleep_until_waking(profile, wake_at=None):
@@ -716,7 +720,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
             travel = rng.randint(12 * 60, 35 * 60)
             departure = max(env.now, completion - travel - 8 * 60)
             departure_parent = wake_key
-            for meal_window, _ in BOOTSTRAP_MEAL_WINDOWS:
+            for meal_window, _ in bootstrap_meal_windows:
                 meal_key = yield from offsite_meal(profile, meal_window, departure, departure_parent)
                 if meal_key is not None:
                     departure_parent = meal_key
@@ -801,7 +805,7 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
                                        "planned_return_at": planned_return})
             outside_cause[code] = return_key
             meal_parent = return_key
-            for meal_window, (window_start, window_end) in BOOTSTRAP_MEAL_WINDOWS:
+            for meal_window, (window_start, window_end) in bootstrap_meal_windows:
                 if planned_return <= window_start or env.now >= window_end:
                     continue
                 meal_key = yield from offsite_meal(profile, meal_window, planned_return, meal_parent)

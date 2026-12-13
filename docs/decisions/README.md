@@ -50,6 +50,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0040](0040-category-level-housekeeping-work.md) | Offer housekeeping work by category | Accepted; amends 0010 |
 | [0041](0041-party-table-joining.md) | Temporarily join restaurant two-tops for an accepted party | Accepted; amends 0039 |
 | [0042](0042-exclusive-staff-room-allocation-and-sleep.md) | Allocate exclusive staff rooms through informed reception requests and allow off-duty sleep | Accepted; amends 0035 and 0036 |
+| [0043](0043-per-run-schedules-and-observation-windows.md) | Persist per-run schedules and observation windows | Accepted; amends 0003 |
 
 ## Writing and changing decisions
 

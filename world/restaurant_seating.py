@@ -8,23 +8,28 @@ from world.codex import MEAL_SERVICE_WINDOWS, MealWindowName
 from world.scenario_contract import SECONDS_PER_DAY
 
 
-def meal_occurrence_opening_at(activity):
+def meal_occurrence_opening_at(activity, meal_windows=None):
     """Return the opening time for this activity's service occurrence."""
     try:
         window_name = MealWindowName(activity["service_window_code"])
     except (KeyError, ValueError):
         return None
-    window = MEAL_SERVICE_WINDOWS.get(window_name)
+    windows = MEAL_SERVICE_WINDOWS if meal_windows is None else meal_windows
+    window = windows.get(window_name, windows.get(window_name.value))
     if window is None:
         return None
+    opening = getattr(window, "start_seconds", window.get("start_seconds")
+                       if isinstance(window, dict) else None)
+    closing = getattr(window, "end_seconds", window.get("end_seconds")
+                      if isinstance(window, dict) else None)
     started_at = activity.get("started_at")
     if started_at is None:
         started_at = activity.get("resource_requested_at", 0)
     day_start = started_at - started_at % SECONDS_PER_DAY
-    closing_at = day_start + window.end_seconds
+    closing_at = day_start + closing
     if closing_at <= started_at:
         day_start += SECONDS_PER_DAY
-    return day_start + window.start_seconds
+    return day_start + opening
 
 
 class RestaurantTableAllocator:

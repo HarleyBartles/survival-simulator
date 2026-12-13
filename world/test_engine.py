@@ -9,8 +9,9 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInter
                          MealServiceEventName, MealWindowName, PressureDeferralEventName, RoomVisitEventName,
                          StaffScheduleEventName, StaffScheduleName, StaffTaskOfferExpiryOutcomeName,
                          StaffWorkEventName, StaffWorkName, STAFF_SCHEDULE_DEFINITIONS,
-                         MEAL_SERVICE_WINDOWS, ScenarioEventName, meal_seat_wait_seconds)
-from world.engine import advance_to_next_boundary
+                         MEAL_SERVICE_WINDOWS, ScenarioEventName, PressureName,
+                         PRESSURE_DEFINITIONS, meal_seat_wait_seconds)
+from world.engine import NEED_RATES_PER_HOUR, advance_to_next_boundary
 
 
 def shared_resource_snapshot():
@@ -59,6 +60,132 @@ def staff_schedule_snapshot(now, schedule_codes, staff_tasks=None):
 
 
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_exclusive_observation_end_defers_exact_scenario_event_until_continuation(self):
+        end = 3_600
+        state = {
+            "simulation_time": 0,
+            "observation_end_seconds": end,
+            "observation_interval_start_seconds": 0,
+            "people": [], "locations": [], "connections": [], "activities": [],
+            "scenario_events": [{"time": end,
+                                 "kind": ScenarioEventName.RESTAURANT_MEAL_SERVICE_CLOSED.value,
+                                 "payload": {"reason": "test"}}],
+        }
+
+        paused = advance_to_next_boundary(state)
+
+        self.assertEqual(paused["simulation_time"], end)
+        self.assertEqual([event["kind"] for event in paused["events"]], ["observation_window_ended"])
+        self.assertEqual(paused["events"][0]["interval_start_seconds"], 0)
+        self.assertTrue(paused["observation_window_ended"])
+
+        paused["observation_end_seconds"] = None
+        paused["observation_boundary_pending_at"] = end
+        continued = advance_to_next_boundary(paused)
+
+        matching = [event for event in continued["events"]
+                    if event["kind"] == ScenarioEventName.RESTAURANT_MEAL_SERVICE_CLOSED.value]
+        self.assertEqual(len(matching), 1)
+        self.assertEqual(matching[0]["time"], end)
+
+    def test_exclusive_observation_end_preserves_work_due_at_the_end_for_continuation(self):
+        end = 600
+        state = {
+            "simulation_time": 0,
+            "observation_end_seconds": end,
+            "observation_interval_start_seconds": 0,
+            "people": [{"id": "guest-1", "role": "guest", "location_id": "room",
+                        "traits": {"patience": 0.5},
+                        "needs": {"hunger": 0.2, "thirst": 0.1, "fatigue": 0.9,
+                                  "recreation": 0.2, "danger": 0.0}}],
+            "locations": [{"id": "room", "activities": ["rest"], "capacities": {}}],
+            "connections": [],
+            "activities": [{"id": 1, "person_id": "guest-1", "activity_code": "rest",
+                            "target_location_id": "room", "route": [], "route_index": 0,
+                            "stage": "service", "status": "running", "remaining_seconds": end,
+                            "duration_seconds": end, "created_sequence": 1, "started_at": 0}],
+        }
+
+        paused = advance_to_next_boundary(state)
+
+        self.assertEqual(paused["simulation_time"], end)
+        self.assertEqual([event["kind"] for event in paused["events"]], ["observation_window_ended"])
+        self.assertEqual(paused["activities"][0]["status"], "running")
+        self.assertEqual(paused["activities"][0]["remaining_seconds"], 0)
+
+        paused["observation_end_seconds"] = None
+        paused["observation_boundary_pending_at"] = end
+        continued = advance_to_next_boundary(paused)
+
+        completions = [event for event in continued["events"]
+                       if event["kind"] == ActivityEventName.COMPLETED.value]
+        self.assertEqual(len(completions), 1)
+        self.assertEqual(completions[0]["time"], end)
+        self.assertEqual(continued["activities"][0]["status"], "complete")
+
+    def test_exclusive_observation_end_defers_staff_transition_until_continuation(self):
+        end = 23 * 3_600
+        state = staff_schedule_snapshot(end - 1, [("cook-a", StaffScheduleName.OVERNIGHT_COOK_EARLY)])
+        state.update({
+            "observation_end_seconds": end,
+            "observation_interval_start_seconds": end - 1,
+            "staff_breaks": {StaffScheduleName.OVERNIGHT_COOK_EARLY.value: {
+                "start_seconds": end, "end_seconds": end + 3_600,
+            }},
+        })
+
+        paused = advance_to_next_boundary(state)
+
+        self.assertEqual(paused["simulation_time"], end)
+        self.assertEqual([event["kind"] for event in paused["events"]], ["observation_window_ended"])
+
+        paused["observation_end_seconds"] = None
+        paused["observation_boundary_pending_at"] = end
+        continued = advance_to_next_boundary(paused)
+
+        transitions = [event for event in continued["events"]
+                       if event["kind"] == StaffScheduleEventName.BREAK_OPENED.value]
+        self.assertEqual(len(transitions), 1)
+        self.assertEqual(transitions[0]["time"], end)
+
+    def test_exclusive_observation_end_defers_threshold_until_continuation_once(self):
+        end = 3_600
+        pressure = PressureName.HUNGER.value
+        threshold = PRESSURE_DEFINITIONS[PressureName.HUNGER].offers_at
+        start_value = threshold - NEED_RATES_PER_HOUR[pressure]
+        state = {
+            "simulation_time": 0,
+            "observation_end_seconds": end,
+            "observation_interval_start_seconds": 0,
+            "people": [{"id": "guest-1", "role": "guest", "location_id": "room",
+                        "traits": {"patience": 0.5},
+                        "needs": {"hunger": start_value, "thirst": 0.1, "fatigue": 0.2,
+                                  "recreation": 0.2, "danger": 0.0}}],
+            "locations": [{"id": "room", "activities": [], "capacities": {}}],
+            "connections": [], "activities": [],
+        }
+
+        paused = advance_to_next_boundary(state)
+
+        self.assertEqual(paused["simulation_time"], end)
+        self.assertEqual(paused["events"][0]["deferred_thresholds"],
+                         [{"person_id": "guest-1", "pressure": pressure}])
+
+        paused["observation_end_seconds"] = None
+        paused["observation_boundary_pending_at"] = end
+        paused["observation_deferred_thresholds"] = paused["events"][0]["deferred_thresholds"]
+        continued = advance_to_next_boundary(paused)
+        reached = [event for event in continued["events"]
+                   if event["kind"] == "pressure_threshold_reached"]
+        self.assertEqual(len(reached), 1)
+        self.assertEqual((reached[0]["time"], reached[0]["pressure"]), (end, pressure))
+
+        continued["observation_boundary_pending_at"] = None
+        following = advance_to_next_boundary(continued)
+        self.assertFalse(any(event["kind"] == "pressure_threshold_reached"
+                             and event["pressure"] == pressure
+                             for event in following.get("events", [])))
+
     def test_frozen_three_person_party_commits_two_table_claim_before_any_orders(self):
         now = 18 * 3_600 + 300
         state = {
