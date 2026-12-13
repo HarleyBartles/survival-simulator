@@ -3,7 +3,7 @@
 **Roadmap:** Stage 2, staff, rooms and hotel services.
 **Branch:** `codex/stage2-staff-room-release-impl`.
 **Base:** `main@eefe83fdd84dc3a13a86f778c26f63f677641aab` (after Stage 1 provider-retry JIT PR #158).
-**Status:** Owner approved ADR-0044 in chat on 2026-12-13. Fresh exact-main JIT review passed at `a368043` against `main@2195b3e0`; a current-main refresh review is pending after PR #158. ADR-0044 remains marked Proposed on main until the implementation PR records its accepted status.
+**Status:** Owner approved ADR-0044 in chat on 2026-12-13. Fresh exact-main JIT review passed at `a368043` against `main@2195b3e0`, and the refreshed JIT passed at `b3f06f26` against `main@eefe83fd`. ADR-0044 remains Proposed on main until the implementation PR records its accepted status.
 **Goal:** Let an owner voluntarily return their own exclusive staff-room grant to available stock after they are rested and have left the room, without automatic release, transfer, sharing, or notification to other people.
 
 ## Accepted behavior
@@ -50,7 +50,7 @@ Applying the choice atomically removes the active grant and emits a source-linke
 ## Gates
 
 1. Confirm the user's acceptance of ADR-0044 (complete: explicit approval in chat on 2026-12-13).
-2. Refresh `origin/main` (done at `eefe83fd`) and request exact-main JIT review before further service edits (pending). Stage 4 PRs #153/#154 changed only their Stage 3 JITs. Stage 1's five isolated databases remain under its ownership. Stage 7 PR #155 merged its serializer-only change; `_person_state` and `_apply_boundary` remain clear.
+2. Refresh `origin/main` (done at `eefe83fd`) and pass exact-main JIT review before service edits (passed at `b3f06f26`). Stage 4 PRs #153/#154 changed only their Stage 3 JITs. Stage 1's five isolated databases remain under its ownership. Stage 7 PR #155 merged its serializer-only change; `_person_state` and `_apply_boundary` remain clear.
 3. Implement only the accepted release boundary. Add behavior-breaking tests before source changes, then run focused MySQL, API/contract and migration checks on a uniquely owned database.
 4. Obtain a fresh independent exact-head code review and green required checks before PR merge. Fast-forward main before selecting another Stage 2 item.
 
@@ -62,4 +62,4 @@ Applying the choice atomically removes the active grant and emits a source-linke
 - [x] Refresh current main to `eefe83fd` and establish isolated implementation branch/worktree.
 - [x] Coordinate with Session 1; its current work is run-only and does not touch release eligibility. Confirm with Session 7 that PR #155 changes only `serialize_run` and is merged; do not overlap its hunk.
 - [x] Prior exact-main JIT review passed at `a368043` against `2195b3e0` after PR #156; review covered internal sleep derivation, packet round trip, owner privacy and project-scoped setup/cleanup.
-- [ ] Refresh and pass exact-main JIT review against `eefe83fd` after PR #158 before further service edits.
+- [x] Refresh current main to `eefe83fd`, obtain fresh exact-main JIT review at `b3f06f26`, and confirm Stage 7's service serializer edit is disjoint from `_person_state` and `_apply_boundary`.
