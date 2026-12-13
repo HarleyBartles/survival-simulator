@@ -1,5 +1,8 @@
 # People, routines and history roadmap
 
+> Historical source roadmap. Remaining work is consolidated in the [calm-hotel roadmap](../../../docs/v2/roadmap.md); statuses and stage numbers below describe the earlier branch and do not direct current work.
+
+
 Historical v1 source roadmap. The active forward sequence is [docs/v2/roadmap.md](../../../docs/v2/roadmap.md), which consolidates the unfinished and adapted scope here without reopening completed v1 stages. Keep this file for original rationale and evidence; do not use its old sequence or snapshot statuses for v2 execution.
 
 ## Aim

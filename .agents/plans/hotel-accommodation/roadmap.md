@@ -1,5 +1,8 @@
 # Hotel accommodation, sleep and coverage roadmap
 
+> Historical source roadmap. Remaining work is consolidated in the [calm-hotel roadmap](../../../docs/v2/roadmap.md); statuses and stage numbers below describe the earlier branch and do not direct current work.
+
+
 Historical accommodation roadmap, consolidated into the forward-facing [v2 roadmap](../../../docs/v2/roadmap.md). PR #98 merged room inventory, guest sleep, notice work and reception into `main`; those completed stages remain documented here as evidence. The remaining stages 2b, 3b, 4, 5, 6c and 7 are sequenced under consolidated row 11a. This file is retained as a detailed design/history source, not a separate active execution sequence. Refresh each JIT against current main and preserve all simulation runs and run data.
 
 | # | Stage | Status | Dependency and evidence for the next decision |
