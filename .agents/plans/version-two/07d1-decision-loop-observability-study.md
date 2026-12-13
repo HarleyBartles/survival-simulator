@@ -2,9 +2,9 @@
 
 **Goal:** Measure how candidate repeat and cycle signals distinguish unchanged presentation, observed progress, supported no-progress cases and uncertainty, without changing decisions or touching any simulation run.
 
-**Base:** `main@9317a1c4880dd70778754c3711278d8853d6fb05` (PR #132 bounded person-history reads; PR #123/#124 fallback diagnostics, PR #126 roadmap sync, and Stage 1 PR #134 schedules/observation windows are included).
+**Base:** `main@cffbe4b1a2a02010f504d29b2aaac1775df487aa` (PR #132 bounded person-history reads; PR #123/#124 fallback diagnostics, PR #126 roadmap sync, Stage 1 PR #134 schedules/observation windows, and PR #135 Stage 1 status closeout are included).
 
-**Upstream refresh:** This branch was merged with current main after Stage 1 PR #134. The refresh changes run schedules and observation windows in `world/services.py`/`world/engine.py`; a read-only check confirms `_decision_packet_fingerprint` and its warning call remain semantically unchanged. This study remains provider-free and does not touch those simulation paths.
+**Upstream refresh:** This branch was merged with current main after Stage 1 PR #135. PR #134 introduced persisted run schedules and observation windows in `world/services.py`/`world/engine.py`; PR #135 updated Stage 1 roadmap/feature-map status. A read-only check confirms `_decision_packet_fingerprint` and its warning call remain semantically unchanged. This study remains provider-free and does not touch those simulation paths.
 
 **Design:** [Decision-loop observability study](../../../docs/v2/decision-loop-observability.md). This plan turns its bounded scripted evaluation into an executable, offline-only study. It is not a runtime alert, pause, retry, suppression or tuning change.
 
@@ -24,7 +24,7 @@ Compare exact packet repeat candidates with typed repeated-failure and bounded-c
 - Do not treat generated IDs, boundary/revision increments, or event counts as proof of meaningful progress.
 - Keep simulated-time progress separate from wall time and provider-attempt counts.
 - Keep person identity out of constructed fixtures; use stable opaque actor labels local to each trace. Mark every scenario `constructed` in the manifest and report.
-- Do not edit `docs/v2/roadmap.md` or `docs/v2/feature-map.md` in this slice; Stage 1 owns the shared-doc merge order. After that PR merges, coordinate a focused Stage 7 docs update that records both bounded-history delivery and this study's disposition.
+- The Stage 1 docs closeout merged in PR #135 at `main@cffbe4b`. A separate focused Stage 7 docs update may record bounded-history delivery and this study's disposition; keep it confined to Stage 7 rows and coordinate any overlap before editing.
 
 ## Current code facts to preserve
 
@@ -63,6 +63,7 @@ At minimum, declare and test:
 14. **Constructed restart/re-analysis:** analyze the same frozen matrix before and after a fresh process, then compare canonical output hashes. Identical output is required; this is analyzer determinism, not simulation restart recovery.
 15. **Constructed threshold ladder:** one owner has at least five same-time decision occurrences with the same exact packet and typed failure, counting the first occurrence toward the total. Assert the candidate first appears at occurrence 2, the next at occurrence 3, and the fifth at occurrence 5 for both exact-presentation and typed-failure signals.
 16. **Constructed long cycle:** one owner's situation returns after four intervening applied decisions. The cycle must be absent from the four-decision window and present in the ten-decision window.
+17. **Constructed stationary repetition:** identical situation labels with repeated packet/failure signals count as repeats but must not be labeled a cycle because no distinct intermediate situation occurred.
 
 The Run 2 aggregate in the design document is a separate `observed-summary` context row only. It is not an analyzer fixture, ground-truth label, per-person trace or false-positive denominator.
 
@@ -73,9 +74,9 @@ The Run 2 aggregate in the design document is a separate `observed-summary` cont
 3. **Test-first fixtures:** freeze the constructed matrix and manifest. Prove at least the closed-contract no-progress, progress-observed, incomplete-projection, missing-evidence and actor-separation tests fail when their evidence boundary is deliberately broken, then restore the mutations.
 4. **Pure analyzer:** implement only the functions and command listed above. Preserve exact packet semantics except removal of the documented generated request identifier. Keep packet contract versions explicit and unsupported versions incomparable. Run its tests with `python -m unittest tools.test_decision_loop_observability`; do not invoke Django or a worktree database.
 5. **Candidate sweeps:** run thresholds 2/3/5 and windows 4/10 over every frozen case. Report signal candidates, expected-versus-produced classification, detection point, false flags inside this authored matrix, and parameters that cannot distinguish progress. Report no sensitivity/generalization claim.
-6. **Iteration gate:** independently inspect the first output blind to expected labels. If the reviewer finds ambiguous wording, hidden assumptions, outcome misclassification or misleading thresholds, revise schema/rubric/cases and rerun the whole frozen suite with a new manifest revision. Preserve every iteration's diff/output in scratch; do not overwrite prior evidence.
+6. **Iteration gate:** independently inspect each output blind to expected labels. The first matrix pass revealed that a stationary sequence of identical situations was being counted as a cycle. The analyzer now requires a distinct intermediate situation, and the threshold-ladder fixture carries an explicit empty-cycle expectation; the old condition was restored temporarily and the frozen-case test failed with ten false cycle pairs. The blind report review then found unclear “match” wording, hidden threshold/count meanings, missing cycle-window detail and missing classification summaries. The report now defines those counts, exposes per-case progress classes and explicitly calls out the legitimate-reconsideration false typed-failure candidate. Rerun the entire frozen suite after every reporting/rubric revision. Preserve each iteration's diff/output in scratch; do not overwrite prior evidence.
 7. **Cost/determinism gate:** repeat analysis from a fresh process and compare canonical output hashes. Measure declared 1k/10k trace sizes only if they can be generated from the same constructed schema without database setup. Report runtime and peak Python allocation as local fixture measurements, not production performance.
-8. **Closeout:** deliver the executable, tests, manifest and a plain-English recommendation with failure cases and limitations. Obtain a fresh independent exact-head source review, required repository checks and focused PR into `main`. Update the shared Stage 7 roadmap/feature-map only in a separately coordinated docs PR after Stage 1's doc merge boundary.
+8. **Closeout:** deliver the executable, tests, manifest and a plain-English recommendation with failure cases and limitations. Obtain a fresh independent exact-head source review, required repository checks and focused PR into `main`. Stage 1's docs boundary cleared in PR #135; record only Stage 7 scope/status changes in a separate, coordinated docs PR.
 
 ## Acceptance
 
@@ -83,7 +84,7 @@ The Run 2 aggregate in the design document is a separate `observed-summary` cont
 - Every fixture is visibly labeled `constructed`; the real historical Run 2 aggregate is not misrepresented as a trace.
 - Presentation identity, choice/outcome repetition, and progress classification remain separate outputs.
 - `no_progress_supported` requires a code-audited completeness contract and all declared fields. An omitted relevant field stays unknown; unsupported contracts stay incomparable; owner/request separation is preserved.
-- The manifest and emitted results explain all sixteen required cases and all candidate parameters; the threshold ladder reaches 2/3/5 and the long cycle distinguishes windows 4/10.
+- The manifest and emitted results explain all seventeen required cases and all candidate parameters; the threshold ladder reaches 2/3/5, the long cycle distinguishes windows 4/10, and stationary repetition is excluded from cycle candidates.
 - Test-first mutations demonstrate the key safeguards are reachable and can fail.
 - No DB/run/provider/shared resource was accessed; no generated result receipt is committed.
 - Independent exact-head review is green and required checks pass before merge.
