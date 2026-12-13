@@ -799,6 +799,29 @@ class HotelRunApiTests(TestCase):
                                     actors=[guest.code])
         self.assertEqual(completion.simulation_time, end)
 
+    def test_quiet_progress_keeps_run_running_when_engine_reports_future_work(self):
+        run = create_run(person_count=12, seed=20261213, provider="scripted")
+        resolve_decisions(run)
+        run.refresh_from_db()
+        activity = run.activities.filter(status=Activity.Status.RUNNING).order_by("id").first()
+        self.assertIsNotNone(activity)
+        start_time = run.simulation_time
+        result_state = _snapshot(run)
+        result_state["simulation_time"] = start_time + 1
+        result_state["events"] = []
+        result_state["no_future_work"] = False
+
+        with patch("world.services.advance_to_next_boundary", return_value=result_state):
+            result = advance_run(run)
+
+        run.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(result["simulation_time"], start_time + 1)
+        self.assertEqual(run.simulation_time, start_time + 1)
+        self.assertEqual(run.status, Run.Status.RUNNING)
+        self.assertEqual(activity.status, Activity.Status.RUNNING)
+        self.assertGreater(activity.due_at, run.simulation_time)
+
     def test_run_creation_rejects_unknown_scenario_before_persisting(self):
         response = self.client.post(
             reverse("run-list"), data=json.dumps({"provider": "scripted", "scenario": "outbreak"}),

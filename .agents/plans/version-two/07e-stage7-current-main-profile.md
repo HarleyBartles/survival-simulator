@@ -4,6 +4,10 @@
 
 **Base:** `main@2195b3e0cc64a179a4e17dd60c4f5422b43ebfa1`, including the bounded event/person-history APIs, recorded-event playback and PR #155 repeated-input signal. This JIT changes no code.
 
+## Execution disposition
+
+The JIT was independently reviewed and the first profile was run on code revision `c5042af57691405f43b9237753a85a11eadae837`. Run 212 stopped at simulation time 65,963 after 1,163 seconds, with `terminal_reason=run_complete` before the 3,600-second target. Its last advance reported `no_future_work=false`, no events and no new decision boundary, while read-only inspection found future-due active activities. Treat that profile as incomplete and do not count it as one-hour evidence. The remaining three profiles were not started under the stop rule. Findings are preserved outside the repository at `Z:\_agent-scratch\survival-simulator\stage7-current-main-profile\iteration-2-early-completion-investigation.md`. Do not execute the remaining profiles from this stale base; refresh this profile JIT against the reviewed completion fix and obtain a new exact-plan review before creating replacement runs. Preserve Run 212 and use new empty output directories.
+
 ## Design and fixed inputs
 
 Use the existing `profile_longitudinal_run` Django management command against only this worktree's managed MySQL database. It creates each run through the run API, performs the ordinary scripted resolve/advance and run-detail/run-list refresh sequence, records per-boundary and per-window costs, measures run-owned rows and serialized JSON field bytes outside timed calls, and pauses the owned run at a cap. It does not call a provider.
