@@ -1,6 +1,6 @@
 # Stage 7b.2: Persistent provider-fallback diagnostics
 
-Status: Implementation is in draft [PR #123](https://github.com/HarleyBartles/survival-simulator/pull/123); exact-head independent review is pending. The JIT plan passed independent review at `fa0a7a748ad54d291a1fc22e769326d674972259`; topology wording was clarified in `c62182a2a1b07f933c5e2e27e592f9562f292a37`. This is an operational diagnostic slice, not a simulation behavior or decision-loop policy change.
+Status: Implementation merged through [PR #123](https://github.com/HarleyBartles/survival-simulator/pull/123) at `main@4a8258e8f38ed6b1ca478e4c1e55a7490d8baac7`; fresh exact-head independent review passed at `f0e20950136f0c38f912d52f810c125781d9f988`. The JIT plan passed independent review at `fa0a7a748ad54d291a1fc22e769326d674972259`; topology wording was clarified in `c62182a2a1b07f933c5e2e27e592f9562f292a37`. This is an operational diagnostic slice, not a simulation behavior or decision-loop policy change.
 
 ## Goal
 
@@ -20,7 +20,7 @@ When the configured local System One provider falls back to hosted Jev, or the f
 
 - `world/decision.py::SystemOneWithJevFallback.choose` owns the provider-chain boundary and has ordered `ProviderAttempt` values on both success and failure paths. Emit diagnostics only once the local attempts have exhausted and the Jev attempt has completed or failed.
 - The existing provider-chain deadline encloses provider work. Refactor the public `choose` into a thin wrapper around an inner timed operation, then emit the fallback diagnostic only after that operation has returned or raised outside the `asyncio.timeout` scope. Preserve the exact answer or exception. The result path must not await diagnostic I/O or have a cancellation point after provider completion; enqueue only a sanitized bounded record to a background writer.
-- `world/provider_catalog.py` supplies typed provider/outcome evidence. `error_code` is free-form, so persisted diagnostics must map to an allow-list and collapse unknown values to a generic `other` category.
+- `world/provider_catalog.py` supplies typed provider/outcome evidence. `error_code` is free-form and is intentionally omitted. Diagnostic outcome categories derive only from typed `ProviderAttemptOutcome` values; unknown or malformed outcomes normalize to `unavailable`.
 - `world/services.py::_resolve_one` stores evidence with the disposable decision row. The new file is deliberately outside run/database cleanup so the provider-chain record survives deletion.
 - `world/test_decision.py` already uses `SimpleTestCase` and exercises the wrapper with mocked providers. Add focused tests at the provider boundary and for the diagnostic formatter/writer without creating a simulation run or database.
 - `docs/v2/decision-loop-observability.md` concerns durable loop alerts and pause policy. This JIT does not implement or imply either.
@@ -30,14 +30,14 @@ When the configured local System One provider falls back to hosted Jev, or the f
 One JSON object per completed fallback chain, with a schema version and UTC timestamp. The entry may contain:
 
 - an opaque request identifier and simulation logical time, if available without opening a database;
-- ordered attempts with provider code, a model identifier normalized against a strict known-model allow-list (otherwise `unknown`), typed outcome, allow-listed error category, elapsed milliseconds, and token counts;
+- ordered attempts with provider code, a model identifier normalized against a strict known-model allow-list (otherwise `unknown`), typed outcome and its normalized category, elapsed milliseconds, and token counts;
 - winner provider/model on success, plus an outcome flag distinguishing fallback answered from fallback chain failed;
 - option count and a safe selected-option summary derived only by matching the selected option ID against the packet's typed option list, then mapping that option type to a fixed generic label; never serialize the packet's free-form label, kind string, ID, or reason;
 - record truncation/normalization flags where applicable.
 
-Bound every string and collection, serialize compact JSON, and cap each line at 8 KiB. Missing or malformed optional fields become `unknown`; they must not trigger logging of raw values. Do not include run ID, person ID/name, packet text, provider error messages, probabilities, or secret-bearing configuration.
+Bound every string and collection, serialize compact JSON, and cap each line at 8 KiB. Missing or malformed optional fields become fixed allow-listed values (`unknown` for model/provider identifiers and `unavailable` for outcomes); they must not trigger logging of raw values. Do not include run ID, person ID/name, packet text, provider error messages, probabilities, or secret-bearing configuration.
 
-The writer is best-effort: filesystem, serialization, permission, or rotation errors are caught and sent to the ordinary application logger as a fixed generic warning. Never log the exception text or diagnostic payload in that warning. The original provider result/error is returned unchanged.
+The writer is best-effort: filesystem, serialization, permission, or rotation errors are caught and reported by the background worker as a fixed generic warning. Queue saturation drops records and signals the same coalesced warning. Never log the exception text or diagnostic payload. No file or warning-handler I/O may delay the provider result or error.
 
 ## Storage and inspection
 
