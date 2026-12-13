@@ -1,4 +1,6 @@
-# Stage 3 unforced route baseline plan
+# Stage 3 unforced route baseline plan (historical execution record)
+
+> **Status:** This is the original JIT for the preserved Run 1. Its base, setup instructions, provider details and run interfaces are historical and must not be used for another execution. Continue only from the separately reviewed `.agents/plans/version-two/03a-route-baseline-context-fit.md`, refreshed to current `origin/main`. Run 1 and its database remain preserved and must not be retried or used to pass the route gate.
 
 > **For agentic workers:** Use the `manual` execution lane after plan review and resource preflight. Steps use checkbox syntax for tracking.
 
@@ -33,6 +35,15 @@ At planning base `adca6b0fd41be62782d20355ce799464caa28aca`, `world/engine.py` r
 ## Review Focus
 
 - The worktree or API points to a non-isolated database; fail before creating a run.
+
+## Execution record (2026-12-13)
+
+- The reviewed source branch was `7c3278dc0d7f3cfb01399ee7764eb269455562da`, based on `main@adca6b0fd41be62782d20355ce799464caa28aca`. After the run stopped, the planning branch merged `main@ad1a5b431e4a8a7c876daaed7988e70d15b89317`, including PR #129's bounded event-history API. Run 1 continues to use the recorded source SHA; the API process and database have not been migrated, restarted or cleared after the stop.
+- Stage3 DB `survival_simulator_wt_48d80f6832b759d5`, run 1, scenario `storm_hotel`, 100 people, seed `20261213`, provider `system_one`, start 64800. Run stopped incomplete at sim65032, boundary 15, revision114, with one failed and three pending decisions. Controller returned HTTP 502, performed its one read-only inspection, and did not retry. Preserve the run and DB; do not execute the route aggregate SQL against this partial interval or use partial route counts to pass Stage3.
+- Read-only provider evidence: 153 System One answered attempts, one `local_context_limit`, and one Jev `authentication`/unavailable attempt. The failed frozen choice had 11 options and a client-side estimate of 16,620 tokens against a 16,384-token context and one output reserve, 237 over the limit. It was rejected before submission to Ollama, so no endpoint usage count exists for that packet. A compact-whitespace probe measured 12,659 only in the client estimator; it did not alter the request sent to Ollama and is not an approved solution. The successful System One path checks returned `input_tokens` against the pinned client estimator. One earlier empty-prompt `/api/generate` preload attempt was rejected because d1 does not support generate; it returned no text and `/api/ps` remained empty. This was a setup mistake, not a successful generation. Later standard run resolves used typed d1 `/v1/systemone` decisions. No `/api/chat` call was made.
+- `fallback_ready=false`; the Jev configuration failed before hosted HTTP request creation, so outbound hosted requests were zero. The diagnostic writer reconciliation after its five-second opportunity was expected1/recorded1/missing0; the one sanitized record classified `jev_fallback_failed` with cause `context_limit` and `truncated=false`. Captured API stdout was empty; captured stderr had no error, warning, traceback, fallback or Jev markers.
+- Run receipt: `Z:/_agent-scratch/survival-simulator/stage3-route-baseline-20261213/run-receipt.json`, SHA256 `0e72ae485ac3adfefc035c9dc573dcd22b269146b775f6331b2b891f0375bbf5`. Monitor: `run-monitor.jsonl`; controller source in scratch SHA256 `3836E6BD7FE92EAD5170087F79C702CD88303E4A6C0CB4733C04C0392CDD4CF3` passed fresh exact review before resume. The actual MySQL thread/AIO settings were read4/write4/native-AIO1; this is a worktree-local startup deviation and supports no performance claim.
+- Stage 3 route feasibility remains pending. Do not edit the roadmap or feature-map disposition from this incomplete run. The next bounded JIT is `.agents/plans/version-two/03a-route-baseline-context-fit.md`; it must use a fresh DB/run only after the context blocker is resolved through a separately reviewed change, preserve all frozen person-specific facts and options, and use current-main run-history interfaces for bounded telemetry.
 - The endpoint/model identity is uncertain or Stage 3 already has a resolve request in flight; stop and reconcile status. Never load a second copy or change shared server settings for this run.
 - Controller confuses a fresh provider claim with a settled decision and duplicates a request; poll once and stop on uncertain ownership.
 - The run is incomplete, below 100 people, uses the wrong provider/seed/config, or does not reach sim `151200`; it cannot pass the route gate.
