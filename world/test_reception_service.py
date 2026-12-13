@@ -1571,6 +1571,107 @@ class ReceptionServiceJourneyTests(TestCase):
                 causal_event=allocation.causal_event,
             )
 
+    def test_reception_can_offer_a_room_after_its_owner_releases_the_grant(self):
+        start = 8 * 3_600
+        run = Run.objects.create(seed=202612132, simulation_time=start, provider="scripted")
+        reception = Location.objects.create(
+            run=run, code="reception", name="Reception", x=0, y=0,
+            access_roles=["guest", "staff"],
+        )
+        lobby = Location.objects.create(
+            run=run, code="lobby", name="Lobby", x=10, y=0,
+            access_roles=["guest", "staff"],
+        )
+        room = Location.objects.create(
+            run=run, code="staff-bedroom-1", name="Staff bedroom", x=20, y=0,
+            activities=["sleep"], capacities={"sleep": 1}, access_roles=["staff"],
+            party_code="", setting="private", occupant_capacity=1, sleeping_capacity=1,
+        )
+        manager = Person.objects.create(
+            run=run, code="manager", name="Manager", role=Person.Role.STAFF,
+            job_code=StaffJobName.HOTEL_MANAGER.value,
+            staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
+            age=40, gender="female", location=lobby, fatigue=0.2,
+        )
+        receptionist = Person.objects.create(
+            run=run, code="receptionist", name="Receptionist", role=Person.Role.STAFF,
+            job_code=StaffJobName.RECEPTIONIST.value,
+            staff_schedule_code=StaffScheduleName.DAY_RECEPTIONIST.value,
+            supervisor=manager, age=32, gender="male", location=reception,
+        )
+        requester = Person.objects.create(
+            run=run, code="security-night", name="Night Security", role=Person.Role.STAFF,
+            job_code=StaffJobName.SECURITY_OFFICER.value,
+            staff_schedule_code=StaffScheduleName.OVERNIGHT_SECURITY.value,
+            supervisor=manager, age=30, gender="nonbinary", location=reception,
+            known_location_codes=["reception"], fatigue=0.8,
+        )
+        allocation_event = WorldEvent.objects.create(
+            run=run, sequence=1, simulation_time=start - 600,
+            kind="staff_room_accepted", actors=[manager.code], location=room,
+            payload={"room_code": room.code, "outcome": "allocated"},
+        )
+        allocation = StaffRoomAllocation.objects.create(
+            run=run, person=manager, room=room, allocated_at=start - 600,
+            causal_event=allocation_event,
+        )
+
+        release_boundary = freeze_decisions(run, person_codes=[manager.code])
+        release_decision = release_boundary.decisions.get(person=manager)
+        release_option = next(option for option in release_decision.packet["options"]
+                              if option.get("kind") == "staff_room_release")
+        release_decision.answer = {"option_id": release_option["id"]}
+        release_decision.status = DecisionRequest.Status.ANSWERED
+        release_decision.save(update_fields=["answer", "status"])
+        _apply_boundary(release_boundary.pk)
+
+        policy_event = WorldEvent.objects.create(
+            run=run, sequence=run.events.aggregate(value=Max("sequence"))["value"] + 1,
+            simulation_time=start, kind="staff_accommodation_policy_provided",
+            actors=[requester.code], location=reception,
+            payload={"service": "staff_accommodation", "location_code": "reception"},
+        )
+        Evidence.objects.create(
+            run=run, owner=requester, event=policy_event,
+            subject_kind="world", subject_code="hotel", predicate="staff_accommodation_policy",
+            value={"service": "staff_accommodation", "location_code": "reception"},
+            kind="reported", source="hotel_staff_accommodation_policy",
+            learned_at=start, effective_at=start,
+        )
+        inquiry = ReceptionInquiryNeed.objects.create(
+            run=run, requester=requester, code="second-staff-accommodation-inquiry",
+            question_code="staff_accommodation", trigger_event=policy_event, created_at=start,
+        )
+        task = StaffTask.objects.create(
+            run=run, code="second-staff-room-service-task",
+            template_code=StaffWorkName.RECEPTION_SERVICE.value,
+            status=StaffTask.Status.CLAIMED, target=reception, available_at=start,
+            expires_at=start + 900, owner=receptionist, causal_event=policy_event,
+        )
+        request = ReceptionServiceRequest.objects.create(
+            run=run, inquiry=inquiry, code="second-staff-room-service-request", sequence=1,
+            queued_at=start - 30, deadline_at=start + 600,
+            status=ReceptionServiceRequest.Status.IN_SERVICE, service_task=task,
+            service_started_at=start, causal_event=policy_event,
+        )
+        Activity.objects.create(
+            run=run, person=receptionist, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.RECEPTION_SERVICE.value, staff_task=task,
+            status=Activity.Status.RUNNING, origin=reception, target=reception, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=1, started_at=start,
+            due_at=start + 30, duration_seconds=30, remaining_seconds=30,
+            open_token=receptionist.code,
+        )
+
+        advance_run(run)
+
+        request.refresh_from_db()
+        offer = StaffRoomOffer.objects.get(request=request)
+        self.assertEqual(request.status, ReceptionServiceRequest.Status.DELIVERED)
+        self.assertEqual(request.response["result"], "room_offered")
+        self.assertEqual(request.response["room_code"], room.code)
+        self.assertEqual(offer.owner_id, requester.pk)
+
     def test_owner_can_leave_and_reenter_behind_a_new_queue_arrival(self):
         run = create_storm_hotel_run(person_count=13, seed=202612123, provider='scripted',
                                      scenario=INJECTED_RECEPTION_INQUIRY_SCENARIO)

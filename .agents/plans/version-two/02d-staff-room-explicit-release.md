@@ -64,3 +64,8 @@ Applying the choice atomically removes the active grant and emits a source-linke
 - [x] Prior exact-main JIT review passed at `a368043` against `2195b3e0` after PR #156; review covered internal sleep derivation, packet round trip, owner privacy and project-scoped setup/cleanup.
 - [x] Refresh current main to `eefe83fd`, obtain fresh exact-main JIT review at `b3f06f26`, and confirm Stage 7's service serializer edit is disjoint from `_person_state` and `_apply_boundary`.
 - [x] Refresh JIT and obtain final exact-main review against `2ac58729` after PR #157, including the resolved Session 1 source-scope check.
+- [x] Add service-backed owner privacy, grant-generation, running-sleep and no-wakeup tests before service implementation; mutation-check the generation and actual reception-reoffer behavior.
+- [x] Implement owner grant/sleep derivation and exact live-state release validation without a schema migration.
+- [x] Verify owner-only causal event/evidence, no automatic redecision, cross-run cause rejection, and later room reoffer through the existing reception service path.
+- [x] Run the focused MySQL suite, migration autodetection, py_compile and diff-check on the isolated worktree.
+- [ ] Refresh the branch onto latest main, run final post-rebase focused checks, then obtain exact-head code review and green required checks before PR merge.

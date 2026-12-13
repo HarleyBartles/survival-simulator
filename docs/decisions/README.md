@@ -51,7 +51,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0041](0041-party-table-joining.md) | Temporarily join restaurant two-tops for an accepted party | Accepted; amends 0039 |
 | [0042](0042-exclusive-staff-room-allocation-and-sleep.md) | Allocate exclusive staff rooms through informed reception requests and allow off-duty sleep | Accepted; amends 0035 and 0036; records passive finite offer expiry |
 | [0043](0043-per-run-schedules-and-observation-windows.md) | Persist per-run schedules and observation windows | Accepted; amends 0003 |
-| [0044](0044-voluntary-staff-room-release.md) | Let staff voluntarily release an exclusive room they no longer need | Proposed; amends 0042 |
+| [0044](0044-voluntary-staff-room-release.md) | Let staff voluntarily release an exclusive room they no longer need | Accepted; amends 0042 |
 
 ## Writing and changing decisions
 

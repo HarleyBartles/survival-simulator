@@ -13,6 +13,7 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInter
                          MealRequestStatusName, MealServiceEventName, MealWindowName,
                          TraitName,
                          DecisionOption, DecisionPacket, MealSeatWaitOption, PressureDeferralOption,
+                         StaffRoomReleaseOption,
                          StaffDutyStateName,
                          StaffJobName, StaffScheduleName, StaffWorkCommitmentName,
                          RoomVisitAccessActionName, RoomVisitAccessOption, RoomVisitEventName,
@@ -31,10 +32,10 @@ from world.knowledge import (ActivityExperienceOutcome, EvidenceKind, EvidencePr
 from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence, Location,
                           MealPreparation, MealRequest, Person, RestaurantTable,
                           RestaurantTableClaim, RoomVisitRequest, RoomVisitResponse,
-                          Run, StaffTask,
+                          Run, StaffRoomAllocation, StaffTask,
                           StaffTaskResponse, StaffWorkOffer, StaffWorkOfferCooldown, WorldEvent)
 from world.provider_catalog import ProviderAttemptOutcome
-from world.services import (_apply_boundary, _assign_meal_preparations, _snapshot, advance_run, create_run,
+from world.services import (_apply_boundary, _assign_meal_preparations, _person_state, _snapshot, advance_run, create_run,
                              create_room_visit_request, freeze_decisions, resolve_decisions,
                              DECISION_CLAIM_LEASE, OPEN_ACTIVITY_STATUSES,
                              route_between, serialize_person, _adjacency,
@@ -3881,3 +3882,168 @@ class StaffWorkOpportunityTests(TestCase):
             Activity.objects.filter(run=run, status=Activity.Status.RUNNING).count(),
             before["running_activity_count"],
         )
+
+
+class StaffRoomReleasePersistenceTests(TestCase):
+    def _run_and_grant(self, *, owner_code="staff-cook-3", room_index=0):
+        run = create_storm_hotel_run(person_count=12, seed=202612130, provider="scripted")
+        owner = run.people.get(code=owner_code)
+        lobby = run.locations.get(code="lobby")
+        rooms = [room for room in run.locations.filter(sleeping_capacity__isnull=False).order_by("code")
+                 if Person.Role.STAFF.value in room.access_roles and room.code != lobby.code]
+        room = rooms[room_index]
+        owner.location = lobby
+        owner.fatigue = 0.2
+        owner.save(update_fields=["location", "fatigue"])
+        event_sequence = run.events.aggregate(value=Max("sequence"))["value"] + 1
+        allocation_event = WorldEvent.objects.create(
+            run=run, sequence=event_sequence, simulation_time=run.simulation_time,
+            kind="staff_room_accepted", actors=[owner.code], location=lobby,
+            payload={"room_code": room.code, "outcome": "allocated"},
+        )
+        grant = StaffRoomAllocation.objects.create(
+            run=run, person=owner, room=room, allocated_at=run.simulation_time,
+            causal_event=allocation_event,
+        )
+        return run, owner, room, grant
+
+    @staticmethod
+    def _choose_release(run, owner):
+        boundary = freeze_decisions(run, person_codes=[owner.code])
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        option = next(option for option in packet.options
+                      if isinstance(option, StaffRoomReleaseOption))
+        request.answer = {"option_id": option.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+        return boundary, request, option
+
+    def test_person_state_loads_only_owners_grant_and_derives_running_sleep(self):
+        run, owner, room, grant = self._run_and_grant()
+        other = run.people.get(code="staff-cook-4")
+        _other_room = [location for location in run.locations.filter(sleeping_capacity__isnull=False)
+                       if Person.Role.STAFF.value in location.access_roles
+                       and location.code not in {room.code, "lobby"}][0]
+        other_event = WorldEvent.objects.create(
+            run=run, sequence=run.events.aggregate(value=Max("sequence"))["value"] + 1,
+            simulation_time=run.simulation_time, kind="staff_room_accepted",
+            actors=[other.code], location=other.location,
+            payload={"room_code": _other_room.code, "outcome": "allocated"},
+        )
+        other_grant = StaffRoomAllocation.objects.create(
+            run=run, person=other, room=_other_room, allocated_at=run.simulation_time,
+            causal_event=other_event,
+        )
+
+        state = _person_state(owner)
+        self.assertEqual(state.personal_room_code, room.code)
+        self.assertEqual(state.personal_room_allocation_event_sequence, grant.causal_event.sequence)
+        self.assertFalse(state.is_asleep)
+        self.assertNotEqual(state.personal_room_allocation_event_sequence,
+                            other_grant.causal_event.sequence)
+
+        boundary = freeze_decisions(run, person_codes=[owner.code])
+        owner_packet = DecisionPacket.model_validate(boundary.decisions.get(person=owner).packet)
+        release_options = [item for item in owner_packet.options
+                           if isinstance(item, StaffRoomReleaseOption)]
+        self.assertEqual([(item.room_code, item.allocation_event_sequence) for item in release_options],
+                         [(room.code, grant.causal_event.sequence)])
+        self.assertEqual(owner_packet.person.personal_room_code, room.code)
+        self.assertNotEqual(owner_packet.person.personal_room_code, _other_room.code)
+
+        sleep = Activity.objects.create(
+            run=run, person=owner, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.SLEEP.value, status=Activity.Status.RUNNING,
+            origin=room, target=room, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=900,
+            started_at=run.simulation_time, due_at=run.simulation_time + 3600,
+            duration_seconds=3600, remaining_seconds=3600, open_token=owner.code,
+        )
+        self.assertTrue(_person_state(owner, activity=sleep).is_asleep)
+        sleep.status = Activity.Status.QUEUED
+        self.assertFalse(_person_state(owner, activity=sleep).is_asleep)
+
+    def test_release_removes_only_exact_grant_and_records_owner_only_causal_outcome(self):
+        run, owner, room, grant = self._run_and_grant()
+        other = run.people.get(code="staff-cook-4")
+        other_room = [location for location in run.locations.filter(sleeping_capacity__isnull=False)
+                      if Person.Role.STAFF.value in location.access_roles
+                      and location.code not in {room.code, "lobby"}][0]
+        other_event = WorldEvent.objects.create(
+            run=run, sequence=run.events.aggregate(value=Max("sequence"))["value"] + 1,
+            simulation_time=run.simulation_time, kind="staff_room_accepted",
+            actors=[other.code], location=other.location,
+            payload={"room_code": other_room.code, "outcome": "allocated"},
+        )
+        other_grant = StaffRoomAllocation.objects.create(
+            run=run, person=other, room=other_room, allocated_at=run.simulation_time,
+            causal_event=other_event,
+        )
+        boundary, request, option = self._choose_release(run, owner)
+
+        _apply_boundary(boundary.pk)
+
+        self.assertFalse(StaffRoomAllocation.objects.filter(pk=grant.pk).exists())
+        self.assertTrue(StaffRoomAllocation.objects.filter(pk=other_grant.pk).exists())
+        release_events = run.events.filter(kind="staff_room_released")
+        self.assertEqual(release_events.count(), 1)
+        event = release_events.get()
+        self.assertEqual(event.actors, [owner.code])
+        self.assertEqual(event.causal_event_sequence, grant.causal_event.sequence)
+        self.assertEqual(event.causal_decision_id, request.pk)
+        self.assertEqual(event.payload, {"option_id": option.id, "label": option.label,
+                                         "prior_intention": None, "reason": option.reason,
+                                         "room_code": room.code, "outcome": "room_released"})
+        evidence = Evidence.objects.get(event=event, owner=owner,
+                                        predicate=EvidencePredicate.STAFF_ACCOMMODATION_OUTCOME.value)
+        self.assertEqual(evidence.value, {"outcome": "room_released", "room_code": room.code})
+        self.assertEqual(evidence.kind, EvidenceKind.EXPERIENCED.value)
+        self.assertFalse(Evidence.objects.filter(event=event, owner=other).exists())
+        self.assertEqual(DecisionRequest.objects.filter(boundary__run=run, person=owner).count(), 1)
+        self.assertFalse(DecisionRequest.objects.filter(boundary__run=run, person=other).exists())
+
+    def test_stale_generation_rejects_frozen_release(self):
+        run, owner, room, grant = self._run_and_grant()
+        boundary, _request, _option = self._choose_release(run, owner)
+        replacement_event = WorldEvent.objects.create(
+            run=run, sequence=run.events.aggregate(value=Max("sequence"))["value"] + 1,
+            simulation_time=run.simulation_time, kind="staff_room_accepted",
+            actors=[owner.code], location=owner.location,
+            payload={"room_code": room.code, "outcome": "allocated"},
+        )
+        grant.causal_event = replacement_event
+        grant.save(update_fields=["causal_event"])
+
+        with self.assertRaises(DecisionError):
+            _apply_boundary(boundary.pk)
+        self.assertTrue(StaffRoomAllocation.objects.filter(pk=grant.pk).exists())
+        self.assertFalse(run.events.filter(kind="staff_room_released").exists())
+
+    def test_cross_run_allocation_cause_rejects_release(self):
+        run, owner, _room, grant = self._run_and_grant()
+        other_run = create_storm_hotel_run(person_count=12, seed=202612131, provider="scripted")
+        grant.causal_event = other_run.events.order_by("sequence").first()
+        grant.save(update_fields=["causal_event"])
+        boundary, _request, _option = self._choose_release(run, owner)
+
+        with self.assertRaises(DecisionError):
+            _apply_boundary(boundary.pk)
+        self.assertTrue(StaffRoomAllocation.objects.filter(pk=grant.pk).exists())
+        self.assertFalse(run.events.filter(kind="staff_room_released").exists())
+
+    def test_new_running_sleep_rejects_frozen_release_without_waking_owner(self):
+        run, owner, room, grant = self._run_and_grant()
+        boundary, _request, _option = self._choose_release(run, owner)
+        sleep = Activity.objects.create(
+            run=run, person=owner, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.SLEEP.value, status=Activity.Status.RUNNING,
+            origin=room, target=room, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=901,
+            started_at=run.simulation_time, due_at=run.simulation_time + 3600,
+            duration_seconds=3600, remaining_seconds=3600, open_token=owner.code,
+        )
+        with self.assertRaises(DecisionError):
+            _apply_boundary(boundary.pk)
+        self.assertTrue(StaffRoomAllocation.objects.filter(pk=grant.pk).exists())
+        self.assertEqual(sleep.status, Activity.Status.RUNNING)

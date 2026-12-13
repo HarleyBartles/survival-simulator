@@ -7,7 +7,7 @@
 
 ## Context
 
-ADR-0042 grants a spare room exclusively to one staff member for the run. A temporary departure does not release the room. This protects personal use but can keep a room reserved after its owner has slept and no longer needs it. Stage 2's roadmap includes explicit release as later work. The release must preserve the owner's agency and must not imply room sharing, transfer, or awareness by other people.
+ADR-0042 grants a spare room exclusively to one staff member for the run. A temporary departure does not release the room. This protects personal use but can keep a room reserved after its owner has slept and no longer needs it. Stage 2's roadmap identifies explicit release as follow-on work. The release must preserve the owner's agency and must not imply room sharing, transfer, or awareness by other people.
 
 ## Options considered
 
@@ -21,7 +21,7 @@ A staff member may choose to release only their own active, exclusive staff-room
 
 Applying release atomically ends the current grant and records a source-linked `staff_room_released` event. The owner alone receives personal `room_released` outcome evidence. The owner's former room becomes eligible for a later reception offer only after it is otherwise unallocated and physically available under existing rules. Release does not notify or wake another person, create an offer automatically, or transfer the grant. A former owner who later again meets the current request criteria may use the existing reception flow to request accommodation.
 
-This decision does not allow two people to share one room, shorten another person's occupancy, release an assigned guest room, or add handover, alarms, channels, or time-sharing. The current released implementation remains run-long until this behavior is implemented.
+This decision does not allow two people to share one room, shorten another person's occupancy, release an assigned guest room, or add handover, alarms, channels, or time-sharing. The active-grant row is deleted on release; its source-linked event and owner-only Evidence preserve the outcome.
 
 ## Consequences
 
