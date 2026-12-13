@@ -917,11 +917,16 @@ class MealServicePersistenceTests(TestCase):
             owner=cook, causal_event=self.event,
         )
         slot = self.run.meal_cook_slots.get(cook=cook, slot_number=1)
+        table = RestaurantTable.objects.filter(run=self.run).order_by("seat_capacity", "code").first()
+        table_claim = RestaurantTableClaim.objects.create(
+            run=self.run, table=table, cohort_code=f"solo-{self.activity.pk}",
+            active_table_code=table.code, claimed_at=self.run.simulation_time,
+        )
         request = MealRequest.objects.create(
             run=self.run, person=guest, activity=self.activity, service_location=self.location,
             service_window=MealWindowName.DINNER.value, requested_at=self.run.simulation_time,
             sequence=1, status=MealRequestStatusName.PREPARING.value,
-            causal_event=self.event,
+            causal_event=self.event, table_claim=table_claim,
         )
         preparation = MealPreparation.objects.create(
             run=self.run, code="meal-preparation-reconstruction-test", sequence=1,

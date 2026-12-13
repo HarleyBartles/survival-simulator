@@ -1284,11 +1284,38 @@ def _snapshot(run):
     } for item in PartyMealPlan.objects.filter(
         run=run, status=PartyMealPlan.Status.PENDING, opening_at__gte=run.simulation_time,
     ).order_by("opening_at", "code"))
+    frozen_plans = list(PartyMealPlan.objects.filter(
+        run=run, status__in=(PartyMealPlan.Status.PENDING, PartyMealPlan.Status.FROZEN),
+    ).select_related("initiator").prefetch_related("invitations__recipient").order_by("code"))
+    party_meal_cohorts = []
+    for item in frozen_plans:
+        member_ids = sorted({item.initiator.code, *(
+            invitation.recipient.code for invitation in item.invitations.all()
+            if invitation.status == PartyMealInvitation.Status.ACCEPTED
+        )})
+        if (item.status == PartyMealPlan.Status.PENDING and len(member_ids) == 1):
+            continue
+        party_meal_cohorts.append({
+            "plan_code": item.code,
+            "service_window": item.service_window,
+            "opening_at": item.opening_at,
+            "cutoff_at": item.cohort_cutoff_at,
+            "member_ids": member_ids,
+        })
+    party_cohort_codes = {f"party-plan-{item['plan_code']}" for item in party_meal_cohorts}
+    active_claim_cohorts = set(run.restaurant_table_claims.filter(
+        released_at__isnull=True,
+    ).values_list("cohort_code", flat=True))
+    cohort_request_activity_ids = list(MealRequest.objects.filter(
+        run=run, table_claim__cohort_code__in=party_cohort_codes | active_claim_cohorts,
+    ).values_list("activity_id", flat=True))
+    snapshot_meal_activity_ids = sorted({item.id for item in active} | set(cohort_request_activity_ids))
     return {
         "simulation_time": run.simulation_time,
         "meal_slot_capacity": run.meal_slot_capacity,
         "meal_preparation_seconds": run.meal_preparation_seconds,
         "scenario_events": scenario_events,
+        "party_meal_cohorts": party_meal_cohorts,
         "restaurant_meal_service_unavailable_at": restaurant_meal_service_unavailable_at,
         "people": [{"id": person.code, "role": person.role, "job_code": person.job_code,
                     "party_code": person.party_code or None,
@@ -1329,7 +1356,9 @@ def _snapshot(run):
                         "started_at": item.started_at, "due_at": item.due_at}
                        for item in active],
         "meal_requests": [{"activity_id": item.activity_id,
+                           "person_id": item.person.code,
                            "status": item.status,
+                           "activity_status": item.activity.status,
                            "service_window": item.service_window,
                            "service_location_code": item.service_location.code,
                            "table_code": item.table_claim.table.code if item.table_claim_id else None,
@@ -1338,7 +1367,7 @@ def _snapshot(run):
                            "preparation_id": (item.preparation.code
                                               if hasattr(item, "preparation") else None)}
                           for item in run.meal_requests.filter(
-                              activity_id__in=[activity.id for activity in active],
+                              activity_id__in=snapshot_meal_activity_ids,
                           ).select_related("service_location", "table_claim__table").order_by("sequence")],
         "meal_preparations": [{
             "id": item.code, "sequence": item.sequence, "task_id": item.task.code,
@@ -3803,7 +3832,13 @@ def advance_run(run):
     if boundary and boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
         raise DecisionError("decision_pending", "Resolve the frozen decision boundary before advancing")
     source_revision = run.revision
-    result = advance_to_next_boundary(_snapshot(run))
+    engine_snapshot = _snapshot(run)
+    source_activity_arrivals = {
+        item["id"]: item.get("resource_requested_at") for item in engine_snapshot["activities"]
+    }
+    source_activity_snapshots = {item["id"]: item for item in engine_snapshot["activities"]}
+    source_person_locations = {item["id"]: item["location_id"] for item in engine_snapshot["people"]}
+    result = advance_to_next_boundary(engine_snapshot)
     provider_work = None
     if _advance_has_notice_provider_work(run, result):
         provider_work, cached_result = _claim_advance_provider_work(run, source_revision)
@@ -4117,6 +4152,63 @@ def advance_run(run):
             plan.status = PartyMealPlan.Status.FROZEN if accepted else PartyMealPlan.Status.EXPIRED
             plan.opened_event = opening_event
             plan.save(update_fields=["status", "opened_event"])
+        for item in result["events"]:
+            if item["kind"] != MealServiceEventName.COHORT_CUTOFF_SET.value:
+                continue
+            plan = PartyMealPlan.objects.select_for_update().filter(
+                run=current_run, code=item.get("plan_code"),
+                status__in=(PartyMealPlan.Status.PENDING, PartyMealPlan.Status.FROZEN),
+                service_window=item.get("service_window"),
+            ).select_related("initiator").first()
+            cutoff = item.get("cutoff_at")
+            arrival_at = item.get("arrival_at")
+            source_person_code = item.get("source_person_id")
+            try:
+                source_activity_id = int(item.get("source_activity_id"))
+            except (TypeError, ValueError):
+                source_activity_id = None
+            source_activity = (Activity.objects.select_for_update().select_related("person", "target").filter(
+                run=current_run, pk=source_activity_id,
+            ).first() if source_activity_id is not None else None)
+            accepted_member_codes = ({plan.initiator.code} | set(plan.invitations.filter(
+                status=PartyMealInvitation.Status.ACCEPTED,
+            ).values_list("recipient__code", flat=True)) if plan is not None else set())
+            expected_cutoff = None
+            if plan is not None and type(arrival_at) is int:
+                expected_cutoff = (plan.opening_at + 300 if arrival_at <= plan.opening_at
+                                   else arrival_at + 300)
+            source_arrival_at = source_activity_arrivals.get(source_activity_id)
+            if source_arrival_at is None and source_activity_id in source_activity_snapshots:
+                source_snapshot = source_activity_snapshots[source_activity_id]
+                route_arrival = next((event for event in result["events"]
+                                      if event.get("kind") == "person_arrived"
+                                      and str(event.get("activity_id")) == str(source_activity_id)
+                                      and event.get("location_id") == source_snapshot["target_location_id"]),
+                                     None)
+                if route_arrival is not None:
+                    source_arrival_at = route_arrival["time"]
+                elif (source_person_locations.get(source_snapshot["person_id"])
+                      == source_snapshot["target_location_id"]
+                      and source_snapshot["route_index"] >= len(source_snapshot["route"])):
+                    source_arrival_at = run.simulation_time
+            if (plan is None or type(cutoff) is not int or cutoff < plan.opening_at
+                    or source_activity is None
+                    or source_activity.person.code != source_person_code
+                    or source_person_code not in accepted_member_codes
+                    or source_activity.activity_code != ActivityName.EAT.value
+                    or source_arrival_at is None
+                    or source_arrival_at != arrival_at
+                    or source_activity.target.code != "restaurant"
+                    or source_activity.service_window_code != plan.service_window
+                    or expected_cutoff != cutoff):
+                raise DecisionError("invalid_party_meal_cutoff",
+                                    "A cohort cutoff must match an accepted member's meal arrival and plan opening")
+            if plan.cohort_cutoff_at not in (None, cutoff):
+                raise DecisionError("party_meal_cutoff_conflict",
+                                    "A frozen party meal cohort cannot change its recorded cutoff")
+            if plan.cohort_cutoff_at is None:
+                plan.cohort_cutoff_at = cutoff
+                plan.save(update_fields=["cohort_cutoff_at"])
         for item in result["events"]:
             if item["kind"] != ScenarioEventName.RECEPTION_INQUIRY_PROMPT.value:
                 continue
@@ -4582,18 +4674,22 @@ def advance_run(run):
                 status=MealRequestStatusName.READY.value,
                 table_claim__isnull=False,
             ).select_related("table_claim"))
-            for meal_request in completed_requests:
-                claim = meal_request.table_claim
-                remaining = claim.meal_requests.exclude(
+            completed_cohort_codes = {item.table_claim.cohort_code for item in completed_requests}
+            for cohort_code in sorted(completed_cohort_codes):
+                claims = list(RestaurantTableClaim.objects.select_for_update().filter(
+                    run=current_run, cohort_code=cohort_code, released_at__isnull=True,
+                ))
+                remaining = MealRequest.objects.filter(table_claim__in=claims).exclude(
                     activity_id__in=completed_meal_activity_ids,
                 ).exclude(status=MealRequestStatusName.SERVED.value).exists()
-                if not remaining and claim.released_at is None:
+                if claims and not remaining:
                     completed_event = next(item for item in result["events"]
-                                           if item.get("activity_id") == meal_request.activity_id
+                                           if item.get("activity_id") in completed_meal_activity_ids
                                            and item["kind"] == ActivityEventName.COMPLETED.value)
-                    claim.released_at = completed_event["time"]
-                    claim.active_table_code = None
-                    claim.save(update_fields=["released_at", "active_table_code"])
+                    for claim in claims:
+                        claim.released_at = completed_event["time"]
+                        claim.active_table_code = None
+                        claim.save(update_fields=["released_at", "active_table_code"])
 
         meal_order_items = [item for item in result["events"]
                             if item["kind"] == MealServiceEventName.ORDER_PLACED.value]
@@ -4650,7 +4746,7 @@ def advance_run(run):
                         raise DecisionError("invalid_restaurant_table_claim",
                                             "A restaurant order must identify a configured table and cohort")
                     claim, _ = RestaurantTableClaim.objects.get_or_create(
-                        run=current_run, cohort_code=cohort_code,
+                        run=current_run, cohort_code=cohort_code, table=table,
                         defaults={"table": table, "active_table_code": table.code,
                                   "claimed_at": item["seat_claimed_at"]},
                     )
@@ -4708,13 +4804,18 @@ def advance_run(run):
                         meal_request.served_at = item["time"]
                         meal_request.save(update_fields=["status", "served_at"])
                         table_claim = meal_request.table_claim
-                        if (table_claim is not None and table_claim.released_at is None
-                                and not table_claim.meal_requests.exclude(
-                                    status=MealRequestStatusName.SERVED.value,
-                                ).exists()):
-                            table_claim.released_at = item["time"]
-                            table_claim.active_table_code = None
-                            table_claim.save(update_fields=["released_at", "active_table_code"])
+                        if table_claim is not None:
+                            cohort_claims = list(RestaurantTableClaim.objects.select_for_update().filter(
+                                run=current_run, cohort_code=table_claim.cohort_code,
+                                released_at__isnull=True,
+                            ))
+                            if (cohort_claims and not MealRequest.objects.filter(
+                                    table_claim__in=cohort_claims,
+                            ).exclude(status=MealRequestStatusName.SERVED.value).exists()):
+                                for cohort_claim in cohort_claims:
+                                    cohort_claim.released_at = item["time"]
+                                    cohort_claim.active_table_code = None
+                                    cohort_claim.save(update_fields=["released_at", "active_table_code"])
                         source = next((event for event in persisted_boundary_events.values()
                                        if event.kind == ActivityEventName.COMPLETED.value
                                        and str(event.payload.get("activity_id")) == str(activity.pk)), None)
