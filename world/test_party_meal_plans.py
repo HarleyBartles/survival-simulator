@@ -9,6 +9,7 @@ from world.codex import (ActivityKindName, ActivityName, ActivityStageName,
 from world.models import (Activity, DecisionRequest as DecisionRequestModel, Evidence, MealRequest,
                           PartyMealInvitation, PartyMealPlan, Person, RestaurantTable,
                           RestaurantTableClaim, WorldEvent)
+from world.run_schedule import resolve_run_schedule
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import LIVE_START
 from world.services import (_apply_boundary, _snapshot, advance_run, freeze_decisions,
@@ -62,6 +63,33 @@ class PartyMealInvitationTests(TestCase):
         self.assertCountEqual(roster.value["member_codes"], [member.code for member in self.party])
         self.assertEqual(schedule.source, "hotel_checkin_information")
         self.assertIn("breakfast", schedule.value)
+
+    def test_shifted_dinner_proposal_targets_same_day_from_live_handoff(self):
+        schedule = resolve_run_schedule({
+            "meal_windows": {"dinner": {"start_seconds": 20 * 3_600,
+                                         "end_seconds": 22 * 3_600}},
+            "staff_breaks": {
+                "overnight_cook_early": {"start_seconds": 22 * 3_600,
+                                         "end_seconds": 23 * 3_600},
+                "overnight_cook_late": {"start_seconds": 23 * 3_600,
+                                        "end_seconds": 24 * 3_600},
+            },
+        })
+        self.run.schedule = schedule.model_dump(mode="json")
+        self.run.save(update_fields=["schedule"])
+        schedule_evidence = Evidence.objects.get(
+            run=self.run, owner=self.initiator, subject_code="hotel",
+            predicate="meal_service_schedule",
+        )
+        schedule_evidence.value["dinner"] = {
+            "opens_at_seconds": 20 * 3_600, "closes_at_seconds": 22 * 3_600,
+        }
+        schedule_evidence.save(update_fields=["value"])
+
+        _, option = self._propose()
+
+        self.assertEqual(option.service_window, MealWindowName.DINNER)
+        self.assertEqual(option.opening_at, 20 * 3_600)
 
     def test_engine_snapshot_keeps_accepted_party_membership_internal_and_carries_cutoff(self):
         self._propose()
