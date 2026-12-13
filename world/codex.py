@@ -99,6 +99,7 @@ class ActivityFailureReason(StrEnum):
     MEAL_WINDOW_CLOSED = "meal_window_closed"
     MEAL_SERVICE_UNAVAILABLE = "meal_service_unavailable"
     ROOM_ASSIGNMENT_CHANGED = "room_assignment_changed"
+    BEDROOM_OCCUPANCY_FULL = "bedroom_occupancy_full"
 
 
 class ActivityInterruptionReasonName(StrEnum):

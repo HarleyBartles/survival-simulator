@@ -11,7 +11,7 @@ from datetime import timedelta
 
 from asgiref.sync import async_to_sync
 from django.db import transaction
-from django.db.models import Count, Exists, F, Max, Min, OuterRef, Prefetch, Window
+from django.db.models import Count, Exists, F, Max, Min, OuterRef, Prefetch, Q, Window
 from django.db.models.functions import DenseRank, RowNumber
 from django.utils import timezone
 from pydantic import ValidationError
@@ -518,6 +518,7 @@ def _location_state(location):
     return {"id": location.code, "name": location.name, "floor": location.floor,
             "x": float(location.x), "y": float(location.y),
             "activities": location.activities, "capacities": location.capacities,
+            "occupant_capacity": location.occupant_capacity,
             "access_roles": location.access_roles or [Person.Role.GUEST, Person.Role.STAFF],
             "known_to_roles": location.known_to_roles,
             "party_code": location.party_code or None, "setting": location.setting,
@@ -1377,6 +1378,35 @@ def _snapshot(run):
     run_schedule_data = run_schedule.model_dump(mode="json")
     observation_start = run.events.filter(kind="observation_window_started").order_by("-sequence").first()
     people = list(run.people.select_related("location", "supervisor").order_by("id"))
+    current_bedroom_people = {
+        person.code: person.location.code for person in people
+        if person.location.sleeping_capacity is not None
+    }
+    latest_bedroom_arrivals = {}
+    if current_bedroom_people:
+        actor_filter = Q()
+        for person_code in current_bedroom_people:
+            actor_filter |= Q(actors__contains=[person_code])
+        for actors, location_code, payload in run.events.filter(
+                kind="person_arrived", location__code__in=set(current_bedroom_people.values()),
+        ).filter(actor_filter).order_by("sequence").values_list(
+                "actors", "location__code", "payload"):
+            activity_id = payload.get("activity_id")
+            if activity_id is None:
+                continue
+            for person_code in actors:
+                if current_bedroom_people.get(person_code) == location_code:
+                    latest_bedroom_arrivals[person_code] = activity_id
+    arrival_activity_ids = set(latest_bedroom_arrivals.values())
+    arrival_activity_kinds = {
+        str(activity_id): kind for activity_id, kind in Activity.objects.filter(
+            run=run, pk__in=arrival_activity_ids,
+        ).values_list("id", "kind")
+    }
+    bedroom_entry_kinds = {
+        person_code: arrival_activity_kinds.get(str(activity_id))
+        for person_code, activity_id in latest_bedroom_arrivals.items()
+    }
     personal_rooms = dict(StaffRoomAllocation.objects.filter(run=run).values_list(
         "person__code", "room__code",
     ))
@@ -1454,6 +1484,7 @@ def _snapshot(run):
         "people": [{"id": person.code, "role": person.role, "job_code": person.job_code,
                     "party_code": person.party_code or None,
                     "personal_room_code": personal_rooms.get(person.code),
+                    "room_entry_activity_kind": bedroom_entry_kinds.get(person.code),
                     "staff_schedule_code": person.staff_schedule_code,
                     "supervisor_id": person.supervisor.code if person.supervisor_id else None,
                     "location_id": person.location.code,
