@@ -40,6 +40,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          StaffTaskOfferExpiryOutcomeName, StaffTaskOfferOption,
                          StaffWorkActionName, StaffWorkEventName, StaffWorkName,
                          StaffWorkCommitmentName,
+                         StaffWorkOfferStatusName,
                          StaffScheduleEventName, StaffWorkStatusName, STAFF_WORK_DEFINITIONS,
                          StaffWorkOption, StaffDutyStateName, StaffScheduleName, ScenarioEventName,
                          NOTICE_CLAIM_BUNDLES, NOTICE_CLAIM_TEXT, NoticeEventName,
@@ -75,7 +76,8 @@ from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, D
                           ReceptionInquiryNeed, ReceptionServiceRequest,
                           Location, Person, RestaurantTable, RestaurantTableClaim,
                           RoomVisitRequest, RoomVisitResponse,
-                          Run, StaffTask, StaffTaskResponse, WorldEvent)
+                          Run, StaffTask, StaffTaskResponse, StaffWorkOffer,
+                          StaffWorkOfferCooldown, WorldEvent)
 from world.pressures import pressure_decimal
 from world.rules import build_options, build_packet, project_understanding
 from world.restaurant_tables import DEFAULT_RESTAURANT_TABLE_CAPACITIES
@@ -900,6 +902,22 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                                                     StaffTask.Status.OFFERED))
                  .select_related("target", "owner", "offered_by", "offered_to", "meal_service_location")
                  .order_by("available_at", "code"))
+    offer_cooldowns = {(item.person.code, item.template_code): item.deferred_until
+                       for item in run.staff_work_offer_cooldowns.select_related("person").filter(
+                           deferred_until__gt=run.simulation_time,
+                       )}
+    pending_work_offers = list(run.staff_work_offers.filter(
+        status=StaffWorkOfferStatusName.PENDING.value,
+        expires_at__gt=run.simulation_time,
+        offered_to__in=boundary_people,
+    ).select_related("offered_by", "offered_to").order_by("expires_at", "code"))
+    work_offers_by_recipient = {}
+    for offer in pending_work_offers:
+        work_offers_by_recipient.setdefault(offer.offered_to_id, []).append({
+            "code": offer.code, "template_code": offer.template_code,
+            "status": offer.status, "offered_by_person_id": offer.offered_by.code,
+            "offered_to_person_id": offer.offered_to.code, "expires_at": offer.expires_at,
+        })
     notice_report_owner_ids = set(Evidence.objects.filter(
         run=run, subject_kind="world", subject_code="restaurant",
         predicate="restaurant_meal_service_report",
@@ -932,6 +950,10 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
             "slot_capacity": run.meal_slot_capacity,
             "preparation_seconds": run.meal_preparation_seconds,
         }
+    busy_staff_codes = set(run.staff_tasks.filter(
+        status__in=(StaffTask.Status.CLAIMED, StaffTask.Status.PAUSED),
+        owner__isnull=False,
+    ).values_list("owner__code", flat=True))
     reports_by_supervisor = {}
     for report in run.people.filter(role=Person.Role.STAFF, supervisor__isnull=False).order_by(
             "supervisor_id", "code").values("supervisor_id", "code", "name", "job_code",
@@ -941,6 +963,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
             "id": report["code"], "name": report["name"], "job_code": report["job_code"],
             "schedule_code": report["staff_schedule_code"], "location_id": report["location__code"],
             "known_location_codes": report["known_location_codes"],
+            "has_open_task": report["code"] in busy_staff_codes,
         })
     open_responses = set(StaffTaskResponse.objects.filter(
         task__in=[task for task in tasks if task.status == StaffTask.Status.AVAILABLE],
@@ -1037,6 +1060,9 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         for task in tasks:
             if task.code in access_task_codes:
                 continue
+            if (task.template_code == StaffWorkName.GUEST_ROOM_CLEANING.value
+                    and offer_cooldowns.get((person.code, task.template_code), 0) > run.simulation_time):
+                continue
             if (task.template_code == StaffWorkName.GUEST_NOTICE_POSTING.value
                     and person.pk not in notice_report_owner_ids):
                 continue
@@ -1090,6 +1116,9 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                 if task["status"] != StaffTask.Status.AVAILABLE.value:
                     continue
                 task_code = StaffWorkName(task["template_code"])
+                if (task_code == StaffWorkName.GUEST_ROOM_CLEANING
+                        and offer_cooldowns.get((report["id"], task_code.value), 0) > run.simulation_time):
+                    continue
                 definition = STAFF_WORK_DEFINITIONS[task_code]
                 target = next((location for location in locations
                                if location.code == task["target_location_id"]), None)
@@ -1118,6 +1147,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                                 reachable_location_codes=reachable_codes,
                                 simulation_time=run.simulation_time, staff_tasks=person_tasks,
                                 direct_reports=direct_reports,
+                                staff_work_offers=work_offers_by_recipient.get(person.pk, []),
                                 room_visit_requests=person_room_visits,
                                 room_visit_access=person_room_access,
                                 current_activity=current_activity,
@@ -1161,6 +1191,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         current_evidence=understanding_evidence_by_person[person.code],
         staff_tasks=person_tasks,
         direct_reports=direct_reports,
+        staff_work_offers=work_offers_by_recipient.get(person.pk, []),
         room_visit_requests=person_room_visits,
         room_visit_access=person_room_access,
         party_meal_proposal=party_meal_proposal,
@@ -1352,6 +1383,15 @@ def _snapshot(run):
                         .select_related("target", "meal_service_location", "owner", "offered_by", "offered_to",
                                         "causal_event")
                         .order_by("available_at", "code")],
+        "staff_work_offers": [{
+            "id": item.code, "template_code": item.template_code, "status": item.status,
+            "offered_by_person_id": item.offered_by.code, "offered_to_person_id": item.offered_to.code,
+            "candidate_task_ids": item.candidate_task_codes, "created_at": item.created_at,
+            "expires_at": item.expires_at,
+            "causal_event_sequence": item.causal_event.sequence if item.causal_event_id else None,
+            "causal_decision_id": item.causal_decision_id,
+        } for item in run.staff_work_offers.filter(status=StaffWorkOfferStatusName.PENDING.value)
+            .select_related("offered_by", "offered_to", "causal_event").order_by("expires_at", "code")],
         "room_visit_requests": [{
             "id": item.code,
             "status": item.status,
@@ -1387,6 +1427,73 @@ def _staff_work_fits_task_window(schedule_code, simulation_time, travel_seconds,
             or staff_work_fits_shift_and_break(
                 schedule_code, simulation_time, travel_seconds, service_seconds,
             ))
+
+
+def _select_room_cleaning_task(run, person, candidate_codes, graph, commitment):
+    """Claim candidate selection stays deterministic and independent of provider target choice."""
+    definition = STAFF_WORK_DEFINITIONS[StaffWorkName.GUEST_ROOM_CLEANING]
+    if StaffTask.objects.filter(owner=person).exists():
+        return None, None
+    candidates = StaffTask.objects.select_for_update().filter(
+        run=run, code__in=candidate_codes,
+        template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+        status=StaffTask.Status.AVAILABLE, owner__isnull=True,
+        available_at__lte=run.simulation_time, expires_at__gt=run.simulation_time,
+    ).select_related("target").order_by("target__code", "code")
+    for task in candidates:
+        if (person.job_code not in {job.value for job in definition.eligible_jobs}
+                or task.target.code not in person.known_location_codes
+                or Person.Role.STAFF not in (task.target.access_roles or
+                                             [Person.Role.GUEST, Person.Role.STAFF])
+                or StaffTaskResponse.objects.filter(
+                    task=task, person=person, deferred_until__gt=run.simulation_time,
+                ).exists()):
+            continue
+        route = route_between(graph, person.location.code, task.target.code)
+        if route is None:
+            continue
+        if commitment == StaffWorkCommitmentName.VOLUNTARY:
+            if not definition.allow_off_shift_volunteer:
+                continue
+        elif not _staff_work_fits_task_window(
+                person.staff_schedule_code, run.simulation_time,
+                sum(leg["seconds"] for leg in route), definition.duration_seconds,
+                StaffWorkName.GUEST_ROOM_CLEANING):
+            continue
+        return task, route
+    return None, None
+
+
+def _resolve_staff_work_category_offer(offer, status, request, event=None):
+    offer.status = status
+    offer.active_key = None
+    offer.resolved_by_decision = request
+    if event is not None:
+        offer.causal_event = event
+    offer.save(update_fields=["status", "active_key", "resolved_by_decision", "causal_event"])
+    if status == StaffWorkOfferStatusName.ACCEPTED.value:
+        return
+    definition = STAFF_WORK_DEFINITIONS[StaffWorkName(offer.template_code)]
+    task_horizon = StaffTask.objects.filter(
+        run=offer.run, code__in=offer.candidate_task_codes,
+    ).aggregate(value=Max("expires_at"))["value"] or offer.created_at
+    deferred_until = min(event.simulation_time + definition.review_interval_seconds
+                         if event is not None else offer.run.simulation_time + definition.review_interval_seconds,
+                         task_horizon)
+    if deferred_until <= (event.simulation_time if event is not None else offer.run.simulation_time):
+        return
+    for participant in (offer.offered_by, offer.offered_to):
+        current = StaffWorkOfferCooldown.objects.filter(
+            run=offer.run, person=participant, template_code=offer.template_code,
+        ).first()
+        if current is not None:
+            deferred_until = max(deferred_until, current.deferred_until)
+        StaffWorkOfferCooldown.objects.update_or_create(
+            run=offer.run, person=participant, template_code=offer.template_code,
+            defaults={"deferred_until": deferred_until,
+                      "causal_decision": request or offer.causal_decision,
+                      "source_offer": offer},
+        )
 
 
 def _route_arrives_before_deadline(route, simulation_time, deadline_at):
@@ -1987,7 +2094,227 @@ def _apply_boundary(boundary_id):
                 option_payload["commitment"] = selected.commitment.value if selected.commitment else None
             event_kind = DecisionEventName.APPLIED.value
             event_actors = [person.code]
-            if isinstance(selected, MealSeatWaitOption):
+            if isinstance(selected, StaffTaskOfferOption) and selected.task_id is None:
+                if selected.action == StaffTaskOfferActionName.OFFER:
+                    recipient = Person.objects.select_for_update().select_related(
+                        "supervisor", "location",
+                    ).filter(run=run, code=selected.target_person_id).first()
+                    conflict = None
+                    if (recipient is None or recipient.role != Person.Role.STAFF
+                            or recipient.supervisor_id != person.pk):
+                        conflict = StaffTaskOfferConflictName.RECIPIENT_NOT_DIRECT_REPORT
+                    elif recipient.job_code not in {job.value for job in
+                                                    STAFF_WORK_DEFINITIONS[selected.task_code].eligible_jobs}:
+                        conflict = StaffTaskOfferConflictName.RECIPIENT_JOB_INELIGIBLE
+                    elif not person.staff_schedule_code or staff_duty_context(
+                            person.staff_schedule_code, run.simulation_time)[1] == StaffDutyStateName.OFF_SHIFT:
+                        conflict = StaffTaskOfferConflictName.OFFERER_OFF_SHIFT
+                    elif StaffTask.objects.filter(owner=recipient).exists():
+                        conflict = StaffTaskOfferConflictName.RECIPIENT_ALREADY_OWNS_WORK
+                    elif StaffWorkOffer.objects.filter(
+                            run=run, offered_to=recipient, template_code=selected.task_code.value,
+                            status=StaffWorkOfferStatusName.PENDING.value,
+                            expires_at__gt=run.simulation_time,
+                    ).exists():
+                        conflict = StaffTaskOfferConflictName.OFFER_NOT_PENDING
+                    else:
+                        definition = STAFF_WORK_DEFINITIONS[selected.task_code]
+                        recipient_duty = (staff_duty_context(recipient.staff_schedule_code,
+                                                            run.simulation_time)[1]
+                                          if recipient.staff_schedule_code else None)
+                        commitment = (StaffWorkCommitmentName.SHIFT_DUTY
+                                      if recipient_duty != StaffDutyStateName.OFF_SHIFT else
+                                      StaffWorkCommitmentName.VOLUNTARY
+                                      if recipient_duty == StaffDutyStateName.OFF_SHIFT
+                                      and definition.allow_off_shift_volunteer else None)
+                        candidate, _ = _select_room_cleaning_task(
+                            run, recipient, selected.candidate_task_ids, graph, commitment,
+                        ) if commitment is not None else (None, None)
+                        if candidate is None:
+                            conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
+                    if conflict is not None:
+                        option_payload.update({"task_code": selected.task_code.value,
+                                               "task_action": selected.action.value,
+                                               "target_person_id": selected.target_person_id,
+                                               "conflict_reason": conflict.value,
+                                               "candidate_count": len(selected.candidate_task_ids)})
+                        event_kind = StaffWorkEventName.CLAIM_CONFLICT.value
+                        event_actors = sorted({person.code, selected.target_person_id})
+                    else:
+                        code = f"room-work:{request.pk}:{recipient.code}"
+                        expires_at = min(
+                            run.simulation_time + definition.review_interval_seconds,
+                            max(task.expires_at for task in StaffTask.objects.filter(
+                                run=run, code__in=selected.candidate_task_ids,
+                            )),
+                        )
+                        if expires_at <= run.simulation_time:
+                            raise DecisionError("invalid_category_offer_expiry",
+                                                "Room-cleaning offer must have a future expiry")
+                        offer = StaffWorkOffer.objects.create(
+                            run=run, code=code, template_code=selected.task_code.value,
+                            offered_by=person, offered_to=recipient,
+                            candidate_task_codes=selected.candidate_task_ids,
+                            created_at=run.simulation_time, expires_at=expires_at,
+                            status=StaffWorkOfferStatusName.PENDING.value,
+                            active_key=f"{recipient.code}:{selected.task_code.value}",
+                            causal_decision=request,
+                        )
+                        offer_event = WorldEvent.objects.create(
+                            run=run, sequence=next_event_sequence,
+                            simulation_time=run.simulation_time,
+                            kind=StaffWorkEventName.OFFER_CREATED.value,
+                            actors=sorted({person.code, recipient.code}),
+                            causal_decision=request,
+                            payload={"category_offer_id": offer.code,
+                                     "task_code": offer.template_code,
+                                     "target_person_id": recipient.code,
+                                     "offer_expires_at": offer.expires_at,
+                                     "candidate_count": len(offer.candidate_task_codes)},
+                        )
+                        next_event_sequence += 1
+                        offer.causal_event = offer_event
+                        offer.save(update_fields=["causal_event"])
+                        option_payload.update({"category_offer_id": offer.code,
+                                               "task_code": offer.template_code,
+                                               "task_action": selected.action.value,
+                                               "target_person_id": recipient.code,
+                                               "offer_expires_at": offer.expires_at,
+                                               "candidate_count": len(offer.candidate_task_codes)})
+                        event_kind = StaffWorkEventName.OFFER_CREATED.value
+                        event_actors = sorted({person.code, recipient.code})
+                        retry_person_codes.add(recipient.code)
+                else:
+                    offer = StaffWorkOffer.objects.select_for_update().select_related(
+                        "offered_by", "offered_to", "causal_event",
+                    ).filter(run=run, code=selected.offer_id, offered_to=person).first()
+                    offer_is_current = (
+                        offer is not None
+                        and offer.status == StaffWorkOfferStatusName.PENDING.value
+                        and offer.template_code == selected.task_code.value
+                        and offer.offered_by_id == person.supervisor_id
+                        and selected.offered_by_person_id == offer.offered_by.code
+                        and selected.offer_expires_at == offer.expires_at
+                        and offer.expires_at > run.simulation_time
+                    )
+                    if not offer_is_current:
+                        option_payload.update({"category_offer_id": selected.offer_id,
+                                               "task_code": selected.task_code.value,
+                                               "task_action": selected.action.value,
+                                               "outcome": "offer_unavailable"})
+                        event_kind = StaffWorkEventName.CLAIM_CONFLICT.value
+                    elif selected.action == StaffTaskOfferActionName.DECLINE:
+                        decline_event = WorldEvent.objects.create(
+                            run=run, sequence=next_event_sequence,
+                            simulation_time=run.simulation_time,
+                            kind=StaffWorkEventName.OFFER_DECLINED.value,
+                            actors=sorted({person.code, offer.offered_by.code}),
+                            causal_event_sequence=(offer.causal_event.sequence
+                                                   if offer.causal_event_id else None),
+                            causal_decision=request,
+                            payload={"category_offer_id": offer.code,
+                                     "task_code": offer.template_code,
+                                     "outcome": StaffWorkOfferStatusName.DECLINED.value},
+                        )
+                        next_event_sequence += 1
+                        _resolve_staff_work_category_offer(
+                            offer, StaffWorkOfferStatusName.DECLINED.value, request, decline_event,
+                        )
+                        option_payload.update({"category_offer_id": offer.code,
+                                               "task_code": offer.template_code,
+                                               "task_action": selected.action.value})
+                        event_kind = StaffWorkEventName.OFFER_DECLINED.value
+                        event_actors = sorted({person.code, offer.offered_by.code})
+                    else:
+                        commitment = selected.commitment
+                        _, duty_state, _ = staff_duty_context(
+                            person.staff_schedule_code, run.simulation_time,
+                        ) if person.staff_schedule_code else (None, None, 0)
+                        current_commitment = (StaffWorkCommitmentName.SHIFT_DUTY
+                                              if duty_state == StaffDutyStateName.ON_SHIFT else
+                                              StaffWorkCommitmentName.VOLUNTARY
+                                              if duty_state == StaffDutyStateName.OFF_SHIFT
+                                              and STAFF_WORK_DEFINITIONS[selected.task_code].allow_off_shift_volunteer
+                                              else None)
+                        has_activity = Activity.objects.filter(
+                            run=run, person=person, status__in=OPEN_ACTIVITY_STATUSES,
+                        ).exists()
+                        task, route = (None, None) if has_activity or commitment != current_commitment else (
+                            _select_room_cleaning_task(
+                                run, person, offer.candidate_task_codes, graph, commitment,
+                            )
+                        )
+                        if task is None:
+                            unavailable_event = WorldEvent.objects.create(
+                                run=run, sequence=next_event_sequence,
+                                simulation_time=run.simulation_time,
+                                kind=StaffWorkEventName.CLAIM_CONFLICT.value,
+                                actors=sorted({person.code, offer.offered_by.code}),
+                                causal_event_sequence=(offer.causal_event.sequence
+                                                       if offer.causal_event_id else None),
+                                causal_decision=request,
+                                payload={"category_offer_id": offer.code,
+                                         "task_code": offer.template_code,
+                                         "conflict_reason": StaffTaskOfferConflictName.TASK_UNAVAILABLE.value,
+                                         "outcome": StaffWorkOfferStatusName.UNAVAILABLE.value},
+                            )
+                            next_event_sequence += 1
+                            _resolve_staff_work_category_offer(
+                                offer, StaffWorkOfferStatusName.UNAVAILABLE.value,
+                                request, unavailable_event,
+                            )
+                            option_payload.update({"category_offer_id": offer.code,
+                                                   "task_code": offer.template_code,
+                                                   "task_action": selected.action.value,
+                                                   "outcome": StaffWorkOfferStatusName.UNAVAILABLE.value})
+                            event_kind = StaffWorkEventName.CLAIM_CONFLICT.value
+                            event_actors = sorted({person.code, offer.offered_by.code})
+                        else:
+                            offer_event = WorldEvent.objects.create(
+                                run=run, sequence=next_event_sequence,
+                                simulation_time=run.simulation_time,
+                                kind=StaffWorkEventName.OFFER_ACCEPTED.value,
+                                actors=sorted({person.code, offer.offered_by.code}),
+                                location=task.target,
+                                causal_event_sequence=(offer.causal_event.sequence
+                                                       if offer.causal_event_id else None),
+                                causal_decision=request,
+                                payload={"category_offer_id": offer.code,
+                                         "task_id": task.code, "task_code": task.template_code,
+                                         "outcome": StaffWorkOfferStatusName.ACCEPTED.value},
+                            )
+                            next_event_sequence += 1
+                            _resolve_staff_work_category_offer(
+                                offer, StaffWorkOfferStatusName.ACCEPTED.value, request, offer_event,
+                            )
+                            task.status = StaffTask.Status.CLAIMED
+                            task.owner = person
+                            task.causal_decision = request
+                            task.causal_event = offer_event
+                            task.save(update_fields=["status", "owner", "causal_decision", "causal_event"])
+                            definition = STAFF_WORK_DEFINITIONS[selected.task_code]
+                            service_seconds = definition.duration_seconds
+                            stage = (ActivityStageName.TRAVEL.value if route else
+                                     ActivityStageName.ACCESS_CHECK.value)
+                            remaining = route[0]["seconds"] if route else service_seconds
+                            Activity.objects.create(
+                                run=run, person=person, kind=ActivityKindName.STAFF_WORK.value,
+                                activity_code=task.template_code, staff_task=task, status=Activity.Status.RUNNING,
+                                origin=person.location, target=task.target, route=route,
+                                route_index=0, stage=stage, created_sequence=next_activity_sequence,
+                                started_at=run.simulation_time, due_at=run.simulation_time + remaining,
+                                duration_seconds=service_seconds, remaining_seconds=remaining,
+                                open_token=person.code, causal_decision=request,
+                            )
+                            next_activity_sequence += 1
+                            created += 1
+                            option_payload.update({"category_offer_id": offer.code,
+                                                   "task_id": task.code, "task_code": task.template_code,
+                                                   "task_action": selected.action.value,
+                                                   "target_location_id": task.target.code})
+                            event_kind = StaffWorkEventName.OFFER_ACCEPTED.value
+                            event_actors = sorted({person.code, offer.offered_by.code})
+            elif isinstance(selected, MealSeatWaitOption):
                 activity = Activity.objects.select_for_update().filter(
                     run=run, person=person, pk=selected.activity_id,
                     status=Activity.Status.WAITING_RESOURCE,
@@ -2812,6 +3139,28 @@ def _apply_boundary(boundary_id):
                                        "review_at": selected.review_at,
                                        "repeat_count": repeat_count + 1})
             elif isinstance(selected, StaffWorkOption):
+                if selected.task_id is None:
+                    category_task, _ = _select_room_cleaning_task(
+                        run, person, selected.candidate_task_ids, graph, selected.commitment,
+                    )
+                    if category_task is None:
+                        WorldEvent.objects.create(
+                            run=run, sequence=next_event_sequence,
+                            simulation_time=run.simulation_time,
+                            kind=StaffWorkEventName.CLAIM_CONFLICT.value,
+                            actors=[person.code], causal_decision=request,
+                            payload={"task_code": selected.task_code.value,
+                                     "task_action": selected.action.value,
+                                     "candidate_count": len(selected.candidate_task_ids),
+                                     "outcome": "no_eligible_work"},
+                        )
+                        next_event_sequence += 1
+                        request.status = DecisionRequest.Status.APPLIED
+                        request.save(update_fields=["status"])
+                        # Resolve this stale frozen choice once. An immediate retry would
+                        # present the same category before any new engine event can change eligibility.
+                        continue
+                    selected = selected.model_copy(update={"task_id": category_task.code})
                 task = StaffTask.objects.select_for_update().select_related("target", "owner").get(
                     run=run, code=selected.task_id)
                 _validate_staff_task_scope(run, person, task)
@@ -3040,52 +3389,55 @@ def _apply_boundary(boundary_id):
                 for task_option in (option for option in packet.options
                                     if isinstance(option, StaffWorkOption)
                                     and option.action == StaffWorkActionName.ACCEPT):
-                    if task_option.task_id in deferred_task_ids:
-                        continue
-                    deferred_task_ids.add(task_option.task_id)
-                    if task_option.task_id != getattr(selected, "task_id", None):
-                        if task_option.commitment != StaffWorkCommitmentName.SHIFT_DUTY:
+                    option_task_ids = (task_option.candidate_task_ids if task_option.candidate_task_ids
+                                       else [task_option.task_id])
+                    for option_task_id in option_task_ids:
+                        if option_task_id in deferred_task_ids:
                             continue
-                        if not isinstance(selected, DecisionOption):
-                            retry_person_codes.add(person.code)
-                            continue
-                        activity_definition = ACTIVITY_DEFINITIONS[ActivityName(selected.activity_code)]
-                        if not activity_definition.may_precede_due_work:
-                            raise DecisionError(
-                                "duty_option_conflict",
-                                "A personal activity cannot postpone suitable work during this shift",
+                        deferred_task_ids.add(option_task_id)
+                        if option_task_id != getattr(selected, "task_id", None):
+                            if task_option.commitment != StaffWorkCommitmentName.SHIFT_DUTY:
+                                continue
+                            if not isinstance(selected, DecisionOption):
+                                retry_person_codes.add(person.code)
+                                continue
+                            activity_definition = ACTIVITY_DEFINITIONS[ActivityName(selected.activity_code)]
+                            if not activity_definition.may_precede_due_work:
+                                raise DecisionError(
+                                    "duty_option_conflict",
+                                    "A personal activity cannot postpone suitable work during this shift",
+                                )
+                            task = StaffTask.objects.select_related("target").get(
+                                run=run, code=option_task_id)
+                            _validate_staff_task_scope(run, person, task)
+                            definition = STAFF_WORK_DEFINITIONS[task_option.task_code]
+                            target_code = selected.target_location_id or person.location.code
+                            route = route_between(graph, person.location.code, target_code)
+                            if route is None:
+                                raise DecisionError("infeasible_choice", "The selected activity is unreachable")
+                            elapsed_before_reconsideration = (
+                                sum(leg["seconds"] for leg in route) + selected.estimated_duration_seconds
                             )
-                        task = StaffTask.objects.select_related("target").get(
-                            run=run, code=task_option.task_id)
-                        _validate_staff_task_scope(run, person, task)
-                        definition = STAFF_WORK_DEFINITIONS[task_option.task_code]
-                        target_code = selected.target_location_id or person.location.code
-                        route = route_between(graph, person.location.code, target_code)
-                        if route is None:
-                            raise DecisionError("infeasible_choice", "The selected activity is unreachable")
-                        elapsed_before_reconsideration = (
-                            sum(leg["seconds"] for leg in route) + selected.estimated_duration_seconds
-                        )
-                        review_at = min(run.simulation_time + max(1, elapsed_before_reconsideration),
-                                        task.expires_at)
-                        StaffTaskResponse.objects.update_or_create(
-                            task=task, person=person,
-                            defaults={"deferred_until": review_at, "causal_decision": request},
-                        )
-                        WorldEvent.objects.create(
-                            run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                            kind=StaffWorkEventName.DEFERRED.value, actors=[person.code],
-                            location=task.target,
-                            causal_event_sequence=(task.causal_event.sequence
-                                                   if task.causal_event_id else None),
-                            causal_decision=request,
-                            payload={"task_id": task.code, "task_code": task.template_code,
-                                     "task_action": StaffWorkActionName.DEFER.value,
-                                     "deferred_until": review_at,
-                                     "activity_code": selected.activity_code,
-                                     "activity_and_travel_seconds": elapsed_before_reconsideration},
-                        )
-                        next_event_sequence += 1
+                            review_at = min(run.simulation_time + max(1, elapsed_before_reconsideration),
+                                            task.expires_at)
+                            StaffTaskResponse.objects.update_or_create(
+                                task=task, person=person,
+                                defaults={"deferred_until": review_at, "causal_decision": request},
+                            )
+                            WorldEvent.objects.create(
+                                run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
+                                kind=StaffWorkEventName.DEFERRED.value, actors=[person.code],
+                                location=task.target,
+                                causal_event_sequence=(task.causal_event.sequence
+                                                       if task.causal_event_id else None),
+                                causal_decision=request,
+                                payload={"task_id": task.code, "task_code": task.template_code,
+                                         "task_action": StaffWorkActionName.DEFER.value,
+                                         "deferred_until": review_at,
+                                         "activity_code": selected.activity_code,
+                                         "activity_and_travel_seconds": elapsed_before_reconsideration},
+                            )
+                            next_event_sequence += 1
                 if selected.kind != "continue":
                     target_code = selected.target_location_id or person.location.code
                     target = Location.objects.get(run=run, code=target_code)
@@ -3568,6 +3920,15 @@ def advance_run(run):
             task.review_at = item.get("review_at")
             task.review_decision_id = item.get("review_decision_id")
             task.completed_at = item.get("completed_at")
+        snapshot_work_offers = {item["id"]: item for item in result.get("staff_work_offers", [])}
+        work_offers = {item.code: item for item in current_run.staff_work_offers.filter(
+            code__in=snapshot_work_offers,
+        ).select_related("offered_by", "offered_to")}
+        for offer_code, item in snapshot_work_offers.items():
+            offer = work_offers[offer_code]
+            offer.status = item["status"]
+            if offer.status != StaffWorkOfferStatusName.PENDING.value:
+                offer.active_key = None
 
         next_event_sequence = (current_run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
         boundary_first_event_sequence = next_event_sequence
@@ -3580,6 +3941,7 @@ def advance_run(run):
         event_rows = []
         available_event_sequences = {}
         task_causal_event_sequences = {}
+        category_offer_event_sequences = {}
         for item in result["events"]:
             if item.get("_skip_persist"):
                 continue
@@ -3590,6 +3952,7 @@ def advance_run(run):
                                  PressureDeferralEventName.REVIEW_DUE.value,
                                  StaffWorkEventName.COMPLETED.value, StaffWorkEventName.PAUSED.value,
                                  StaffWorkEventName.REVIEW_DUE.value,
+                                  StaffWorkEventName.CATEGORY_OFFER_EXPIRED.value,
                                   StaffWorkEventName.OFFER_EXPIRED.value,
                                   RoomVisitEventName.DEADLINE_REACHED.value,
                                   MealServiceEventName.SEAT_WAIT_EXPIRED.value,
@@ -3616,7 +3979,8 @@ def advance_run(run):
             elif item["kind"] == StaffScheduleEventName.BREAK_OPENED.value and person is not None:
                 break_opened.add(person.code)
             if item["kind"] in (StaffWorkEventName.AVAILABLE.value,
-                                 StaffWorkEventName.OFFER_EXPIRED.value):
+                                 StaffWorkEventName.OFFER_EXPIRED.value,
+                                 StaffWorkEventName.CATEGORY_OFFER_EXPIRED.value):
                 affected.update(item.get("actor_ids", []))
                 independently_affected.update(item.get("actor_ids", []))
             task = tasks.get(item.get("task_id"))
@@ -3683,8 +4047,31 @@ def advance_run(run):
                     ))
                     task_causal_event_sequences[item["task_id"]] = reopened_sequence
                     next_event_sequence += 1
+            elif item["kind"] == StaffWorkEventName.CATEGORY_OFFER_EXPIRED.value:
+                category_offer_event_sequences[item["category_offer_id"]] = next_event_sequence
+                category_offer = work_offers[item["category_offer_id"]]
+                definition = STAFF_WORK_DEFINITIONS[StaffWorkName(category_offer.template_code)]
+                cooldown_until = min(
+                    item["time"] + definition.review_interval_seconds,
+                    max((tasks[task_code].expires_at for task_code in category_offer.candidate_task_codes
+                         if task_code in tasks), default=item["time"]),
+                )
+                if cooldown_until > item["time"]:
+                    for participant in (category_offer.offered_by, category_offer.offered_to):
+                        StaffWorkOfferCooldown.objects.update_or_create(
+                            run=current_run, person=participant, template_code=category_offer.template_code,
+                            defaults={"deferred_until": cooldown_until,
+                                      "causal_decision_id": category_offer.causal_decision_id,
+                                      "source_offer": category_offer},
+                        )
+                        affected.add(participant.code)
+                        independently_affected.add(participant.code)
             next_event_sequence += 1
         WorldEvent.objects.bulk_create(event_rows)
+        for offer_code, sequence in category_offer_event_sequences.items():
+            offer = work_offers[offer_code]
+            offer.causal_event = WorldEvent.objects.get(run=current_run, sequence=sequence)
+            offer.save(update_fields=["status", "active_key", "causal_event"])
         for item in result["events"]:
             if item["kind"] != PartyMealEventName.PLAN_OPENING.value:
                 continue
@@ -4516,6 +4903,11 @@ def serialize_run(run):
     for task in staff_tasks:
         if task.status == StaffTask.Status.OFFERED and task.offered_to_id:
             offers_by_recipient.setdefault(task.offered_to_id, []).append(_staff_task_payload(task))
+    for offer in run.staff_work_offers.filter(
+            status=StaffWorkOfferStatusName.PENDING.value,
+            expires_at__gt=run.simulation_time,
+    ).select_related("offered_by", "offered_to").order_by("expires_at", "code"):
+        offers_by_recipient.setdefault(offer.offered_to_id, []).append(_staff_work_offer_payload(offer))
     room_visits_by_requester = {}
     for visit in run.room_visit_requests.filter(
             status__in=(RoomVisitRequest.Status.PENDING, RoomVisitRequest.Status.EXPIRED),
@@ -4676,6 +5068,10 @@ def serialize_person(run, code):
         status=StaffTask.Status.OFFERED, offered_to=person,
         offer_expires_at__gt=run.simulation_time,
     ).select_related("target", "owner", "offered_by", "offered_to").order_by("offer_expires_at", "code")]
+    received_offers.extend(_staff_work_offer_payload(offer) for offer in run.staff_work_offers.filter(
+        status=StaffWorkOfferStatusName.PENDING.value, offered_to=person,
+        expires_at__gt=run.simulation_time,
+    ).select_related("offered_by", "offered_to").order_by("expires_at", "code"))
     sent_room_visits = list(person.sent_room_visit_requests.select_related(
         "target", "requester", "causal_event",
     ).order_by("-requested_at", "-id")[:8])
@@ -4799,3 +5195,14 @@ def _staff_task_payload(task):
             "offered_to_name": task.offered_to.name if task.offered_to_id else None,
             "offer_expires_at": task.offer_expires_at,
             "review_at": task.review_at, "completed_at": task.completed_at}
+
+
+def _staff_work_offer_payload(offer):
+    definition = STAFF_WORK_DEFINITIONS[StaffWorkName(offer.template_code)]
+    return {"id": offer.code, "template_code": offer.template_code,
+            "meaning": definition.meaning, "status": "offered", "target_id": None, "target": None,
+            "category_offer": True, "candidate_count": len(offer.candidate_task_codes),
+            "offered_by_id": offer.offered_by.code, "offered_by_name": offer.offered_by.name,
+            "offered_to_id": offer.offered_to.code, "offered_to_name": offer.offered_to.name,
+            "offer_expires_at": offer.expires_at, "available_at": offer.created_at,
+            "expires_at": offer.expires_at}

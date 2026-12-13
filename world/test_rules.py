@@ -621,6 +621,35 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         self.assertEqual(offers[0].target_person_id, "cook-1")
         self.assertFalse(any(isinstance(option, StaffWorkOption) for option in options))
 
+    def test_housekeeping_supervisor_offers_do_not_grow_with_room_count(self):
+        supervisor = PersonState(
+            id="manager", name="Morgan Manager", role="staff", age=44, gender="female",
+            location_id="corridor", known_location_codes=["corridor"],
+            needs={"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0},
+            traits={"composure": 0.7, "risk_tolerance": 0.4, "social_preference": 0.5},
+            staff_profile={"job_code": "hotel_manager", "title": "Hotel Manager", "department": "management",
+                           "reports_to": None, "schedule_code": "day_manager", "shift_code": "day",
+                           "duty_state": "on_shift", "remaining_shift_seconds": 25_200},
+        )
+        locations = [{"id": "corridor", "name": "Corridor", "activities": [],
+                      "access_roles": ["staff"], "setting": "quiet_public"}]
+        tasks = [{"code": f"guest_room_cleaning:room-{index:03}:001",
+                  "template_code": StaffWorkName.GUEST_ROOM_CLEANING.value,
+                  "status": "available", "target_location_id": "corridor",
+                  "target_location_name": "Room", "owner_person_id": None}
+                 for index in range(1, 54)]
+        report = {"id": "housekeeper", "name": "Casey Housekeeper", "job_code": "housekeeper",
+                  "eligible_task_codes": [task["code"] for task in tasks]}
+
+        offers = [option for option in evaluate_options(
+            supervisor, locations, reachable_location_codes={"corridor"}, staff_tasks=tasks,
+            direct_reports=[report],
+        ) if option.kind == "staff_task_offer"]
+
+        self.assertEqual(len(offers), 1)
+        self.assertEqual(offers[0].target_person_id, "housekeeper")
+        self.assertEqual(offers[0].task_code, StaffWorkName.GUEST_ROOM_CLEANING)
+
     def test_task_offer_is_suppressed_without_available_work_or_an_eligible_direct_report(self):
         supervisor = PersonState(
             id="head-chef", name="Taylor Chef", role="staff", age=44, gender="female",
@@ -977,7 +1006,7 @@ class DriveDrivenOptionsTests(SimpleTestCase):
 
         self.assertFalse(any(isinstance(option, DecisionOption) and option.activity_code == "eat"
                              for option in packet.options))
-        self.assertEqual(sum(isinstance(option, StaffWorkOption) for option in packet.options), 89)
+        self.assertEqual(sum(isinstance(option, StaffWorkOption) for option in packet.options), 1)
         self.assertLessEqual(len(packet.options), 255)
         self.assertFalse(any(isinstance(option, StaffWorkOption) for option in cook_options))
 

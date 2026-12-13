@@ -260,7 +260,9 @@ function PersonPanel({ person, detail, onClose }) {
         <div className="eyebrow">Work offered to you</div>
         <strong>{offer.meaning}</strong>
         <span>From {offer.offered_by_name} · expires {formatClock(offer.offer_expires_at)}</span>
-        <span>Task at {offer.target}</span>
+        {offer.target
+          ? <span>Task at {offer.target}</span>
+          : <span>{offer.candidate_count} eligible tasks · room selected after acceptance</span>}
       </div>)}
       {activity && <div className="activity-line">
         <span className={`activity-state ${activity.stage}`}>{activity.kind === 'staff_task' ? 'Staff work' : activity.stage === 'travel' ? 'Moving' : activity.status}</span>

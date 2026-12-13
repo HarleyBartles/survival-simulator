@@ -9,7 +9,8 @@ from asgiref.sync import async_to_sync
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
-                         CONTRACT_VERSION, INTENTION_DEFINITIONS, MEAL_SERVICE_WINDOWS,
+                         CONTRACT_VERSION, MIN_SUPPORTED_CONTRACT_VERSION,
+                         PREVIOUS_CONTRACT_VERSION, INTENTION_DEFINITIONS, MEAL_SERVICE_WINDOWS,
                          ActivityName, ActivityStageName, ActivityStatusName, ActivityWaitReasonName,
                          MealWindowName, PRESSURE_DEFINITIONS,
                          PressureDeferralOption,
@@ -785,11 +786,12 @@ class DecisionProviderTests(SimpleTestCase):
 
     def test_jev_explains_recipient_offer_response_target_location(self):
         raw = task_packet().model_dump(mode="json")
+        raw["contract_version"] = PREVIOUS_CONTRACT_VERSION
         raw["options"] = [{
             "id": "offer:kitchen-prep:day-1:accept", "kind": "staff_task_offer",
             "action": "accept", "task_id": "kitchen-prep:day-1",
             "task_code": "kitchen_preparation", "task_status": "offered",
-            "owner_person_id": None, "target_person_id": "p1",
+            "owner_person_id": None, "target_person_id": "p1", "commitment": "shift_duty",
             "offered_by_person_id": "staff-head-chef", "offer_expires_at": 65_000,
             "target_location_id": "kitchen", "target_location_name": "Kitchen",
             "reason": "Your supervisor offered kitchen work at the kitchen.",
@@ -814,6 +816,36 @@ class DecisionProviderTests(SimpleTestCase):
         criterion = calls[0]["questions"][typed.request_id]["criteria"][typed.options[0].id]
         self.assertIn("Kitchen", criterion)
         self.assertIn("Task action: accept", criterion)
+
+    def test_category_selection_candidate_rooms_are_not_sent_to_the_provider(self):
+        raw = task_packet().model_dump(mode="json")
+        raw["person"]["staff_profile"] = {
+            "job_code": "housekeeper", "title": "Housekeeper", "department": "housekeeping",
+            "reports_to": {"id": "staff-manager", "name": "Manager", "job_code": "hotel_manager"},
+            "schedule_code": "day_housekeeper", "shift_code": "day", "duty_state": "on_shift",
+            "remaining_shift_seconds": 25_200,
+        }
+        raw["staff_work_definitions"] = {
+            StaffWorkName.GUEST_ROOM_CLEANING.value:
+                STAFF_WORK_DEFINITIONS[StaffWorkName.GUEST_ROOM_CLEANING].model_dump(mode="json")
+        }
+        candidate_ids = [f"guest_room_cleaning:room-{index:03}:001" for index in range(1, 54)]
+        raw["options"] = [{
+            "id": "task-category:guest_room_cleaning:accept", "kind": "task", "action": "accept",
+            "task_id": None, "candidate_task_ids": candidate_ids,
+            "task_code": "guest_room_cleaning", "task_status": "available", "owner_person_id": None,
+            "commitment": "shift_duty", "remaining_shift_seconds": 25_200,
+            "reason": "53 room-cleaning tasks are eligible; the engine assigns a room after acceptance.",
+            "label": "Accept room-cleaning work", "estimated_duration_seconds": 1_200,
+        }]
+        typed = DecisionPacket.model_validate(raw)
+
+        body, criteria = build_decision_body(typed, "d1:3b")
+        provider_payload = json.dumps(body)
+
+        self.assertIn("engine assigns a room after acceptance", criteria[typed.options[0].id])
+        self.assertNotIn(candidate_ids[0], provider_payload)
+        self.assertNotIn(candidate_ids[-1], provider_payload)
 
     def test_supervisor_task_offer_requires_an_eligible_listed_direct_report(self):
         raw = packet().model_dump(mode="json")
@@ -1004,7 +1036,7 @@ class DecisionProviderTests(SimpleTestCase):
 
     def test_packet_rejects_the_previous_contract_revision(self):
         raw = packet().model_dump(mode="json")
-        raw["contract_version"] = CONTRACT_VERSION - 1
+        raw["contract_version"] = MIN_SUPPORTED_CONTRACT_VERSION - 1
 
         with self.assertRaises(ValidationError):
             DecisionPacket.model_validate(raw)

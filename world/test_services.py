@@ -18,6 +18,7 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInter
                          RoomVisitAccessActionName, RoomVisitAccessOption, RoomVisitEventName,
                          RoomVisitResponseActionName, RoomVisitResponseOption,
                          StaffWorkActionName, StaffWorkName, StaffTaskOfferConflictName,
+                         StaffTaskOfferActionName, StaffTaskOfferOption, StaffWorkOfferStatusName,
                          StaffScheduleEventName, StaffWorkEventName, StaffWorkOption,
                          StaffWorkStatusName,
                          STAFF_WORK_DEFINITIONS)
@@ -31,7 +32,7 @@ from world.models import (Activity, Boundary, Connection, DecisionRequest, Evide
                           MealPreparation, MealRequest, Person, RestaurantTable,
                           RestaurantTableClaim, RoomVisitRequest, RoomVisitResponse,
                           Run, StaffTask,
-                          StaffTaskResponse, WorldEvent)
+                          StaffTaskResponse, StaffWorkOffer, StaffWorkOfferCooldown, WorldEvent)
 from world.provider_catalog import ProviderAttemptOutcome
 from world.services import (_apply_boundary, _assign_meal_preparations, _snapshot, advance_run, create_run,
                              create_room_visit_request, freeze_decisions, resolve_decisions,
@@ -1545,6 +1546,14 @@ class BoundaryRecoveryTests(TestCase):
         fixture_task.status = StaffTask.Status.COMPLETE
         fixture_task.save(update_fields=["status"])
         location = run.locations.get(code="restaurant")
+        # This persistence case intentionally tests a single-seat resource.
+        # Keep the new fixed table inventory consistent with that capacity.
+        run.restaurant_table_claims.all().delete()
+        tables = list(run.restaurant_tables.order_by("code"))
+        table = tables[0]
+        run.restaurant_tables.exclude(pk=table.pk).delete()
+        table.seat_capacity = 1
+        table.save(update_fields=["seat_capacity"])
         location.capacities = {**location.capacities, "eat": 1}
         location.save(update_fields=["capacities"])
         waiter_person = run.people.get(code="guest-001")
@@ -2014,6 +2023,276 @@ class PersonalActivityExperienceTests(TestCase):
 
 
 class StaffWorkOpportunityTests(TestCase):
+    def test_manager_category_offer_keeps_tasks_open_until_housekeeper_accepts(self):
+        run = create_storm_hotel_run(person_count=20, seed=202612133, provider="scripted")
+        run.simulation_time = 13 * 3_600  # manager's paid break, housekeeper remains on shift
+        run.save(update_fields=["simulation_time"])
+        manager = run.people.get(code="staff-manager")
+        housekeeper = run.people.get(code="staff-housekeeping")
+        rooms = list(run.locations.filter(code__startswith="room-").order_by("code")[:2])
+        housekeeper.known_location_codes = sorted(set(housekeeper.known_location_codes)
+                                                   | {room.code for room in rooms})
+        housekeeper.save(update_fields=["known_location_codes"])
+        tasks = [StaffTask.objects.create(
+            run=run, code=f"room-cleaning:category-{index}",
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=StaffTask.Status.AVAILABLE, target=room,
+            available_at=run.simulation_time, expires_at=run.simulation_time + 3_600,
+        ) for index, room in enumerate(rooms, start=1)]
+
+        manager_boundary = freeze_decisions(run, person_codes=[manager.code])
+        manager_request = manager_boundary.decisions.get(person=manager)
+        manager_packet = DecisionPacket.model_validate(manager_request.packet)
+        offer_choice = next(option for option in manager_packet.options
+                            if isinstance(option, StaffTaskOfferOption)
+                            and option.task_id is None
+                            and option.action == StaffTaskOfferActionName.OFFER)
+        self.assertEqual(offer_choice.candidate_task_ids, sorted(task.code for task in tasks))
+        manager_request.answer = {"option_id": offer_choice.id}
+        manager_request.status = DecisionRequest.Status.ANSWERED
+        manager_request.save(update_fields=["answer", "status"])
+
+        _apply_boundary(manager_boundary.pk)
+
+        offer = StaffWorkOffer.objects.get(run=run, offered_to=housekeeper)
+        self.assertEqual(offer.status, StaffWorkOfferStatusName.PENDING.value)
+        self.assertTrue(all(task.status == StaffTask.Status.AVAILABLE
+                            for task in StaffTask.objects.filter(pk__in=[item.pk for item in tasks])))
+        housekeeper_request = DecisionRequest.objects.filter(
+            boundary__run=run, person=housekeeper, status=DecisionRequest.Status.PENDING,
+        ).order_by("-boundary__sequence").first()
+        self.assertIsNotNone(housekeeper_request)
+        housekeeper_packet = DecisionPacket.model_validate(housekeeper_request.packet)
+        accept = next(option for option in housekeeper_packet.options
+                      if isinstance(option, StaffTaskOfferOption)
+                      and option.offer_id == offer.code
+                      and option.action == StaffTaskOfferActionName.ACCEPT)
+        housekeeper_request.answer = {"option_id": accept.id}
+        housekeeper_request.status = DecisionRequest.Status.ANSWERED
+        housekeeper_request.save(update_fields=["answer", "status"])
+
+        _apply_boundary(housekeeper_request.boundary_id)
+
+        offer.refresh_from_db()
+        self.assertEqual(offer.status, StaffWorkOfferStatusName.ACCEPTED.value)
+        claimed = StaffTask.objects.get(owner=housekeeper)
+        self.assertIn(claimed.code, offer.candidate_task_codes)
+        self.assertEqual(claimed.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(claimed.activities.count(), 1)
+        self.assertEqual(StaffTask.objects.filter(pk__in=[item.pk for item in tasks],
+                                                  status=StaffTask.Status.AVAILABLE).count(), 1)
+        with self.assertRaisesRegex(DecisionError, "already applied"):
+            _apply_boundary(housekeeper_request.boundary_id)
+        self.assertEqual(claimed.activities.count(), 1)
+
+    def _pending_category_offer(self, *, offer_lifetime=60, task_lifetime=3_600):
+        run = create_storm_hotel_run(person_count=20, seed=202612134, provider="scripted")
+        run.simulation_time = 13 * 3_600
+        run.save(update_fields=["simulation_time"])
+        Person.objects.filter(run=run).update(
+            hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
+        )
+        Activity.objects.filter(run=run, status__in=OPEN_ACTIVITY_STATUSES).update(
+            status=Activity.Status.CANCELLED, open_token=None,
+        )
+        manager = run.people.get(code="staff-manager")
+        housekeeper = run.people.get(code="staff-housekeeping")
+        room = run.locations.filter(code__startswith="room-").order_by("code").first()
+        housekeeper.known_location_codes = sorted(set(housekeeper.known_location_codes) | {room.code})
+        housekeeper.save(update_fields=["known_location_codes"])
+        task = StaffTask.objects.create(
+            run=run, code="room-cleaning:category-expiry", template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=StaffTask.Status.AVAILABLE, target=room,
+            available_at=run.simulation_time, expires_at=run.simulation_time + task_lifetime,
+        )
+        event = WorldEvent.objects.create(
+            run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=run.simulation_time, kind=StaffWorkEventName.OFFER_CREATED.value,
+            actors=sorted([manager.code, housekeeper.code]),
+            payload={"category_offer_id": "room-work:fixture", "task_id": task.code},
+        )
+        offer = StaffWorkOffer.objects.create(
+            run=run, code="room-work:fixture", template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            offered_by=manager, offered_to=housekeeper, candidate_task_codes=[task.code],
+            created_at=run.simulation_time, expires_at=run.simulation_time + offer_lifetime,
+            status=StaffWorkOfferStatusName.PENDING.value,
+            active_key=f"{housekeeper.code}:{StaffWorkName.GUEST_ROOM_CLEANING.value}",
+            causal_event=event,
+        )
+        return run, manager, housekeeper, task, offer
+
+    def test_expired_category_offer_rolls_back_then_recovers_once_with_bounded_cooldown(self):
+        run, manager, housekeeper, task, offer = self._pending_category_offer()
+        initial_time = run.simulation_time
+        with patch("world.services.WorldEvent.objects.bulk_create", side_effect=IntegrityError("simulated")):
+            with self.assertRaises(IntegrityError):
+                advance_run(run)
+
+        run.refresh_from_db()
+        offer.refresh_from_db()
+        self.assertEqual(run.simulation_time, initial_time)
+        self.assertEqual(offer.status, StaffWorkOfferStatusName.PENDING.value)
+        self.assertFalse(run.events.filter(kind=StaffWorkEventName.CATEGORY_OFFER_EXPIRED.value).exists())
+        self.assertFalse(StaffWorkOfferCooldown.objects.filter(source_offer=offer).exists())
+
+        advance_run(run)
+
+        run.refresh_from_db()
+        offer.refresh_from_db()
+        self.assertEqual(run.simulation_time, offer.expires_at)
+        self.assertEqual(offer.status, StaffWorkOfferStatusName.EXPIRED.value)
+        self.assertIsNone(offer.active_key)
+        expiry = run.events.get(kind=StaffWorkEventName.CATEGORY_OFFER_EXPIRED.value)
+        self.assertEqual(expiry.actors, sorted([manager.code, housekeeper.code]))
+        cooldowns = list(StaffWorkOfferCooldown.objects.filter(source_offer=offer).order_by("person__code"))
+        self.assertEqual([item.person.code for item in cooldowns], sorted([manager.code, housekeeper.code]))
+        expected_until = min(
+            offer.expires_at + STAFF_WORK_DEFINITIONS[StaffWorkName.GUEST_ROOM_CLEANING].review_interval_seconds,
+            task.expires_at,
+        )
+        self.assertTrue(all(item.deferred_until == expected_until for item in cooldowns))
+        self.assertEqual(run.events.filter(kind=StaffWorkEventName.CATEGORY_OFFER_EXPIRED.value).count(), 1)
+        self.assertFalse(run.staff_work_offers.filter(
+            offered_to=housekeeper, status=StaffWorkOfferStatusName.PENDING.value,
+        ).exists())
+        current_requests = DecisionRequest.objects.filter(
+            boundary__run=run, person__in=[manager, housekeeper], status=DecisionRequest.Status.PENDING,
+        )
+        for request in current_requests:
+            packet = DecisionPacket.model_validate(request.packet)
+            self.assertFalse(any(isinstance(item, StaffTaskOfferOption) and item.candidate_task_ids
+                                 for item in packet.options))
+            self.assertFalse(any(isinstance(item, StaffWorkOption) and item.candidate_task_ids
+                                 for item in packet.options))
+
+    def test_category_offer_expiry_tied_with_task_expiry_processes_task_first(self):
+        run, _manager, _housekeeper, task, _offer = self._pending_category_offer(
+            offer_lifetime=60, task_lifetime=60,
+        )
+        result = advance_to_next_boundary(_snapshot(run))
+        kinds = [item["kind"] for item in result["events"]]
+        task_expiry = kinds.index(StaffWorkEventName.EXPIRED.value)
+        offer_expiry = kinds.index(StaffWorkEventName.CATEGORY_OFFER_EXPIRED.value)
+        self.assertEqual(result["simulation_time"], task.expires_at)
+        self.assertLess(task_expiry, offer_expiry)
+
+    def test_unavailable_category_offer_acceptance_closes_offer_and_does_not_repeat_choice(self):
+        run, manager, housekeeper, task, offer = self._pending_category_offer()
+        boundary = freeze_decisions(run, person_codes=[housekeeper.code])
+        request = boundary.decisions.get(person=housekeeper)
+        packet = DecisionPacket.model_validate(request.packet)
+        accept = next(item for item in packet.options
+                      if isinstance(item, StaffTaskOfferOption) and item.offer_id == offer.code
+                      and item.action == StaffTaskOfferActionName.ACCEPT)
+        request.answer = {"option_id": accept.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+        task.status = StaffTask.Status.COMPLETE
+        task.save(update_fields=["status"])
+
+        _apply_boundary(boundary.pk)
+
+        offer.refresh_from_db()
+        self.assertEqual(offer.status, StaffWorkOfferStatusName.UNAVAILABLE.value)
+        self.assertEqual(StaffWorkOfferCooldown.objects.filter(source_offer=offer).count(), 2)
+        self.assertFalse(task.activities.exists())
+        self.assertEqual(run.events.filter(kind=StaffWorkEventName.CLAIM_CONFLICT.value,
+                                           payload__category_offer_id=offer.code).count(), 1)
+        self.assertFalse(run.staff_work_offers.filter(
+            pk=offer.pk, status=StaffWorkOfferStatusName.PENDING.value,
+        ).exists())
+        current_request = DecisionRequest.objects.filter(
+            boundary__run=run, person=housekeeper, status=DecisionRequest.Status.PENDING,
+        ).order_by("-boundary__sequence").first()
+        if current_request:
+            current_packet = DecisionPacket.model_validate(current_request.packet)
+            self.assertFalse(any(isinstance(item, StaffTaskOfferOption) and item.offer_id == offer.code
+                                 for item in current_packet.options))
+
+    def test_overlapping_category_acceptances_claim_one_task_and_close_the_loser(self):
+        run, manager, housekeeper, task, first_offer = self._pending_category_offer()
+        second_housekeeper = Person.objects.create(
+            run=run, code="staff-housekeeping-2", name="Second Housekeeper",
+            role=Person.Role.STAFF, job_code=housekeeper.job_code,
+            staff_schedule_code=housekeeper.staff_schedule_code, supervisor=manager,
+            age=housekeeper.age, gender=housekeeper.gender, conditions=housekeeper.conditions,
+            location=housekeeper.location, hunger=housekeeper.hunger, thirst=housekeeper.thirst,
+            fatigue=housekeeper.fatigue, recreation=housekeeper.recreation,
+            perceived_danger=housekeeper.perceived_danger, traits=housekeeper.traits,
+            known_location_codes=housekeeper.known_location_codes,
+        )
+        second_event = WorldEvent.objects.create(
+            run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=run.simulation_time, kind=StaffWorkEventName.OFFER_CREATED.value,
+            actors=sorted([manager.code, second_housekeeper.code]),
+            payload={"category_offer_id": "room-work:fixture-2", "task_id": task.code},
+        )
+        second_offer = StaffWorkOffer.objects.create(
+            run=run, code="room-work:fixture-2", template_code=first_offer.template_code,
+            offered_by=manager, offered_to=second_housekeeper,
+            candidate_task_codes=[task.code], created_at=run.simulation_time,
+            expires_at=first_offer.expires_at, status=StaffWorkOfferStatusName.PENDING.value,
+            active_key=f"{second_housekeeper.code}:{StaffWorkName.GUEST_ROOM_CLEANING.value}",
+            causal_event=second_event,
+        )
+        boundary = freeze_decisions(run, person_codes=[housekeeper.code, second_housekeeper.code])
+        for person in (housekeeper, second_housekeeper):
+            request = boundary.decisions.get(person=person)
+            packet = DecisionPacket.model_validate(request.packet)
+            accept = next(item for item in packet.options
+                          if isinstance(item, StaffTaskOfferOption)
+                          and item.action == StaffTaskOfferActionName.ACCEPT)
+            request.answer = {"option_id": accept.id}
+            request.status = DecisionRequest.Status.ANSWERED
+            request.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        first_offer.refresh_from_db()
+        second_offer.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual(first_offer.status, StaffWorkOfferStatusName.ACCEPTED.value)
+        self.assertEqual(second_offer.status, StaffWorkOfferStatusName.UNAVAILABLE.value)
+        self.assertEqual(task.owner_id, housekeeper.pk)
+        self.assertEqual(task.activities.count(), 1)
+        self.assertEqual(StaffTask.objects.filter(pk=task.pk, status=StaffTask.Status.CLAIMED).count(), 1)
+        self.assertEqual(run.events.filter(kind=StaffWorkEventName.OFFER_ACCEPTED.value).count(), 1)
+        self.assertEqual(run.events.filter(kind=StaffWorkEventName.CLAIM_CONFLICT.value,
+                                           payload__category_offer_id=second_offer.code).count(), 1)
+
+    def test_stale_direct_category_claim_applies_conflict_without_immediate_identical_refreeze(self):
+        run = create_storm_hotel_run(person_count=20, seed=202612135, provider="scripted")
+        run.simulation_time = 13 * 3_600
+        run.save(update_fields=["simulation_time"])
+        housekeeper = run.people.get(code="staff-housekeeping")
+        room = run.locations.filter(code__startswith="room-").order_by("code").first()
+        housekeeper.known_location_codes = sorted(set(housekeeper.known_location_codes) | {room.code})
+        housekeeper.save(update_fields=["known_location_codes"])
+        task = StaffTask.objects.create(
+            run=run, code="room-cleaning:stale-direct", template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=StaffTask.Status.AVAILABLE, target=room,
+            available_at=run.simulation_time, expires_at=run.simulation_time + 3_600,
+        )
+        boundary = freeze_decisions(run, person_codes=[housekeeper.code])
+        request = boundary.decisions.get(person=housekeeper)
+        packet = DecisionPacket.model_validate(request.packet)
+        choice = next(item for item in packet.options
+                      if isinstance(item, StaffWorkOption) and item.candidate_task_ids)
+        request.answer = {"option_id": choice.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+        task.status = StaffTask.Status.COMPLETE
+        task.save(update_fields=["status"])
+
+        _apply_boundary(boundary.pk)
+
+        boundary.refresh_from_db()
+        self.assertEqual(boundary.status, Boundary.Status.APPLIED)
+        self.assertEqual(DecisionRequest.objects.filter(boundary__run=run, person=housekeeper).count(), 1)
+        self.assertEqual(run.events.filter(kind=StaffWorkEventName.CLAIM_CONFLICT.value,
+                                           payload__outcome="no_eligible_work").count(), 1)
+        self.assertFalse(task.activities.exists())
+
     def _expired_room_visit(self, *, guest_remains_in_room, partial_response=False):
         run = create_storm_hotel_run(person_count=20, seed=20261239, provider="scripted")
         housekeeper = run.people.get(job_code="housekeeper")

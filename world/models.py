@@ -11,6 +11,7 @@ from world.codex import (ActivityKindName, ActivityStageName, ActivityStatusName
                          ReceptionInquiryStatusName, ReceptionQuestionName,
                          ReceptionServiceRequestStatusName,
                          StaffJobName, StaffScheduleName, StaffWorkName, StaffWorkStatusName,
+                         StaffWorkOfferStatusName,
                          STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS)
 from world.knowledge import EVIDENCE_KIND_CHOICES, EVIDENCE_SUBJECT_KIND_CHOICES
 from world.pressures import PRESSURE_DECIMAL_PLACES
@@ -353,6 +354,62 @@ class StaffTask(models.Model):
             ),
         ]
         indexes = [models.Index(fields=["run", "status", "available_at"])]
+
+
+class StaffWorkOffer(models.Model):
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="staff_work_offers")
+    code = models.CharField(max_length=140)
+    template_code = models.CharField(max_length=40,
+                                     choices=[(item.value, item.value) for item in StaffWorkName])
+    offered_by = models.ForeignKey(Person, on_delete=models.PROTECT, related_name="sent_staff_work_offers")
+    offered_to = models.ForeignKey(Person, on_delete=models.PROTECT, related_name="received_staff_work_offers")
+    candidate_task_codes = models.JSONField(default=list)
+    created_at = models.PositiveBigIntegerField()
+    expires_at = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=16, choices=[(item.value, item.value) for item in StaffWorkOfferStatusName],
+                              default=StaffWorkOfferStatusName.PENDING.value)
+    active_key = models.CharField(max_length=200, null=True, blank=True)
+    causal_decision = models.ForeignKey("DecisionRequest", on_delete=models.SET_NULL,
+                                        null=True, blank=True, related_name="created_staff_work_offers")
+    resolved_by_decision = models.ForeignKey("DecisionRequest", on_delete=models.SET_NULL,
+                                             null=True, blank=True, related_name="resolved_staff_work_offers")
+    causal_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT, null=True, blank=True,
+                                    related_name="staff_work_offers")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_staff_work_offer_code"),
+            models.UniqueConstraint(fields=["run", "active_key"], name="unique_active_staff_work_offer_key"),
+            models.CheckConstraint(
+                condition=(Q(status=StaffWorkOfferStatusName.PENDING.value,
+                             active_key__isnull=False, expires_at__gt=F("created_at"))
+                           | Q(status__in=[StaffWorkOfferStatusName.ACCEPTED.value,
+                                          StaffWorkOfferStatusName.DECLINED.value,
+                                          StaffWorkOfferStatusName.EXPIRED.value,
+                                          StaffWorkOfferStatusName.UNAVAILABLE.value],
+                               active_key__isnull=True)),
+                name="staff_work_offer_active_key_matches_status",
+            ),
+        ]
+        indexes = [models.Index(fields=["run", "offered_to", "status", "expires_at"]),
+                   models.Index(fields=["run", "status", "expires_at"])]
+
+
+class StaffWorkOfferCooldown(models.Model):
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="staff_work_offer_cooldowns")
+    person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name="staff_work_offer_cooldowns")
+    template_code = models.CharField(max_length=40,
+                                     choices=[(item.value, item.value) for item in StaffWorkName])
+    deferred_until = models.PositiveBigIntegerField()
+    causal_decision = models.ForeignKey("DecisionRequest", on_delete=models.SET_NULL,
+                                        null=True, blank=True, related_name="staff_work_offer_cooldowns")
+    source_offer = models.ForeignKey(StaffWorkOffer, on_delete=models.SET_NULL,
+                                     null=True, blank=True, related_name="cooldowns")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["run", "person", "template_code"],
+                                                name="unique_staff_work_offer_cooldown")]
+        indexes = [models.Index(fields=["run", "person", "deferred_until"])]
 
 
 class MealRequest(models.Model):
