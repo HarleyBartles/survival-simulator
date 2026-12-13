@@ -19,6 +19,7 @@ from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_P
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID,
                                      MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      MEAL_SLOT_CAPACITY_VALUES)
+from world.run_schedule import default_run_schedule_data
 
 
 def current_bootstrap_ruleset_id():
@@ -38,6 +39,9 @@ class Run(models.Model):
     revision = models.PositiveIntegerField(default=0)
     seed = models.PositiveIntegerField(default=1)
     bootstrap_ruleset = models.CharField(max_length=80, default=current_bootstrap_ruleset_id)
+    schedule = models.JSONField(default=default_run_schedule_data)
+    observation_end_seconds = models.PositiveBigIntegerField(null=True, blank=True)
+    observation_boundary_pending_at = models.PositiveBigIntegerField(null=True, blank=True)
     meal_slot_capacity = models.PositiveSmallIntegerField(
         choices=[(value, str(value)) for value in MEAL_SLOT_CAPACITY_VALUES],
         default=DEFAULT_MEAL_SLOT_CAPACITY,

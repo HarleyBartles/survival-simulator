@@ -618,11 +618,15 @@ MEAL_SERVICE_WINDOWS = {
 }
 
 
-def meal_window_at(simulation_time: int) -> MealWindowName | None:
+def meal_window_at(simulation_time: int, meal_windows=None) -> MealWindowName | None:
     """Return the active guest meal window; windows include start and exclude end."""
     clock_time = simulation_time % SECONDS_PER_DAY
-    return next((name for name, window in MEAL_SERVICE_WINDOWS.items()
-                 if window.start_seconds <= clock_time < window.end_seconds), None)
+    windows = MEAL_SERVICE_WINDOWS if meal_windows is None else meal_windows
+    return next((MealWindowName(name) for name, window in windows.items()
+                 if getattr(window, "start_seconds", window.get("start_seconds")
+                            if isinstance(window, dict) else None) <= clock_time
+                 < getattr(window, "end_seconds", window.get("end_seconds")
+                           if isinstance(window, dict) else None)), None)
 
 
 class SettingDefinition(TypedModel):
@@ -739,6 +743,8 @@ class StaffProfile(TypedModel):
     shift_code: StaffShiftName | None = None
     duty_state: StaffDutyStateName | None = None
     remaining_shift_seconds: StrictInt | None = Field(default=None, ge=0)
+    break_start_seconds: StrictInt | None = Field(default=None, ge=0, lt=SECONDS_PER_DAY)
+    break_end_seconds: StrictInt | None = Field(default=None, gt=0, le=SECONDS_PER_DAY)
 
     @model_validator(mode="after")
     def catalog_values_match_job(self):
@@ -753,6 +759,10 @@ class StaffProfile(TypedModel):
             schedule = STAFF_SCHEDULE_DEFINITIONS[self.schedule_code]
             if schedule.job_code != self.job_code or schedule.shift != self.shift_code:
                 raise ValueError("staff schedule context must match the catalogued job and shift")
+        if ((self.break_start_seconds is None) != (self.break_end_seconds is None)
+                or (self.break_start_seconds is not None
+                    and self.break_start_seconds >= self.break_end_seconds)):
+            raise ValueError("staff break schedule context must be a valid interval")
         return self
 
 
@@ -1085,11 +1095,27 @@ STAFF_SCHEDULE_DEFINITIONS = {
 }
 
 
-def staff_duty_context(schedule_code: StaffScheduleName | str, simulation_time: int):
+def _schedule_break_window(schedule_name, schedule, break_windows=None):
+    if break_windows is None:
+        return schedule.break_start_seconds, schedule.break_end_seconds
+    override = break_windows.get(schedule_name, break_windows.get(schedule_name.value))
+    if override is None:
+        return schedule.break_start_seconds, schedule.break_end_seconds
+    if isinstance(override, dict):
+        return override["start_seconds"], override["end_seconds"]
+    return override.start_seconds, override.end_seconds
+
+
+def staff_duty_context(schedule_code: StaffScheduleName | str, simulation_time: int,
+                       break_windows=None):
     """Resolve one staff member's shift and break state from the canonical rota."""
     schedule_name = StaffScheduleName(schedule_code)
     schedule = STAFF_SCHEDULE_DEFINITIONS[schedule_name]
     shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
+    break_start, break_end = _schedule_break_window(schedule_name, schedule, break_windows)
+    if (break_start, break_end) != (schedule.break_start_seconds, schedule.break_end_seconds):
+        schedule = schedule.model_copy(update={"break_start_seconds": break_start,
+                                               "break_end_seconds": break_end})
     clock_time = simulation_time % SECONDS_PER_DAY
     if shift.start_seconds < shift.end_seconds:
         on_shift = shift.start_seconds <= clock_time < shift.end_seconds
@@ -1116,18 +1142,18 @@ def next_staff_shift_start(schedule_code: StaffScheduleName | str, simulation_ti
 
 
 def staff_work_fits_shift(schedule_code: StaffScheduleName | str, simulation_time: int,
-                          travel_seconds: int, service_seconds: int):
+                          travel_seconds: int, service_seconds: int, break_windows=None):
     """Whether a new task can be reached and completed before this shift ends."""
-    _, duty_state, remaining = staff_duty_context(schedule_code, simulation_time)
+    _, duty_state, remaining = staff_duty_context(schedule_code, simulation_time, break_windows)
     return (duty_state != StaffDutyStateName.OFF_SHIFT
             and travel_seconds >= 0 and service_seconds > 0
             and travel_seconds + service_seconds <= remaining)
 
 
 def staff_work_fits_shift_and_break(schedule_code: StaffScheduleName | str, simulation_time: int,
-                                   travel_seconds: int, service_seconds: int):
+                                   travel_seconds: int, service_seconds: int, break_windows=None):
     """Whether work starts on shift and finishes by both shift end and the next break."""
-    schedule, duty_state, remaining = staff_duty_context(schedule_code, simulation_time)
+    schedule, duty_state, remaining = staff_duty_context(schedule_code, simulation_time, break_windows)
     if (duty_state != StaffDutyStateName.ON_SHIFT or travel_seconds < 0 or service_seconds <= 0
             or travel_seconds + service_seconds > remaining):
         return False
@@ -1136,16 +1162,28 @@ def staff_work_fits_shift_and_break(schedule_code: StaffScheduleName | str, simu
     return travel_seconds + service_seconds <= seconds_to_break
 
 
-def meal_service_windows_for(person):
+def meal_service_windows_for(person, meal_windows=None, staff_break_windows=None):
     """Add only this staff member's canonical break window to their decision packet."""
     windows = MEAL_SERVICE_WINDOWS.copy()
+    if meal_windows is not None:
+        for raw_name, interval in meal_windows.items():
+            name = MealWindowName(raw_name)
+            default = MEAL_SERVICE_WINDOWS[name]
+            start = getattr(interval, "start_seconds", interval.get("start_seconds")
+                            if isinstance(interval, dict) else None)
+            end = getattr(interval, "end_seconds", interval.get("end_seconds")
+                          if isinstance(interval, dict) else None)
+            windows[name] = default.model_copy(update={"start_seconds": start, "end_seconds": end})
     profile = person.staff_profile
     if profile is not None and profile.schedule_code is not None:
         schedule = STAFF_SCHEDULE_DEFINITIONS[profile.schedule_code]
+        break_start, break_end = _schedule_break_window(
+            profile.schedule_code, schedule, staff_break_windows,
+        )
         windows[MealWindowName.STAFF_BREAK] = MealServiceWindowDefinition(
             label="Scheduled staff break",
-            start_seconds=schedule.break_start_seconds,
-            end_seconds=schedule.break_end_seconds,
+            start_seconds=break_start,
+            end_seconds=break_end,
             meaning="This person's optional meal opportunity in the staff room during their scheduled break.",
         )
     return windows
@@ -1940,13 +1978,19 @@ class DecisionPacket(TypedModel):
             if activity.meal_service is not None:
                 meal = activity.meal_service
                 if self.person.role == "guest":
-                    expected_window = meal_window_at(self.simulation_time)
+                    guest_windows = {name: window for name, window in self.meal_service_windows.items()
+                                     if name != MealWindowName.STAFF_BREAK}
+                    expected_window = meal_window_at(self.simulation_time, guest_windows)
                     expected_location = meal.guest_location_code
                 else:
                     on_break = False
                     if self.person.staff_profile and self.person.staff_profile.schedule_code:
                         _, current_duty, _ = staff_duty_context(
                             self.person.staff_profile.schedule_code, self.simulation_time,
+                            ({self.person.staff_profile.schedule_code: {
+                                "start_seconds": self.person.staff_profile.break_start_seconds,
+                                "end_seconds": self.person.staff_profile.break_end_seconds,
+                            }} if self.person.staff_profile.break_start_seconds is not None else None),
                         )
                         on_break = current_duty == StaffDutyStateName.BREAK_AVAILABLE
                     expected_window = (meal.staff_window
@@ -1959,9 +2003,15 @@ class DecisionPacket(TypedModel):
                     if expected_window is not None:
                         break_window = self.meal_service_windows.get(MealWindowName.STAFF_BREAK)
                         schedule = STAFF_SCHEDULE_DEFINITIONS[self.person.staff_profile.schedule_code]
+                        expected_break_start = (self.person.staff_profile.break_start_seconds
+                                                if self.person.staff_profile.break_start_seconds is not None
+                                                else schedule.break_start_seconds)
+                        expected_break_end = (self.person.staff_profile.break_end_seconds
+                                              if self.person.staff_profile.break_end_seconds is not None
+                                              else schedule.break_end_seconds)
                         if (break_window is None
-                                or break_window.start_seconds != schedule.break_start_seconds
-                                or break_window.end_seconds != schedule.break_end_seconds):
+                                or break_window.start_seconds != expected_break_start
+                                or break_window.end_seconds != expected_break_end):
                             raise ValueError("staff meal packet must include this person's scheduled break window")
                 actual_location = option.target_location_id or self.person.location_id
                 if (expected_window is None or option.service_window != expected_window

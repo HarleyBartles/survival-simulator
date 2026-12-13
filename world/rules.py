@@ -136,6 +136,7 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                   simulation_time=LIVE_START, staff_tasks=None, direct_reports=None,
                   staff_work_offers=None,
                   room_visit_requests=None, room_visit_access=None, include_pressure_deferral=True,
+                  meal_windows=None, staff_break_windows=None,
                   current_activity=None, meal_seat_wait=None, notice_read_reason=None,
                   reception_inquiry_need=None, reception_service_wait=None, staff_room_offer=None,
                   staff_accommodation_policy_known=False,
@@ -272,6 +273,7 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                 task.get("travel_seconds", 0),
                 task.get("service_seconds",
                          STAFF_WORK_DEFINITIONS[StaffWorkName(task["template_code"])].duration_seconds),
+                staff_break_windows,
             )
             for task in staff_tasks or []
         )
@@ -328,7 +330,7 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             service_location_code = None
             if meal_service is not None:
                 if person.role == "guest":
-                    service_window = meal_window_at(simulation_time)
+                    service_window = meal_window_at(simulation_time, meal_windows)
                     service_location_code = meal_service.guest_location_code
                     if service_window is None:
                         continue
@@ -386,7 +388,9 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                                    if interrupts_activity is not None else "")
             meal_reason = ""
             if service_window is not None:
-                window = meal_service_windows_for(person).get(service_window)
+                window = meal_service_windows_for(
+                    person, meal_windows, staff_break_windows,
+                ).get(service_window)
                 if window is None:
                     raise ValueError(f"No meal service window is defined for {service_window.value!r}")
                 if service_window == MealWindowName.STAFF_BREAK:
@@ -832,7 +836,8 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  party_meal_proposal=None, party_meal_invitations=None,
                  cancellable_party_meal_plans=None,
                  meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
-                 meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS):
+                  meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
+                  meal_windows=None, staff_break_windows=None):
     options = build_options(person, locations, reachable_location_codes=reachable_location_codes,
                             simulation_time=simulation_time,
                             staff_tasks=staff_tasks, direct_reports=direct_reports,
@@ -843,6 +848,8 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                             reception_inquiry_need=reception_inquiry_need,
                             reception_service_wait=reception_service_wait,
                             staff_room_offer=staff_room_offer,
+                             meal_windows=meal_windows,
+                             staff_break_windows=staff_break_windows,
                             staff_accommodation_policy_known=any(
                                 item.predicate == EvidencePredicate.STAFF_ACCOMMODATION_POLICY.value
                                 and item.subject_id == "hotel" for item in evidence
@@ -883,7 +890,7 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
         party_meal_invitations=party_meal_invitations or [],
         pressure_definitions=PRESSURE_DEFINITIONS,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
-        meal_service_windows=meal_service_windows_for(person),
+        meal_service_windows=meal_service_windows_for(person, meal_windows, staff_break_windows),
         trait_definitions=TRAIT_DEFINITIONS,
         meal_slot_capacity=meal_slot_capacity,
         meal_preparation_seconds=meal_preparation_seconds,

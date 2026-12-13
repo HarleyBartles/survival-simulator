@@ -23,7 +23,7 @@ from world.restaurant_tables import (DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                                      restaurant_table_definitions)
 from world.scenario_contract import (MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      MEAL_SLOT_CAPACITY_VALUES)
-from world.services import (advance_run, clock_label, create_run, resolve_decisions,
+from world.services import (advance_run, clock_label, continue_run, create_run, resolve_decisions,
                             serialize_person, serialize_run)
 from world.scenario import MAX_PERSON_COUNT, MINIMUM_PERSON_COUNT, SCENARIO_NAMES, STORM_HOTEL_SCENARIO
 
@@ -112,6 +112,8 @@ def run_list(request):
                                        "clock": clock_label(item.simulation_time), "provider": item.provider,
                                        "seed": item.seed, "meal_slot_capacity": item.meal_slot_capacity,
                                        "meal_preparation_seconds": item.meal_preparation_seconds,
+                                       "schedule": item.schedule,
+                                       "observation_end_seconds": item.observation_end_seconds,
                                        "restaurant_table_capacities": list(item.restaurant_tables.order_by(
                                            "code").values_list("seat_capacity", flat=True))}
                               for item in Run.objects.order_by("-id")[:50]]})
@@ -142,7 +144,9 @@ def run_list(request):
         run = create_run(person_count=person_count, seed=seed, provider=provider, scenario=scenario,
                          meal_slot_capacity=meal_slot_capacity,
                          meal_preparation_seconds=meal_preparation_seconds,
-                         restaurant_table_capacities=restaurant_table_capacities)
+                         restaurant_table_capacities=restaurant_table_capacities,
+                         schedule=body.get("schedule"),
+                         observation_end_seconds=body.get("observation_end_seconds"))
         return JsonResponse(serialize_run(run), status=201)
     except (DecisionError, ValueError, DatabaseError) as error:
         return _error(error)
@@ -218,6 +222,16 @@ def run_resume(request, run_id):
     run = Run.objects.filter(pk=run_id).first()
     if run is None:
         return JsonResponse({"error": "not_found"}, status=404)
-    run.status = Run.Status.RUNNING
-    run.save(update_fields=["status"])
-    return JsonResponse({"id": run.pk, "status": run.status})
+    try:
+        body = _body(request)
+        unknown = set(body) - {"observation_end_seconds"}
+        if unknown:
+            raise ValueError("resume accepts only observation_end_seconds")
+        kwargs = ({"observation_end_seconds": body["observation_end_seconds"]}
+                  if "observation_end_seconds" in body else {})
+        run = continue_run(run, **kwargs)
+        return JsonResponse({"id": run.pk, "status": run.status,
+                             "simulation_time": run.simulation_time,
+                             "observation_end_seconds": run.observation_end_seconds})
+    except (DecisionError, ValueError, ValidationError) as error:
+        return _error(error)
