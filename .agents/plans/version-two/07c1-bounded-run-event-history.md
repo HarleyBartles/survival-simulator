@@ -84,9 +84,9 @@
 
 ## Coordination
 
-- Base: `main@adca6b0fd41be62782d20355ce799464caa28aca` (Stage 2 PR #127 is now merged; the event model/projection, route table and frontend event feed remain compatible with this additive slice).
+- Base: `main@86328c1217220affc8094aeba3e0f1a9e59e2bfc` (includes Stage 2 PRs #127 and #128; their code/schema and docs changes do not alter the event model/projection, route table or frontend event feed).
 - Worktree: `C:\Users\hbart\.codex\worktrees\stage7-event-history\survival-simulator`.
 - Branch: `codex/stage7-bounded-event-history`.
 - Stage 1 owner confirmed there are no planned edits to `config/urls.py` or `frontend/src/App.jsx`; its run-window work is in engine/service/model paths. Keep this slice out of those files and coordinate any future endpoint or UI expansion first.
 - Stage 3 owner confirmed the new endpoint is compatible if run-detail remains unchanged. No Stage 3 source, controller, DB or run will be touched.
-- Stage 2 PR #127 merged at the current base. Its `world/models.py` and `world/services.py` additions do not touch `WorldEvent`, `config/urls.py` or the frontend event feed; no direct overlap was found.
+- Stage 2 PR #127's code/schema and PR #128's roadmap/feature-map docs are integrated at the current base. Their source changes do not touch `WorldEvent`, `config/urls.py` or the frontend event feed; the Stage 2 docs PR has settled, and this branch still makes no shared roadmap/feature-map edits.
