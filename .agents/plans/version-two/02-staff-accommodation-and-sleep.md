@@ -78,4 +78,5 @@ Update Stage 2's status to show this slice accurately, not all of Stage 2 comple
 - [x] Implement the reviewed staff accommodation and sleep scope in the isolated Stage 2 worktree; Stage 1 code, run artifacts and databases remain untouched.
 - [x] Add no-room, offer-decline, stale-offer and same-boundary last-room behavior tests; behavior-breaking mutations of no-room response, decline application, stale-offer guard, last-room acceptance and request policy knowledge each caused their intended tests to fail.
 - [x] Update the feature map and keep later Stage 2 work visible on roadmap.
-- [ ] Validate the refreshed Stage 1/Stage 2 shared-file merge and 0046-to-0047 migration chain on the isolated database; run focused tests, then obtain fresh independent exact-head review and green required checks.
+- [x] Validate the refreshed Stage 1/Stage 2 shared-file merge and 0046-to-0047 migration chain on a fresh isolated MySQL test database; the focused 221-test suite passed, and mutation of sleep recovery made the new fatigue assertion fail. Fresh independent exact-head review passed at `f0718632ca7ea121fc913787e0b7455273dfbaa3`. No GitHub status checks or main branch protection are configured.
+- [ ] Merge draft PR #127, fast-forward main, and close out only this session's isolated worktree/database after verifying merge and resource ownership.
