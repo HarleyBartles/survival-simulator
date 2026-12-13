@@ -1,15 +1,18 @@
 import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
+import path from 'node:path'
 
-const apiTarget = process.env.VITE_API_TARGET || 'http://127.0.0.1:8011'
-
-// https://vite.dev/config/
-export default defineConfig({
-  plugins: [react()],
-  server: {
-    host: "127.0.0.1",
-    port: 5175,
-    strictPort: true,
-    proxy: { "/api": apiTarget },
-  },
+export default defineConfig(({ mode }) => {
+  const repoEnv = loadEnv(mode, path.resolve(process.cwd(), '..'), '')
+  const env = { ...repoEnv, ...process.env }
+  const apiTarget = env.VITE_API_TARGET || `http://127.0.0.1:${env.DJANGO_PORT || 8011}`
+  return {
+    plugins: [react()],
+    server: {
+      host: '127.0.0.1',
+      port: Number(env.VITE_PORT || 5175),
+      strictPort: true,
+      proxy: { '/api': apiTarget },
+    },
+  }
 })

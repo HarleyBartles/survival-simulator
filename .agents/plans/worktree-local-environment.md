@@ -1,6 +1,6 @@
 # Worktree-local environment and database lifecycle
 
-Status: in-progress.
+Status: implementation-in-progress.
 
 Goal: Make a Survival Simulator worktree self-contained for local development: the generic helper provisions its Python environment and a private ignored `.env`, starts and migrates a Compose database scoped to that worktree, assigns conflict-free local ports, and destroys only that worktree's Compose resources during helper-driven removal.
 

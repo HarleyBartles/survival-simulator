@@ -1,0 +1,437 @@
+"""Create and remove isolated local resources for one registered Git worktree."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Optional
+
+
+class WorktreeEnvironmentError(RuntimeError):
+    """Raised when worktree ownership or local resource state is unsafe."""
+
+
+def _run(
+    args: list[str], cwd: Path, timeout: Optional[int] = None
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        args, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False
+    )
+
+
+def _git_value(root: Path, *args: str) -> str:
+    result = _run(["git", *args], root, timeout=15)
+    if result.returncode != 0:
+        raise WorktreeEnvironmentError("Could not verify this Git worktree")
+    return result.stdout.strip()
+
+
+def _registered_worktree_paths(root: Path) -> set[Path]:
+    result = _run(["git", "worktree", "list", "--porcelain"], root, timeout=15)
+    if result.returncode != 0:
+        raise WorktreeEnvironmentError("Could not verify registered Git worktrees")
+    paths = set()
+    for line in result.stdout.splitlines():
+        if line.startswith("worktree "):
+            paths.add(Path(line.split(" ", 1)[1]).resolve())
+    return paths
+
+
+def _identity(root: Path) -> dict[str, object]:
+    resolved_root = root.resolve()
+    if (
+        Path(_git_value(resolved_root, "rev-parse", "--show-toplevel")).resolve()
+        != resolved_root
+    ):
+        raise WorktreeEnvironmentError(
+            "The supplied root is not the current repository worktree"
+        )
+    if _git_value(resolved_root, "rev-parse", "--show-superproject-working-tree"):
+        raise WorktreeEnvironmentError(
+            "Database lifecycle commands cannot run inside a Git submodule"
+        )
+    if resolved_root not in _registered_worktree_paths(resolved_root):
+        raise WorktreeEnvironmentError(
+            "The repository root is not a registered Git worktree"
+        )
+
+    common_dir_value = Path(_git_value(resolved_root, "rev-parse", "--git-common-dir"))
+    common_dir = (
+        common_dir_value
+        if common_dir_value.is_absolute()
+        else resolved_root / common_dir_value
+    )
+    common_dir = common_dir.resolve()
+    identity_digest = hashlib.sha256(
+        f"{common_dir.as_posix().casefold()}\0{resolved_root.as_posix().casefold()}".encode(
+            "utf-8"
+        )
+    ).hexdigest()[:16]
+    return {
+        "format_version": 1,
+        "worktree_root": str(resolved_root),
+        "git_common_dir": str(common_dir),
+        "compose_project_name": f"survival-simulator-wt-{identity_digest}",
+        "database_name": f"survival_simulator_wt_{identity_digest}",
+        "database_user": f"sim_wt_{identity_digest}",
+    }
+
+
+def _manifest_path(root: Path) -> Path:
+    return root / ".worktree-local.json"
+
+
+def _env_path(root: Path) -> Path:
+    return root / ".env"
+
+
+def _parse_env(path: Path) -> dict[str, str]:
+    values = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+def _write_env(path: Path, template: Path, updates: dict[str, str]) -> None:
+    lines = template.read_text(encoding="utf-8").splitlines()
+    written = set()
+    output = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            key = stripped.split("=", 1)[0].strip()
+            if key in updates:
+                output.append(f"{key}={updates[key]}")
+                written.add(key)
+                continue
+        output.append(line)
+    for key, value in updates.items():
+        if key not in written:
+            output.append(f"{key}={value}")
+
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text("\n".join(output) + "\n", encoding="utf-8", newline="\n")
+    if os.name != "nt":
+        temporary.chmod(0o600)
+    os.replace(temporary, path)
+
+
+def _allocate_ports(count: int = 1) -> list[int]:
+    ports: list[int] = []
+    while len(ports) < count:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            candidate = int(listener.getsockname()[1])
+        if candidate not in ports:
+            ports.append(candidate)
+    return ports
+
+
+def _new_environment(root: Path, identity: dict[str, object]) -> dict[str, object]:
+    database_port, django_port, vite_port = _allocate_ports(3)
+    env_values = {
+        "COMPOSE_PROJECT_NAME": str(identity["compose_project_name"]),
+        "DJANGO_SECRET_KEY": secrets.token_urlsafe(64),
+        "DB_NAME": str(identity["database_name"]),
+        "DB_USER": str(identity["database_user"]),
+        "DB_PASSWORD": secrets.token_urlsafe(32),
+        "DB_HOST": "127.0.0.1",
+        "DB_PORT": str(database_port),
+        "DJANGO_PORT": str(django_port),
+        "VITE_PORT": str(vite_port),
+        "VITE_API_TARGET": f"http://127.0.0.1:{django_port}",
+        "MYSQL_ROOT_PASSWORD": secrets.token_urlsafe(32),
+        "OPENROUTER_API_KEY": "",
+        "TYPESAFE_API_KEY": "",
+        "JEV_API_KEY": "",
+    }
+    env_path = _env_path(root)
+    if env_path.exists() or _manifest_path(root).exists():
+        raise WorktreeEnvironmentError(
+            "A local environment or ownership marker already exists without a verified managed pair; preserving both"
+        )
+
+    _write_env(env_path, root / ".env.example", env_values)
+    manifest = {
+        **identity,
+        "database_port": database_port,
+        "django_port": django_port,
+        "vite_port": vite_port,
+    }
+    temporary = _manifest_path(root).with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    if os.name != "nt":
+        temporary.chmod(0o600)
+    os.replace(temporary, _manifest_path(root))
+    return manifest
+
+
+def _load_verified_environment(root: Path) -> Optional[dict[str, object]]:
+    manifest_path = _manifest_path(root)
+    env_path = _env_path(root)
+    if not manifest_path.exists() and not env_path.exists():
+        return None
+    if not manifest_path.is_file() or not env_path.is_file():
+        raise WorktreeEnvironmentError(
+            "The managed environment marker and .env must both exist; refusing to guess ownership"
+        )
+
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise WorktreeEnvironmentError(
+            "The worktree environment marker is unreadable; refusing cleanup"
+        ) from error
+    if not isinstance(manifest, dict):
+        raise WorktreeEnvironmentError(
+            "The worktree environment marker has an invalid shape; refusing cleanup"
+        )
+    expected = _identity(root)
+    for key, value in expected.items():
+        if manifest.get(key) != value:
+            raise WorktreeEnvironmentError(
+                f"Worktree environment ownership mismatch for {key}; refusing operation"
+            )
+    try:
+        ports = {
+            key: int(manifest[key])
+            for key in ("database_port", "django_port", "vite_port")
+        }
+    except (KeyError, TypeError, ValueError) as error:
+        raise WorktreeEnvironmentError(
+            "The worktree environment marker has invalid local ports"
+        ) from error
+    if any(not 1 <= port <= 65535 for port in ports.values()) or len(
+        set(ports.values())
+    ) != len(ports):
+        raise WorktreeEnvironmentError(
+            "The worktree environment marker has invalid or duplicate local ports"
+        )
+
+    values = _parse_env(env_path)
+    expected_env = {
+        "COMPOSE_PROJECT_NAME": str(expected["compose_project_name"]),
+        "DB_NAME": str(expected["database_name"]),
+        "DB_USER": str(expected["database_user"]),
+        "DB_PORT": str(ports["database_port"]),
+        "DJANGO_PORT": str(ports["django_port"]),
+        "VITE_PORT": str(ports["vite_port"]),
+        "VITE_API_TARGET": f"http://127.0.0.1:{ports['django_port']}",
+    }
+    for key, value in expected_env.items():
+        if values.get(key) != value:
+            raise WorktreeEnvironmentError(
+                f"The worktree .env does not match its ownership marker ({key}); refusing operation"
+            )
+    for key in ("DB_PASSWORD", "MYSQL_ROOT_PASSWORD", "DJANGO_SECRET_KEY"):
+        if not values.get(key):
+            raise WorktreeEnvironmentError(
+                f"The worktree .env has no {key}; refusing operation"
+            )
+    return manifest
+
+
+def _compose(
+    root: Path, manifest: dict[str, object], *args: str
+) -> subprocess.CompletedProcess[str]:
+    return _run(
+        [
+            "docker",
+            "compose",
+            "--project-name",
+            str(manifest["compose_project_name"]),
+            "--env-file",
+            str(_env_path(root)),
+            "--file",
+            str(root / "compose.yaml"),
+            *args,
+        ],
+        root,
+        timeout=240,
+    )
+
+
+def _raise_compose_error(
+    result: subprocess.CompletedProcess[str], operation: str
+) -> None:
+    if result.returncode == 0:
+        return
+    output = (result.stderr or result.stdout or "").lower()
+    if "port is already allocated" in output or "address already in use" in output:
+        raise WorktreeEnvironmentError(
+            f"Docker could not reserve this worktree's local database port during {operation}; retry setup"
+        )
+    raise WorktreeEnvironmentError(
+        f"Docker Compose {operation} failed (exit {result.returncode}); inspect only this worktree's Compose project"
+    )
+
+
+def _wait_for_database(root: Path, manifest: dict[str, object]) -> None:
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        listed = _compose(root, manifest, "ps", "-q", "db")
+        container_id = listed.stdout.strip() if listed.returncode == 0 else ""
+        if container_id:
+            health = _run(
+                [
+                    "docker",
+                    "inspect",
+                    "--format",
+                    "{{.State.Health.Status}}",
+                    container_id,
+                ],
+                root,
+                timeout=15,
+            )
+            status = health.stdout.strip().lower() if health.returncode == 0 else ""
+            if status == "healthy":
+                return
+            if status == "unhealthy":
+                raise WorktreeEnvironmentError(
+                    "The worktree database container reported unhealthy"
+                )
+        time.sleep(1)
+    raise WorktreeEnvironmentError(
+        "Timed out waiting for the isolated worktree database to become healthy"
+    )
+
+
+def _venv_python(root: Path) -> Path:
+    if os.name == "nt":
+        return root / ".venv" / "Scripts" / "python.exe"
+    return root / ".venv" / "bin" / "python"
+
+
+def _ensure_python312(root: Path) -> Path:
+    venv_python = _venv_python(root)
+    if venv_python.exists():
+        version = _run(
+            [
+                str(venv_python),
+                "-c",
+                "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')",
+            ],
+            root,
+            timeout=15,
+        )
+        if version.returncode != 0 or version.stdout.strip() != "3.12":
+            raise WorktreeEnvironmentError(
+                "The existing worktree .venv is not Python 3.12; preserving it"
+            )
+        return venv_python
+
+    if os.name == "nt" and shutil.which("py"):
+        python_command = ["py", "-3.12"]
+    elif shutil.which("python3.12"):
+        python_command = ["python3.12"]
+    elif sys.version_info[:2] == (3, 12):
+        python_command = [sys.executable]
+    else:
+        raise WorktreeEnvironmentError(
+            "Python 3.12 is required to create this worktree's .venv"
+        )
+    result = _run(
+        [*python_command, "-m", "venv", str(root / ".venv")], root, timeout=120
+    )
+    if result.returncode != 0 or not venv_python.exists():
+        raise WorktreeEnvironmentError(
+            "Could not create the worktree-local Python 3.12 .venv"
+        )
+    return venv_python
+
+
+def install_dependencies(root: Path) -> None:
+    python = _ensure_python312(root)
+    requirements = root / "requirements.txt"
+    if requirements.is_file():
+        result = _run(
+            [str(python), "-m", "pip", "install", "-r", str(requirements)],
+            root,
+            timeout=900,
+        )
+        if result.returncode != 0:
+            raise WorktreeEnvironmentError(
+                "Could not install Python requirements into this worktree's .venv"
+            )
+
+    lockfile = root / "frontend" / "package-lock.json"
+    if lockfile.is_file():
+        npm = shutil.which("npm")
+        if not npm:
+            raise WorktreeEnvironmentError(
+                "npm is required to install this worktree's frontend dependencies"
+            )
+        result = _run([npm, "ci"], root / "frontend", timeout=900)
+        if result.returncode != 0:
+            raise WorktreeEnvironmentError(
+                "Could not install this worktree's frontend dependencies"
+            )
+
+    print("Installed dependencies in this worktree's .venv and frontend/node_modules")
+
+
+def setup_worktree(root: Path) -> None:
+    identity = _identity(root)
+    manifest = _load_verified_environment(root)
+    if manifest is None:
+        manifest = _new_environment(root, identity)
+
+    started = _compose(root, manifest, "up", "-d", "db")
+    if started.returncode != 0:
+        _raise_compose_error(started, "database startup")
+    _wait_for_database(root, manifest)
+
+    python = _venv_python(root)
+    if not python.is_file():
+        raise WorktreeEnvironmentError(
+            "The worktree .venv is missing; run install-deps before worktree-setup"
+        )
+    migrated = _run(
+        [str(python), "manage.py", "migrate", "--noinput"], root, timeout=300
+    )
+    if migrated.returncode != 0:
+        raise WorktreeEnvironmentError(
+            "Could not apply migrations to this isolated worktree database"
+        )
+    print(
+        f"Prepared isolated worktree database project {manifest['compose_project_name']} on 127.0.0.1:{manifest['database_port']}"
+    )
+
+
+def remove_worktree_resources(root: Path, target_root: Path, apply: bool) -> None:
+    resolved_target = target_root.resolve()
+    if resolved_target != root.resolve():
+        raise WorktreeEnvironmentError(
+            "Cleanup target does not match the command bus worktree root"
+        )
+    if resolved_target not in _registered_worktree_paths(root):
+        raise WorktreeEnvironmentError("Cleanup target is not a registered worktree")
+
+    manifest = _load_verified_environment(root)
+    if manifest is None:
+        print("No managed Survival Simulator worktree environment is recorded")
+        return
+    if not apply:
+        print(
+            f"Verified cleanup target: {manifest['compose_project_name']} (database {manifest['database_name']}, port {manifest['database_port']})"
+        )
+        return
+
+    stopped = _compose(root, manifest, "down", "--volumes", "--remove-orphans")
+    if stopped.returncode != 0:
+        _raise_compose_error(stopped, "verified worktree teardown")
+    print(
+        f"Removed verified worktree Compose project {manifest['compose_project_name']} and its volumes"
+    )
