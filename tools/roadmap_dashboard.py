@@ -99,8 +99,16 @@ def session_cards(directory):
     sessions = directory / "sessions"
     if not sessions.is_dir():
         return None
+    roster = directory / "current-sessions.txt"
+    try:
+        current = {line.strip() for line in roster.read_text(encoding="utf-8").splitlines()
+                   if line.strip() and not line.lstrip().startswith("#")}
+    except (OSError, UnicodeError):
+        current = set()
     cards = []
     for path in sorted(sessions.glob("*.md")):
+        if current and path.name not in current:
+            continue
         try:
             body = path.read_text(encoding="utf-8")
             modified = datetime.fromtimestamp(path.stat().st_mtime).astimezone()
@@ -140,7 +148,14 @@ def render_dashboard():
     sessions = session_cards(COORDINATION)
     try:
         resource_lines = (COORDINATION / "resources.md").read_text(encoding="utf-8").splitlines()
-        resources = "\n".join(resource_lines[-40:])
+        marker = "## Current resource snapshot"
+        if marker in resource_lines:
+            start = resource_lines.index(marker)
+            tail = next((index for index in range(start + 1, len(resource_lines))
+                         if resource_lines[index].startswith("## ")), len(resource_lines))
+            resources = "\n".join(resource_lines[start:tail])
+        else:
+            resources = "Current resource snapshot missing. Verify ownership before acting."
     except (OSError, UnicodeError):
         resources = "Resource ledger unavailable. Verify ownership before using a shared resource."
     generated = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
