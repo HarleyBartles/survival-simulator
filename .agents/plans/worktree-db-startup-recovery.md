@@ -14,6 +14,7 @@ Keep a managed disposable worktree database startable on Docker Desktop hosts wh
 - Add an ownership-marker state transition from `starting` to `ready`. Legacy valid markers with no state remain supported and become ready after a successful setup.
 - If setup fails before ready, retry may remove only the exact marker-verified Compose project, including its volume, and must verify project containers and volumes are gone. A ready project is never auto-deleted on setup failure.
 - Keep the existing database-port collision retry behavior: remove only that project's partial containers, preserve its volume and retry with a new reserved port.
+- Recognize Docker Desktop's Windows bind error (`Only one usage of each socket address`) as a port collision alongside the existing Docker/Linux wording, and cover the exact observed error in a unit test.
 - Add falsifiable tests for generated config, failed first setup cleanup, stale `starting` recovery, ready database preservation and ambient environment isolation.
 - Do not address Docker address-pool exhaustion, change global Docker settings, prune networks, or inspect/clean another session's project. That is a separate networking failure mode.
 
