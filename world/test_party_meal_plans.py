@@ -1,12 +1,18 @@
 from django.test import TestCase
+from django.db.models import Max
 
-from world.codex import (DecisionOption, DecisionPacket, PartyMealProposalOption,
+from world.codex import (ActivityKindName, ActivityName, ActivityStageName,
+                         DecisionOption, DecisionPacket, MealRequestStatusName, MealServiceEventName,
+                         MealWindowName, PartyMealProposalOption,
                          PartyMealResponseOption, PartyMealCancellationOption,
                          PartyMealActionName)
-from world.models import (DecisionRequest as DecisionRequestModel, Evidence, MealRequest,
-                          PartyMealInvitation, PartyMealPlan, Person, WorldEvent)
+from world.models import (Activity, DecisionRequest as DecisionRequestModel, Evidence, MealRequest,
+                          PartyMealInvitation, PartyMealPlan, Person, RestaurantTable,
+                          RestaurantTableClaim, WorldEvent)
 from world.scenario import create_storm_hotel_run
-from world.services import _apply_boundary, advance_run, freeze_decisions
+from world.scenario_contract import LIVE_START
+from world.services import (_apply_boundary, _snapshot, advance_run, freeze_decisions,
+                            resolve_decisions)
 
 
 class PartyMealInvitationTests(TestCase):
@@ -57,6 +63,217 @@ class PartyMealInvitationTests(TestCase):
         self.assertEqual(schedule.source, "hotel_checkin_information")
         self.assertIn("breakfast", schedule.value)
 
+    def test_engine_snapshot_keeps_accepted_party_membership_internal_and_carries_cutoff(self):
+        self._propose()
+        self._respond(PartyMealActionName.ACCEPT)
+        plan = PartyMealPlan.objects.get(run=self.run, initiator=self.initiator)
+        plan.cohort_cutoff_at = plan.opening_at + 300
+        plan.save(update_fields=["cohort_cutoff_at"])
+
+        snapshot = _snapshot(self.run)
+
+        cohort = next(item for item in snapshot["party_meal_cohorts"] if item["plan_code"] == plan.code)
+        self.assertCountEqual(cohort["member_ids"], [self.initiator.code, self.invitee.code])
+        self.assertEqual(cohort["cutoff_at"], plan.opening_at + 300)
+
+    def test_advance_persists_one_claim_per_physical_table_for_joined_party(self):
+        party_members = list(self.run.people.filter(role=Person.Role.GUEST).order_by("code")[:3])
+        initiator, *invitees = party_members
+        party_code = "table-join-fixture-party"
+        Person.objects.filter(pk__in=[person.pk for person in party_members]).update(party_code=party_code)
+        roster = Evidence.objects.get(run=self.run, owner=initiator, predicate="party_roster")
+        schedule = Evidence.objects.get(run=self.run, owner=initiator,
+                                        predicate="meal_service_schedule")
+        source = self.run.events.order_by("sequence").first()
+        self.run.simulation_time = LIVE_START + 300
+        self.run.save(update_fields=["simulation_time"])
+        now = self.run.simulation_time
+        opening_at = now - 300
+        plan = PartyMealPlan.objects.create(
+            run=self.run, code="table-join-plan", party_code=party_code,
+            initiator=initiator, service_window=MealWindowName.DINNER.value,
+            opening_at=opening_at, status=PartyMealPlan.Status.FROZEN,
+            roster_evidence=roster, schedule_evidence=schedule,
+            causal_event=source, opened_event=source,
+        )
+        for index, invitee in enumerate(invitees, 1):
+            PartyMealInvitation.objects.create(
+                run=self.run, plan=plan, code=f"table-join-invite-{index}",
+                recipient=invitee, causal_event=source,
+                status=PartyMealInvitation.Status.ACCEPTED,
+                responded_at=now - 1, response_event=source,
+            )
+        RestaurantTable.objects.filter(run=self.run).delete()
+        tables = [RestaurantTable.objects.create(
+            run=self.run, code=f"two-{suffix}", seat_capacity=2,
+        ) for suffix in ("a", "b")]
+        restaurant = self.run.locations.get(code="restaurant")
+        restaurant.capacities = {**restaurant.capacities, ActivityName.EAT.value: 4}
+        restaurant.save(update_fields=["capacities"])
+        Person.objects.filter(pk__in=[person.pk for person in party_members]).update(location=restaurant)
+        sequence = self.run.activities.aggregate(value=Max("created_sequence"))["value"] or 0
+        for index, person in enumerate(party_members, 1):
+            Activity.objects.create(
+                run=self.run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+                activity_code=ActivityName.EAT.value, status=Activity.Status.RUNNING,
+                origin=restaurant, target=restaurant, route=[], route_index=0,
+                stage=ActivityStageName.SERVICE.value, created_sequence=sequence + index,
+                started_at=opening_at, due_at=now + 600, duration_seconds=600, remaining_seconds=600,
+                resource_requested_at=opening_at,
+                service_window_code=MealWindowName.DINNER.value, open_token=person.code,
+            )
+
+        advance_run(self.run)
+
+        plan.refresh_from_db()
+        cutoff_event = self.run.events.get(kind=MealServiceEventName.COHORT_CUTOFF_SET.value)
+        source_activity = Activity.objects.get(run=self.run, person=initiator,
+                                              activity_code=ActivityName.EAT.value)
+        self.assertEqual(plan.cohort_cutoff_at, now)
+        self.assertEqual(cutoff_event.payload["source_person_id"], initiator.code)
+        self.assertEqual(cutoff_event.payload["source_activity_id"], str(source_activity.pk))
+        self.assertEqual(cutoff_event.payload["arrival_at"], opening_at)
+
+        claims = list(RestaurantTableClaim.objects.filter(
+            run=self.run, cohort_code=f"party-plan-{plan.code}",
+        ).select_related("table").order_by("table__code"))
+        requests = list(MealRequest.objects.filter(run=self.run, person__in=party_members)
+                        .select_related("table_claim__table"))
+        self.assertEqual([claim.table for claim in claims], tables)
+        self.assertEqual(len(claims), 2)
+        self.assertEqual(len(requests), 3)
+        self.assertEqual({request.table_claim.cohort_code for request in requests},
+                         {f"party-plan-{plan.code}"})
+
+        MealRequest.objects.filter(pk__in=[request.pk for request in requests]).update(
+            status=MealRequestStatusName.READY.value, ready_at=self.run.simulation_time,
+        )
+        Activity.objects.filter(pk__in=[request.activity_id for request in requests]).update(
+            status=Activity.Status.RUNNING, wait_reason="", remaining_seconds=1,
+            due_at=self.run.simulation_time + 1,
+        )
+        resolve_decisions(self.run)
+        advance_run(self.run)
+
+        self.run.refresh_from_db()
+        for claim in claims:
+            claim.refresh_from_db()
+            self.assertEqual(claim.released_at, self.run.simulation_time)
+            self.assertIsNone(claim.active_table_code)
+        self.assertEqual(self.run.events.filter(
+            kind=MealServiceEventName.TABLE_ALLOCATION_RELEASED.value,
+            payload__cohort_code=f"party-plan-{plan.code}",
+        ).count(), 1)
+
+    def test_cutoff_rejects_arrival_time_not_matching_source_activity(self):
+        self._propose()
+        self._respond(PartyMealActionName.ACCEPT)
+        plan = PartyMealPlan.objects.get(run=self.run, initiator=self.initiator)
+        activity = Activity.objects.create(
+            run=self.run, person=self.initiator, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
+            origin=self.run.locations.get(code="restaurant"),
+            target=self.run.locations.get(code="restaurant"), route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=900,
+            started_at=plan.opening_at, due_at=plan.opening_at + 600,
+            duration_seconds=600, remaining_seconds=600,
+            resource_requested_at=plan.opening_at + 100,
+            service_window_code=plan.service_window,
+        )
+        fabricated_arrival = plan.opening_at - 1
+        invalid_cutoff_event = {
+            "kind": MealServiceEventName.COHORT_CUTOFF_SET.value,
+            "plan_code": plan.code, "service_window": plan.service_window,
+            "cutoff_at": plan.opening_at + 300, "arrival_at": fabricated_arrival,
+            "source_activity_id": str(activity.pk),
+            "source_person_id": self.initiator.code,
+        }
+
+        from unittest.mock import patch
+        from world import services
+        from world.decision import DecisionError
+
+        advance_engine = services.advance_to_next_boundary
+
+        def inject_mismatched_cutoff(snapshot):
+            result = advance_engine(snapshot)
+            result["events"] = [item for item in result["events"]
+                                if item["kind"] != MealServiceEventName.COHORT_CUTOFF_SET.value]
+            result["events"].append({**invalid_cutoff_event, "time": result["simulation_time"]})
+            return result
+
+        with patch.object(services, "advance_to_next_boundary", side_effect=inject_mismatched_cutoff):
+            with self.assertRaises(DecisionError) as error:
+                advance_run(self.run)
+        self.assertEqual(error.exception.code, "invalid_party_meal_cutoff")
+
+        plan.refresh_from_db()
+        self.assertIsNone(plan.cohort_cutoff_at)
+
+    def test_cutoff_persists_for_party_routing_into_restaurant_during_same_advance(self):
+        party_members = list(self.run.people.filter(role=Person.Role.GUEST).order_by("code")[:3])
+        initiator, *invitees = party_members
+        party_code = "route-arrival-table-party"
+        Person.objects.filter(pk__in=[person.pk for person in party_members]).update(
+            party_code=party_code,
+        )
+        roster = Evidence.objects.get(run=self.run, owner=initiator, predicate="party_roster")
+        schedule = Evidence.objects.get(run=self.run, owner=initiator,
+                                        predicate="meal_service_schedule")
+        source = self.run.events.order_by("sequence").first()
+        self.run.simulation_time = LIVE_START + 300
+        self.run.save(update_fields=["simulation_time"])
+        now = self.run.simulation_time
+        opening_at = now - 300
+        plan = PartyMealPlan.objects.create(
+            run=self.run, code="route-arrival-plan", party_code=party_code,
+            initiator=initiator, service_window=MealWindowName.DINNER.value,
+            opening_at=opening_at, status=PartyMealPlan.Status.FROZEN,
+            roster_evidence=roster, schedule_evidence=schedule,
+            causal_event=source, opened_event=source,
+        )
+        for index, invitee in enumerate(invitees, 1):
+            PartyMealInvitation.objects.create(
+                run=self.run, plan=plan, code=f"route-arrival-invite-{index}",
+                recipient=invitee, causal_event=source,
+                status=PartyMealInvitation.Status.ACCEPTED,
+                responded_at=now - 1, response_event=source,
+            )
+        RestaurantTable.objects.filter(run=self.run).delete()
+        for suffix in ("a", "b"):
+            RestaurantTable.objects.create(run=self.run, code=f"route-two-{suffix}", seat_capacity=2)
+        restaurant = self.run.locations.get(code="restaurant")
+        lobby = self.run.locations.get(code="lobby")
+        restaurant.capacities = {**restaurant.capacities, ActivityName.EAT.value: 4}
+        restaurant.save(update_fields=["capacities"])
+        Person.objects.filter(pk__in=[person.pk for person in party_members]).update(location=lobby)
+        sequence = self.run.activities.aggregate(value=Max("created_sequence"))["value"] or 0
+        activities = []
+        for index, person in enumerate(party_members, 1):
+            activities.append(Activity.objects.create(
+                run=self.run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+                activity_code=ActivityName.EAT.value, status=Activity.Status.RUNNING,
+                origin=lobby, target=restaurant,
+                route=[{"from": lobby.code, "to": restaurant.code, "seconds": 10}],
+                route_index=0, stage=ActivityStageName.TRAVEL.value,
+                created_sequence=sequence + index, started_at=now, due_at=now + 610,
+                duration_seconds=600, remaining_seconds=10, resource_requested_at=None,
+                service_window_code=MealWindowName.DINNER.value, open_token=person.code,
+            ))
+
+        advance_run(self.run)
+
+        plan.refresh_from_db()
+        self.assertEqual(plan.cohort_cutoff_at, now + 310)
+        cutoff_event = self.run.events.get(kind=MealServiceEventName.COHORT_CUTOFF_SET.value)
+        source_activity_id = int(cutoff_event.payload["source_activity_id"])
+        self.assertIn(source_activity_id, {activity.pk for activity in activities})
+        self.assertEqual(cutoff_event.payload["arrival_at"], now + 10)
+        self.assertTrue(self.run.events.filter(
+            kind="person_arrived", payload__activity_id=source_activity_id,
+            simulation_time=now + 10,
+        ).exists())
+
     def test_proposal_creates_private_pending_invitation_without_waking_or_ordering_invitee(self):
         _, option = self._propose()
 
@@ -72,6 +289,7 @@ class PartyMealInvitationTests(TestCase):
         ).exists())
         self.assertFalse(self.run.boundaries.filter(decisions__person=self.invitee).exists())
         self.assertFalse(MealRequest.objects.filter(run=self.run, person=self.invitee).exists())
+        self.assertFalse(_snapshot(self.run)["party_meal_cohorts"])
 
         unrelated = self.run.people.filter(
             role=Person.Role.GUEST,

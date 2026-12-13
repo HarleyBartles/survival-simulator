@@ -142,6 +142,9 @@ class MealServiceEventName(StrEnum):
     SEAT_QUEUE_JOINED = "meal_seat_queue_joined"
     SEAT_WAIT_EXPIRED = "meal_seat_wait_expired"
     TABLE_RELEASED = "restaurant_table_released"
+    TABLE_ALLOCATION_COMMITTED = "restaurant_table_allocation_committed"
+    TABLE_ALLOCATION_RELEASED = "restaurant_table_allocation_released"
+    COHORT_CUTOFF_SET = "party_meal_cohort_cutoff_set"
 
 
 class PartyMealEventName(StrEnum):

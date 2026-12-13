@@ -122,7 +122,7 @@ class RestaurantTableClaim(models.Model):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["run", "cohort_code"], name="unique_run_table_cohort_claim"),
+            models.UniqueConstraint(fields=["run", "cohort_code", "table"], name="unique_run_table_cohort_claim"),
             models.UniqueConstraint(fields=["run", "active_table_code"],
                                     name="unique_active_run_restaurant_table_claim"),
             models.CheckConstraint(condition=Q(released_at__isnull=True) | Q(released_at__gte=F("claimed_at")),
@@ -886,6 +886,7 @@ class PartyMealPlan(models.Model):
         if item != MealWindowName.STAFF_BREAK
     ])
     opening_at = models.PositiveBigIntegerField()
+    cohort_cutoff_at = models.PositiveBigIntegerField(null=True, blank=True)
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
     roster_evidence = models.ForeignKey(Evidence, on_delete=models.PROTECT,
                                         related_name="party_meal_plans")

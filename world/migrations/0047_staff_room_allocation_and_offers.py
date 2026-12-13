@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('world', '0045_staff_work_offer_cooldowns'),
+        ('world', '0046_shared_party_table_allocation'),
     ]
 
     operations = [
