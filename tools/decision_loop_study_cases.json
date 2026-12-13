@@ -1,0 +1,1787 @@
+{
+  "cases": [
+    {
+      "decisions": [
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d1",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": null,
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-1",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 1
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d2",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": null,
+          "owner": "person-b",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-2",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 2
+        }
+      ],
+      "description": "Two owners receive the same packet at the same time; their decisions must not be joined into one repeat.",
+      "expected": {
+        "d2": {
+          "presentation_relation": "no_prior",
+          "progress_classification": "progress_unknown",
+          "repeat_thresholds": {
+            "2": false,
+            "3": false,
+            "5": false
+          },
+          "same_time_exact_repeat_count": 1
+        }
+      },
+      "id": "constructed_actor_separation",
+      "provenance": "constructed"
+    },
+    {
+      "decisions": [
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d1",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": null,
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "drink",
+                "label": "constructed drink"
+              }
+            ],
+            "request_id": "request-1",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "drink",
+          "sequence": 1
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d2",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": null,
+          "owner": "person-b",
+          "packet": {
+            "options": [
+              {
+                "id": "eat",
+                "label": "constructed eat"
+              }
+            ],
+            "request_id": "request-2",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "eat",
+          "sequence": 2
+        }
+      ],
+      "description": "Different owners make different choices at one logical time; neither owner has a repeat.",
+      "expected": {
+        "d2": {
+          "presentation_relation": "no_prior",
+          "progress_classification": "progress_unknown",
+          "repeat_thresholds": {
+            "2": false,
+            "3": false,
+            "5": false
+          },
+          "same_time_exact_repeat_count": 1
+        }
+      },
+      "id": "constructed_benign_same_time_exchange",
+      "provenance": "constructed"
+    },
+    {
+      "decisions": [
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d1",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-1",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 1
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d2",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-2",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "progress_projection": {
+            "action_family": "constructed.closed-world-transition",
+            "after": {
+              "task_status": "available"
+            },
+            "before": {
+              "task_status": "available"
+            },
+            "version": 1
+          },
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 2
+        }
+      ],
+      "description": "A repeated failure has an unchanged task field but omits required activity state, so completeness is not established.",
+      "expected": {
+        "d2": {
+          "presentation_relation": "presentation_identical",
+          "progress_classification": "progress_unknown",
+          "repeat_thresholds": {
+            "2": true,
+            "3": false,
+            "5": false
+          },
+          "same_time_exact_repeat_count": 2,
+          "same_time_typed_failure_count": 2
+        }
+      },
+      "id": "constructed_incomplete_projection",
+      "provenance": "constructed"
+    },
+    {
+      "decisions": [
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d1",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-1",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 1
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d2",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-2",
+            "situation": {
+              "evidence": [],
+              "state": "B"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 2
+        }
+      ],
+      "description": "Changed situation and source-linked evidence changes the presentation; it is not an exact-presentation repeat.",
+      "expected": {
+        "d2": {
+          "presentation_relation": "presentation_changed",
+          "progress_classification": "progress_unknown",
+          "repeat_thresholds": {
+            "2": false,
+            "3": false,
+            "5": false
+          },
+          "same_time_exact_repeat_count": 1
+        }
+      },
+      "id": "constructed_legitimate_reconsideration",
+      "provenance": "constructed"
+    },
+    {
+      "decisions": [
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d1",
+          "decision_state": "applied",
+          "logical_time": 110,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "accept",
+                "label": "constructed accept"
+              }
+            ],
+            "request_id": "request-1",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "accept",
+          "sequence": 1
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d2",
+          "decision_state": "applied",
+          "logical_time": 120,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "accept",
+                "label": "constructed accept"
+              }
+            ],
+            "request_id": "request-2",
+            "situation": {
+              "evidence": [],
+              "state": "B"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "accept",
+          "sequence": 2
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d3",
+          "decision_state": "applied",
+          "logical_time": 130,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "accept",
+                "label": "constructed accept"
+              }
+            ],
+            "request_id": "request-3",
+            "situation": {
+              "evidence": [],
+              "state": "C"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "accept",
+          "sequence": 3
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d4",
+          "decision_state": "applied",
+          "logical_time": 140,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "accept",
+                "label": "constructed accept"
+              }
+            ],
+            "request_id": "request-4",
+            "situation": {
+              "evidence": [],
+              "state": "D"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "accept",
+          "sequence": 4
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d5",
+          "decision_state": "applied",
+          "logical_time": 150,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "accept",
+                "label": "constructed accept"
+              }
+            ],
+            "request_id": "request-5",
+            "situation": {
+              "evidence": [],
+              "state": "E"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "accept",
+          "sequence": 5
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d6",
+          "decision_state": "applied",
+          "logical_time": 160,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "accept",
+                "label": "constructed accept"
+              }
+            ],
+            "request_id": "request-6",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "accept",
+          "sequence": 6
+        }
+      ],
+      "description": "One owner returns to the first situation after four intervening applied decisions; only the ten-decision window should find the situation-cycle candidate.",
+      "expected": {
+        "_situation_cycle_pairs": [
+          {
+            "first_decision_id": "d1",
+            "last_decision_id": "d6",
+            "owner": "person-a",
+            "windows": [
+              10
+            ]
+          }
+        ],
+        "d6": {
+          "presentation_relation": "presentation_changed",
+          "progress_classification": "progress_unknown",
+          "repeat_thresholds": {
+            "2": false,
+            "3": false,
+            "5": false
+          },
+          "same_time_exact_repeat_count": 1
+        }
+      },
+      "id": "constructed_long_cycle_window_boundary",
+      "provenance": "constructed"
+    },
+    {
+      "decisions": [
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d1",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-1",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 1
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d2",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": null,
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-2",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "progress_projection": {
+            "action_family": "constructed.closed-world-transition",
+            "after": {
+              "activity_id": null,
+              "task_status": "available"
+            },
+            "before": {
+              "activity_id": null,
+              "task_status": "available"
+            },
+            "version": 1
+          },
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 2
+        }
+      ],
+      "description": "Repeated packet has a complete synthetic projection but no typed outcome, so it must remain unknown.",
+      "expected": {
+        "d2": {
+          "presentation_relation": "presentation_identical",
+          "progress_classification": "progress_unknown",
+          "repeat_thresholds": {
+            "2": true,
+            "3": false,
+            "5": false
+          },
+          "same_time_exact_repeat_count": 2
+        }
+      },
+      "id": "constructed_missing_outcome",
+      "provenance": "constructed"
+    },
+    {
+      "decisions": [
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d1",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": null,
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-1",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 1
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d2",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": null,
+          "owner": "person-b",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-2",
+            "situation": {
+              "evidence": [],
+              "state": "B"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 2
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d3",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": null,
+          "owner": "person-c",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-3",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 3
+        }
+      ],
+      "description": "A-B-A situation labels span three owners; they do not form an individual situation-cycle candidate.",
+      "expected": {
+        "_situation_cycle_pairs": [],
+        "d3": {
+          "presentation_relation": "no_prior",
+          "progress_classification": "progress_unknown",
+          "repeat_thresholds": {
+            "2": false,
+            "3": false,
+            "5": false
+          },
+          "same_time_exact_repeat_count": 1
+        }
+      },
+      "id": "constructed_multi_person_cycle",
+      "provenance": "constructed"
+    },
+    {
+      "decisions": [
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d1",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "accept",
+                "label": "constructed accept"
+              }
+            ],
+            "request_id": "request-1",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "accept",
+          "sequence": 1
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d2",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "accept",
+                "label": "constructed accept"
+              }
+            ],
+            "request_id": "request-2",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "accept",
+          "sequence": 2
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d3",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "accept",
+                "label": "constructed accept"
+              }
+            ],
+            "request_id": "request-3",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "accept",
+          "sequence": 3
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d4",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "accept",
+                "label": "constructed accept"
+              }
+            ],
+            "request_id": "request-4",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "accept",
+          "sequence": 4
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d5",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "accept",
+                "label": "constructed accept"
+              }
+            ],
+            "request_id": "request-5",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "accept",
+          "sequence": 5
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d6",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "accept",
+                "label": "constructed accept"
+              }
+            ],
+            "request_id": "request-6",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "progress_projection": {
+            "action_family": "constructed.closed-world-transition",
+            "after": {
+              "activity_id": null,
+              "task_status": "available"
+            },
+            "before": {
+              "activity_id": null,
+              "task_status": "available"
+            },
+            "version": 1
+          },
+          "provider_attempts": [],
+          "selected_option_id": "accept",
+          "sequence": 6
+        }
+      ],
+      "description": "Six same-time occurrences of one packet and typed failure show exact and typed signals crossing thresholds 2, 3 and 5.",
+      "expected": {
+        "_situation_cycle_pairs": [],
+        "d2": {
+          "presentation_relation": "presentation_identical",
+          "progress_classification": "progress_unknown",
+          "repeat_thresholds": {
+            "2": true,
+            "3": false,
+            "5": false
+          },
+          "same_time_exact_repeat_count": 2,
+          "same_time_typed_failure_count": 2,
+          "typed_failure_repeat_thresholds": {
+            "2": true,
+            "3": false,
+            "5": false
+          }
+        },
+        "d3": {
+          "presentation_relation": "presentation_identical",
+          "progress_classification": "progress_unknown",
+          "repeat_thresholds": {
+            "2": true,
+            "3": true,
+            "5": false
+          },
+          "same_time_exact_repeat_count": 3,
+          "same_time_typed_failure_count": 3,
+          "typed_failure_repeat_thresholds": {
+            "2": true,
+            "3": true,
+            "5": false
+          }
+        },
+        "d5": {
+          "presentation_relation": "presentation_identical",
+          "progress_classification": "progress_unknown",
+          "repeat_thresholds": {
+            "2": true,
+            "3": true,
+            "5": true
+          },
+          "same_time_exact_repeat_count": 5,
+          "same_time_typed_failure_count": 5,
+          "typed_failure_repeat_thresholds": {
+            "2": true,
+            "3": true,
+            "5": true
+          }
+        },
+        "d6": {
+          "presentation_relation": "presentation_identical",
+          "progress_classification": "no_progress_supported",
+          "repeat_thresholds": {
+            "2": true,
+            "3": true,
+            "5": true
+          },
+          "same_time_exact_repeat_count": 6,
+          "same_time_typed_failure_count": 6,
+          "typed_failure_repeat_thresholds": {
+            "2": true,
+            "3": true,
+            "5": true
+          }
+        }
+      },
+      "id": "constructed_repeat_threshold_ladder",
+      "provenance": "constructed"
+    },
+    {
+      "decisions": [
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d1",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-1",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 1
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d2",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-2",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "progress_projection": {
+            "action_family": "constructed.closed-world-transition",
+            "after": {
+              "activity_id": null,
+              "task_status": "available"
+            },
+            "before": {
+              "activity_id": null,
+              "task_status": "available"
+            },
+            "version": 1
+          },
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 2
+        }
+      ],
+      "description": "Same owner, same-time exact packet and typed synthetic failure; the complete constructed projection is unchanged.",
+      "expected": {
+        "d2": {
+          "presentation_relation": "presentation_identical",
+          "progress_classification": "no_progress_supported",
+          "repeat_thresholds": {
+            "2": true,
+            "3": false,
+            "5": false
+          },
+          "same_time_exact_repeat_count": 2,
+          "same_time_typed_failure_count": 2,
+          "typed_failure_repeat_thresholds": {
+            "2": true,
+            "3": false,
+            "5": false
+          }
+        }
+      },
+      "id": "constructed_repeated_failure_closed_projection",
+      "provenance": "constructed"
+    },
+    {
+      "decisions": [
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d1",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-1",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 1
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d2",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {
+            "kind": "constructed-success",
+            "status": "succeeded"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-2",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [
+            "task_claimed"
+          ],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 2
+        }
+      ],
+      "description": "Same packet and owner but a successful typed task claim is observable progress.",
+      "expected": {
+        "d2": {
+          "presentation_relation": "presentation_identical",
+          "progress_classification": "mechanical_progress_observed",
+          "repeat_thresholds": {
+            "2": true,
+            "3": false,
+            "5": false
+          },
+          "same_time_exact_repeat_count": 2
+        }
+      },
+      "id": "constructed_repeated_presentation_with_progress",
+      "provenance": "constructed"
+    },
+    {
+      "decisions": [
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d1",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-1",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 1
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d2",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-2",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 2
+        }
+      ],
+      "description": "Frozen constructed input for fresh-process analysis; canonical output must remain identical.",
+      "expected": {
+        "d2": {
+          "presentation_relation": "presentation_identical",
+          "progress_classification": "progress_unknown",
+          "repeat_thresholds": {
+            "2": true,
+            "3": false,
+            "5": false
+          },
+          "same_time_exact_repeat_count": 2
+        }
+      },
+      "id": "constructed_restart_reanalysis",
+      "provenance": "constructed"
+    },
+    {
+      "decisions": [
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d1",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": null,
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-1",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 1
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d2",
+          "decision_state": "applied",
+          "logical_time": 110,
+          "outcome": null,
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              },
+              {
+                "id": "move",
+                "label": "constructed move"
+              }
+            ],
+            "request_id": "request-2",
+            "situation": {
+              "evidence": [],
+              "state": "B"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "move",
+          "sequence": 2
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d3",
+          "decision_state": "applied",
+          "logical_time": 120,
+          "outcome": null,
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              },
+              {
+                "id": "read",
+                "label": "constructed read"
+              }
+            ],
+            "request_id": "request-3",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "read",
+          "sequence": 3
+        }
+      ],
+      "description": "One owner returns to a prior situation after an intervening different situation; this is a situation-cycle candidate, not proof of no progress or a selected-choice cycle.",
+      "expected": {
+        "_situation_cycle_pairs": [
+          {
+            "first_decision_id": "d1",
+            "last_decision_id": "d3",
+            "owner": "person-a",
+            "windows": [
+              4,
+              10
+            ]
+          }
+        ],
+        "d3": {
+          "presentation_relation": "presentation_changed",
+          "progress_classification": "progress_unknown",
+          "repeat_thresholds": {
+            "2": false,
+            "3": false,
+            "5": false
+          },
+          "same_time_exact_repeat_count": 1
+        }
+      },
+      "id": "constructed_same_owner_aba_cycle",
+      "provenance": "constructed"
+    },
+    {
+      "decisions": [
+        {
+          "claim_reclaim_count": 2,
+          "decision_id": "d1",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": null,
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "same-request",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [
+            {
+              "outcome": "timeout"
+            },
+            {
+              "outcome": "unavailable"
+            },
+            {
+              "outcome": "answered"
+            }
+          ],
+          "selected_option_id": "wait",
+          "sequence": 1
+        }
+      ],
+      "description": "Three provider attempts and two stale-claim reclaims belong to one saved decision request.",
+      "expected": {
+        "_totals": {
+          "claim_reclaim_count": 2,
+          "decision_count": 1,
+          "provider_attempt_count": 3
+        },
+        "d1": {
+          "presentation_relation": "no_prior",
+          "progress_classification": "progress_unknown",
+          "repeat_thresholds": {
+            "2": false,
+            "3": false,
+            "5": false
+          },
+          "same_time_exact_repeat_count": 1
+        }
+      },
+      "id": "constructed_saved_request_provider_retry",
+      "provenance": "constructed"
+    },
+    {
+      "decisions": [
+        {
+          "claim_reclaim_count": 1,
+          "decision_id": "d1",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": null,
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "stale-request",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [
+            {
+              "outcome": "timeout"
+            },
+            {
+              "outcome": "answered"
+            }
+          ],
+          "selected_option_id": "wait",
+          "sequence": 1
+        }
+      ],
+      "description": "One saved request is reclaimed after stale claims; provider attempts and reclaims do not create new decision rows.",
+      "expected": {
+        "_totals": {
+          "claim_reclaim_count": 1,
+          "decision_count": 1,
+          "provider_attempt_count": 2
+        },
+        "d1": {
+          "presentation_relation": "no_prior",
+          "progress_classification": "progress_unknown",
+          "repeat_thresholds": {
+            "2": false,
+            "3": false,
+            "5": false
+          },
+          "same_time_exact_repeat_count": 1
+        }
+      },
+      "id": "constructed_stale_claim_recovery",
+      "provenance": "constructed"
+    },
+    {
+      "decisions": [
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d1",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-1",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 1
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d2",
+          "decision_state": "applied",
+          "logical_time": 200,
+          "outcome": {
+            "kind": "constructed-failure",
+            "status": "failed"
+          },
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-2",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 2
+        }
+      ],
+      "description": "Similar service retry occurs at a later logical time and does not accumulate a same-time repeat.",
+      "expected": {
+        "d2": {
+          "presentation_relation": "presentation_identical",
+          "progress_classification": "progress_unknown",
+          "repeat_thresholds": {
+            "2": false,
+            "3": false,
+            "5": false
+          },
+          "same_time_exact_repeat_count": 1,
+          "same_time_typed_failure_count": 1
+        }
+      },
+      "id": "constructed_time_advanced_service_retry",
+      "provenance": "constructed"
+    },
+    {
+      "decisions": [
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d1",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": null,
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-1",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 1
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 1
+        },
+        {
+          "claim_reclaim_count": 0,
+          "decision_id": "d2",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": null,
+          "owner": "person-a",
+          "packet": {
+            "options": [
+              {
+                "id": "wait",
+                "label": "constructed wait"
+              }
+            ],
+            "request_id": "request-2",
+            "situation": {
+              "evidence": [],
+              "state": "A"
+            }
+          },
+          "packet_contract": {
+            "id": "hotel-decision-packet",
+            "version": 99
+          },
+          "progress_markers": [],
+          "provider_attempts": [],
+          "selected_option_id": "wait",
+          "sequence": 2
+        }
+      ],
+      "description": "An unknown packet contract version cannot be compared to the supported packet contract.",
+      "expected": {
+        "d2": {
+          "presentation_relation": "incomparable",
+          "progress_classification": "progress_unknown",
+          "repeat_thresholds": {
+            "2": false,
+            "3": false,
+            "5": false
+          },
+          "same_time_exact_repeat_count": 1
+        }
+      },
+      "id": "constructed_unsupported_packet_contract",
+      "provenance": "constructed"
+    },
+    {
+      "decisions": [
+        {
+          "decision_id": "stationary-1",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {"kind": "constructed-failure", "status": "failed"},
+          "owner": "person-a",
+          "packet": {
+            "request_id": "stationary-request-1",
+            "situation": {"state": "A"},
+            "options": [{"id": "wait", "label": "constructed wait"}]
+          },
+          "packet_contract": {"id": "hotel-decision-packet", "version": 1},
+          "progress_markers": [],
+          "provider_attempts": [],
+          "claim_reclaim_count": 0,
+          "selected_option_id": "wait",
+          "sequence": 1
+        },
+        {
+          "decision_id": "stationary-2",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {"kind": "constructed-failure", "status": "failed"},
+          "owner": "person-a",
+          "packet": {
+            "request_id": "stationary-request-2",
+            "situation": {"state": "A"},
+            "options": [{"id": "wait", "label": "constructed wait"}]
+          },
+          "packet_contract": {"id": "hotel-decision-packet", "version": 1},
+          "progress_markers": [],
+          "provider_attempts": [],
+          "claim_reclaim_count": 0,
+          "selected_option_id": "wait",
+          "sequence": 2
+        },
+        {
+          "decision_id": "stationary-3",
+          "decision_state": "applied",
+          "logical_time": 100,
+          "outcome": {"kind": "constructed-failure", "status": "failed"},
+          "owner": "person-a",
+          "packet": {
+            "request_id": "stationary-request-3",
+            "situation": {"state": "A"},
+            "options": [{"id": "wait", "label": "constructed wait"}]
+          },
+          "packet_contract": {"id": "hotel-decision-packet", "version": 1},
+          "progress_markers": [],
+          "provider_attempts": [],
+          "claim_reclaim_count": 0,
+          "selected_option_id": "wait",
+          "sequence": 3
+        }
+      ],
+      "description": "Same-situation repetition raises repeat candidates but is not a situation-cycle candidate without a distinct intermediate situation.",
+      "expected": {
+        "_situation_cycle_pairs": [],
+        "stationary-2": {
+          "presentation_relation": "presentation_identical",
+          "progress_classification": "progress_unknown",
+          "same_time_exact_repeat_count": 2
+        },
+        "stationary-3": {
+          "presentation_relation": "presentation_identical",
+          "progress_classification": "progress_unknown",
+          "same_time_exact_repeat_count": 3
+        }
+      },
+      "id": "constructed_stationary_repetition",
+      "provenance": "constructed"
+    }
+  ],
+  "manifest_version": 1,
+  "provenance": "constructed"
+}
