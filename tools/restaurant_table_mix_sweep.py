@@ -80,6 +80,22 @@ def _nearest_fit(tables: list[dict], party_size: int, *, combine_two_tops: bool)
     return None
 
 
+def _compatible_table_ids(tables: list[dict], parties: list[Party], *,
+                          combine_two_tops: bool) -> set[int]:
+    free = [t for t in tables if t["party"] is None]
+    compatible_ids = set()
+    for party in parties:
+        fitting_tables = [t for t in free if t["seats"] >= party.size]
+        compatible_ids.update(t["index"] for t in fitting_tables)
+        if fitting_tables or not combine_two_tops or not 3 <= party.size <= 4:
+            continue
+        two_tops = sorted((t for t in free if t["seats"] == 2),
+                          key=lambda t: t["index"])
+        if len(two_tops) >= 2:
+            compatible_ids.update(t["index"] for t in two_tops[:2])
+    return compatible_ids
+
+
 def _simulate(inventory: tuple[int, ...], trace_name: str, cohort: bool,
               combine_two_tops: bool = False) -> dict:
     env = simpy.Environment()
@@ -99,9 +115,9 @@ def _simulate(inventory: tuple[int, ...], trace_name: str, cohort: bool,
         elapsed = now - last_observation
         if elapsed > 0 and active_waiters:
             free = [t for t in tables if t["party"] is None]
-            compatible_ids = {t["index"] for p in active_waiters.values()
-                              for t in (_nearest_fit(tables, p.size,
-                                                     combine_two_tops=combine_two_tops) or ())}
+            compatible_ids = _compatible_table_ids(
+                free, list(active_waiters.values()),
+                combine_two_tops=combine_two_tops)
             stranded = sum(t["seats"] for t in free if t["index"] not in compatible_ids)
             stranded_seat_seconds += stranded * elapsed
         last_observation = now
@@ -246,7 +262,9 @@ def _simulate(inventory: tuple[int, ...], trace_name: str, cohort: bool,
         "meal_orders_served_by_close": sum(1 for p in parties for at in p.diner_served_at if at <= WINDOW),
         "meal_orders_served_by_tail": sum(1 for p in parties for at in p.diner_served_at if at <= WINDOW + TAIL),
         "meal_orders_admitted": sum(p.size for p in admitted),
-        "unseated": len(unseated), "completion_tail_seconds": max(0, finish - WINDOW),
+        "unseated_cohorts": len(unseated),
+        "unseated_diners": sum(p.size for p in unseated),
+        "completion_tail_seconds": max(0, finish - WINDOW),
         "post_tail_admitted_parties_completed": all(p.served_at is not None for p in admitted),
         "seat_wait_mean": round(sum(wait_values) / len(wait_values), 2) if wait_values else 0,
         "seat_wait_p95": sorted(wait_values)[math.ceil(.95 * len(wait_values)) - 1] if wait_values else 0,
@@ -270,6 +288,13 @@ def run_sweep() -> dict:
                 rows.append({"case": name, **_simulate(inventory, trace_name, cohort, combine)})
     return {"study": "dinner_table_mix_controlled_sweep",
             "scope": "deterministic SimPy capacity comparison; no Django, database or provider calls",
+            "allocation_policy": {
+                "arrival_order": "simulation arrival-event order; equal-time parties follow trace input order",
+                "queue_scan": "scan oldest to newest, skip currently infeasible parties, allocate the first feasible party, then rescan after each claim or release",
+                "single_table": "smallest free fitting table by seat capacity, then lowest table index",
+                "two_top_join": "when enabled, a size-3-or-4 party with no single fitting free table claims the two lowest-index free 2-tops",
+                "service_window_and_tail": "arrivals at or after service close are unseated; pending parties may allocate until the tail deadline, then remaining parties are unseated while admitted meals drain",
+            },
             "service_window_seconds": WINDOW, "tail_seconds": TAIL,
             "eating_seconds": EAT_SECONDS, "preparation_seconds": PREP_SECONDS,
             "cook_slots": COOK_SLOTS, "results": rows}
