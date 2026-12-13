@@ -15,8 +15,21 @@ PROGRESS_MARKERS = {
     "state_change_observed",
     "task_claimed",
 }
+DECISION_STATES = {"applied", "pending", "answered", "claimed", "failed"}
+DECISION_EXPECTATION_FIELDS = {
+    "presentation_relation",
+    "same_time_exact_repeat_count",
+    "same_time_typed_failure_count",
+    "repeat_thresholds",
+    "typed_failure_repeat_thresholds",
+    "progress_classification",
+}
+TOTAL_EXPECTATION_FIELDS = {"claim_reclaim_count", "decision_count", "provider_attempt_count"}
 SYNTHETIC_PROJECTION_CONTRACTS = {
-    ("constructed.closed-world-transition", 1): ("task_status", "activity_id"),
+    ("constructed.closed-world-transition", 1): {
+        "fields": ("task_status", "activity_id"),
+        "failure_kinds": {"constructed-failure"},
+    },
 }
 
 
@@ -66,8 +79,20 @@ def validate_case(case):
             raise ValueError(f"{case['id']}: packet contract version must be an integer")
         if not isinstance(item.get("selected_option_id"), str):
             raise ValueError(f"{case['id']}: each decision requires a selected option id")
-        if item.get("outcome") is not None and not isinstance(item["outcome"], dict):
-            raise ValueError(f"{case['id']}: outcome must be an object or null")
+        decision_state = item.get("decision_state")
+        if not isinstance(decision_state, str) or decision_state not in DECISION_STATES:
+            raise ValueError(f"{case['id']}: decision_state must be a recognized state")
+        outcome = item.get("outcome")
+        if outcome is not None and (
+                not isinstance(outcome, dict)
+                or not isinstance(outcome.get("kind"), str)
+                or not outcome["kind"]
+                or not isinstance(outcome.get("status"), str)
+                or not outcome["status"]):
+            raise ValueError(f"{case['id']}: outcome requires nonempty typed kind and status strings")
+        projection = item.get("progress_projection")
+        if projection is not None and not isinstance(projection, dict):
+            raise ValueError(f"{case['id']}: progress_projection must be an object when supplied")
         markers = item.get("progress_markers", [])
         if not isinstance(markers, list) or any(marker not in PROGRESS_MARKERS for marker in markers):
             raise ValueError(f"{case['id']}: progress markers must be allow-listed")
@@ -77,11 +102,29 @@ def validate_case(case):
         reclaims = item.get("claim_reclaim_count", 0)
         if type(reclaims) is not int or reclaims < 0:
             raise ValueError(f"{case['id']}: claim_reclaim_count must be nonnegative")
+    expected = case.get("expected")
+    if not isinstance(expected, dict) or not expected:
+        raise ValueError(f"{case['id']}: a nonempty expected rubric is required")
+    for decision_id, fields in expected.items():
+        if decision_id == "_cycle_pairs":
+            if not isinstance(fields, list):
+                raise ValueError(f"{case['id']}: _cycle_pairs expectation must be a list")
+        elif decision_id == "_totals":
+            if not isinstance(fields, dict) or not fields:
+                raise ValueError(f"{case['id']}: _totals expectation must be a nonempty object")
+            if any(field not in TOTAL_EXPECTATION_FIELDS for field in fields):
+                raise ValueError(f"{case['id']}: _totals expectation contains an unknown output field")
+        elif decision_id not in seen_ids or not isinstance(fields, dict) or not fields:
+            raise ValueError(f"{case['id']}: decision expectations require a known id and nonempty object")
+        elif any(field not in DECISION_EXPECTATION_FIELDS for field in fields):
+            raise ValueError(f"{case['id']}: decision expectation contains an unknown output field")
     return case
 
 
 def validate_manifest(manifest):
-    if not isinstance(manifest, dict) or manifest.get("manifest_version") != 1:
+    if (not isinstance(manifest, dict)
+            or type(manifest.get("manifest_version")) is not int
+            or manifest["manifest_version"] != 1):
         raise ValueError("unsupported manifest version")
     if manifest.get("provenance") != "constructed":
         raise ValueError("the executable study manifest must be labeled constructed")
@@ -106,6 +149,8 @@ def _packet_contract(item):
 
 
 def _progress_classification(case, item):
+    if item.get("decision_state") != "applied":
+        return "progress_unknown"
     if item.get("progress_markers"):
         return "mechanical_progress_observed"
     if case.get("provenance") != "constructed":
@@ -118,16 +163,18 @@ def _progress_classification(case, item):
         return "progress_unknown"
     action = projection.get("action_family")
     version = projection.get("version")
-    fields = SYNTHETIC_PROJECTION_CONTRACTS.get((action, version))
-    if fields is None:
+    if type(version) is not int or not isinstance(action, str):
+        return "progress_unknown"
+    contract = SYNTHETIC_PROJECTION_CONTRACTS.get((action, version))
+    if contract is None or outcome.get("kind") not in contract["failure_kinds"]:
         return "progress_unknown"
     before = projection.get("before")
     after = projection.get("after")
     if not isinstance(before, dict) or not isinstance(after, dict):
         return "progress_unknown"
-    if any(field not in before or field not in after for field in fields):
+    if any(field not in before or field not in after for field in contract["fields"]):
         return "progress_unknown"
-    if any(before[field] != after[field] for field in fields):
+    if any(before[field] != after[field] for field in contract["fields"]):
         return "mechanical_progress_observed"
     return "no_progress_supported"
 
@@ -256,21 +303,24 @@ def analyze_manifest(manifest, *, thresholds=DEFAULT_REPEAT_THRESHOLDS,
 
 def compare_case_expectations(case, result):
     """Return bounded scalar mismatches between a frozen case rubric and analysis."""
+    expected = case.get("expected")
+    if not isinstance(expected, dict) or not expected:
+        raise ValueError("case requires a nonempty expected rubric")
     by_id = {item["decision_id"]: item for item in result["decisions"]}
     mismatches = []
-    for key, expected in case.get("expected", {}).items():
+    for key, expected_value in expected.items():
         if key == "_cycle_pairs":
             actual = result["cycle_candidates"]
-            if actual != expected:
-                mismatches.append({"field": "cycle_candidates", "expected": expected, "actual": actual})
+            if actual != expected_value:
+                mismatches.append({"field": "cycle_candidates", "expected": expected_value, "actual": actual})
         elif key == "_totals":
-            for field, value in expected.items():
+            for field, value in expected_value.items():
                 if result.get(field) != value:
                     mismatches.append({"field": field, "expected": value,
                                        "actual": result.get(field)})
         else:
             actual_item = by_id.get(key)
-            for field, value in expected.items():
+            for field, value in expected_value.items():
                 actual = actual_item.get(field) if actual_item is not None else None
                 if actual != value:
                     mismatches.append({"field": f"{key}.{field}", "expected": value,

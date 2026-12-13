@@ -49,6 +49,7 @@ def _benchmark(case, sizes):
         benchmark_case = {
             "id": f"constructed-benchmark-{size}",
             "provenance": "constructed",
+            "expected": {"_totals": {"decision_count": size}},
             "decisions": decisions,
         }
         tracemalloc.start()

@@ -11,6 +11,7 @@ from tools.decision_loop_observability import (
     analyze_case,
     canonical_packet_fingerprint,
     compare_case_expectations,
+    validate_case,
     validate_manifest,
 )
 
@@ -78,6 +79,40 @@ class DecisionLoopObservabilityTests(unittest.TestCase):
         observed["provenance"] = "observed"
         result = self.analyze(observed)
         self.assertEqual(result["decisions"][-1]["progress_classification"], "progress_unknown")
+
+        non_applied = copy.deepcopy(self.cases["constructed_repeated_failure_closed_projection"])
+        non_applied["decisions"][-1]["decision_state"] = "pending"
+        result = self.analyze(non_applied)
+        self.assertEqual(result["decisions"][-1]["progress_classification"], "progress_unknown")
+
+        unsupported_failure = copy.deepcopy(self.cases["constructed_repeated_failure_closed_projection"])
+        unsupported_failure["decisions"][-1]["outcome"]["kind"] = "unregistered-failure"
+        result = self.analyze(unsupported_failure)
+        self.assertEqual(result["decisions"][-1]["progress_classification"], "progress_unknown")
+
+        boolean_version = copy.deepcopy(self.cases["constructed_repeated_failure_closed_projection"])
+        boolean_version["decisions"][-1]["progress_projection"]["version"] = True
+        result = self.analyze(boolean_version)
+        self.assertEqual(result["decisions"][-1]["progress_classification"], "progress_unknown")
+
+        untyped_failure = copy.deepcopy(self.cases["constructed_repeated_failure_closed_projection"])
+        untyped_failure["decisions"][-1]["outcome"].pop("kind")
+        with self.assertRaisesRegex(ValueError, "typed kind and status"):
+            validate_case(untyped_failure)
+
+    def test_missing_expected_rubric_cannot_be_reported_as_a_pass(self):
+        case = copy.deepcopy(self.cases["constructed_repeated_failure_closed_projection"])
+        case.pop("expected")
+        with self.assertRaisesRegex(ValueError, "nonempty expected rubric"):
+            validate_case(case)
+        with self.assertRaisesRegex(ValueError, "nonempty expected rubric"):
+            compare_case_expectations(case, self.analyze(self.cases["constructed_repeated_failure_closed_projection"]))
+
+    def test_manifest_version_rejects_boolean_version(self):
+        manifest = copy.deepcopy(self.manifest)
+        manifest["manifest_version"] = True
+        with self.assertRaisesRegex(ValueError, "unsupported manifest version"):
+            validate_manifest(manifest)
 
     def test_analysis_output_contains_no_raw_packet_or_request_id(self):
         case = self.cases["constructed_repeated_failure_closed_projection"]
