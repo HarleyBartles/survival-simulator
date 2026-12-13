@@ -4,7 +4,7 @@
 
 **Goal:** Make the unchanged Stage 3 decision that was rejected at 16,620 estimated input tokens fit the exact pinned d1 serving profile, then return to the unforced route-baseline JIT. Preserve the System One request, state, criteria, evidence, option set, order, and simulation mechanics.
 
-**Planning base:** current `main@3e37be51b74d11131f2eb020ef6433aa9f41bbaa`, refreshed into the isolated Stage 3 branch. PR #133 changed Stage 2 planning documents only.
+**Planning base:** current `main@9317a1c4880dd70778754c3711278d8853d6fb05`, refreshed into the isolated Stage 3 branch. Stage 1 PR #134 merged its schedule/observation slice at this SHA.
 
 ## Evidence and verified boundary
 
@@ -15,7 +15,7 @@
 - Ollama's current official d1 page confirms this is a decision model using typed `/v1/systemone` scoring and reports the same digest and `num_ctx=16384`; this is corroboration, while the exact local metadata above governs the installed artifact. The page states d1 is not a chat/generation model: [Ollama d1:3b](https://ollama.com/library/d1:3b).
 - No inference, model load, model creation, server setting change, Run 1/API/database access, or Stage 3 source change occurred during these checks. Stage 1 cleared these read-only metadata calls and reports no active provider caller; its dinner-study JIT remains pinned to the old profile and must be paused/refreshed/reviewed before inference if the profile on `main` changes. Stage 2 reports no provider use planned through the Stage 3 run, and Stage 7's active work is provider-free.
 
-**Shared-interface coordination:** A `d1:3b`-derived model with a larger `num_ctx` has a new digest. The Stage 3 app verifies an exact model/profile pair, and concurrent sessions are expected to share one resident model at one coordinated endpoint. Session 1 reports its current PR #134 does not change the provider catalog or depend on this profile. It agrees that its dinner-study run will not occur during profile maintenance and that its JIT must be refreshed and independently reviewed against the profile on `main` before later inference. Session 2 has no provider use planned before the Stage 3 run; Stage 7's active work is provider-free. This sequences current work safely but does not pre-approve future provider use by any session. Do not load a second copy on `11434` as a workaround.
+**Shared-interface coordination:** A `d1:3b`-derived model with a larger `num_ctx` has a new digest. The Stage 3 app verifies an exact model/profile pair, and concurrent sessions are expected to share one resident model at one coordinated endpoint. Session 1 PR #134 merged schedule/observation changes at `main@9317a1c`; its changed files exclude `world/provider_catalog.py`. Session 1 agrees that its dinner-study run will not occur during profile maintenance and that its JIT must be refreshed and independently reviewed against the profile on `main` before later inference. Session 2 has no provider use planned before the Stage 3 run; Stage 7's active work is provider-free. This sequences current work safely but does not pre-approve future provider use by any session. Do not load a second copy on `11434` as a workaround.
 
 ## Scope
 
@@ -39,7 +39,7 @@ Excluded:
 ### 1. Confirm the shared profile contract
 
 1. Record Session 1's coordination: PR #134 has no provider-catalog conflict; its current dinner-study JIT pins the old profile and must be paused, then refreshed and independently reviewed against the profile on `main` before inference. Session 1 agrees not to run that study during profile maintenance. Confirm there is no provider request or profile maintenance active or imminent across Sessions 1, 2 and 7.
-2. Confirm Stage 2 remains provider-free through the Stage 3 run and Stage 7 remains provider-free while its offline study continues. Inspect current branch heads for `world/provider_catalog.py`, context verification, or endpoint configuration. Keep PR #134's code review/merge order separate, and refresh Stage 3 from current `main` before source edits.
+2. Confirm Stage 2 remains provider-free through the Stage 3 run and Stage 7 remains provider-free while its offline study continues. Inspect current branch heads for `world/provider_catalog.py`, context verification, or endpoint configuration. PR #134 is merged and has no provider-catalog conflict. Refresh Stage 3 from current `main` again before source edits.
 3. Do not let any session use the old model profile after the new profile is merged. Any session seeking provider use must refresh and independently review its JIT against the current profile and endpoint first. If an owner cannot pause or refresh before its next call, stop profile maintenance and Stage 3 inference until sequencing is resolved.
 4. Refresh the coordination card and resource ledger with the agreed sequence, exact branch/head, and no-lease status.
 
