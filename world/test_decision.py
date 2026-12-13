@@ -227,7 +227,8 @@ class DecisionProviderTests(SimpleTestCase):
         text = criteria[option.id].lower()
         self.assertIn("cancel", text)
         self.assertIn("invitees", text)
-        self.assertIn("invitees retain their own choices", text)
+        self.assertIn("pending invitations end", text)
+        self.assertIn("invitees still choose individually", text)
         self.assertIn("does not reserve a table", text)
         self.assertIn("create a meal order", text)
 

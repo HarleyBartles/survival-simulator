@@ -150,8 +150,8 @@ def build_decision_body(packet, model):
         elif isinstance(option, PartyMealCancellationOption):
             description = ["Party meal cancellation: cancel your shared plan and notify its invitees.",
                            option.label, f"Eligible because: {option.reason}",
-                           "This ends the plan and invitees retain their own choices. This action does not "
-                           "reserve a table or create a meal order."]
+                           "Pending invitations end. Invitees still choose individually whether to eat. "
+                           "This action does not reserve a table or create a meal order."]
         elif isinstance(option, DecisionOption):
             setting = packet.setting_definitions.get(option.setting)
             intention = packet.intention_definitions[option.intention_code]
