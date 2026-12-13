@@ -376,8 +376,64 @@ class ReceptionServiceJourneyTests(TestCase):
         inquiry.save(update_fields=["status", "answered_at", "resolved_by_request"])
         return StaffRoomOffer.objects.create(
             run=run, code=f"room-offer:{suffix}", request=request, owner=owner, room=room,
-            offered_at=start, causal_event=delivered,
+            offered_at=start, expires_at=start + run.staff_room_offer_response_seconds,
+            causal_event=delivered,
         )
+
+    def test_expired_room_offer_is_recorded_for_its_owner_without_waking_or_leaking(self):
+        run = Run.objects.create(
+            simulation_time=100, status=Run.Status.RUNNING, seed=202612140,
+            provider="scripted", staff_room_offer_response_seconds=60,
+        )
+        lobby = Location.objects.create(
+            run=run, code="lobby", name="Lobby", x=0, y=0,
+        )
+        room = Location.objects.create(
+            run=run, code="staff-room", name="Staff Room", x=10, y=0,
+            sleeping_capacity=1,
+        )
+        owner = Person.objects.create(
+            run=run, code="staff-owner", name="Staff Owner", role=Person.Role.STAFF,
+            job_code="hotel_manager", staff_schedule_code="day_manager",
+            age=30, gender="female", location=lobby,
+        )
+        bystander = Person.objects.create(
+            run=run, code="staff-bystander", name="Staff Bystander", role=Person.Role.STAFF,
+            job_code="hotel_manager", staff_schedule_code="day_manager",
+            age=30, gender="male", location=lobby,
+        )
+        offer = self._create_pending_staff_room_offer(
+            run, owner, room, start=100, suffix="passive-expiry",
+        )
+        self.assertEqual(offer.expires_at, 160)
+
+        with patch("world.services._scenario_event_schedule", return_value=([], None)):
+            advance_run(run)
+
+        run.refresh_from_db()
+        offer.refresh_from_db()
+        self.assertEqual(run.simulation_time, offer.expires_at)
+        self.assertEqual(offer.status, StaffRoomOffer.Status.EXPIRED)
+        self.assertIsNone(offer.responded_at)
+        expiry = run.events.get(kind="staff_room_offer_expired")
+        self.assertEqual(expiry.simulation_time, offer.expires_at)
+        self.assertEqual(expiry.actors, [])
+        self.assertIsNone(expiry.location_id)
+        self.assertNotIn("offer_id", expiry.payload)
+        self.assertNotIn("room_code", expiry.payload)
+        evidence = Evidence.objects.get(
+            run=run, owner=owner, event=expiry, subject_code=offer.code,
+            predicate="staff_accommodation_outcome",
+        )
+        self.assertEqual(evidence.value, {"offer_id": offer.code, "outcome": "no_response"})
+        self.assertFalse(Evidence.objects.filter(run=run, owner=bystander, event=expiry).exists())
+        self.assertFalse(StaffRoomAllocation.objects.filter(run=run, room=room).exists())
+        self.assertFalse(DecisionRequest.objects.filter(boundary__run=run, person=owner).exists())
+
+        replay = advance_to_next_boundary(_snapshot(run))
+        self.assertFalse(any(item["kind"] == "staff_room_offer_expired"
+                             for item in replay["events"]))
+        self.assertEqual(run.events.filter(kind="staff_room_offer_expired").count(), 1)
 
     def test_owner_can_decline_a_room_offer_without_creating_an_allocation(self):
         run = create_storm_hotel_run(person_count=12, seed=202612135, provider="scripted")
@@ -392,6 +448,7 @@ class ReceptionServiceJourneyTests(TestCase):
 
         boundary = freeze_decisions(run, person_codes=[owner.code])
         decision = boundary.decisions.get(person=owner)
+        self.assertEqual(decision.packet["staff_room_offer"]["expires_at"], offer.expires_at)
         option = next(item for item in decision.packet["options"]
                       if item.get("kind") == "staff_room_offer" and item.get("action") == "decline")
         decision.answer = {"option_id": option["id"], "provider": "scripted", "model": "decline-test"}
@@ -435,6 +492,35 @@ class ReceptionServiceJourneyTests(TestCase):
             _apply_boundary(boundary.pk)
 
         self.assertEqual(error.exception.code, "stale_staff_room_offer")
+        self.assertFalse(StaffRoomAllocation.objects.filter(run=run, person=owner).exists())
+
+    def test_frozen_room_offer_response_is_stale_at_its_exact_deadline(self):
+        run = create_storm_hotel_run(person_count=12, seed=202612139, provider="scripted")
+        start = 20 * 3_600
+        run.simulation_time = start
+        run.staff_room_offer_response_seconds = 60
+        run.save(update_fields=["simulation_time", "staff_room_offer_response_seconds"])
+        owner = run.people.get(code="staff-cook-1")
+        room = run.locations.filter(sleeping_capacity__isnull=False, party_code="").first()
+        offer = self._create_pending_staff_room_offer(run, owner, room, start=start,
+                                                      suffix="deadline-stale")
+        boundary = freeze_decisions(run, person_codes=[owner.code])
+        decision = boundary.decisions.get(person=owner)
+        option = next(item for item in decision.packet["options"]
+                      if item.get("kind") == "staff_room_offer" and item.get("action") == "accept")
+        decision.answer = {"option_id": option["id"], "provider": "scripted", "model": "deadline-test"}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        run.simulation_time = offer.expires_at
+        run.save(update_fields=["simulation_time"])
+
+        with self.assertRaises(DecisionError) as error:
+            _apply_boundary(boundary.pk)
+
+        self.assertEqual(error.exception.code, "stale_staff_room_offer")
+        offer.refresh_from_db()
+        self.assertEqual(offer.status, StaffRoomOffer.Status.PENDING)
+        self.assertIsNone(offer.responded_at)
         self.assertFalse(StaffRoomAllocation.objects.filter(run=run, person=owner).exists())
 
     def test_simultaneous_acceptances_for_the_last_room_grant_it_to_only_one_owner(self):
@@ -1340,6 +1426,7 @@ class ReceptionServiceJourneyTests(TestCase):
                       if item.get("kind") == "staff_room_offer"
                       and item.get("action") == StaffRoomOfferActionName.ACCEPT.value)
         self.assertEqual(decision.packet["staff_room_offer"]["offer_id"], offer.code)
+        self.assertEqual(decision.packet["staff_room_offer"]["expires_at"], offer.expires_at)
         requester.location = lobby
         requester.save(update_fields=["location"])
         decision.answer = {"option_id": option["id"], "provider": "scripted", "model": "staff-room-test"}

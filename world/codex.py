@@ -18,6 +18,7 @@ CONTRACT_ID = "hotel-person-decision"
 
 DEFAULT_MEAL_SLOT_CAPACITY = 4
 DEFAULT_MEAL_PREPARATION_SECONDS = 15 * 60
+DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS = 900
 
 
 class PressureName(StrEnum):
@@ -219,6 +220,7 @@ class StaffAccommodationEventName(StrEnum):
     ROOM_ACCEPTED = "staff_room_offer_accepted"
     ROOM_DECLINED = "staff_room_offer_declined"
     ROOM_UNAVAILABLE = "staff_room_offer_unavailable"
+    ROOM_EXPIRED = "staff_room_offer_expired"
 
 
 class StaffWorkCreationModeName(StrEnum):
@@ -1658,6 +1660,7 @@ class StaffRoomOfferContext(TypedModel):
     offer_id: str
     owner_id: str
     room_code: str
+    expires_at: StrictInt = Field(gt=0)
 
 
 class StaffRoomOfferOption(TypedModel):

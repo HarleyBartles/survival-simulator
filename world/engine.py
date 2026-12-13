@@ -11,7 +11,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          ActivityInterruptionReasonName, ActivityStageName,
                          ActivityStatusName, ActivityWaitReasonName, MealRequestStatusName,
                          MealPreparationStatusName, MealServiceEventName, MealWindowName, PressureName, PressureDeferralEventName,
-                         ReceptionServiceRequestStatusName,
+                         ReceptionServiceRequestStatusName, StaffAccommodationEventName,
                          StaffWorkEventName,
                          StaffWorkOfferStatusName,
                          RoomVisitEventName, StaffTaskOfferExpiryOutcomeName,
@@ -967,6 +967,13 @@ def advance_to_next_boundary(snapshot):
                                 and (offer["expires_at"] > now
                                      or (process_current_deadlines and offer["expires_at"] == now))]
     earliest_category_offer = min(category_offer_deadlines, default=float("inf"))
+    room_offer_deadlines = [
+        offer["expires_at"] for offer in state.get("staff_room_offers", [])
+        if offer["status"] == "pending"
+        and (offer["expires_at"] > now
+             or (process_current_deadlines and offer["expires_at"] == now))
+    ]
+    earliest_room_offer = min(room_offer_deadlines, default=float("inf"))
     visit_deadlines = [(request["deadline_at"], request) for request in room_visits
                        if request["status"] == "pending" and request["deadline_at"] >= now]
     earliest_visit_time = min((item[0] for item in visit_deadlines), default=float("inf"))
@@ -975,7 +982,7 @@ def advance_to_next_boundary(snapshot):
                            ]
     earliest_reception_deadline = min(reception_deadlines, default=float("inf"))
     next_time = min(physical_next_time, earliest_threshold, earliest_deferral,
-                    earliest_task_time, earliest_category_offer, earliest_visit_time,
+                    earliest_task_time, earliest_category_offer, earliest_room_offer, earliest_visit_time,
                     earliest_reception_deadline)
     staff_transitions = _staff_schedule_transitions(
         state["people"], now, staff_break_windows, include_current=process_current_deadlines,
@@ -1114,6 +1121,16 @@ def advance_to_next_boundary(snapshot):
                 "causal_event_sequence": offer.get("causal_event_sequence"),
                 "causal_decision_id": offer.get("causal_decision_id"),
             })
+    if not capped_at_observation_end:
+        for offer in sorted(state.get("staff_room_offers", []), key=lambda item: item["id"]):
+            if offer["status"] == "pending" and offer["expires_at"] == next_time:
+                offer["status"] = "expired"
+                state["events"].append({
+                    "kind": StaffAccommodationEventName.ROOM_EXPIRED.value,
+                    "time": next_time,
+                    "causal_event_sequence": offer["causal_event_sequence"],
+                    "actor_ids": [],
+                })
     for task in sorted(state.get("staff_tasks", []), key=lambda item: (item["available_at"], item["id"])):
         if task["status"] == StaffWorkStatusName.PAUSED.value and task.get("review_at") == next_time:
             task["review_at"] = None
