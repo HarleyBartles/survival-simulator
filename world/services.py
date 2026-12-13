@@ -4181,6 +4181,33 @@ def advance_run(run):
                 raise DecisionError("notice_task_conflict", "The saved guest notice task conflicts with its report")
             affected.add(manager.code)
             independently_affected.add(manager.code)
+        # Free a completed cohort's durable table claim before persisting any
+        # same-boundary order that SimPy assigned the released table.
+        completed_meal_activity_ids = {
+            item.get("activity_id") for item in result["events"]
+            if item["kind"] == ActivityEventName.COMPLETED.value
+            and activities.get(item.get("activity_id")) is not None
+            and activities[item["activity_id"]].activity_code == ActivityName.EAT.value
+        }
+        if completed_meal_activity_ids:
+            completed_requests = list(MealRequest.objects.select_for_update().filter(
+                activity_id__in=completed_meal_activity_ids,
+                status=MealRequestStatusName.READY.value,
+                table_claim__isnull=False,
+            ).select_related("table_claim"))
+            for meal_request in completed_requests:
+                claim = meal_request.table_claim
+                remaining = claim.meal_requests.exclude(
+                    activity_id__in=completed_meal_activity_ids,
+                ).exclude(status=MealRequestStatusName.SERVED.value).exists()
+                if not remaining and claim.released_at is None:
+                    completed_event = next(item for item in result["events"]
+                                           if item.get("activity_id") == meal_request.activity_id
+                                           and item["kind"] == ActivityEventName.COMPLETED.value)
+                    claim.released_at = completed_event["time"]
+                    claim.active_table_code = None
+                    claim.save(update_fields=["released_at", "active_table_code"])
+
         meal_order_items = [item for item in result["events"]
                             if item["kind"] == MealServiceEventName.ORDER_PLACED.value]
         if meal_order_items:
@@ -4255,30 +4282,6 @@ def advance_run(run):
         persisted_boundary_events = {event.sequence: event for event in current_run.events.filter(
             sequence__gte=boundary_first_event_sequence,
         )}
-        completed_meal_activity_ids = {
-            item.get("activity_id") for item in result["events"]
-            if item["kind"] == ActivityEventName.COMPLETED.value
-            and activities.get(item.get("activity_id")) is not None
-            and activities[item["activity_id"]].activity_code == ActivityName.EAT.value
-        }
-        if completed_meal_activity_ids:
-            completed_requests = list(MealRequest.objects.select_for_update().filter(
-                activity_id__in=completed_meal_activity_ids,
-                status=MealRequestStatusName.READY.value,
-                table_claim__isnull=False,
-            ).select_related("table_claim"))
-            for meal_request in completed_requests:
-                claim = meal_request.table_claim
-                remaining = claim.meal_requests.exclude(
-                    activity_id__in=completed_meal_activity_ids,
-                ).exclude(status=MealRequestStatusName.SERVED.value).exists()
-                if not remaining and claim.released_at is None:
-                    completed_event = next(item for item in result["events"]
-                                           if item.get("activity_id") == meal_request.activity_id
-                                           and item["kind"] == ActivityEventName.COMPLETED.value)
-                    claim.released_at = completed_event["time"]
-                    claim.active_table_code = None
-                    claim.save(update_fields=["released_at", "active_table_code"])
         for item in result["events"]:
             if item["kind"] != MealServiceEventName.PREPARATION_STARTED.value:
                 continue
