@@ -355,25 +355,48 @@ function PersonPanel({ person, detail, onClose }) {
             </article>)}</div>}
       <h3>Decision and activity trail</h3>
       {!detail ? null : <div className="fact-list">
-        {detail.decision_history.slice(-6).reverse().map((item, index) => <article className="fact-card" key={`d-${index}`}>
-          <div className="fact-main"><strong>{item.selected_option?.label || item.answer?.option_id || 'Choice pending'}</strong>
-            <span>{item.status} · {item.time}s</span></div>
-          <div className="fact-source">{item.reasons.join(' · ')}</div>
-          {item.provider_evidence && <div className="provider-attempt-list">
-            <strong>{item.provider_evidence.resolution === 'engine_sole_option'
-              ? 'Engine resolved the sole eligible option (100%)'
-              : item.provider_evidence.winner
-              ? `Selected by ${item.provider_evidence.winner.provider}${item.provider_evidence.winner.model ? ` · ${item.provider_evidence.winner.model}` : ''}`
-              : 'Provider attempts'}</strong>
-            {Array.isArray(item.provider_evidence.attempts) && item.provider_evidence.attempts.length > 0
-              ? item.provider_evidence.attempts.map((attempt, attemptIndex) => <span key={`${attempt.provider}-${attemptIndex}`}>
-                {attempt.provider}{attempt.model ? ` · ${attempt.model}` : ''} · {attempt.outcome}
-                {Number.isFinite(attempt.elapsed_ms) ? ` · ${attempt.elapsed_ms}ms` : ''}
-                {attempt.usage ? ` · ${attempt.usage.input_tokens} in / ${attempt.usage.output_tokens} out` : ''}
-              </span>)
-              : <span>No provider attempt recorded</span>}
-          </div>}
-        </article>)}
+        {detail.decision_history.slice(-6).reverse().map((item, index) => {
+          const evidence = item.provider_evidence
+          const rawAttempts = evidence?.attempts
+          const attempts = Array.isArray(rawAttempts)
+            ? rawAttempts.filter((attempt) => attempt && typeof attempt.provider === 'string'
+              && attempt.provider.trim() && typeof attempt.outcome === 'string' && attempt.outcome.trim())
+            : []
+          const winner = evidence?.winner
+          const winnerProvider = typeof winner?.provider === 'string' && winner.provider.trim()
+            ? winner.provider
+            : null
+          const winnerTitle = evidence?.resolution === 'engine_sole_option'
+            ? 'Engine resolved the sole eligible option (100%)'
+            : winnerProvider
+              ? `Selected by ${winnerProvider}${typeof winner.model === 'string' && winner.model ? ` · ${winner.model}` : ''}`
+              : Array.isArray(rawAttempts) && rawAttempts.length > 0 && attempts.length !== rawAttempts.length
+                ? 'Provider evidence incomplete'
+                : rawAttempts === undefined || Array.isArray(rawAttempts)
+                  ? 'Provider attempts'
+                  : 'Provider evidence unavailable'
+          return <article className="fact-card" key={`d-${index}`}>
+            <div className="fact-main"><strong>{item.selected_option?.label || item.answer?.option_id || 'Choice pending'}</strong>
+              <span>{item.status} · {item.time}s</span></div>
+            <div className="fact-source">{item.reasons.join(' · ')}</div>
+            {evidence && <div className="provider-attempt-list">
+              <strong>{winnerTitle}</strong>
+              {rawAttempts === undefined || (Array.isArray(rawAttempts) && rawAttempts.length === 0)
+                ? <span>No provider attempt recorded</span>
+                : !Array.isArray(rawAttempts)
+                  ? <span>Provider attempt details unavailable</span>
+                  : <>
+                    {attempts.map((attempt, attemptIndex) => <span key={`${attempt.provider}-${attemptIndex}`}>
+                      {attempt.provider}{typeof attempt.model === 'string' && attempt.model ? ` · ${attempt.model}` : ''} · {attempt.outcome}
+                      {Number.isFinite(attempt.elapsed_ms) ? ` · ${attempt.elapsed_ms}ms` : ''}
+                      {attempt.usage && Number.isFinite(attempt.usage.input_tokens) && Number.isFinite(attempt.usage.output_tokens)
+                        ? ` · ${attempt.usage.input_tokens} in / ${attempt.usage.output_tokens} out` : ''}
+                    </span>)}
+                    {attempts.length !== rawAttempts.length && <span>Some provider attempt details are unavailable</span>}
+                  </>}
+            </div>}
+          </article>
+        })}
         {detail.activities.slice(-6).reverse().map((item, index) => <article className="fact-card" key={`a-${index}`}>
           <div className="fact-main"><strong>{item.activity_code || item.kind}</strong><span>{item.status}</span></div>
           <div className="fact-source">Started {item.started_at}s · caused by decision {item.causal_decision_id || '—'}</div>
