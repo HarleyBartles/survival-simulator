@@ -12,6 +12,10 @@
 
 **Execution Strategy:** `manual` - environment, provider, long-run and source-integrity gates are coupled operational steps. The controller and exact query each require fresh independent review; there are no independent implementation tasks to delegate.
 
+## Source Boundary
+
+At planning base `7af92928`, `world/engine.py` records discrete `person_arrived` events as route segments arrive. `world/services.py` exposes notice reading through an explicit `notice_read` activity and does not connect those arrival events to a passive read; `world/knowledge.py` has no arrival-triggered notice evidence path. Recheck these paths at the exact run source SHA. If route arrivals can expose a notice or add owner evidence by then, stop and refresh this baseline plan before creating a run.
+
 ## Global Constraints
 
 - Start from the latest fetched `origin/main`; current planning base is `7af92928`. If `origin/main` changes before execution, refresh this plan and branch and obtain a new exact-plan review before setup.
