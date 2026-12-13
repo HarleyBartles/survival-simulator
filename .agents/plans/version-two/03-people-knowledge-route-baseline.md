@@ -22,7 +22,7 @@ At planning base `7af92928`, `world/engine.py` records discrete `person_arrived`
 - Use scenario `storm_hotel`, `person_count=100`, seed `20261213`, provider `system_one`, and current default meal/table settings (4 meal slots, 900-second preparation, table capacities 2 and 4). Do not change options after observing outcomes.
 - Run from simulation time `64800` through `151200`, inclusive. This is one 24-hour interval; route counts are a feasibility observation for one seed, not a calibrated population rate.
 - Use only the isolated worktree's Compose database and loopback API. Never connect to, migrate, advance, pause, resume, clear or copy another session's database/run.
-- Do not begin local inference until the Stage 1 owner has released its exclusive d1/GPU lease and a fresh resource check shows no in-flight call. Acquire and record a new exclusive lease for this run, then release it only after all calls stop.
+- Follow the current shared-model policy: coordinate the designated endpoint with Session 1, use one resident d1 model on one endpoint, and do not load a second copy. Keep at most one Stage 3 provider request in flight; the current `resolve_decisions` loop processes the frozen decision rows sequentially. Recheck endpoint/model status and Stage 1 caller state immediately before the first request. Normal inference does not require an exclusive lease; reserve exclusivity for model/profile/server maintenance only.
 - Require the exact pinned local System One profile and `fallback_ready=false`; do not copy or configure hosted credentials. If readiness or local calls fail, preserve the incomplete run and stop.
 - Do not add a board, post a notice for this study, change paths, insert read events, or induce decision wakeups. Ordinary system-generated notice posting and guest-selected reads may occur; capture aggregate counts and timing as covariates. Route arrival is only an opportunity and does not prove exposure, attention, reading, belief, trust or action.
 - Preserve the run and scratch artifacts after any error. No automatic retry of unresolved provider claims; poll existing claim state and stop if ownership remains uncertain.
@@ -31,7 +31,7 @@ At planning base `7af92928`, `world/engine.py` records discrete `person_arrived`
 ## Review Focus
 
 - The worktree or API points to a non-isolated database; fail before creating a run.
-- The provider lease is held or a request is active; do not start or unload a model.
+- The endpoint/model identity is uncertain or Stage 3 already has a resolve request in flight; stop and reconcile status. Never load a second copy or change shared server settings for this run.
 - Controller confuses a fresh provider claim with a settled decision and duplicates a request; poll once and stop on uncertain ownership.
 - The run is incomplete, below 100 people, uses the wrong provider/seed/config, or does not reach sim `151200`; it cannot pass the route gate.
 - Event/activity/person/location links are missing, cross-run or actor-mismatched; integrity count must be zero before route results are interpreted.
@@ -63,8 +63,8 @@ At planning base `7af92928`, `world/engine.py` records discrete `person_arrived`
 - Create off-repository: `Z:/_agent-scratch/survival-simulator/stage3-route-baseline-20261213/run-monitor.jsonl` during execution.
 
 **Interfaces:**
-- Consumes: Task 1's verified loopback API/isolated database identity and an active Stage 3 inference lease.
-- Produces: one controlled run and metadata-only progress records; it must not write to another run or database.
+- Consumes: Task 1's verified loopback API/isolated database identity, a shared-model preflight and the Stage 3 single-request guard.
+- Produces: one controlled run and metadata-only progress records; it must not write to another run or database. Provider access follows the shared endpoint policy and is limited to one outstanding Stage 3 call.
 
 - [ ] Implement a small controller that creates exactly one run with `POST /api/runs/` and the frozen config: `scenario=storm_hotel`, `person_count=100`, `seed=20261213`, `provider=system_one`; omit meal/table overrides so current defaults apply.
 - [ ] After creation, verify the response and `GET /api/runs/{id}/` show the exact run ID, scenario, provider, seed, 100 people and sim start `64800`; verify the selected database name matches Task 1. Stop without advancing on any mismatch.
@@ -81,15 +81,15 @@ At planning base `7af92928`, `world/engine.py` records discrete `person_arrived`
 - Write: `Z:/_agent-scratch/survival-simulator/stage3-route-baseline-20261213/run-monitor.jsonl` and run receipt.
 
 **Interfaces:**
-- Consumes: reviewed controller, exact current-main source, provider profile, exclusive inference lease and isolated run config.
+- Consumes: reviewed controller, exact current-main source, pinned provider profile, shared-model endpoint coordination and isolated run config.
 - Produces: a settled or explicitly incomplete run with a source receipt and privacy-bounded run telemetry.
 
-- [ ] Immediately before the first request, verify the Stage 1 lease is released, no shared d1 call is in flight, GPU/provider state is at an acceptable baseline, the exact System One version/model/digest/template/context is pinned, and `fallback_ready=false`.
-- [ ] Record an exclusive Stage 3 lease in `resources.md` with owner, run scope, d1/GPU resource and release condition. Recheck that lease before the first provider request.
+- [ ] Immediately before the first request, coordinate the single designated endpoint and check current Stage 1 caller status, endpoint model residency/version, GPU/provider state, pinned System One digest/template/context and `fallback_ready=false`. Do not load a second model copy; keep Stage 3 to one outstanding resolve request at a time.
+- [ ] Record the Stage 3 shared endpoint and run scope in the session card/resource notes, including the single-request limit and the next preflight checkpoint. Reconcile any endpoint or caller change before the next resolve call.
 - [ ] Run the independently reviewed controller once. Do not manually choose decisions, inject events or create an exposure treatment.
 - [ ] Monitor simulation-time progress, decision reasons, provider attempts/errors/fallback, identical same-owner/same-time packets or choices, event/decision rates, engine/API/database time and storage. Preserve an uncertain in-flight request until resolved.
 - [ ] If the run reaches the exact interval with a settled boundary, retain the source receipt and stop the controller. If it does not, classify it as incomplete, preserve all state, and do not use partial counts to pass the gate.
-- [ ] Verify no provider request is in flight, release the owned d1/GPU lease in `resources.md`, and notify Session 1 once with the release state.
+- [ ] Verify the Stage 3 resolve call is complete and no Stage 3 provider request remains in flight. Notify Session 1 once with the endpoint use and completion state; do not unload the shared model or alter server settings.
 
 ### Task 4: Freeze, review and execute the route aggregate query
 
@@ -122,4 +122,4 @@ At planning base `7af92928`, `world/engine.py` records discrete `person_arrived`
 - [ ] Pass only if the `location_position_summary` row for `(guest, corridor-f0, intermediate)` contains at least two distinct guests, the full interval is covered, and integrity errors equal zero.
 - [ ] Report this as one-seed route feasibility under ordinary progression, not a population frequency, attention/read rate, unexposed-route result or board-exposure effect. Include naturally occurring notice counts and timing as context only.
 - [ ] On pass, refresh and review a separate owner-scoped board-exposure JIT using the run result and current main. On fail or incomplete, preserve evidence and prepare a separate layout/run JIT; do not change nodes or add exposure in this plan.
-- [ ] Update the Stage 3 roadmap/feature-map disposition only if the gate result supports it. Record artifact locations, limitations and resource release on the Stage 3 card.
+- [ ] Update the Stage 3 roadmap/feature-map disposition only if the gate result supports it. Record artifact locations, limitations and shared endpoint use/completion on the Stage 3 card.
