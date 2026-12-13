@@ -50,7 +50,7 @@ Applying the choice atomically removes the active grant and emits a source-linke
 ## Gates
 
 1. Confirm the user's acceptance of ADR-0044 (complete: explicit approval in chat on 2026-12-13).
-2. Refresh `origin/main` (done at `2195b3e0`) and request exact-main JIT review before additional service edits (pending). Stage 4 PRs #153/#154 changed only their Stage 3 JITs. Stage 1's five isolated databases remain under its ownership. Stage 7 PR #155 merged its serializer-only change; `_person_state` and `_apply_boundary` remain clear, subject to exact-current-main review.
+2. Refresh `origin/main` (done at `2195b3e0`); exact-main JIT review passed at `a368043` against this base. Stage 4 PRs #153/#154 changed only their Stage 3 JITs. Stage 1's five isolated databases remain under its ownership. Stage 7 PR #155 merged its serializer-only change; `_person_state` and `_apply_boundary` remain clear.
 3. Implement only the accepted release boundary. Add behavior-breaking tests before source changes, then run focused MySQL, API/contract and migration checks on a uniquely owned database.
 4. Obtain a fresh independent exact-head code review and green required checks before PR merge. Fast-forward main before selecting another Stage 2 item.
 
