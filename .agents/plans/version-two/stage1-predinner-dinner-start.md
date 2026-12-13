@@ -1,6 +1,6 @@
 # Stage 1 configurable meal window and observation horizon
 
-- Status: Implementation complete on `codex/stage1-predinner-start`; fresh review and PR integration pending
+- Status: Implemented and integrated by PR #134 at `main@9317a1c`
 - Roadmap: Stage 1, restaurant seating and meal service
 - Base: `main@3e37be51b74d11131f2eb020ef6433aa9f41bbaa`
 - Scope: define supported meal and staff-break schedules per run, keep the normal schedule as the default, bound an observation interval with an automatic resumable pause, and use an explicit study schedule to test opt-in same-dinner seating without a 24-hour run
