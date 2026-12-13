@@ -1,5 +1,6 @@
 from django.test import SimpleTestCase
 from pydantic import ValidationError
+from unittest.mock import patch
 
 from world.codex import (ActivityName, ActivityInterruptionContext, ActivityStageName,
                          ActivityStatusName, ActivityWaitReasonName,
@@ -12,9 +13,10 @@ from world.codex import (ActivityName, ActivityInterruptionContext, ActivityStag
                          StaffDutyStateName, staff_duty_context, staff_work_fits_shift,
                          StaffWorkName, StaffWorkActionName, StaffWorkOption, StaffWorkCommitmentName,
                          STAFF_SCHEDULE_DEFINITIONS,
-                         STAFF_SHIFT_DEFINITIONS, CODEX, pressure_deferral_review_interval)
+                         STAFF_SHIFT_DEFINITIONS, CODEX, StaffAccommodationRequestOption,
+                         pressure_deferral_review_interval)
 from world.codex import meal_seat_wait_seconds
-from world.knowledge import EvidencePredicate, EvidenceRecord
+from world.knowledge import EvidenceKind, EvidencePredicate, EvidenceRecord, EvidenceSubjectKind
 from world.rules import (build_options as evaluate_options, build_packet as freeze_packet,
                          activity_duration_seconds, project_knowledge, project_understanding)
 
@@ -1409,3 +1411,120 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         self.assertEqual(len(view), 30)
         self.assertEqual(view[0].learned_at, 1)
         self.assertEqual(view[-1].learned_at, 30)
+
+
+class StaffAccommodationAndSleepEligibilityTests(SimpleTestCase):
+    def _staff(self, *, duty=StaffDutyStateName.OFF_SHIFT, fatigue=0.8,
+               location_id="lobby", personal_room_code=None):
+        return PersonState(
+            id="staff-cook", name="Casey Cook", role="staff", age=30, gender="female",
+            location_id=location_id,
+            known_location_codes=["lobby", "reception", "staff-bedroom"],
+            personal_room_code=personal_room_code,
+            needs={"hunger": 0.1, "thirst": 0.1, "fatigue": fatigue,
+                   "recreation": 0.1, "danger": 0},
+            traits={"composure": 0.5, "risk_tolerance": 0.5, "social_preference": 0.5},
+            staff_profile={"job_code": "cook", "title": "Cook", "department": "kitchen",
+                           "reports_to": {"id": "head-chef", "name": "Chef", "job_code": "head_chef"},
+                           "schedule_code": "day_cook_early", "shift_code": "day",
+                           "duty_state": duty, "remaining_shift_seconds": 0},
+        )
+
+    @staticmethod
+    def _rooms():
+        return [
+            {"id": "lobby", "name": "Lobby", "activities": ["rest"],
+             "setting": "quiet_public", "access_roles": ["staff"],
+             "sleeping_capacity": None},
+            {"id": "reception", "name": "Reception", "activities": [],
+             "setting": "quiet_public", "access_roles": ["staff"],
+             "sleeping_capacity": None},
+            {"id": "staff-bedroom", "name": "Staff bedroom", "activities": ["sleep", "rest"],
+             "setting": "private", "access_roles": ["staff"],
+             "sleeping_capacity": 1, "party_code": None},
+        ]
+
+    def test_accommodation_request_requires_policy_knowledge_and_all_current_premises(self):
+        staff = self._staff()
+        policy = EvidenceRecord(
+            owner_id=staff.id, subject_kind=EvidenceSubjectKind.WORLD, subject_id="hotel",
+            predicate=EvidencePredicate.STAFF_ACCOMMODATION_POLICY.value,
+            value={"service_location": "reception"}, kind=EvidenceKind.OBSERVED,
+            source="staff_accommodation_policy_provided", learned_at=0, effective_at=0,
+            source_event_sequence=1,
+        )
+        packet = build_packet("staff-room-policy", 80_000, staff, self._rooms(), [policy])
+        self.assertTrue(any(isinstance(item, StaffAccommodationRequestOption)
+                            for item in packet.options))
+
+        cases = (
+            ("no policy knowledge", staff, False, {"reception"}),
+            ("fatigue below threshold", self._staff(fatigue=0.449), True, {"reception"}),
+            ("already allocated", self._staff(personal_room_code="staff-bedroom"), True,
+             {"reception"}),
+            ("on shift", self._staff(duty=StaffDutyStateName.ON_SHIFT), True, {"reception"}),
+            ("no route", staff, True, set()),
+        )
+        for label, candidate, knows_policy, reachable in cases:
+            with self.subTest(label=label):
+                options = build_options(candidate, self._rooms(), simulation_time=80_000,
+                                        reachable_location_codes=reachable,
+                                        staff_accommodation_policy_known=knows_policy)
+                self.assertFalse(any(isinstance(item, StaffAccommodationRequestOption)
+                                     for item in options))
+                if knows_policy and candidate.id != staff.id:
+                    records = [policy]
+                    packet = freeze_packet(
+                        f"staff-room-{label}", 80_000, candidate, self._rooms(), records,
+                        reachable_location_codes=reachable,
+                    )
+                    self.assertFalse(any(isinstance(item, StaffAccommodationRequestOption)
+                                         for item in packet.options))
+
+    def test_staff_sleep_requires_own_allocated_room_off_shift_and_fatigue(self):
+        rooms = self._rooms()
+        staff = self._staff(location_id="staff-bedroom", personal_room_code="staff-bedroom")
+        options = build_options(staff, rooms, simulation_time=72_000, run_seed=61311)
+        sleep = [item for item in options
+                 if isinstance(item, DecisionOption) and item.activity_code == "sleep"]
+        self.assertEqual(len(sleep), 1)
+        self.assertLess(72_000 + sleep[0].estimated_duration_seconds, 108_000)
+
+        cases = (
+            ("different allocation", self._staff(location_id="staff-bedroom",
+                                                  personal_room_code="other-bedroom"), 72_000),
+            ("no allocation", self._staff(location_id="staff-bedroom"), 72_000),
+            ("on shift", self._staff(location_id="staff-bedroom",
+                                      personal_room_code="staff-bedroom",
+                                      duty=StaffDutyStateName.ON_SHIFT), 30_000),
+            ("not tired", self._staff(location_id="staff-bedroom",
+                                       personal_room_code="staff-bedroom", fatigue=0.449), 72_000),
+        )
+        for label, candidate, at in cases:
+            with self.subTest(label=label):
+                self.assertFalse(any(isinstance(item, DecisionOption) and item.activity_code == "sleep"
+                                     for item in build_options(candidate, rooms,
+                                                               simulation_time=at, run_seed=61311)))
+
+    def test_staff_sleep_is_suppressed_if_frozen_duration_reaches_shift_start(self):
+        rooms = self._rooms()
+        staff = self._staff(location_id="staff-bedroom", personal_room_code="staff-bedroom")
+        with patch("world.rules.activity_duration_seconds", return_value=28_000):
+            options = build_options(staff, rooms, simulation_time=80_000, run_seed=61311)
+
+        self.assertFalse(any(isinstance(item, DecisionOption) and item.activity_code == "sleep"
+                             for item in options))
+
+    def test_pending_room_offer_replaces_a_second_accommodation_request(self):
+        staff = self._staff()
+        offer = {"offer_id": "room-offer-1", "owner_id": staff.id,
+                 "room_code": "staff-bedroom"}
+
+        options = build_options(staff, self._rooms(), simulation_time=80_000,
+                                staff_accommodation_policy_known=True,
+                                staff_room_offer=offer)
+
+        self.assertFalse(any(isinstance(item, StaffAccommodationRequestOption)
+                             for item in options))
+        self.assertEqual({item.action.value for item in options if item.kind == "staff_room_offer"},
+                         {"accept", "decline"})
