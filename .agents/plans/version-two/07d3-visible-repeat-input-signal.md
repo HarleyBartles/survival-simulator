@@ -2,7 +2,7 @@
 
 **Goal:** Make the existing exact repeated-packet diagnostic visible in the selected run, while keeping it a presentation signal only. Do not pause, suppress, remove, or alter any person decision.
 
-**Base:** `origin/main@47976ecaacd62c9ca6d090942be2807ebdba85c0` (includes Stage 7 bounded event/person-history, fallback diagnostics, constructed-only offline decision-loop study, read-only recorded-event playback PR #148, Stage 2 offer-expiry closeout PR #147, Stage 2 reception-accessibility evidence plan PR #150, and the Stage 3 route-baseline JIT refresh PR #144).
+**Base:** `origin/main@990fe077f4ebf99c43d80a2329d3f2b6e7db4cba` (includes Stage 7 bounded event/person-history, fallback diagnostics, constructed-only offline decision-loop study, read-only recorded-event playback PR #148, Stage 2 offer-expiry closeout PR #147, Stage 2 reception-accessibility evidence plan PR #150, and Stage 3 route-baseline JIT plus review closeout PRs #144 and #151).
 
 **Roadmap:** Stage 7 in [the v2 roadmap](../../../docs/v2/roadmap.md). Related signal semantics are in [decision-loop observability](../../../docs/v2/decision-loop-observability.md); preserve the [simulation invariants](../../../docs/v2/simulation-invariants.md), especially frozen-decision and causal-history requirements.
 
