@@ -1,6 +1,6 @@
 # Stage 7a.3c.3: Fresh main proof after loop fix
 
-Code baseline for this reviewed plan: `main@de6616d9e9732fdcf2993613bdc33d1c1a7522d9`, after PR #105. The consolidation PR changed documentation only; PR #104 and PR #100 behavior are present. Before launch, confirm this exact code baseline remains the latest behavior-changing main revision and re-review if simulation code has changed.
+Simulation-behavior baseline for this reviewed plan: `main@de6616d9e9732fdcf2993613bdc33d1c1a7522d9`, after PR #105. PR #106 changed the JIT only. PR #107 merged at `5815b05` and fixes the person panel when historical provider evidence has no attempts; it changes display behavior only. PR #104 and PR #100 simulation behavior is present. Record the actual current-main SHA used by the run, and re-review if any later change affects simulation behavior or run interpretation.
 
 ## Goal
 
@@ -11,12 +11,13 @@ Establish whether current `main` can complete and recover a fresh simulated 24-h
 - The preserved Run 2 (seed `846320131`, old code `d9c9ad7`) reached sim time `151200` but did not settle its last boundary. It remains paused and unchanged as failed/incomplete evidence.
 - A full read-only audit found 256 repeated same-owner, same-time packet/choice/conflict sequences at the endpoint. PR #104 fixed the confirmed mismatch: a voluntary off-shift offer acceptance was rejected as scheduled duty. The fix merged at `8518898094127efd4b790ff859fa64492e9e32f2`.
 - The audit found no other same-person exact-packet loop. Meal closure failures match the half-open service contract; `task_unavailable` conflicts involved competing actors; queue expiries advanced simulated time. These remain monitoring signals, not proven defects.
+- Before PR #107, isolated preflight Run 1 (seed `846320133`, 100 people) was created in the new proof DB at sim `64800`, revision 0, with zero provider attempts. Selecting a person reproduced a PersonPanel crash because bootstrap history had an empty `provider_evidence` object without `attempts`. PR #107 fixed the display path and the manual UI check now renders “No provider attempt recorded.” Preserve this unadvanced reproduction run, but do not use it as the 24-hour proof; create a new run after the fix is on main.
 - PR #100's singleton short-circuit should resolve a single eligible option in the engine without a System One or Jev call. Confirm it in the run's attempt records; do not infer it from a choice result alone.
 - Do not resume the old run, alter its DB, mutate owner data, clear any database, or change shared provider settings. No automatic retry or suppression is in scope.
 
 ## Preconditions
 
-Confirm the code baseline above remains current for simulation behavior, the checkout is clean, and no later behavior or schema change alters run creation or interpretation. Obtain a fresh independent review of this exact plan before starting.
+Confirm the simulation-behavior baseline above remains current, current main includes the PR #107 UI fix, the checkout is clean, and no later behavior or schema change alters run creation or interpretation. Obtain a fresh independent review of this exact plan before starting.
 
 Read [V2 invariants](../../../docs/v2/simulation-invariants.md), [current feature map](../../../docs/v2/feature-map.md), [roadmap](../../../docs/v2/roadmap.md), [local simulation operations](../../skills/local-simulation-operations/SKILL.md), and the [schema/run lifecycle](../../runbooks/local-simulation-schema-and-runs.md). Apply migrations before using the UI and require API health `schema: current`.
 
