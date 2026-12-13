@@ -19,7 +19,7 @@ from tools.decision_loop_observability import (
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = ROOT / "tools" / "decision_loop_study_cases.json"
 THRESHOLDS = (2, 3, 5)
-CYCLE_WINDOWS = (4, 10)
+SITUATION_CYCLE_WINDOWS = (4, 10)
 
 
 class DecisionLoopObservabilityTests(unittest.TestCase):
@@ -29,7 +29,7 @@ class DecisionLoopObservabilityTests(unittest.TestCase):
         cls.cases = {case["id"]: case for case in cls.manifest["cases"]}
 
     def analyze(self, case):
-        return analyze_case(case, thresholds=THRESHOLDS, cycle_windows=CYCLE_WINDOWS)
+        return analyze_case(case, thresholds=THRESHOLDS, situation_cycle_windows=SITUATION_CYCLE_WINDOWS)
 
     def test_frozen_constructed_case_expectations(self):
         for case_id, case in self.cases.items():
@@ -42,8 +42,8 @@ class DecisionLoopObservabilityTests(unittest.TestCase):
                         for key, value in expected.items():
                             self.assertEqual(result[key], value)
                         continue
-                    if decision_id == "_cycle_pairs":
-                        self.assertEqual(result["cycle_candidates"], expected)
+                    if decision_id == "_situation_cycle_pairs":
+                        self.assertEqual(result["situation_cycle_candidates"], expected)
                         continue
                     actual = by_id[decision_id]
                     for key, value in expected.items():
@@ -113,6 +113,12 @@ class DecisionLoopObservabilityTests(unittest.TestCase):
         manifest["manifest_version"] = True
         with self.assertRaisesRegex(ValueError, "unsupported manifest version"):
             validate_manifest(manifest)
+
+    def test_progress_markers_must_be_strings(self):
+        case = copy.deepcopy(self.cases["constructed_repeated_presentation_with_progress"])
+        case["decisions"][-1]["progress_markers"] = [[]]
+        with self.assertRaisesRegex(ValueError, "progress markers must be allow-listed"):
+            validate_case(case)
 
     def test_analysis_output_contains_no_raw_packet_or_request_id(self):
         case = self.cases["constructed_repeated_failure_closed_projection"]

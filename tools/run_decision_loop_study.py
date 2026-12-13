@@ -64,17 +64,17 @@ def _benchmark(case, sizes):
 
 
 def _markdown(result, manifest_sha256, benchmark):
-    cycle_headers = " / ".join(str(window) for window in result["cycle_windows"])
+    cycle_headers = " / ".join(str(window) for window in result["situation_cycle_windows"])
     lines = [
         "# Constructed decision-loop study",
         "",
         f"Manifest SHA256: `{manifest_sha256}`",
         "",
         "All executable cases are constructed. `PASS` means output matched the case's predeclared rubric, not that the signal is empirically accurate. Real runtime actions remain unclassified for progress; these cases do not estimate hotel false-alarm rates.",
-        "Threshold columns count decision positions at or above each occurrence count (2 / 3 / 5). Cycle columns count candidate pairs visible in the configured decision windows. `Progress unknown` counts decisions, not cases. Candidate signals are review prompts, not proof of a loop or lack of progress.",
+        "Threshold columns count decision positions at or above each occurrence count (2 / 3 / 5). Situation-cycle columns count pairs whose canonical `packet.situation` matches across a distinct intermediate situation, visible in the configured windows. Selected choices are not part of this signal. `Progress unknown` counts decisions, not cases. Candidate signals are review prompts, not proof of a situation cycle or lack of progress.",
         "The legitimate-reconsideration fixture still raises a typed-failure candidate at threshold 2 despite changed presentation. This is a useful false signal in the constructed matrix and shows why repeat candidates need human/context review.",
         "",
-        f"| Case | Rubric | Decisions | Provider attempts | Exact-repeat candidates (2/3/5) | Typed-failure candidates (2/3/5) | Cycle pairs ({cycle_headers}) | Progress classes (observed / no-progress / unknown) |",
+        f"| Case | Rubric | Decisions | Provider attempts | Exact-repeat candidates (2/3/5) | Typed-failure candidates (2/3/5) | Situation-cycle pairs ({cycle_headers}) | Progress classes (observed / no-progress / unknown) |",
         "| --- | --- | ---: | ---: | --- | --- | --- | --- |",
     ]
     for case in result["cases"]:
@@ -83,9 +83,9 @@ def _markdown(result, manifest_sha256, benchmark):
                  for threshold in result["thresholds"]]
         failures = [str(sum(item["typed_failure_repeat_thresholds"][str(threshold)]
                             for item in decisions)) for threshold in result["thresholds"]]
-        cycles = [str(sum(window in candidate["windows"]
-                          for candidate in case["cycle_candidates"]))
-                  for window in result["cycle_windows"]]
+        situation_cycles = [str(sum(window in candidate["windows"]
+                                    for candidate in case["situation_cycle_candidates"]))
+                            for window in result["situation_cycle_windows"]]
         progress_classes = [
             str(sum(item["progress_classification"] == classification for item in decisions))
             for classification in ("mechanical_progress_observed", "no_progress_supported", "progress_unknown")
@@ -93,7 +93,7 @@ def _markdown(result, manifest_sha256, benchmark):
         lines.append(
             f"| {case['case_id']} | {'PASS' if case['expected_matches'] else 'FAIL'} "
             f"| {case['decision_count']} | {case['provider_attempt_count']} "
-            f"| {' / '.join(exact)} | {' / '.join(failures)} | {' / '.join(cycles)} | {' / '.join(progress_classes)} |"
+            f"| {' / '.join(exact)} | {' / '.join(failures)} | {' / '.join(situation_cycles)} | {' / '.join(progress_classes)} |"
         )
     if benchmark:
         lines.extend(["", "## Local synthetic benchmark", "",
@@ -111,7 +111,7 @@ def main(argv=None):
     parser.add_argument("manifest", type=Path, help="explicit constructed-case manifest to analyze")
     parser.add_argument("--format", choices=("json", "markdown"), default="json")
     parser.add_argument("--thresholds", type=_positive_values, default=(2, 3, 5))
-    parser.add_argument("--cycle-windows", type=_positive_values, default=(4, 10))
+    parser.add_argument("--situation-cycle-windows", type=_positive_values, default=(4, 10))
     parser.add_argument("--benchmark", action="store_true",
                         help="measure generated constructed traces at 1k and 10k decisions")
     args = parser.parse_args(argv)
@@ -119,7 +119,7 @@ def main(argv=None):
     raw = args.manifest.read_bytes()
     manifest = validate_manifest(json.loads(raw.decode("utf-8")))
     result = analyze_manifest(manifest, thresholds=args.thresholds,
-                              cycle_windows=args.cycle_windows)
+                              situation_cycle_windows=args.situation_cycle_windows)
     result["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
     for case, case_result in zip(manifest["cases"], result["cases"]):
         mismatches = compare_case_expectations(case, case_result)

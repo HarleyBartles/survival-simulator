@@ -6,7 +6,7 @@ import json
 
 SUPPORTED_PACKET_CONTRACTS = {("hotel-decision-packet", 1)}
 DEFAULT_REPEAT_THRESHOLDS = (2, 3, 5)
-DEFAULT_CYCLE_WINDOWS = (4, 10)
+DEFAULT_SITUATION_CYCLE_WINDOWS = (4, 10)
 PROGRESS_MARKERS = {
     "activity_started",
     "evidence_written",
@@ -94,7 +94,8 @@ def validate_case(case):
         if projection is not None and not isinstance(projection, dict):
             raise ValueError(f"{case['id']}: progress_projection must be an object when supplied")
         markers = item.get("progress_markers", [])
-        if not isinstance(markers, list) or any(marker not in PROGRESS_MARKERS for marker in markers):
+        if (not isinstance(markers, list)
+                or any(not isinstance(marker, str) or marker not in PROGRESS_MARKERS for marker in markers)):
             raise ValueError(f"{case['id']}: progress markers must be allow-listed")
         attempts = item.get("provider_attempts", [])
         if not isinstance(attempts, list):
@@ -106,9 +107,9 @@ def validate_case(case):
     if not isinstance(expected, dict) or not expected:
         raise ValueError(f"{case['id']}: a nonempty expected rubric is required")
     for decision_id, fields in expected.items():
-        if decision_id == "_cycle_pairs":
+        if decision_id == "_situation_cycle_pairs":
             if not isinstance(fields, list):
-                raise ValueError(f"{case['id']}: _cycle_pairs expectation must be a list")
+                raise ValueError(f"{case['id']}: _situation_cycle_pairs expectation must be a list")
         elif decision_id == "_totals":
             if not isinstance(fields, dict) or not fields:
                 raise ValueError(f"{case['id']}: _totals expectation must be a nonempty object")
@@ -179,7 +180,7 @@ def _progress_classification(case, item):
     return "no_progress_supported"
 
 
-def _cycle_candidates(decisions, cycle_windows):
+def _situation_cycle_candidates(decisions, situation_cycle_windows):
     by_owner = {}
     for item in decisions:
         if item.get("decision_state") != "applied":
@@ -190,7 +191,7 @@ def _cycle_candidates(decisions, cycle_windows):
         by_owner.setdefault(item["owner"], []).append((item, _canonical_json(situation)))
 
     candidates = {}
-    maximum_window = max(cycle_windows)
+    maximum_window = max(situation_cycle_windows)
     for owner, rows in by_owner.items():
         for end in range(len(rows)):
             end_item, end_state = rows[end]
@@ -199,15 +200,15 @@ def _cycle_candidates(decisions, cycle_windows):
                 start_item, start_state = rows[start]
                 distance = end - start + 1
                 if start_state != end_state or distance < 3 or not any(
-                        distance <= window for window in cycle_windows):
+                        distance <= window for window in situation_cycle_windows):
                     continue
-                # A cycle must leave the starting situation before returning to it.
-                # A run of identical situations is repetition, not A-B-A movement.
+                # A situation cycle leaves its starting situation before returning.
+                # Identical situations are repetition, not A-B-A movement.
                 if len({state for _, state in rows[start:end + 1]}) < 2:
                     continue
                 key = (owner, start_item["decision_id"], end_item["decision_id"])
                 candidates.setdefault(key, set()).update(
-                    window for window in cycle_windows if distance <= window
+                    window for window in situation_cycle_windows if distance <= window
                 )
     return [
         {"owner": owner, "first_decision_id": first_id, "last_decision_id": last_id,
@@ -217,13 +218,13 @@ def _cycle_candidates(decisions, cycle_windows):
 
 
 def analyze_case(case, *, thresholds=DEFAULT_REPEAT_THRESHOLDS,
-                 cycle_windows=DEFAULT_CYCLE_WINDOWS):
+                 situation_cycle_windows=DEFAULT_SITUATION_CYCLE_WINDOWS):
     validate_case(case)
     if any(type(value) is not int or value < 2 for value in thresholds):
         raise ValueError("repeat thresholds must be integers of at least two")
-    if any(type(value) is not int or value < 2 for value in cycle_windows):
-        raise ValueError("cycle windows must be integers of at least two decisions")
-    if sorted(set(thresholds)) != list(thresholds) or sorted(set(cycle_windows)) != list(cycle_windows):
+    if any(type(value) is not int or value < 2 for value in situation_cycle_windows):
+        raise ValueError("situation-cycle windows must be integers of at least two decisions")
+    if sorted(set(thresholds)) != list(thresholds) or sorted(set(situation_cycle_windows)) != list(situation_cycle_windows):
         raise ValueError("thresholds and windows must be unique and ascending")
 
     decisions = sorted(case["decisions"], key=lambda item: item["sequence"])
@@ -284,19 +285,19 @@ def analyze_case(case, *, thresholds=DEFAULT_REPEAT_THRESHOLDS,
         "provider_attempt_count": sum(len(item.get("provider_attempts", [])) for item in decisions),
         "claim_reclaim_count": sum(item.get("claim_reclaim_count", 0) for item in decisions),
         "decisions": results,
-        "cycle_candidates": _cycle_candidates(decisions, cycle_windows),
+        "situation_cycle_candidates": _situation_cycle_candidates(decisions, situation_cycle_windows),
     }
 
 
 def analyze_manifest(manifest, *, thresholds=DEFAULT_REPEAT_THRESHOLDS,
-                     cycle_windows=DEFAULT_CYCLE_WINDOWS):
+                     situation_cycle_windows=DEFAULT_SITUATION_CYCLE_WINDOWS):
     validate_manifest(manifest)
     return {
         "manifest_version": manifest["manifest_version"],
         "provenance": "constructed",
         "thresholds": list(thresholds),
-        "cycle_windows": list(cycle_windows),
-        "cases": [analyze_case(case, thresholds=thresholds, cycle_windows=cycle_windows)
+        "situation_cycle_windows": list(situation_cycle_windows),
+        "cases": [analyze_case(case, thresholds=thresholds, situation_cycle_windows=situation_cycle_windows)
                   for case in manifest["cases"]],
     }
 
@@ -309,10 +310,10 @@ def compare_case_expectations(case, result):
     by_id = {item["decision_id"]: item for item in result["decisions"]}
     mismatches = []
     for key, expected_value in expected.items():
-        if key == "_cycle_pairs":
-            actual = result["cycle_candidates"]
+        if key == "_situation_cycle_pairs":
+            actual = result["situation_cycle_candidates"]
             if actual != expected_value:
-                mismatches.append({"field": "cycle_candidates", "expected": expected_value, "actual": actual})
+                mismatches.append({"field": "situation_cycle_candidates", "expected": expected_value, "actual": actual})
         elif key == "_totals":
             for field, value in expected_value.items():
                 if result.get(field) != value:

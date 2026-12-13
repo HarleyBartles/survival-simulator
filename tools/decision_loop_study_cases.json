@@ -526,9 +526,9 @@
           "sequence": 6
         }
       ],
-      "description": "One owner returns to the first situation after four intervening applied decisions; only the ten-decision window should find the cycle.",
+      "description": "One owner returns to the first situation after four intervening applied decisions; only the ten-decision window should find the situation-cycle candidate.",
       "expected": {
-        "_cycle_pairs": [
+        "_situation_cycle_pairs": [
           {
             "first_decision_id": "d1",
             "last_decision_id": "d6",
@@ -734,9 +734,9 @@
           "sequence": 3
         }
       ],
-      "description": "A-B-A situation labels span three owners; they do not form an individual decision cycle.",
+      "description": "A-B-A situation labels span three owners; they do not form an individual situation-cycle candidate.",
       "expected": {
-        "_cycle_pairs": [],
+        "_situation_cycle_pairs": [],
         "d3": {
           "presentation_relation": "no_prior",
           "progress_classification": "progress_unknown",
@@ -960,7 +960,7 @@
       ],
       "description": "Six same-time occurrences of one packet and typed failure show exact and typed signals crossing thresholds 2, 3 and 5.",
       "expected": {
-        "_cycle_pairs": [],
+        "_situation_cycle_pairs": [],
         "d2": {
           "presentation_relation": "presentation_identical",
           "progress_classification": "progress_unknown",
@@ -1388,9 +1388,9 @@
           "sequence": 3
         }
       ],
-      "description": "One owner returns to a prior situation after an intervening different situation; this is a cycle candidate, not proof of no progress.",
+      "description": "One owner returns to a prior situation after an intervening different situation; this is a situation-cycle candidate, not proof of no progress or a selected-choice cycle.",
       "expected": {
-        "_cycle_pairs": [
+        "_situation_cycle_pairs": [
           {
             "first_decision_id": "d1",
             "last_decision_id": "d3",
@@ -1756,9 +1756,9 @@
           "sequence": 3
         }
       ],
-      "description": "Same-situation repetition raises repeat candidates but is not a cycle without a distinct intermediate situation.",
+      "description": "Same-situation repetition raises repeat candidates but is not a situation-cycle candidate without a distinct intermediate situation.",
       "expected": {
-        "_cycle_pairs": [],
+        "_situation_cycle_pairs": [],
         "stationary-2": {
           "presentation_relation": "presentation_identical",
           "progress_classification": "progress_unknown",
