@@ -12,6 +12,7 @@ from faker import Faker
 
 from world.bootstrap import EVENT as BOOTSTRAP_EVENT, simulate_bootstrap_day
 from world.codex import (ActivityName, DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
+                         DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
                          ScenarioEventName,
                          StaffDutyStateName, StaffJobName, StaffScheduleName, StaffShiftName,
                          PartyMealEventName,
@@ -243,7 +244,8 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                            meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
                            restaurant_table_capacities=DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                            scenario=STORM_HOTEL_SCENARIO, schedule=None,
-                           observation_end_seconds=None):
+                           observation_end_seconds=None,
+                           staff_room_offer_response_seconds=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS):
     validate_staff_roster()
     if not MINIMUM_PERSON_COUNT <= person_count <= MAX_PERSON_COUNT:
         raise ValueError(f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_PERSON_COUNT}")
@@ -264,6 +266,9 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
     meal_slot_capacity = normalize_meal_slot_capacity(meal_slot_capacity)
     meal_preparation_seconds = normalize_meal_preparation_seconds(meal_preparation_seconds)
     resolved_schedule = resolve_run_schedule(schedule)
+    if (type(staff_room_offer_response_seconds) is not int
+            or staff_room_offer_response_seconds <= 0):
+        raise ValueError("staff_room_offer_response_seconds must be a positive integer")
     if (observation_end_seconds is not None
             and (type(observation_end_seconds) is not int or observation_end_seconds <= LIVE_START)):
         raise ValueError("observation_end_seconds must be an integer later than the 18:00 live start")
@@ -275,6 +280,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                              meal_preparation_seconds=meal_preparation_seconds,
                              schedule=resolved_schedule.model_dump(mode="json"),
                              observation_end_seconds=observation_end_seconds,
+                             staff_room_offer_response_seconds=staff_room_offer_response_seconds,
                              simulation_time=START_TIME,
                              bootstrap_ruleset=BOOTSTRAP_RULESET_ID)
     RestaurantTable.objects.bulk_create([
