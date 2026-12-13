@@ -1,6 +1,6 @@
 # Stage 3 d1 serving-context profile follow-up
 
-> **Status:** The maintenance procedure passed exact-head review at `79f0f775`, and the alias was created under the recorded exclusive lease. This execution-record revision is awaiting fresh exact-head review. It does not authorize inference or source changes.
+> **Status:** The maintenance procedure and execution record passed exact-head review at `2bd2cc6069f3ac61b8f4b66bbce93654b90035d6`. The exclusive lease is released. Source integration remains behind a fresh JIT review; no inference is authorized.
 
 **Goal:** Make the unchanged Stage 3 decision that was rejected at 16,620 estimated input tokens fit the exact pinned d1 serving profile, then return to the unforced route-baseline JIT. Preserve the System One request, state, criteria, evidence, option set, order, and simulation mechanics.
 
