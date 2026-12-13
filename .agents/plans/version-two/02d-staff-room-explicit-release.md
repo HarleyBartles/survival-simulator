@@ -31,7 +31,8 @@ Applying the choice atomically removes the active grant and emits a source-linke
 
 ## Acceptance evidence
 
-- Failure-first rules tests prove eligibility and suppression while asleep, while in the room, at or above the fatigue threshold, without a grant, for guests, and for a different owner's grant. Prove each new test fails when its eligibility condition is deliberately broken, then restore.
+- Failure-first rules tests prove eligibility and suppression while asleep, while in the room, at or above the fatigue threshold, without a grant, and for guests. Prove each new test fails when its eligibility condition is deliberately broken, then restore.
+- A service-backed privacy test seeds another staff member's active room allocation, builds the decision owner's packet, and proves the other person's room and generation token do not create a release option or enter that packet. This cannot be proven by a rules-only test because `build_options` receives only the decision owner's state.
 - A persisted integration test proves release removes only the owner's grant, preserves the original allocation event, records exactly one causal release event and owner-only outcome, and survives snapshot reconstruction. Reconstruct the frozen decision packet from its serialized database value and confirm apply still matches the option's event sequence against the current allocation row.
 - A reachability/liveness test proves a later eligible staff accommodation request can be offered the released room through the ordinary reception path. It must not prove availability by directly inspecting allocation state alone.
 - A privacy/no-wakeup test proves no other person receives release evidence, a new decision request, or an automatic offer because someone else released the room.
