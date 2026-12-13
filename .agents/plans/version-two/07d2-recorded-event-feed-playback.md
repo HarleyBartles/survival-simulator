@@ -2,7 +2,7 @@
 
 **Goal:** Let an operator step through and auto-play a frozen window of persisted run events in sequence, without advancing the simulation or presenting the current map/person state as historical state.
 
-**Base:** `origin/main@06c0317bb3e2ad7c69331c352188640fdbeb799d` (includes Stage 7 bounded run-event history PR #129, bounded person-history PR #132, offline constructed decision-loop study PR #141, and its roadmap/feature-map closeout PR #142).
+**Base:** `origin/main@34dcf6b0c1028b03daa5d85e8a9b658f30f0f9f6` (includes Stage 7 bounded run-event history PR #129, bounded person-history PR #132, offline constructed decision-loop study PR #141, and its roadmap/feature-map closeout PR #142).
 
 **Design:** [Decision-loop observability study](../../../docs/v2/decision-loop-observability.md) is adjacent evidence; this JIT is a narrow UI playback slice under [roadmap Stage 7](../../../docs/v2/roadmap.md) and [simulation invariants](../../../docs/v2/simulation-invariants.md), especially invariant 13.
 
