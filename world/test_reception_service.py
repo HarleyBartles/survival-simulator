@@ -17,7 +17,7 @@ from world.engine import advance_to_next_boundary
 from world.rules import build_options, build_packet
 from world.services import (_apply_boundary, _reception_desk_appears_unavailable,
                             _ensure_front_reception_service_task,
-                            _snapshot, advance_run, freeze_decisions, resolve_decisions)
+                            _snapshot, advance_run, continue_run, freeze_decisions, resolve_decisions)
 from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence, Location, Person,
                           ReceptionInquiryNeed, ReceptionServiceRequest, Run, StaffRoomAllocation,
                           StaffRoomOffer, StaffTask, WorldEvent)
@@ -380,7 +380,7 @@ class ReceptionServiceJourneyTests(TestCase):
             causal_event=delivered,
         )
 
-    def test_expired_room_offer_is_recorded_for_its_owner_without_waking_or_leaking(self):
+    def test_expired_room_offer_records_owner_outcome_without_waking_sleeping_owner(self):
         run = Run.objects.create(
             simulation_time=100, status=Run.Status.RUNNING, seed=202612140,
             provider="scripted", staff_room_offer_response_seconds=60,
@@ -388,22 +388,47 @@ class ReceptionServiceJourneyTests(TestCase):
         lobby = Location.objects.create(
             run=run, code="lobby", name="Lobby", x=0, y=0,
         )
-        room = Location.objects.create(
-            run=run, code="staff-room", name="Staff Room", x=10, y=0,
+        offered_room = Location.objects.create(
+            run=run, code="offered-staff-room", name="Offered Staff Room", x=10, y=0,
             sleeping_capacity=1,
+        )
+        sleeping_room = Location.objects.create(
+            run=run, code="occupied-staff-room", name="Occupied Staff Room", x=20, y=0,
+            activities=["sleep"], capacities={"sleep": 1}, access_roles=["staff"],
+            party_code="", setting="private", occupant_capacity=1, sleeping_capacity=1,
         )
         owner = Person.objects.create(
             run=run, code="staff-owner", name="Staff Owner", role=Person.Role.STAFF,
-            job_code="hotel_manager", staff_schedule_code="day_manager",
-            age=30, gender="female", location=lobby,
+            job_code=StaffJobName.HOTEL_MANAGER.value,
+            staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
+            age=40, gender="female", location=sleeping_room,
         )
         bystander = Person.objects.create(
             run=run, code="staff-bystander", name="Staff Bystander", role=Person.Role.STAFF,
-            job_code="hotel_manager", staff_schedule_code="day_manager",
-            age=30, gender="male", location=lobby,
+            job_code=StaffJobName.COOK.value,
+            staff_schedule_code=StaffScheduleName.DAY_COOK_EARLY.value,
+            supervisor=owner, age=30, gender="male", location=lobby,
         )
+        allocation_event = WorldEvent.objects.create(
+            run=run, sequence=1, simulation_time=100, kind="staff_room_allocated",
+            actors=[owner.code], location=sleeping_room,
+            payload={"room_code": sleeping_room.code},
+        )
+        StaffRoomAllocation.objects.create(
+            run=run, person=owner, room=sleeping_room,
+            allocated_at=100, causal_event=allocation_event,
+        )
+        sleeping_activity = Activity.objects.create(
+            run=run, person=owner, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code="sleep", status=Activity.Status.RUNNING,
+            origin=sleeping_room, target=sleeping_room, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=1,
+            started_at=100, due_at=1_000, duration_seconds=900, remaining_seconds=900,
+            open_token=owner.code,
+        )
+        # Exercise a stale pending offer alongside a separate room grant and live sleep.
         offer = self._create_pending_staff_room_offer(
-            run, owner, room, start=100, suffix="passive-expiry",
+            run, owner, offered_room, start=100, suffix="passive-expiry",
         )
         self.assertEqual(offer.expires_at, 160)
 
@@ -412,6 +437,7 @@ class ReceptionServiceJourneyTests(TestCase):
 
         run.refresh_from_db()
         offer.refresh_from_db()
+        sleeping_activity.refresh_from_db()
         self.assertEqual(run.simulation_time, offer.expires_at)
         self.assertEqual(offer.status, StaffRoomOffer.Status.EXPIRED)
         self.assertIsNone(offer.responded_at)
@@ -427,14 +453,68 @@ class ReceptionServiceJourneyTests(TestCase):
         )
         self.assertEqual(evidence.value, {"offer_id": offer.code, "outcome": "no_response"})
         self.assertFalse(Evidence.objects.filter(run=run, owner=bystander, event=expiry).exists())
-        self.assertFalse(StaffRoomAllocation.objects.filter(run=run, room=room).exists())
-        self.assertFalse(DecisionRequest.objects.filter(boundary__run=run, person=owner).exists())
+        self.assertFalse(StaffRoomAllocation.objects.filter(run=run, room=offered_room).exists())
+        self.assertFalse(DecisionRequest.objects.filter(
+            boundary__run=run, person__in=[owner, bystander],
+        ).exists())
+        self.assertEqual(sleeping_activity.status, Activity.Status.RUNNING)
+        self.assertEqual(sleeping_activity.remaining_seconds, 840)
+        self.assertIsNone(sleeping_activity.interrupted_at)
 
         replay = advance_to_next_boundary(_snapshot(run))
         self.assertFalse(any(item["kind"] == "staff_room_offer_expired"
                              for item in replay["events"]))
         self.assertEqual(run.events.filter(kind="staff_room_offer_expired").count(), 1)
+    def test_room_offer_expiry_at_persisted_observation_cap_waits_for_resume(self):
+        end = 160
+        run = Run.objects.create(
+            simulation_time=100, status=Run.Status.RUNNING, seed=202612141,
+            provider="scripted", observation_end_seconds=end,
+            staff_room_offer_response_seconds=60,
+        )
+        lobby = Location.objects.create(run=run, code="lobby", name="Lobby", x=0, y=0)
+        room = Location.objects.create(
+            run=run, code="staff-room", name="Staff Room", x=10, y=0,
+            sleeping_capacity=1,
+        )
+        owner = Person.objects.create(
+            run=run, code="staff-owner", name="Staff Owner", role=Person.Role.STAFF,
+            job_code=StaffJobName.HOTEL_MANAGER.value,
+            staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
+            age=40, gender="female", location=lobby,
+        )
+        offer = self._create_pending_staff_room_offer(
+            run, owner, room, start=100, suffix="persisted-cap-expiry",
+        )
 
+        with patch("world.services._scenario_event_schedule", return_value=([], None)):
+            stopped = advance_run(run)
+
+        run.refresh_from_db()
+        offer.refresh_from_db()
+        self.assertTrue(stopped["observation_window_ended"])
+        self.assertEqual(run.simulation_time, end)
+        self.assertEqual(run.status, Run.Status.PAUSED)
+        self.assertEqual(offer.status, StaffRoomOffer.Status.PENDING)
+        self.assertFalse(run.events.filter(kind="staff_room_offer_expired").exists())
+
+        continue_run(run, observation_end_seconds=None)
+        run.refresh_from_db()
+        self.assertEqual(run.observation_boundary_pending_at, end)
+        with patch("world.services._scenario_event_schedule", return_value=([], None)):
+            advance_run(run)
+
+        run.refresh_from_db()
+        offer.refresh_from_db()
+        expiry = run.events.get(kind="staff_room_offer_expired")
+        self.assertEqual(expiry.simulation_time, end)
+        self.assertEqual(run.events.filter(kind="staff_room_offer_expired").count(), 1)
+        self.assertEqual(offer.status, StaffRoomOffer.Status.EXPIRED)
+        self.assertIsNone(offer.responded_at)
+        self.assertIsNone(run.observation_boundary_pending_at)
+        replay = advance_to_next_boundary(_snapshot(run))
+        self.assertFalse(any(item["kind"] == "staff_room_offer_expired"
+                             for item in replay["events"]))
     def test_owner_can_decline_a_room_offer_without_creating_an_allocation(self):
         run = create_storm_hotel_run(person_count=12, seed=202612135, provider="scripted")
         start = 20 * 3_600
