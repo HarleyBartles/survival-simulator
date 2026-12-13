@@ -28,7 +28,8 @@ from world.engine import advance_to_next_boundary
 from world.knowledge import (ActivityExperienceOutcome, EvidenceKind, EvidencePredicate,
                              RoomVisitExperienceOutcome)
 from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence, Location,
-                          MealPreparation, MealRequest, Person, RoomVisitRequest, RoomVisitResponse,
+                          MealPreparation, MealRequest, Person, RestaurantTable,
+                          RestaurantTableClaim, RoomVisitRequest, RoomVisitResponse,
                           Run, StaffTask,
                           StaffTaskResponse, WorldEvent)
 from world.provider_catalog import ProviderAttemptOutcome
@@ -58,6 +59,85 @@ class MealServicePersistenceTests(TestCase):
             started_at=self.run.simulation_time, due_at=self.run.simulation_time + 600,
             duration_seconds=600, remaining_seconds=600, causal_decision=self.decision,
         )
+
+    def test_completed_table_can_be_reclaimed_by_waiter_in_same_persisted_boundary(self):
+        run = create_run(person_count=14, seed=202612131, provider="scripted",
+                         restaurant_table_capacities=[2])
+        resolve_decisions(run)
+        Activity.objects.filter(run=run, status__in=OPEN_ACTIVITY_STATUSES).update(
+            status=Activity.Status.CANCELLED, open_token=None,
+        )
+        restaurant = run.locations.get(code="restaurant")
+        restaurant.capacities = {**restaurant.capacities, ActivityName.EAT.value: 2}
+        restaurant.save(update_fields=["capacities"])
+        holder, waiter = list(run.people.filter(role=Person.Role.GUEST).order_by("code")[:2])
+        Person.objects.filter(pk__in=[holder.pk, waiter.pk]).update(location=restaurant)
+        now = run.simulation_time
+        table = RestaurantTable.objects.get(run=run, code="table-001")
+        holder_activity = Activity.objects.create(
+            run=run, person=holder, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.RUNNING,
+            origin=restaurant, target=restaurant, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=900,
+            started_at=now, due_at=now + 1, duration_seconds=600, remaining_seconds=1,
+            service_window_code=MealWindowName.DINNER.value,
+            wait_reason=ActivityWaitReasonName.MEAL_PREPARATION.value,
+            open_token=holder.code,
+        )
+        waiter_activity = Activity.objects.create(
+            run=run, person=waiter, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
+            origin=restaurant, target=restaurant, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=901,
+            started_at=now, due_at=now + 600, duration_seconds=600, remaining_seconds=600,
+            service_window_code=MealWindowName.DINNER.value,
+            wait_reason=ActivityWaitReasonName.SEATING.value,
+            resource_requested_at=now - 30, open_token=waiter.code,
+        )
+        table_claim = RestaurantTableClaim.objects.create(
+            run=run, table=table, cohort_code=f"solo-{holder_activity.pk}",
+            active_table_code=table.code, claimed_at=now - 600,
+        )
+        order_event = WorldEvent.objects.create(
+            run=run, sequence=run.events.aggregate(value=Max("sequence"))["value"] + 1,
+            simulation_time=now - 600, kind=MealServiceEventName.ORDER_PLACED.value,
+            actors=[holder.code], location=restaurant,
+            payload={"activity_id": str(holder_activity.pk)},
+        )
+        MealRequest.objects.create(
+            run=run, person=holder, activity=holder_activity, service_location=restaurant,
+            service_window=MealWindowName.DINNER.value, requested_at=now - 600, sequence=1,
+            status=MealRequestStatusName.READY.value, ready_at=now - 1,
+            causal_event=order_event, table_claim=table_claim,
+        )
+
+        advance_run(run)
+
+        run.refresh_from_db()
+        holder_activity.refresh_from_db()
+        waiter_activity.refresh_from_db()
+        table_claim.refresh_from_db()
+        waiter_order = MealRequest.objects.get(activity=waiter_activity)
+        self.assertEqual(run.simulation_time, now + 1)
+        self.assertEqual(holder_activity.status, Activity.Status.COMPLETE)
+        self.assertEqual(table_claim.released_at, now + 1)
+        self.assertIsNone(table_claim.active_table_code)
+        self.assertEqual(waiter_order.table_claim.table_id, table.pk)
+        self.assertEqual(waiter_order.table_claim.active_table_code, table.code)
+        self.assertEqual(
+            RestaurantTableClaim.objects.filter(run=run, active_table_code=table.code).count(), 1,
+        )
+        handoff_events = list(WorldEvent.objects.filter(
+            run=run, simulation_time=now + 1,
+            kind__in=[MealServiceEventName.TABLE_RELEASED.value,
+                      MealServiceEventName.ORDER_PLACED.value],
+        ).order_by("sequence"))
+        self.assertEqual([event.kind for event in handoff_events], [
+            MealServiceEventName.TABLE_RELEASED.value,
+            MealServiceEventName.ORDER_PLACED.value,
+        ])
+        self.assertEqual(handoff_events[0].payload["table_code"], table.code)
+        self.assertEqual(handoff_events[1].payload["table_code"], table.code)
 
     def test_seat_queue_observation_is_frozen_only_for_its_owner(self):
         run = create_storm_hotel_run(person_count=20, seed=202612441, provider="scripted")
