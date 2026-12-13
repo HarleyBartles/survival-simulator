@@ -2,7 +2,7 @@
 
 **Goal:** Let an operator step through and auto-play a frozen window of persisted run events in sequence, without advancing the simulation or presenting the current map/person state as historical state.
 
-**Base:** `origin/main@34dcf6b0c1028b03daa5d85e8a9b658f30f0f9f6` (includes Stage 7 bounded run-event history PR #129, bounded person-history PR #132, offline constructed decision-loop study PR #141, and its roadmap/feature-map closeout PR #142).
+**Base:** `origin/main@19583942d4ae8dc704213c266b58c0ccd1c7565c` (includes Stage 7 bounded run-event history PR #129, bounded person-history PR #132, offline constructed decision-loop study PR #141 and roadmap/feature-map closeout PR #142, plus Stage 3 d1 profile integration PR #143).
 
 **Design:** [Decision-loop observability study](../../../docs/v2/decision-loop-observability.md) is adjacent evidence; this JIT is a narrow UI playback slice under [roadmap Stage 7](../../../docs/v2/roadmap.md) and [simulation invariants](../../../docs/v2/simulation-invariants.md), especially invariant 13.
 
@@ -10,7 +10,7 @@
 
 - `world.models.WorldEvent` persists a unique per-run `sequence`, `simulation_time`, `kind`, `actors`, optional `location`, causal links and a JSON payload. Event sequence is the stable order, including when several events share one logical time.
 - `world.services.serialize_run` includes only the newest 150 events in ascending sequence order. `world.history_views.run_event_history` is read-only and pages older persisted events by `before_sequence`, with a maximum page size of 100. It returns an existing bounded public projection; this slice adds no endpoint or payload fields.
-- `frontend/src/App.jsx` currently displays a bounded visible segment of that history and can load older pages. The event rows show event kind/time/actors/location and selected safe reason/causal fields. They do not show arbitrary event payload fields.
+- `frontend/src/App.jsx` currently displays a bounded visible segment of that history and can load older pages. The event rows show event kind/time/actors/location and selected safe reason/causal fields. They do not show arbitrary event payload fields. Stage 3 PR #143 changes only provider configuration/catalog/readiness/diagnostics and its documentation/tests; the event API and these UI contracts are unchanged.
 - The current header `Play` calls the live pulse path, which invokes `/advance/` or `/resolve/`; `Pause playback` is also live simulation auto-advance. There is no historical playback control. Run detail and the map/person panel represent current persisted state.
 - The engine records discrete arrivals such as `person_arrived` with the actual arrival time and location. Event history is not a complete historical world snapshot: it does not establish a full map/person state at every time, and a planned route is not an observed arrival. Do not derive a historical map position, continuous path or missing event from current `Person`/`Activity` rows.
 - The frontend currently has Node's built-in `node:test` pattern in `frontend/src/floorUtils.test.js`; `frontend/package.json` has lint/build scripts but no test script. Use this existing test mechanism without adding a test framework.
@@ -20,7 +20,7 @@
 
 1. Add a clearly labeled **recorded event playback** control within the causal-history panel. It steps through only the already-loaded event window, ordered by persisted `sequence`; it never fetches pages by itself.
 2. Provide previous/next event stepping and auto-play/pause. Auto-play advances one event at a fixed wall-clock interval; it does not interpolate simulation time, call a simulation endpoint, or loop at the end.
-3. At playback start, freeze the loaded event window and its ending sequence. Events appended by later live advances or pages loaded afterward do not silently join the active playback; the operator may start a new playback window to include them.
+3. At playback start, freeze the loaded event window and its ending sequence. Show the frozen sequence range and count. Events appended by later live advances or pages loaded afterward do not silently join the active playback; the operator may start a new playback window to include them.
 4. Show the selected recorded event's existing safe summary and its persisted sequence/time. Keep the current map and person panel visibly identified as current state. Say when older events exist outside the loaded window. Do not claim to replay or reconstruct the world state.
 5. Rename the existing live `Play`/`Pause playback` labels to **Auto-advance simulation** / **Pause auto-advance**, preserving its current requests and behavior, so it cannot be confused with recorded-event playback.
 6. Playback controls and window state reset when the selected run changes. Empty and one-event windows have correct disabled/end states. Same-time events follow sequence order.
