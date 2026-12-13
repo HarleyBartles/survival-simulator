@@ -2,7 +2,9 @@
 
 **Goal:** Measure how candidate repeat and cycle signals distinguish unchanged presentation, observed progress, supported no-progress cases and uncertainty, without changing decisions or touching any simulation run.
 
-**Base:** `main@424a70c475ecbbfab53942bb8cb6ec85a3307af1` (PR #132 bounded person-history reads; PR #123/#124 fallback diagnostics and PR #126 roadmap sync are included).
+**Base:** `main@9317a1c4880dd70778754c3711278d8853d6fb05` (PR #132 bounded person-history reads; PR #123/#124 fallback diagnostics, PR #126 roadmap sync, and Stage 1 PR #134 schedules/observation windows are included).
+
+**Upstream refresh:** This branch was merged with current main after Stage 1 PR #134. The refresh changes run schedules and observation windows in `world/services.py`/`world/engine.py`; a read-only check confirms `_decision_packet_fingerprint` and its warning call remain semantically unchanged. This study remains provider-free and does not touch those simulation paths.
 
 **Design:** [Decision-loop observability study](../../../docs/v2/decision-loop-observability.md). This plan turns its bounded scripted evaluation into an executable, offline-only study. It is not a runtime alert, pause, retry, suppression or tuning change.
 
