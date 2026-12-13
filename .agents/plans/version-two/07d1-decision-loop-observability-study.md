@@ -29,6 +29,7 @@ Compare exact packet repeat candidates with typed repeated-failure and bounded-c
 - `world/services.py::_decision_packet_fingerprint` removes only the top-level generated request ID before hashing provider-visible packet content.
 - `freeze_decisions` currently emits a warning for an identical same-person/same-logical-time packet after an applied decision. It does not prove an outcome or suppress the new decision.
 - `DecisionRequest` stores the frozen packet, answer, provider evidence and boundary; `WorldEvent` carries typed causal event links and opaque payloads. A study input may contain only explicitly selected fields needed for the declared comparison, not unrestricted packets/person details.
+- The read-only audit found action effects distributed across decision status/answer, typed domain records, activities, world events and person/task state; no real runtime action family currently has an established exhaustive relevant-effect projection in this study. Therefore the completeness registry in this slice contains only an explicitly constructed closed-world test contract. No real-run or real-action case may be classified `no_progress_supported` by this analyzer.
 - `docs/v2/decision-loop-observability.md` defines presentation, choice meaning, outcome/wakeup and uncertainty as separate layers. Preserve those distinctions.
 
 ## Files and responsibilities
