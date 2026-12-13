@@ -19,7 +19,7 @@ In current source, `world.engine.advance_to_next_boundary` sets `no_future_work`
 
 ## Planned source and falsifiable coverage
 
-Inspect current main at the exact base before editing. Keep implementation localized to the final completion fallback in `world/services.py::_apply_boundary` and focused service coverage in `world/test_services.py` adjacent to the existing no-future service test.
+Inspect current main at the exact base before editing. Keep implementation localized to the final completion fallback in `world/services.py::_apply_boundary`. Add the quiet-progress service-path test to `world/test_api.py` to avoid Stage 2's active `world/test_services.py` edits; preserve its existing no-future service coverage in `world/test_services.py`.
 
 Add a test that exercises `advance_run` with a persisted active, future-due activity and an engine result that advances logical time while returning no events, `no_future_work=false` and no new decision boundary. Assert that simulation time and active activity state persist and the run remains `RUNNING`. The current fallback must make this test fail. Prefer the existing real service path and a constrained engine-result seam; do not replace the behavior assertion with a static source-shape check.
 
