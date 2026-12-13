@@ -1,5 +1,8 @@
 # Social coordination and emergent stories: provisional roadmap
 
+> Historical source roadmap. Remaining work is consolidated in the [calm-hotel roadmap](../../../docs/v2/roadmap.md); statuses and stage numbers below describe the earlier branch and do not direct current work.
+
+
 Historical provisional source roadmap. Its remaining proposals are consolidated into rows 11b-11d of the [active v2 roadmap](../../../docs/v2/roadmap.md); the old dependency on completing the v1 people/routines roadmap no longer governs sequencing. Retain this file for original rationale. Refresh each v2 item against current code and evidence before writing a JIT plan.
 
 ## Objective

@@ -23,7 +23,7 @@ Scenario-authored geometry is the shared source of truth for simulation and disp
 
 Keep the current location graph as the broad routing layer until a prototype demonstrates the value of replacing or extending it. Compare a grid, walkable-point graph and navigation mesh in a bounded lounge/bar/corridor/corner scenario. Do not select a spatial library, coordinate resolution, perception threshold or full-hotel geometry in this ADR. Display scale and zoom do not change simulated distance. Physical barriers, access permissions and social conventions remain separate rules.
 
-Full spatial coverage is not a calm-hotel cutover prerequisite. Bring forward only the bounded geometry required by cutover evidence; otherwise evaluate the spatial prototype after the calm-hotel cutover.
+The calm-hotel roadmap now includes the bounded spatial prototype and ordinary movement and interaction work. Use evidence and actual dependencies to decide its scope and sequence; the earlier cutover sequencing is superseded by the roadmap revision, while the shared-geometry decision remains in force.
 
 ## Consequences
 
