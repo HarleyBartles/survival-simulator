@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { advancePlayback, freezeEventWindow, movePlaybackCursor } from './eventPlayback.js'
 import { floorOptions, floorView } from './floorUtils.js'
 
 async function api(path, options = {}) {
@@ -522,6 +523,9 @@ export default function App() {
   const [seed, setSeed] = useState('')
   const [busy, setBusy] = useState(false)
   const [playing, setPlaying] = useState(false)
+  const [eventPlayback, setEventPlayback] = useState({
+    runId: null, events: [], cursorSequence: null, playing: false,
+  })
   const [error, setError] = useState('')
   const [eventHistory, setEventHistory] = useState({
     runId: null, events: [], limit: 16, hasOlder: null, loading: false,
@@ -532,6 +536,17 @@ export default function App() {
   const runId = run?.id
   const selectedPersonDetail = personDetail?.id === selectedId && personDetail?._runId === runId
     ? personDetail : null
+  const currentEventPlayback = eventPlayback.runId === runId ? eventPlayback : null
+  const playbackEvents = currentEventPlayback?.events || []
+  const selectedPlaybackEvent = playbackEvents.find((event) =>
+    event.sequence === currentEventPlayback?.cursorSequence)
+  const playbackCursorIndex = playbackEvents.findIndex((event) =>
+    event.sequence === currentEventPlayback?.cursorSequence)
+  const playbackAtStart = !playbackEvents.length
+    || currentEventPlayback.cursorSequence === playbackEvents[0].sequence
+  const playbackAtEnd = !playbackEvents.length
+    || currentEventPlayback.cursorSequence === playbackEvents.at(-1).sequence
+  const eventPlaybackActive = Boolean(currentEventPlayback?.playing)
   const currentEventHistory = eventHistory.runId === runId
     ? eventHistory
     : { runId, events: [], limit: 16, hasOlder: null, loading: false }
@@ -583,6 +598,7 @@ export default function App() {
       await loadRun(id)
       historyRunId.current = id
       setEventHistory({ runId: id, events: [], limit: 16, hasOlder: null, loading: false })
+      setEventPlayback({ runId: id, events: [], cursorSequence: null, playing: false })
     }
     catch (reason) { setError(reason.message) }
   }
@@ -625,6 +641,7 @@ export default function App() {
       setRun(value); setFloor(floorWithMostPeople(value)); setSelectedId(null); setPersonDetail(null)
       historyRunId.current = value.id
       setEventHistory({ runId: value.id, events: [], limit: 16, hasOlder: null, loading: false })
+      setEventPlayback({ runId: value.id, events: [], cursorSequence: null, playing: false })
       await refreshRuns()
     } catch (reason) { setError(reason.message) }
     finally { setBusy(false) }
@@ -684,6 +701,17 @@ export default function App() {
     return () => window.clearInterval(timer)
   }, [playing, busy, pulse, run?.provider])
 
+  useEffect(() => {
+    if (!eventPlaybackActive || !runId) return undefined
+    const timer = window.setInterval(() => {
+      setEventPlayback((previous) => {
+        if (previous.runId !== runId || !previous.playing) return previous
+        return { ...previous, ...advancePlayback(previous.events, previous.cursorSequence) }
+      })
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [eventPlaybackActive, runId])
+
   const togglePause = async () => {
     if (!run) return
     const action = run.status === 'paused' ? 'resume' : 'pause'
@@ -716,6 +744,51 @@ export default function App() {
       setEventHistory((previous) => ({ ...previous, runId: activeRunId, loading: false }))
       setError(reason.message)
     }
+  }
+
+  const capturePlaybackWindow = () => {
+    if (!run || !timelineEvents.length) return
+    const events = freezeEventWindow(timelineEvents)
+    setEventPlayback({
+      runId: run.id,
+      events,
+      cursorSequence: events[0]?.sequence ?? null,
+      playing: false,
+    })
+  }
+
+  const stepEventPlayback = (direction) => {
+    if (!run) return
+    setEventPlayback((previous) => {
+      const events = previous.runId === run.id && previous.events.length
+        ? previous.events : freezeEventWindow(timelineEvents)
+      return {
+        runId: run.id,
+        events,
+        cursorSequence: movePlaybackCursor(
+          events,
+          previous.runId === run.id ? previous.cursorSequence : null,
+          direction,
+        ),
+        playing: false,
+      }
+    })
+  }
+
+  const toggleEventPlayback = () => {
+    if (!run) return
+    setEventPlayback((previous) => {
+      if (previous.runId !== run.id || previous.events.length < 2) return previous
+      if (previous.playing) return { ...previous, playing: false }
+      if (previous.cursorSequence === previous.events.at(-1).sequence) {
+        return {
+          ...previous,
+          cursorSequence: previous.events[0].sequence,
+          playing: true,
+        }
+      }
+      return { ...previous, playing: true }
+    })
   }
 
   const selectPerson = (id) => { setSelectedId(id); setPersonDetail(null) }
@@ -805,7 +878,7 @@ export default function App() {
         <div className="run-status"><i className={`status-light ${run.status}`} />{run.status}</div>
         <div className="run-controls">
           <button className="control-button play-button" onClick={() => setPlaying(!playing)} disabled={busy || run.status === 'complete'}>
-            {playing ? 'Ⅱ Pause playback' : '▶ Play'}
+            {playing ? 'Ⅱ Pause auto-advance' : '▶ Auto-advance simulation'}
           </button>
           <button className="control-button" onClick={togglePause} disabled={busy}>{run.status === 'paused' ? 'Resume' : 'Pause'}</button>
           <button className="control-button" onClick={pendingCount ? resolve : advance}
@@ -929,8 +1002,60 @@ export default function App() {
             <section className="panel timeline-panel">
               <div className="section-head"><div><div className="eyebrow">CAUSAL HISTORY</div><h2>Recent events</h2></div>
                 <span className="count-pill">{run.counts.events}</span></div>
+              <div className="recorded-playback" aria-label="Recorded event playback">
+                <div>
+                  <strong>Recorded event playback</strong>
+                  <p>Step through saved events only. The map and person panel continue to show current run state.</p>
+                </div>
+                <div className="recorded-playback-controls" role="group" aria-label="Recorded event controls">
+                  <button className="control-button" type="button" onClick={capturePlaybackWindow}
+                    disabled={!timelineEvents.length}>
+                    Freeze loaded events
+                  </button>
+                  <button className="control-button" type="button" onClick={() => stepEventPlayback(-1)}
+                    disabled={!playbackEvents.length || playbackAtStart}>
+                    Previous event
+                  </button>
+                  <button className="control-button" type="button" onClick={toggleEventPlayback}
+                    disabled={playbackEvents.length < 2}
+                    aria-pressed={eventPlaybackActive}>
+                    {eventPlaybackActive ? 'Pause event playback'
+                      : playbackAtEnd && playbackEvents.length > 1 ? 'Replay loaded events' : 'Play recorded events'}
+                  </button>
+                  <button className="control-button" type="button" onClick={() => stepEventPlayback(1)}
+                    disabled={!playbackEvents.length || playbackAtEnd}>
+                    Next event
+                  </button>
+                </div>
+                {playbackEvents.length > 0 && <p className="recorded-playback-boundary">
+                  Frozen window: {playbackEvents.length} events, sequence {playbackEvents[0].sequence}
+                  {' to '}{playbackEvents.at(-1).sequence}.
+                </p>}
+                {selectedPlaybackEvent && <div className="recorded-playback-current" aria-live="polite">
+                  <small>EVENT {playbackCursorIndex + 1} OF {playbackEvents.length} · SEQUENCE {selectedPlaybackEvent.sequence}</small>
+                  <div className="timeline-top">
+                    <strong>{selectedPlaybackEvent.kind.replaceAll('_', ' ')}</strong>
+                    <time>{selectedPlaybackEvent.clock}</time>
+                  </div>
+                  <p>{selectedPlaybackEvent.actors.map((code) =>
+                    run.people.find((person) => person.id === code)?.name || code).join(', ')
+                    || selectedPlaybackEvent.location || 'World event'}</p>
+                  {selectedPlaybackEvent.location && <small>Recorded location: {selectedPlaybackEvent.location}</small>}
+                  {selectedPlaybackEvent.payload?.reason_code
+                    && <small>{selectedPlaybackEvent.payload.reason_code.replaceAll('_', ' ')}</small>}
+                  {selectedPlaybackEvent.causal_event_sequence
+                    && <small>Follows event #{selectedPlaybackEvent.causal_event_sequence}</small>}
+                  {selectedPlaybackEvent.causal_decision_id
+                    && <small>From decision #{selectedPlaybackEvent.causal_decision_id}</small>}
+                </div>}
+                {hasOlderEvents && <p className="recorded-playback-note">
+                  Earlier events are outside this loaded window. Load older events, then start a new playback window to include them.
+                </p>}
+              </div>
               <div className="timeline-list">
-                {[...timelineEvents].reverse().map((event) => <article className="timeline-item" key={event.sequence}>
+                {[...timelineEvents].reverse().map((event) => <article
+                  className={`timeline-item ${selectedPlaybackEvent?.sequence === event.sequence ? 'playback-selected' : ''}`}
+                  key={event.sequence}>
                   <div className="timeline-marker"><i className={event.kind.includes('decision') ? 'decision' : ''} /></div>
                   <div><div className="timeline-top"><strong>{event.kind.replaceAll('_', ' ')}</strong><time>{event.clock}</time></div>
                     <p>{event.actors.map((code) => run.people.find((person) => person.id === code)?.name || code).join(', ') || event.location || 'World event'}</p>
