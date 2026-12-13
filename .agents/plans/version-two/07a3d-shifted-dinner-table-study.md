@@ -1,6 +1,6 @@
 # JIT: Shifted dinner table inventory and party-sharing study
 
-- Status: Draft plan for independent review; not executable until the provider profile gate below is resolved and this plan is refreshed against that merged profile
+- Status: Independent plan review passed and the plan merged in PR #136; still not executable until the provider profile gate below is resolved and this plan is refreshed against that merged profile
 - Roadmap: Stage 1, restaurant seating and meal service
 - Provisional code candidate: `main@cffbe4b1a2a02010f504d29b2aaac1775df487aa`, tree `a9153fb3925fbcda6fb7bd33d25226ddfa8d6ad0`; this is not the execution pin. After the provider-profile PR merges, refresh this JIT and record one exact reviewed source SHA and tree for all arms.
 - Purpose: compare the current `(2,4)` restaurant inventory with the four user-proposed inventories, and observe whether naturally proposed/accepted party meals use joined two-top tables during the same dinner
