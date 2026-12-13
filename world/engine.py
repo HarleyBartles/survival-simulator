@@ -271,10 +271,26 @@ def advance_to_next_boundary(snapshot):
                         and destination.get("sleeping_capacity") is not None
                         and not personal_room_use_allowed(
                             role=person["role"], party_code=person.get("party_code"),
-                            location=destination)):
+                            location=destination,
+                            personal_room_code=person.get("personal_room_code"))):
                     activity["status"] = ActivityStatusName.FAILED.value
                     activity["remaining_seconds"] = 0
                     activity["resource_requested_at"] = None
+                    activity["open_token"] = None
+                    state["events"].append({
+                        "kind": ActivityEventName.FAILED.value, "time": env.now,
+                        "person_id": person["id"], "activity_id": activity["id"],
+                        "activity_code": activity["activity_code"],
+                        "location_id": segment["to"],
+                        "reason_code": ActivityFailureReason.ROOM_ASSIGNMENT_CHANGED.value,
+                    })
+                    return
+                if (not staff_task and person.get("role") == "staff"
+                        and destination is not None
+                        and destination.get("sleeping_capacity") is not None
+                        and activity["activity_code"] != ActivityName.SLEEP.value):
+                    activity["status"] = ActivityStatusName.FAILED.value
+                    activity["remaining_seconds"] = 0
                     activity["open_token"] = None
                     state["events"].append({
                         "kind": ActivityEventName.FAILED.value, "time": env.now,

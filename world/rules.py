@@ -16,6 +16,8 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          ActivityWaitReasonName, MealSeatWaitContext, MealSeatWaitOption,
                          NoticeReadOption, NoticeReadReasonName, MealWindowName,
                          ReceptionServiceWaitContext, ReceptionServiceWaitOption,
+                         StaffRoomOfferContext, StaffRoomOfferOption, StaffRoomOfferActionName,
+                         StaffAccommodationRequestOption, next_staff_shift_start,
                          ReceptionServiceWaitActionName,
                          PartyMealActionName, PartyMealInvitationStatusName,
                          PartyMealProposalContext, PartyMealProposalOption,
@@ -29,10 +31,11 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                           StaffTaskOfferActionName, StaffTaskOfferOption, StaffWorkOption,
                           StaffWorkOfferStatusName,
                           StaffWorkStatusName, StaffDutyStateName,
+                         PressureName,
                          ReceptionInquiryNeedContext, ReceptionInquiryOption,
                          ReceptionInquiryStatusName, ReceptionQuestionName,
                          staff_work_fits_shift, staff_work_fits_shift_and_break)
-from world.knowledge import (CLAIM_POLICIES, ClaimPredicate, ClaimResolution,
+from world.knowledge import (CLAIM_POLICIES, ClaimPredicate, ClaimResolution, EvidencePredicate,
                              EvidenceCitation, EvidenceRecord,
                              KnownEvidence, KnownUnderstanding, UnderstandingStatus)
 from world.room_use import personal_room_use_allowed
@@ -134,13 +137,16 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                   staff_work_offers=None,
                   room_visit_requests=None, room_visit_access=None, include_pressure_deferral=True,
                   current_activity=None, meal_seat_wait=None, notice_read_reason=None,
-                  reception_inquiry_need=None, reception_service_wait=None, run_seed=0,
+                  reception_inquiry_need=None, reception_service_wait=None, staff_room_offer=None,
+                  staff_accommodation_policy_known=False,
+                  run_seed=0,
                   party_meal_proposal=None, party_meal_invitations=None,
                   cancellable_party_meal_plans=None,
                   ) -> list[DecisionOption | StaffWorkOption | StaffTaskOfferOption |
                             RoomVisitResponseOption | RoomVisitAccessOption | MealSeatWaitOption |
                             NoticeReadOption | ReceptionInquiryOption | PartyMealProposalOption |
-                            PartyMealResponseOption | PartyMealCancellationOption]:
+                            PartyMealResponseOption | PartyMealCancellationOption |
+                            StaffRoomOfferOption | StaffAccommodationRequestOption]:
     """Match pressures to catalogued activities in accessible, reachable spaces."""
     options = []
     interruption = (ActivityInterruptionContext.model_validate(current_activity)
@@ -153,6 +159,43 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                     if reception_inquiry_need is not None else None)
     reception = next((location for location in locations if location["id"] == "reception"), None)
     can_start_inquiry = person.activity_id is None or current_activity_interruptible
+    if (person.role == "staff" and person.staff_profile is not None
+            and person.staff_profile.duty_state == StaffDutyStateName.OFF_SHIFT
+            and person.needs.get(PressureName.FATIGUE.value, 0)
+            >= PRESSURE_DEFINITIONS[PressureName.FATIGUE].offers_at
+            and person.personal_room_code is None and staff_accommodation_policy_known
+            and staff_room_offer is None
+            and "reception" in person.known_location_codes
+            and "reception" in reachable_location_codes and reception is not None
+            and "staff" in reception.get("access_roles", []) and can_start_inquiry):
+        options.append(StaffAccommodationRequestOption(
+            id=f"staff-accommodation-request:{person.id}:{simulation_time}",
+            kind="staff_accommodation_request", target_location_name=reception["name"],
+            interrupts_activity=interruption,
+            reason=("You are off shift, your fatigue meets the sleep threshold, you have no personal room, "
+                    "you know reception arranges staff accommodation, and you can reach the desk."),
+            label="Ask reception about staff accommodation", estimated_duration_seconds=0,
+        ))
+    offer_context = (StaffRoomOfferContext.model_validate(staff_room_offer)
+                     if staff_room_offer is not None else None)
+    if (offer_context is not None and person.role == "staff"
+            and offer_context.owner_id == person.id):
+        options.extend((
+            StaffRoomOfferOption(
+                id=f"staff-room-offer:{offer_context.offer_id}:accept", kind="staff_room_offer",
+                offer_id=offer_context.offer_id, action=StaffRoomOfferActionName.ACCEPT,
+                room_code=offer_context.room_code,
+                reason="Reception offered this room to you. Accepting grants your personal use only if it remains available.",
+                label="Accept the offered staff room", estimated_duration_seconds=0,
+            ),
+            StaffRoomOfferOption(
+                id=f"staff-room-offer:{offer_context.offer_id}:decline", kind="staff_room_offer",
+                offer_id=offer_context.offer_id, action=StaffRoomOfferActionName.DECLINE,
+                room_code=offer_context.room_code,
+                reason="You may decline this room and keep your current accommodation.",
+                label="Decline the offered staff room", estimated_duration_seconds=0,
+            ),
+        ))
     if (inquiry_need is not None and person.role == "guest"
             and inquiry_need.owner_id == person.id
             and inquiry_need.status == ReceptionInquiryStatusName.OPEN
@@ -173,9 +216,13 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             label=f"Ask at reception for {question_labels[question]}",
             estimated_duration_seconds=0,
         ))
-    if reception_service_wait is not None and person.role == "guest":
+    if reception_service_wait is not None:
         wait_context = ReceptionServiceWaitContext.model_validate(reception_service_wait)
-        if (wait_context.owner_id == person.id
+        wait_for_role = ((person.role == "guest"
+                          and wait_context.question_code == ReceptionQuestionName.ROAD_STATUS)
+                         or (person.role == "staff"
+                             and wait_context.question_code == ReceptionQuestionName.STAFF_ACCOMMODATION))
+        if (wait_for_role and wait_context.owner_id == person.id
                 and wait_context.deadline_at > simulation_time
                 and "reception" in person.known_location_codes
                 and "reception" in reachable_location_codes):
@@ -252,19 +299,27 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
         if person.role not in location.get("access_roles", ["guest", "staff"]):
             continue
         if not personal_room_use_allowed(role=person.role, party_code=person.party_code,
-                                         location=location):
+                                         location=location, personal_room_code=person.personal_room_code):
             continue
         if (person.role == "guest" and location.get("party_code")
                 and location["party_code"] != person.party_code):
             continue
         for activity_code, activity_name in declared_activities:
+            if (person.role == "staff" and location.get("sleeping_capacity") is not None
+                    and activity_name != ActivityName.SLEEP):
+                continue
             if (interruption is not None and interruption.activity_code == ActivityName.EAT
                     and interruption.wait_reason == ActivityWaitReasonName.SEATING
                     and activity_name == ActivityName.EAT):
                 continue
             definition = ACTIVITY_DEFINITIONS[activity_name]
             if activity_name == ActivityName.SLEEP and (
-                    person.role != "guest" or location.get("sleeping_capacity") is None):
+                    location.get("sleeping_capacity") is None
+                    or (person.role == "staff" and (
+                        person.staff_profile is None
+                        or person.staff_profile.duty_state != StaffDutyStateName.OFF_SHIFT
+                        or person.personal_room_code != location["id"]
+                    ))):
                 continue
             if active_role_work_obligation and not definition.may_precede_due_work:
                 continue
@@ -341,6 +396,11 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                                    f"{window.end_seconds // 3600:02}:"
                                    f"{window.end_seconds % 3600 // 60:02}")
             exact_duration = activity_duration_seconds(activity_name, person, simulation_time, run_seed)
+            if (activity_name == ActivityName.SLEEP and person.role == "staff"
+                    and person.staff_profile.schedule_code is not None
+                    and simulation_time + exact_duration >= next_staff_shift_start(
+                        person.staff_profile.schedule_code, simulation_time)):
+                continue
             options.append(DecisionOption(
                 id=(f"continue:{interruption.activity_id}" if continuing else
                     f"{activity_name.value}:{target or location['id']}"),
@@ -361,7 +421,10 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                         + (f"; sleep duration is {exact_duration // 3600} hours, sampled from the defined "
                            f"{definition.duration_min_seconds // 3600}- to "
                            f"{definition.duration_max_seconds // 3600}-hour range"
-                           if activity_name == ActivityName.SLEEP else "")),
+                           if activity_name == ActivityName.SLEEP else "")
+                        + (f"; you are off shift and sleep ends before your next shift at simulated second "
+                           f"{next_staff_shift_start(person.staff_profile.schedule_code, simulation_time)}"
+                           if activity_name == ActivityName.SLEEP and person.role == "staff" else "")),
                 label=label,
                 estimated_duration_seconds=exact_duration,
             ))
@@ -737,7 +800,7 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                 label=f"Cancel your {plan['service_window']} meal plan",
                 estimated_duration_seconds=0,
             ))
-    if reception_service_wait is not None and person.role == "guest":
+    if reception_service_wait is not None:
         if any(isinstance(option, ReceptionServiceWaitOption) for option in options):
             return [option for option in options if isinstance(option, ReceptionServiceWaitOption)]
     if include_pressure_deferral and len(options) == 1 and isinstance(options[0], DecisionOption):
@@ -765,7 +828,7 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  direct_reports=None, staff_work_offers=None, room_visit_requests=None,
                  room_visit_access=None,
                  current_activity=None, meal_seat_wait=None, notice_read_reason=None,
-                 reception_inquiry_need=None, reception_service_wait=None, run_seed=0,
+                 reception_inquiry_need=None, reception_service_wait=None, staff_room_offer=None, run_seed=0,
                  party_meal_proposal=None, party_meal_invitations=None,
                  cancellable_party_meal_plans=None,
                  meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
@@ -779,6 +842,11 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                             meal_seat_wait=meal_seat_wait, notice_read_reason=notice_read_reason,
                             reception_inquiry_need=reception_inquiry_need,
                             reception_service_wait=reception_service_wait,
+                            staff_room_offer=staff_room_offer,
+                            staff_accommodation_policy_known=any(
+                                item.predicate == EvidencePredicate.STAFF_ACCOMMODATION_POLICY.value
+                                and item.subject_id == "hotel" for item in evidence
+                            ),
                             party_meal_proposal=party_meal_proposal,
                             party_meal_invitations=party_meal_invitations,
                             cancellable_party_meal_plans=cancellable_party_meal_plans,
@@ -809,6 +877,9 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                                 if offered_reception_inquiry else None),
         reception_service_wait=(ReceptionServiceWaitContext.model_validate(reception_service_wait)
                                 if offered_reception_wait else None),
+        staff_room_offer=(StaffRoomOfferContext.model_validate(staff_room_offer)
+                          if any(isinstance(option, StaffRoomOfferOption) for option in options)
+                          else None),
         party_meal_invitations=party_meal_invitations or [],
         pressure_definitions=PRESSURE_DEFINITIONS,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
