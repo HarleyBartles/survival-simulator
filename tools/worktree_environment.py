@@ -20,10 +20,19 @@ class WorktreeEnvironmentError(RuntimeError):
 
 
 def _run(
-    args: list[str], cwd: Path, timeout: Optional[int] = None
+    args: list[str],
+    cwd: Path,
+    timeout: Optional[int] = None,
+    env: Optional[dict[str, str]] = None,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        args, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False
+        args,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        env=env,
     )
 
 
@@ -70,10 +79,13 @@ def _identity(root: Path) -> dict[str, object]:
         else resolved_root / common_dir_value
     )
     common_dir = common_dir.resolve()
+    common_key = common_dir.as_posix()
+    root_key = resolved_root.as_posix()
+    if os.name == "nt":
+        common_key = common_key.casefold()
+        root_key = root_key.casefold()
     identity_digest = hashlib.sha256(
-        f"{common_dir.as_posix().casefold()}\0{resolved_root.as_posix().casefold()}".encode(
-            "utf-8"
-        )
+        f"{common_key}\0{root_key}".encode("utf-8")
     ).hexdigest()[:16]
     return {
         "format_version": 1,
@@ -104,6 +116,24 @@ def _parse_env(path: Path) -> dict[str, str]:
     return values
 
 
+def _managed_environment(root: Path) -> dict[str, str]:
+    """Overlay generated local settings after removing ambient overrides."""
+    values = _parse_env(_env_path(root))
+    child = os.environ.copy()
+    protected = set(values) | {
+        "DATABASE_URL",
+        "DJANGO_SETTINGS_MODULE",
+        "COMPOSE_FILE",
+        "COMPOSE_ENV_FILES",
+        "COMPOSE_PROFILES",
+        "COMPOSE_PROJECT_DIR",
+    }
+    for key in protected:
+        child.pop(key, None)
+    child.update(values)
+    return child
+
+
 def _write_env(path: Path, template: Path, updates: dict[str, str]) -> None:
     lines = template.read_text(encoding="utf-8").splitlines()
     written = set()
@@ -126,6 +156,37 @@ def _write_env(path: Path, template: Path, updates: dict[str, str]) -> None:
     if os.name != "nt":
         temporary.chmod(0o600)
     os.replace(temporary, path)
+
+
+def _update_env_values(path: Path, updates: dict[str, str]) -> None:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    written: set[str] = set()
+    output: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            key = stripped.split("=", 1)[0].strip()
+            if key in updates:
+                output.append(f"{key}={updates[key]}")
+                written.add(key)
+                continue
+        output.append(line)
+    output.extend(
+        f"{key}={value}" for key, value in updates.items() if key not in written
+    )
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text("\n".join(output) + "\n", encoding="utf-8", newline="\n")
+    if os.name != "nt":
+        temporary.chmod(0o600)
+    os.replace(temporary, path)
+
+
+def _write_manifest(root: Path, manifest: dict[str, object]) -> None:
+    temporary = _manifest_path(root).with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    if os.name != "nt":
+        temporary.chmod(0o600)
+    os.replace(temporary, _manifest_path(root))
 
 
 def _allocate_ports(count: int = 1) -> list[int]:
@@ -170,11 +231,7 @@ def _new_environment(root: Path, identity: dict[str, object]) -> dict[str, objec
         "django_port": django_port,
         "vite_port": vite_port,
     }
-    temporary = _manifest_path(root).with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    if os.name != "nt":
-        temporary.chmod(0o600)
-    os.replace(temporary, _manifest_path(root))
+    _write_manifest(root, manifest)
     return manifest
 
 
@@ -225,6 +282,7 @@ def _load_verified_environment(root: Path) -> Optional[dict[str, object]]:
         "COMPOSE_PROJECT_NAME": str(expected["compose_project_name"]),
         "DB_NAME": str(expected["database_name"]),
         "DB_USER": str(expected["database_user"]),
+        "DB_HOST": "127.0.0.1",
         "DB_PORT": str(ports["database_port"]),
         "DJANGO_PORT": str(ports["django_port"]),
         "VITE_PORT": str(ports["vite_port"]),
@@ -260,6 +318,7 @@ def _compose(
         ],
         root,
         timeout=240,
+        env=_managed_environment(root),
     )
 
 
@@ -276,6 +335,43 @@ def _raise_compose_error(
     raise WorktreeEnvironmentError(
         f"Docker Compose {operation} failed (exit {result.returncode}); inspect only this worktree's Compose project"
     )
+
+
+def _is_port_collision(result: subprocess.CompletedProcess[str]) -> bool:
+    output = (result.stderr + "\n" + result.stdout).lower()
+    return "port is already allocated" in output or "address already in use" in output
+
+
+def _reallocate_database_port(
+    root: Path, manifest: dict[str, object]
+) -> dict[str, object]:
+    """Retry a bind failure only after clearing partial containers for this project."""
+    listed = _compose(root, manifest, "ps", "-aq")
+    if listed.returncode != 0:
+        raise WorktreeEnvironmentError(
+            "Could not inspect the isolated Compose project after its port bind failed; preserving its state"
+        )
+    if listed.stdout.strip():
+        stopped = _compose(root, manifest, "down", "--remove-orphans")
+        if stopped.returncode != 0:
+            raise WorktreeEnvironmentError(
+                "Could not remove partial containers for the isolated worktree after its port bind failed; preserving its state"
+            )
+        remaining = _compose(root, manifest, "ps", "-aq")
+        if remaining.returncode != 0 or remaining.stdout.strip():
+            raise WorktreeEnvironmentError(
+                "The isolated worktree still has containers after port recovery; preserving its identity and volume"
+            )
+
+    reserved = {int(manifest["django_port"]), int(manifest["vite_port"])}
+    while True:
+        port = _allocate_ports(1)[0]
+        if port not in reserved:
+            break
+    updated = {**manifest, "database_port": port}
+    _update_env_values(_env_path(root), {"DB_PORT": str(port)})
+    _write_manifest(root, updated)
+    return updated
 
 
 def _wait_for_database(root: Path, manifest: dict[str, object]) -> None:
@@ -389,6 +485,9 @@ def setup_worktree(root: Path) -> None:
         manifest = _new_environment(root, identity)
 
     started = _compose(root, manifest, "up", "-d", "db")
+    if started.returncode != 0 and _is_port_collision(started):
+        manifest = _reallocate_database_port(root, manifest)
+        started = _compose(root, manifest, "up", "-d", "db")
     if started.returncode != 0:
         _raise_compose_error(started, "database startup")
     _wait_for_database(root, manifest)
@@ -399,7 +498,10 @@ def setup_worktree(root: Path) -> None:
             "The worktree .venv is missing; run install-deps before worktree-setup"
         )
     migrated = _run(
-        [str(python), "manage.py", "migrate", "--noinput"], root, timeout=300
+        [str(python), "manage.py", "migrate", "--noinput"],
+        root,
+        timeout=300,
+        env=_managed_environment(root),
     )
     if migrated.returncode != 0:
         raise WorktreeEnvironmentError(
