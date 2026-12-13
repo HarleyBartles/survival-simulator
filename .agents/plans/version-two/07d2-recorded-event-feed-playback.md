@@ -2,13 +2,13 @@
 
 **Goal:** Let an operator step through and auto-play a frozen window of persisted run events in sequence, without advancing the simulation or presenting the current map/person state as historical state.
 
-**Base:** `origin/main@19583942d4ae8dc704213c266b58c0ccd1c7565c` (includes Stage 7 bounded run-event history PR #129, bounded person-history PR #132, offline constructed decision-loop study PR #141 and roadmap/feature-map closeout PR #142, plus Stage 3 d1 profile integration PR #143).
+**Base:** `origin/main@39914209ea727eba183f6636b5edc72b82b00924` (includes Stage 7 bounded run-event history PR #129, bounded person-history PR #132, offline constructed decision-loop study PR #141 and roadmap/feature-map closeout PR #142, Stage 3 d1 profile integration PR #143, and Stage 2 staff-room offer expiry PR #146).
 
 **Design:** [Decision-loop observability study](../../../docs/v2/decision-loop-observability.md) is adjacent evidence; this JIT is a narrow UI playback slice under [roadmap Stage 7](../../../docs/v2/roadmap.md) and [simulation invariants](../../../docs/v2/simulation-invariants.md), especially invariant 13.
 
 ## Current source evidence
 
-- `world.models.WorldEvent` persists a unique per-run `sequence`, `simulation_time`, `kind`, `actors`, optional `location`, causal links and a JSON payload. Event sequence is the stable order, including when several events share one logical time.
+- `world.models.WorldEvent` persists a unique per-run `sequence`, `simulation_time`, `kind`, `actors`, optional `location`, causal links and a JSON payload. Event sequence is the stable order, including when several events share one logical time. Stage 2 PR #146 adds a staff-room-offer expiry event using the same persisted event shape; it does not change the event-read API or frontend contract.
 - `world.services.serialize_run` includes only the newest 150 events in ascending sequence order. `world.history_views.run_event_history` is read-only and pages older persisted events by `before_sequence`, with a maximum page size of 100. It returns an existing bounded public projection; this slice adds no endpoint or payload fields.
 - `frontend/src/App.jsx` currently displays a bounded visible segment of that history and can load older pages. The event rows show event kind/time/actors/location and selected safe reason/causal fields. They do not show arbitrary event payload fields. Stage 3 PR #143 changes only provider configuration/catalog/readiness/diagnostics and its documentation/tests; the event API and these UI contracts are unchanged.
 - The current header `Play` calls the live pulse path, which invokes `/advance/` or `/resolve/`; `Pause playback` is also live simulation auto-advance. There is no historical playback control. Run detail and the map/person panel represent current persisted state.
