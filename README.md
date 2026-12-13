@@ -76,6 +76,6 @@ python tools/run.py worktree-remove --check --worktree-root (Get-Location).Path
 python tools/run.py worktree-remove --apply --worktree-root (Get-Location).Path
 ```
 
-Until the Marketplace lifecycle-hook update is installed, run the cleanup check and apply commands above before removing this Git worktree with the helper. Once that update is installed, the helper runs both capabilities after its dirty-worktree and Git-lock preflight, then removes the Git worktree. Do not manually delete `.worktree-local.json` or edit the generated identity values to change cleanup ownership.
+The Marketplace finishing-a-development-branch helper runs the cleanup check and apply capabilities after its dirty-worktree and Git-lock preflight, then removes the Git worktree. If cleanup refuses or fails, it leaves the Git worktree in place. Do not manually delete `.worktree-local.json` or edit the generated identity values to change cleanup ownership.
 
 The bootstrap starts at Day 1 00:00 and hands the seeded world to the live simulation at 18:00. See the roadmap and feature map for current scope and evidence. The server-side prototype is not production-ready: endpoints have no authentication and several state-changing routes are CSRF-exempt. Those risks are acceptable only while bound to loopback for local iteration.

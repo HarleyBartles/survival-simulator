@@ -1,6 +1,6 @@
 # Worktree-local environment and database lifecycle
 
-Status: implementation-complete-awaiting-independent-review.
+Status: implementation-reviewed-awaiting-integration.
 
 Goal: Make a Survival Simulator worktree self-contained for local development: the generic helper provisions its Python environment and a private ignored `.env`, starts and migrates a Compose database scoped to that worktree, assigns conflict-free local ports, and destroys only that worktree's Compose resources during helper-driven removal.
 
@@ -24,7 +24,7 @@ Goal: Make a Survival Simulator worktree self-contained for local development: t
 1. [x] Commit this plan before implementation.
 2. [x] Implement the command bus and tested environment lifecycle. Prove no-overwrite and ambient-override tests fail when the relevant guard is deliberately removed, restore, and rerun focused tests; cover ownership refusals directly.
 3. [x] Run focused tests, then perform real new worktree creation(s) with unique temporary branches, confirm the venv, generated config, healthy isolated DB and current schema, and remove them through the updated bundled helper. Verify their containers and volumes are gone and existing Compose projects are unchanged.
-4. [ ] Obtain fresh independent review of the exact Survival Simulator diff and the Marketplace hook contract; revise and repeat the relevant review/tests.
+4. [x] Obtain fresh independent review of the exact Survival Simulator diff and the Marketplace hook contract; revise and repeat the relevant review/tests. Fresh reviews passed at Survival `ca05e527` and Marketplace `8ed8587`; Marketplace PR #353 merged at `7083771`.
 5. [ ] Prepare a focused PR to `main`. Merge only after fresh independent review and required checks pass.
 
 ## Safety boundaries
