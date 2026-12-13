@@ -2,8 +2,8 @@
 
 The local `SystemOneWithJevFallback` provider chain writes one bounded record
 when it reaches the Jev provider stage after local System One attempts. The Jev
-stage can fail during provider initialization or readiness before any outbound
-hosted request is made. Records cover a completed Jev answer or a terminal
+stage can fail while validating configuration or credentials before any
+outbound hosted request is made. Records cover a completed Jev answer or a terminal
 provider-chain failure. Local-only success, direct Jev calls, scripted
 decisions and engine sole-option decisions do not write records.
 

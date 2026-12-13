@@ -18,9 +18,8 @@ from world.test_decision import packet
 
 
 class ProviderFallbackHookTests(SimpleTestCase):
-    def test_jev_provider_initialization_failure_is_recorded_without_a_hosted_request(self):
+    def test_jev_configuration_failure_is_recorded_before_provider_creation(self):
         decision_packet = packet()
-        hosted_requests = []
 
         class LocalProvider:
             name = "system_one"
@@ -44,7 +43,6 @@ class ProviderFallbackHookTests(SimpleTestCase):
         attempts = raised.exception.provider_evidence["attempts"]
         self.assertEqual([attempt["provider"] for attempt in attempts], ["system_one", "jev"])
         self.assertEqual(attempts[-1]["outcome"], "unavailable")
-        self.assertEqual(hosted_requests, [])
         schedule.assert_called_once_with(decision_packet, raised.exception.provider_evidence, None)
 
     def test_jev_fallback_answer_is_scheduled_once_after_the_provider_chain(self):
