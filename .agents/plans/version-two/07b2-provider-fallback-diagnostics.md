@@ -1,6 +1,6 @@
 # Stage 7b.2: Persistent provider-fallback diagnostics
 
-Status: JIT plan for `main@7af92928f2d4547bc2d1d9a64d8630bbc2a6151f`. Plan review is required before implementation. This is an operational diagnostic slice, not a simulation behavior or decision-loop policy change.
+Status: JIT plan for `main@7af92928f2d4547bc2d1d9a64d8630bbc2a6151f`. Independent review passed at `fa0a7a748ad54d291a1fc22e769326d674972259`; the reviewer confirmed the topology wording cleanup does not block implementation. This is an operational diagnostic slice, not a simulation behavior or decision-loop policy change.
 
 ## Goal
 
@@ -91,7 +91,7 @@ The writer is best-effort: filesystem, serialization, permission, or rotation er
 - A process crash between provider completion and file flush may lose the last entry; make a best-effort append/flush but do not block or alter simulation mechanics for diagnostics.
 - Rotation can discard older entries by design. The selected bounds should retain enough recent fallback events for operator diagnosis without unbounded growth.
 - Generic option summaries improve aggregate diagnosis but intentionally cannot reveal exact choice wording or private context.
-- Multi-process rotation safety must be resolved from actual repository serving topology before choosing the handler implementation.
+- Multi-process deployment remains unsupported for a shared worktree-local diagnostics path. If the serving topology later uses multiple Django processes for one checkout, add a separately reviewed cross-process rotation/locking design before enabling it.
 
 ## Coordination
 
