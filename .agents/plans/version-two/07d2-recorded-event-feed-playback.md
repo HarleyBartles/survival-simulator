@@ -38,8 +38,8 @@ Likely files: `frontend/src/App.jsx`, `frontend/src/index.css`, `frontend/src/ev
 
 ## Test and evidence plan
 
-- Add pure helpers for freezing the loaded sequence window and advancing a selected sequence without wraparound. Test empty/singleton windows, multiple same-time events, nonconsecutive sequence values, end behavior, and exclusion of later events from a frozen window.
-- Prove the sequence/window tests can fail: temporarily remove the snapshot upper bound or change the step logic to wrap; run the focused Node test and confirm the corresponding assertion fails, then restore the code.
+- Add pure helpers for copying/freezing the loaded sequence window and advancing a selected sequence without wraparound. Test empty/singleton windows, multiple same-time events, nonconsecutive sequence values, end behavior, and exclusion of later events from a frozen window.
+- Prove the sequence/window tests can fail: temporarily make snapshot creation return the source array (or otherwise admit an appended event into the captured window), and separately change the step logic to wrap; run the focused Node test and confirm each corresponding assertion fails, then restore the code.
 - Use a mocked API/browser smoke check with a constructed event response to verify the playback buttons change the selected event, show the snapshot boundary, leave the map/current person state unchanged, and make no `/advance/`, `/resolve/`, `/pause/` or `/resume/` request. Keep the smoke fixture visibly synthetic and use no Django DB or provider.
 - Run the focused Node tests, `npm run lint`, `npm run build`, and `git diff --check`. Do not run the repository full gate locally; the pre-commit hook owns it.
 - Preserve a short scratch evidence note with base/head, exact mock request log, commands and results. Do not commit generated test receipts.
@@ -61,5 +61,5 @@ Likely files: `frontend/src/App.jsx`, `frontend/src/index.css`, `frontend/src/ev
 - Current map/person state is not presented as historical state; incomplete earlier history is disclosed.
 - Run changes reset the playback window and cursor.
 - The mocked browser request log contains no simulation advance/resolve/pause/resume call caused by event playback.
-- Negative mutation proofs fail for missing snapshot-bound and wraparound behavior, and all mutations are restored.
+- Negative mutation proofs fail when snapshot isolation or wraparound protection is removed, and all mutations are restored.
 - Focused tests, lint, build, diff-check, and fresh independent review pass; no DB/run/provider resource is accessed.
