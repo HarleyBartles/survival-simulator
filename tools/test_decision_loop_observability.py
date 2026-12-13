@@ -49,6 +49,23 @@ class DecisionLoopObservabilityTests(unittest.TestCase):
                     for key, value in expected.items():
                         self.assertEqual(actual[key], value, f"{case_id}:{decision_id}:{key}")
 
+    def test_situation_cycle_does_not_require_repeated_choices(self):
+        case = self.cases["constructed_same_owner_aba_cycle"]
+        self.assertEqual(
+            [item["selected_option_id"] for item in case["decisions"]],
+            ["wait", "move", "read"],
+        )
+        result = self.analyze(case)
+        self.assertEqual(
+            result["situation_cycle_candidates"],
+            [{
+                "first_decision_id": "d1",
+                "last_decision_id": "d3",
+                "owner": "person-a",
+                "windows": [4, 10],
+            }],
+        )
+
     def test_packet_fingerprint_ignores_only_top_level_generated_request_id(self):
         first = {"request_id": "one", "situation": {"z": 1, "a": 2},
                  "options": [{"id": "eat", "label": "Eat"}]}
