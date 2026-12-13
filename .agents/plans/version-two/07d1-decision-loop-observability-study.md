@@ -1,0 +1,83 @@
+# Stage 7 slice: Offline decision-loop observability study
+
+**Goal:** Measure how candidate repeat and cycle signals distinguish unchanged presentation, observed progress, supported no-progress cases and uncertainty, without changing decisions or touching any simulation run.
+
+**Base:** `main@424a70c475ecbbfab53942bb8cb6ec85a3307af1` (PR #132 bounded person-history reads; PR #123/#124 fallback diagnostics and PR #126 roadmap sync are included).
+
+**Design:** [Decision-loop observability study](../../../docs/v2/decision-loop-observability.md). This plan turns its bounded scripted evaluation into an executable, offline-only study. It is not a runtime alert, pause, retry, suppression or tuning change.
+
+## Question and scope
+
+The current runtime warns when a newly frozen same-time packet is byte-equivalent under the existing fingerprint to the prior applied packet for that person. That signal detects identical presentation after an applied choice, not absence of mechanical progress. A previous failed main-proof run was summarized as 256 adjacent same-owner exact-packet repeats with a repeated task-claim conflict. That historical aggregate motivates the study only; this work will not access or reconstruct that run's database or person-level trace.
+
+Build a deterministic, pure-Python analyzer and frozen scenario matrix from explicitly **constructed** trace cases. The analyzer may identify presentation matches, repeated selected-choice/outcome patterns, bounded cycle candidates, and observable typed state/outcome changes. It must return `progress_unknown` when required outcome or before/after evidence is absent. It may return `no_progress_supported` only for a declared action-family projection whose typed failure and relevant before/after values are both present and equal. Do not infer no progress from a repeated hash, error event, revision increment, or missing event link.
+
+Compare exact packet repeat candidates with typed repeated-failure and bounded-cycle candidates. Exercise threshold parameters 2, 3 and 5 at one logical time and cycle windows 4 and 10 applied decisions as study variables only. Separate one saved request's provider attempts from distinct decisions. The study recommends whether the signal warrants later operator presentation, more evidence, or no alert. It does not select a production threshold.
+
+## Non-goals and safety
+
+- No runtime alert delivery, logger changes, persistent diagnostic state, run pause, decision suppression, retry, migration, or API/UI change.
+- No provider, Ollama, Jev, simulation runner, database, preserved run, private person history, or shared resource access.
+- Do not claim the constructed matrix estimates false-positive rates or hotel population behavior.
+- Do not treat generated IDs, boundary/revision increments, or event counts as proof of meaningful progress.
+- Keep simulated-time progress separate from wall time and provider-attempt counts.
+- Keep person identity out of constructed fixtures; use stable opaque actor labels local to each trace. Mark every scenario `constructed` in the manifest and report.
+- Do not edit `docs/v2/roadmap.md` or `docs/v2/feature-map.md` in this slice; Stage 1 owns the shared-doc merge order. After that PR merges, coordinate a focused Stage 7 docs update that records both bounded-history delivery and this study's disposition.
+
+## Current code facts to preserve
+
+- `world/services.py::_decision_packet_fingerprint` removes only the top-level generated request ID before hashing provider-visible packet content.
+- `freeze_decisions` currently emits a warning for an identical same-person/same-logical-time packet after an applied decision. It does not prove an outcome or suppress the new decision.
+- `DecisionRequest` stores the frozen packet, answer, provider evidence and boundary; `WorldEvent` carries typed causal event links and opaque payloads. A study input may contain only explicitly selected fields needed for the declared comparison, not unrestricted packets/person details.
+- `docs/v2/decision-loop-observability.md` defines presentation, choice meaning, outcome/wakeup and uncertainty as separate layers. Preserve those distinctions.
+
+## Files and responsibilities
+
+- `world/decision_loop_observability.py`: pure normalization, comparison and candidate-signal functions over an explicit versioned trace schema. No Django imports, filesystem reads, DB access, logging, provider calls or simulation hooks.
+- `world/test_decision_loop_observability.py`: `SimpleTestCase` coverage for each constructed scenario, missing/unsupported evidence, deterministic output, actor/request separation and threshold/window candidates. Tests must fail under targeted mutations, not merely restate current outputs.
+- `tools/decision_loop_study_cases.json`: small frozen, constructed-only manifest with per-case provenance label, expected comparisons, declared relevant action-family projection and expected unknowns. Keep packet snippets minimal and synthetic.
+- `tools/run_decision_loop_study.py`: explicit offline entrypoint that validates the manifest schema, runs candidate parameter sweeps, prints bounded JSON/Markdown results, and optionally reports wall time and `tracemalloc` peak for the declared fixture sizes. It must not import Django or discover files beyond the supplied manifest.
+- Scratch result packet: `Z:\_agent-scratch\survival-simulator\stage7-decision-loop-study\`. Preserve command, commit, manifest SHA, outputs and review notes there; do not commit generated result receipts.
+- No production source files are in scope. If useful analysis cannot be implemented without adding an unreviewed outcome projection to runtime persistence, stop and report the evidence gap instead of expanding scope.
+
+## Frozen scenario matrix
+
+At minimum, declare and test:
+
+1. **Constructed repeated failure:** identical supported packet, same logical time, same owner label, same selected choice, typed failed outcome, and an action-family-relevant before/after projection that is unchanged. Candidate thresholds are observable; only this complete case may classify `no_progress_supported`.
+2. **Constructed repeated presentation with progress:** same packet and choice, but a typed task claim or activity start is recorded. The classification must preserve progress despite presentation identity.
+3. **Constructed time-advanced service retry:** similar choice/outcome across different logical times with a queue timeout/expiry; this must not count as a same-time loop.
+4. **Constructed saved-request provider retry:** multiple provider attempts on one request are attempt counts, not multiple applied decisions or a decision cycle.
+5. **Constructed A-B-A cycle:** bounded repeated choice pattern where the evidence is insufficient to prove no progress. Report a cycle candidate and `progress_unknown` unless the required action-family evidence is supplied.
+6. **Constructed legitimate reconsideration:** same owner changes location, need, activity, option meaning or source-linked evidence while packet presentation changes; do not label it as an exact-presentation loop.
+7. **Constructed missing/incomplete outcome:** repeated packet and conflict signal without enough before/after state. It must remain `progress_unknown`, not `no_progress_supported`.
+8. **Constructed unsupported contract:** classify as `incomparable`, never normalize across unknown packet versions.
+9. **Constructed actor separation:** the same presentation/choice by two owners must not form one owner's repeated sequence.
+
+The Run 2 aggregate in the design document is a separate `observed-summary` context row only. It is not an analyzer fixture, ground-truth label, per-person trace or false-positive denominator.
+
+## JIT tasks and gates
+
+1. **Exact source audit:** verify the current fingerprint, decision/outcome links and supported action-family fields against this base. If the design's projections cannot be derived from the selected fields, revise the plan before coding; do not guess.
+2. **Independent plan review:** request a fresh read-only GPT-6 Luna review against the exact base, checking false no-progress classifications, scenario coverage, determinism and absence of runtime/DB/provider paths. Resolve all actionable findings before implementation.
+3. **Test-first fixtures:** freeze the constructed matrix and manifest, prove at least the no-progress, progress-observed, missing-evidence and actor-separation tests fail when their evidence boundary is deliberately broken, then restore the mutations.
+4. **Pure analyzer:** implement only the functions and command listed above. Preserve exact packet semantics except removal of the documented generated request identifier. Keep packet contract versions explicit and unsupported versions incomparable.
+5. **Candidate sweeps:** run thresholds 2/3/5 and windows 4/10 over every frozen case. Report signal candidates, expected-versus-produced classification, detection point, false flags inside this authored matrix, and parameters that cannot distinguish progress. Report no sensitivity/generalization claim.
+6. **Iteration gate:** independently inspect the first output blind to expected labels. If the reviewer finds ambiguous wording, hidden assumptions, outcome misclassification or misleading thresholds, revise schema/rubric/cases and rerun the whole frozen suite with a new manifest revision. Preserve every iteration's diff/output in scratch; do not overwrite prior evidence.
+7. **Cost/determinism gate:** repeat analysis from a fresh process and compare canonical output hashes. Measure declared 1k/10k trace sizes only if they can be generated from the same constructed schema without database setup. Report runtime and peak Python allocation as local fixture measurements, not production performance.
+8. **Closeout:** deliver the executable, tests, manifest and a plain-English recommendation with failure cases and limitations. Obtain a fresh independent exact-head source review, required repository checks and focused PR into `main`. Update the shared Stage 7 roadmap/feature-map only in a separately coordinated docs PR after Stage 1's doc merge boundary.
+
+## Acceptance
+
+- The analyzer is pure and deterministic and has no runtime integration.
+- Every fixture is visibly labeled `constructed`; the real historical Run 2 aggregate is not misrepresented as a trace.
+- Presentation identity, choice/outcome repetition, and progress classification remain separate outputs.
+- Incomplete evidence stays unknown; unsupported contracts stay incomparable; owner/request separation is preserved.
+- The manifest and emitted results explain all nine required cases and all candidate parameters.
+- Test-first mutations demonstrate the key safeguards are reachable and can fail.
+- No DB/run/provider/shared resource was accessed; no generated result receipt is committed.
+- Independent exact-head review is green and required checks pass before merge.
+
+## Explicit stop conditions
+
+Stop the implementation and report the gap if a result requires a new runtime persistence projection, reading the preserved Run 2 database, an untyped hidden-state assumption, or an operator alert policy that the constructed study cannot evaluate. Any such follow-up gets its own Stage 7 JIT.
