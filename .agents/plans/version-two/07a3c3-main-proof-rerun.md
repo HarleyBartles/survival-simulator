@@ -1,5 +1,7 @@
 # Stage 7a.3c.3: Fresh main proof after loop fix
 
+Code baseline for this reviewed plan: `main@de6616d9e9732fdcf2993613bdc33d1c1a7522d9`, after PR #105. The consolidation PR changed documentation only; PR #104 and PR #100 behavior are present. Before launch, confirm this exact code baseline remains the latest behavior-changing main revision and re-review if simulation code has changed.
+
 ## Goal
 
 Establish whether current `main` can complete and recover a fresh simulated 24-hour hotel run after PR #104, while recording provider choices, decision patterns and engine outcomes well enough to detect a recurrence or a new pathology. The run is a diagnostic proof, not calm-hotel acceptance or behavioral calibration.
@@ -14,7 +16,7 @@ Establish whether current `main` can complete and recover a fresh simulated 24-h
 
 ## Preconditions
 
-Refresh this JIT against the exact `main` SHA after the roadmap consolidation PR merges. Confirm the loop fix and singleton route are present, the checkout is clean, and no behavior or schema change since this plan alters run creation or interpretation. Obtain a fresh independent review of this exact plan and evidence protocol before starting.
+Confirm the code baseline above remains current for simulation behavior, the checkout is clean, and no later behavior or schema change alters run creation or interpretation. Obtain a fresh independent review of this exact plan before starting.
 
 Read [V2 invariants](../../../docs/v2/simulation-invariants.md), [current feature map](../../../docs/v2/feature-map.md), [roadmap](../../../docs/v2/roadmap.md), [local simulation operations](../../skills/local-simulation-operations/SKILL.md), and the [schema/run lifecycle](../../runbooks/local-simulation-schema-and-runs.md). Apply migrations before using the UI and require API health `schema: current`.
 
@@ -40,15 +42,16 @@ Stop advancing and preserve a checkpoint if a same-owner same-time packet/confli
 2. Advance from `64800` to `151200`, exactly `86400` simulated seconds, with continuous monitoring and checkpointed observations. Keep all provider attempts and state/event history attached to the isolated run.
 3. Confirm the final same-time boundary settles without a repeated no-progress cascade. If it does not, stop under the rule above and classify the run failed/incomplete.
 4. Inspect UI run selection, run detail and representative people, decisions, activity, location and causal history.
-5. Restart Django only, leaving the isolated DB running. Verify API schema health, reopen the same run, inspect pending/answered decisions and timed activities, and advance/resume using the ordinary UI path. Verify saved provider answers are reused and state/events are not duplicated. Do not restart Ollama or alter model state as part of this proof.
-6. Preserve the run and off-repository monitoring notes. Update this plan, roadmap and feature map with exact evidence and limits. Do not call one successful seed hotel acceptance.
+5. In the same isolated disposable database, create a separate scripted recovery fixture using the repository runbook. Before restarting Django, record that the fixture has at least one active timed activity and a frozen decision batch with a saved provider answer and an expired claim. If the setup cannot produce all three states, do not claim a recovery pass; stop and revise the fixture plan.
+6. Restart Django only, leaving the isolated DB running. Verify API schema health and inspect the recovery fixture. Confirm the simulation time/revision and active activity are unchanged, the saved answer retains its attempt count and is reused without another provider call, and the expired claim follows ordinary recovery. Confirm the run does not advance past the unresolved decision boundary and that the timed activity receives one terminal outcome without duplication. Do not restart Ollama or alter model state.
+7. Preserve the 24-hour run and off-repository monitoring notes. Update this plan, roadmap and feature map with exact evidence and limits. Do not call one successful seed hotel acceptance.
 
 ## Exit criteria
 
 - Fresh isolated current-main run starts at sim `64800`, reaches `151200` (elapsed `86400` seconds), and settles its final boundary.
 - No confirmed repeated same-owner same-time no-progress cascade; any warnings are traced to their outcome and next packet.
 - Provider attempt records demonstrate engine-resolved singletons and bounded, attributable multi-option attempts/fallback.
-- UI inspection and Django restart recovery succeed without data repair, duplicate state or lost history.
+- A separate scripted recovery fixture proves an active timed activity, pending boundary, saved answer and expired claim survive Django restart and recover without data repair, duplicate state/provider calls or lost history.
 - Worktree, owner DBs/runs and the old failed proof remain unchanged.
 - Fresh exact-head independent review is green; report that GitHub currently has no configured status checks if still true.
 
@@ -56,7 +59,7 @@ Passing this gate supports the next calm-hotel acceptance work. It does not by i
 
 ## Status
 
-- [ ] Refresh this JIT to the post-consolidation `main` SHA and obtain exact-plan review.
+- [ ] Confirm the pinned code baseline is current and obtain exact-plan review.
 - [ ] Verify isolation, schema, provider lease/readiness and fresh DB identity.
 - [ ] Run and monitor the 24-hour proof.
 - [ ] Complete UI and Django restart/recovery checks.
