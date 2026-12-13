@@ -453,6 +453,100 @@ class MealServicePersistenceTests(TestCase):
         self.assertFalse(MealPreparation.objects.filter(request=request).exists())
         self.assertEqual(task.owner_id, cook.id)
 
+    def test_pending_orders_use_free_slots_of_an_already_claimed_cook(self):
+        from world.services import _ensure_meal_work
+
+        restaurant = self.run.locations.get(code="restaurant")
+        guests = list(self.run.people.filter(role=Person.Role.GUEST).order_by("code")[:2])
+        for sequence, guest in enumerate(guests, start=1):
+            activity = Activity.objects.create(
+                run=self.run, person=guest, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+                activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
+                origin=restaurant, target=restaurant, route=[], route_index=0,
+                stage=ActivityStageName.SERVICE.value, created_sequence=900 + sequence,
+                started_at=self.run.simulation_time, due_at=self.run.simulation_time + 600,
+                duration_seconds=600, remaining_seconds=600,
+                service_window_code=MealWindowName.DINNER.value,
+            )
+            MealRequest.objects.create(
+                run=self.run, person=guest, activity=activity, service_location=restaurant,
+                service_window=MealWindowName.DINNER.value, requested_at=self.run.simulation_time,
+                sequence=sequence, status=MealRequestStatusName.PENDING.value,
+                causal_event=self.event,
+            )
+        cook = self.run.people.filter(job_code=StaffJobName.COOK.value).order_by("code").first()
+        kitchen = self.run.locations.get(code="kitchen")
+        task = StaffTask.objects.create(
+            run=self.run, code="already-claimed-cook", template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+            status=StaffTask.Status.CLAIMED, target=kitchen, meal_service_location=restaurant,
+            available_at=self.run.simulation_time, expires_at=self.run.simulation_time + 3600,
+            owner=cook, causal_event=self.event,
+        )
+        Activity.objects.create(
+            run=self.run, person=cook, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.KITCHEN_PREPARATION.value, staff_task=task,
+            status=Activity.Status.RUNNING, origin=kitchen, target=kitchen,
+            route=[], route_index=0, stage=ActivityStageName.SERVICE.value,
+            created_sequence=990, started_at=self.run.simulation_time,
+            due_at=self.run.simulation_time + 3600, duration_seconds=3600,
+            remaining_seconds=3600, open_token=cook.code,
+        )
+        self.assertEqual(self.run.meal_cook_slots.filter(cook=cook, current_preparation__isnull=True).count(),
+                         self.run.meal_slot_capacity)
+
+        _ensure_meal_work(self.run)
+
+        self.assertEqual(self.run.staff_tasks.filter(
+            template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+            status=StaffTask.Status.AVAILABLE,
+        ).count(), 0)
+        assigned = _assign_meal_preparations(self.run, task, self.event)
+        self.assertEqual(assigned, 2)
+        self.assertEqual(self.run.meal_preparations.filter(task=task).count(), 2)
+        self.assertEqual(self.run.meal_requests.filter(
+            status=MealRequestStatusName.PREPARING.value,
+        ).count(), 2)
+
+        for sequence in (3, 4):
+            guest = self.run.people.filter(role=Person.Role.GUEST).order_by("code")[sequence - 1]
+            activity = Activity.objects.create(
+                run=self.run, person=guest, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+                activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
+                origin=restaurant, target=restaurant, route=[], route_index=0,
+                stage=ActivityStageName.SERVICE.value, created_sequence=900 + sequence,
+                started_at=self.run.simulation_time, due_at=self.run.simulation_time + 600,
+                duration_seconds=600, remaining_seconds=600,
+                service_window_code=MealWindowName.DINNER.value,
+            )
+            MealRequest.objects.create(
+                run=self.run, person=guest, activity=activity, service_location=restaurant,
+                service_window=MealWindowName.DINNER.value, requested_at=self.run.simulation_time,
+                sequence=sequence, status=MealRequestStatusName.PENDING.value,
+                causal_event=self.event,
+            )
+        self.assertEqual(_assign_meal_preparations(self.run, task, self.event), 2)
+
+        guest = self.run.people.filter(role=Person.Role.GUEST).order_by("code")[4]
+        activity = Activity.objects.create(
+            run=self.run, person=guest, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
+            origin=restaurant, target=restaurant, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=905,
+            started_at=self.run.simulation_time, due_at=self.run.simulation_time + 600,
+            duration_seconds=600, remaining_seconds=600,
+            service_window_code=MealWindowName.DINNER.value,
+        )
+        MealRequest.objects.create(
+            run=self.run, person=guest, activity=activity, service_location=restaurant,
+            service_window=MealWindowName.DINNER.value, requested_at=self.run.simulation_time,
+            sequence=5, status=MealRequestStatusName.PENDING.value, causal_event=self.event,
+        )
+        _ensure_meal_work(self.run)
+        self.assertEqual(self.run.staff_tasks.filter(
+            template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+            meal_service_location=restaurant, status=StaffTask.Status.AVAILABLE,
+        ).count(), 1)
+
     def test_cook_task_does_not_claim_meal_orders_before_a_cook_accepts(self):
         from world.services import _ensure_meal_work
 
@@ -694,7 +788,7 @@ class MealServicePersistenceTests(TestCase):
             run=self.run, code=f"busy-cook:{cook.code}",
             template_code=StaffWorkName.KITCHEN_PREPARATION.value,
             status=StaffTask.Status.CLAIMED, target=kitchen,
-            meal_service_location=self.location,
+            meal_service_location=None,
             available_at=self.run.simulation_time, expires_at=self.run.simulation_time + 3600,
             owner=cook, causal_event=self.event,
         ) for cook in cooks]

@@ -1653,14 +1653,27 @@ def _ensure_meal_work(run):
         if slots <= 0:
             break
         service_location = Location.objects.get(pk=demand["service_location_id"])
-        orders_per_cook_commitment = run.meal_slot_capacity
-        opportunities = (demand["outstanding"] + orders_per_cook_commitment - 1) // orders_per_cook_commitment
-        existing = StaffTask.objects.filter(
+        available_tasks = StaffTask.objects.filter(
             run=run, template_code=StaffWorkName.KITCHEN_PREPARATION.value,
             meal_service_location=service_location,
             status__in=(StaffTask.Status.AVAILABLE, StaffTask.Status.OFFERED),
+        )
+        claimed_tasks = StaffTask.objects.filter(
+            run=run, template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+            meal_service_location=service_location, owner__isnull=False,
+            status__in=(StaffTask.Status.CLAIMED, StaffTask.Status.PAUSED),
+        )
+        claimed_free_slots = MealCookSlot.objects.filter(
+            run=run, cook_id__in=claimed_tasks.values("owner_id"),
+            slot_number__lte=run.meal_slot_capacity,
+            current_preparation__isnull=True,
         ).count()
-        for _ in range(min(slots, max(0, opportunities - existing))):
+        covered_orders = (available_tasks.count() * run.meal_slot_capacity
+                          + claimed_free_slots)
+        uncovered_orders = max(0, demand["outstanding"] - covered_orders)
+        needed_tasks = ((uncovered_orders + run.meal_slot_capacity - 1)
+                        // run.meal_slot_capacity)
+        for _ in range(min(slots, needed_tasks)):
             task_code = f"{StaffWorkName.KITCHEN_PREPARATION.value}:{next_task_sequence:06}"
             now = run.simulation_time
             actors = set()
