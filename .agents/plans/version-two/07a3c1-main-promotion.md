@@ -59,8 +59,13 @@ The Stage is complete only when the promoted `main` SHA is recorded, the isolate
 
 ## Current execution checkpoint
 
+Historical promotion outcome: PR #97 promoted v2 to `main@ca735b6`. The first isolated 24-hour attempt (Run 2, seed `846320131`) reached sim time `151200` but failed to settle its final boundary. It remains paused and preserved, and does not satisfy this plan's 24-hour/recovery completion gate. A full read-only audit found 256 exact same-time repetitions caused by an off-shift voluntary offer being rejected as scheduled duty. PR #104 fixed that mismatch and merged at `8518898094127efd4b790ff859fa64492e9e32f2`. No further code pathology was proven by the audit. A fresh current-main run is pending the separate [rerun JIT](07a3c3-main-proof-rerun.md), isolation check and live-monitoring protocol. Do not resume, repair, or repurpose the old run as acceptance evidence.
+
+The checklist below records the original promotion work and is retained as historical execution evidence. The fresh run gate is tracked in the rerun JIT above.
+
 - [x] Confirmed the default `main` branch is current at `33e2236`; root worktree contains only the preserved untracked `.playwright-cli/` directory.
 - [x] Confirmed PRs #95/#96 are merged and v2 head `4b99456` descends from `main` without a merge-base conflict.
 - [x] Read the local simulation operations skill/runbook and inspected current owner resource ledger. No tests, provider calls, database writes, run changes or container mutations have been made in this promotion turn.
-- [ ] Initial exact-head review found the fixed Vite 8011 proxy and missing hosted fallback setup docs; both are corrected and awaiting a fresh exact-head review.
-- [ ] Promotion PR and isolated main proof are still pending.
+- [x] Corrected the fixed Vite 8011 proxy and documented hosted fallback setup; completed the promotion PR's exact-head review.
+- [x] Merged the promotion PR, PR #97, at `main@ca735b6`.
+- [ ] Complete a fresh isolated main proof; Run 2 is failed/incomplete and does not satisfy the gate. See the rerun JIT.

@@ -1,5 +1,7 @@
 # People, routines and history roadmap
 
+Historical v1 source roadmap. The active forward sequence is [docs/v2/roadmap.md](../../../docs/v2/roadmap.md), which consolidates the unfinished and adapted scope here without reopening completed v1 stages. Keep this file for original rationale and evidence; do not use its old sequence or snapshot statuses for v2 execution.
+
 ## Aim
 
 Give each person a coherent life and situation that make their choices meaningful. The engine maintains physical state, time, activities and what each person knows. It offers feasible typed choices; Jev chooses using a substantial person-specific packet. Record enough context and history to understand and replay outcomes. The hotel starts at 18:00 during a normal storm shelter, with 100 people and one infected guest.

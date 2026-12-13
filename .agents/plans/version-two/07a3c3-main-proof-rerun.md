@@ -1,0 +1,63 @@
+# Stage 7a.3c.3: Fresh main proof after loop fix
+
+## Goal
+
+Establish whether current `main` can complete and recover a fresh simulated 24-hour hotel run after PR #104, while recording provider choices, decision patterns and engine outcomes well enough to detect a recurrence or a new pathology. The run is a diagnostic proof, not calm-hotel acceptance or behavioral calibration.
+
+## Frozen findings and non-goals
+
+- The preserved Run 2 (seed `846320131`, old code `d9c9ad7`) reached sim time `151200` but did not settle its last boundary. It remains paused and unchanged as failed/incomplete evidence.
+- A full read-only audit found 256 repeated same-owner, same-time packet/choice/conflict sequences at the endpoint. PR #104 fixed the confirmed mismatch: a voluntary off-shift offer acceptance was rejected as scheduled duty. The fix merged at `8518898094127efd4b790ff859fa64492e9e32f2`.
+- The audit found no other same-person exact-packet loop. Meal closure failures match the half-open service contract; `task_unavailable` conflicts involved competing actors; queue expiries advanced simulated time. These remain monitoring signals, not proven defects.
+- PR #100's singleton short-circuit should resolve a single eligible option in the engine without a System One or Jev call. Confirm it in the run's attempt records; do not infer it from a choice result alone.
+- Do not resume the old run, alter its DB, mutate owner data, clear any database, or change shared provider settings. No automatic retry or suppression is in scope.
+
+## Preconditions
+
+Refresh this JIT against the exact `main` SHA after the roadmap consolidation PR merges. Confirm the loop fix and singleton route are present, the checkout is clean, and no behavior or schema change since this plan alters run creation or interpretation. Obtain a fresh independent review of this exact plan and evidence protocol before starting.
+
+Read [V2 invariants](../../../docs/v2/simulation-invariants.md), [current feature map](../../../docs/v2/feature-map.md), [roadmap](../../../docs/v2/roadmap.md), [local simulation operations](../../skills/local-simulation-operations/SKILL.md), and the [schema/run lifecycle](../../runbooks/local-simulation-schema-and-runs.md). Apply migrations before using the UI and require API health `schema: current`.
+
+Create a uniquely named disposable DB and isolated Compose project for this run. Verify database name, port, container, API/UI ports and checkout identity before startup. Enumerate existing databases/containers only to verify separation; preserve the failed proof DB and all owner DBs, containers, runs, worktrees and scratch artifacts. Check the coordination resource card and provider state immediately before inference; no overlapping local-model lease is allowed. Record exact provider/model/template/tokenizer/context and fallback readiness without printing secrets. Do not change shared model settings to satisfy preflight.
+
+## Live monitoring protocol
+
+Keep the run visible in the UI and follow server/provider logs and the saved run history throughout the advance. Record periodic checkpoints outside the repository: wall-clock interval, logical time, boundary/revision counts, pending decisions, provider attempts and fallback, engine failures/conflicts, activity starts/completions, meal queue joins/expiries/served counts, and selected representative person paths. Inspect the exact frozen packet and resulting event for anomalies, rather than interpreting counters alone. Keep packet contents and private knowledge out of shared logs and receipts.
+
+Specifically compare:
+
+1. **Same-time repeat warning:** identify owner, logical time, prior choice, outcome and next frozen packet. The warning is diagnostic only. If it accompanies a repeated conflict/no-progress outcome and the next packet is still the same, pause before resolving that next request, preserve the run, and inspect. Do not let a confirmed cascade run for hundreds of calls.
+2. **Offer acceptance:** verify eligible voluntary off-shift offers either apply under the frozen commitment or produce a changed, explained outcome; check ownership, activity and causal event.
+3. **Provider routing:** singleton choices have no provider attempts; multi-option decisions record exact attempts and fallback; distinguish local `choice_limit` followed by Jev success from repeated failures.
+4. **Meal service:** follow repeated queue expiry and rejoin over advancing logical time, service throughput and meal-window close outcomes. Check whether the next choice changes with pressure, location, schedule or available service. These may expose service-flow limitations without being same-time loops.
+5. **Contention and failures:** inspect `task_unavailable` with all competing actors and verify ownership/release. For meal-window-close failures, inspect the frozen service window and subsequent person decision against the half-open rule.
+
+Stop advancing and preserve a checkpoint if a same-owner same-time packet/conflict cascade is confirmed, a frozen choice cannot be applied with a causal explanation, deterministic state is inconsistent after restart, or recovery would require an unreviewed data repair. A single repeated-packet warning, queue expiry, singleton resolution or expected close failure is not by itself proof of a bug; inspect the linked state and outcome.
+
+## Proof sequence
+
+1. Record exact source SHA, run ID/seed, schema, provider identity, machine/container resource allocation, readiness and initial run state. Confirm the initialized simulation time is exactly `64800` (18:00); if the bootstrap starts elsewhere, stop and refresh the JIT rather than silently changing the target.
+2. Advance from `64800` to `151200`, exactly `86400` simulated seconds, with continuous monitoring and checkpointed observations. Keep all provider attempts and state/event history attached to the isolated run.
+3. Confirm the final same-time boundary settles without a repeated no-progress cascade. If it does not, stop under the rule above and classify the run failed/incomplete.
+4. Inspect UI run selection, run detail and representative people, decisions, activity, location and causal history.
+5. Restart Django only, leaving the isolated DB running. Verify API schema health, reopen the same run, inspect pending/answered decisions and timed activities, and advance/resume using the ordinary UI path. Verify saved provider answers are reused and state/events are not duplicated. Do not restart Ollama or alter model state as part of this proof.
+6. Preserve the run and off-repository monitoring notes. Update this plan, roadmap and feature map with exact evidence and limits. Do not call one successful seed hotel acceptance.
+
+## Exit criteria
+
+- Fresh isolated current-main run starts at sim `64800`, reaches `151200` (elapsed `86400` seconds), and settles its final boundary.
+- No confirmed repeated same-owner same-time no-progress cascade; any warnings are traced to their outcome and next packet.
+- Provider attempt records demonstrate engine-resolved singletons and bounded, attributable multi-option attempts/fallback.
+- UI inspection and Django restart recovery succeed without data repair, duplicate state or lost history.
+- Worktree, owner DBs/runs and the old failed proof remain unchanged.
+- Fresh exact-head independent review is green; report that GitHub currently has no configured status checks if still true.
+
+Passing this gate supports the next calm-hotel acceptance work. It does not by itself demonstrate believable demand, meal-service calibration, full hotel-day quality across seeds, or performance acceptance.
+
+## Status
+
+- [ ] Refresh this JIT to the post-consolidation `main` SHA and obtain exact-plan review.
+- [ ] Verify isolation, schema, provider lease/readiness and fresh DB identity.
+- [ ] Run and monitor the 24-hour proof.
+- [ ] Complete UI and Django restart/recovery checks.
+- [ ] Record outcome and independent closeout review.

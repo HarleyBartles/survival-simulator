@@ -1,6 +1,6 @@
 # Social coordination and emergent stories: provisional roadmap
 
-Status: approved provisional roadmap, 8 December 2026. Design: `.agents/specs/social-coordination-and-emergent-stories.md`. This is future work, not authorization to implement. It starts only after `.agents/plans/people-routines-history/roadmap.md` is complete, including stages 7 and 8. Refresh each stage against the merged application, current roadmap, provider contract and run evidence before writing a just-in-time plan. Do not duplicate features delivered by the current roadmap; revise scope and ordering where its results change the starting point.
+Historical provisional source roadmap. Its remaining proposals are consolidated into rows 11b-11d of the [active v2 roadmap](../../../docs/v2/roadmap.md); the old dependency on completing the v1 people/routines roadmap no longer governs sequencing. Retain this file for original rationale. Refresh each v2 item against current code and evidence before writing a JIT plan.
 
 ## Objective
 
