@@ -237,9 +237,41 @@ class PersonHistoryApiTests(TestCase):
             learned_at=self.run.simulation_time,
             effective_at=self.run.simulation_time,
         )
+        foreign_boundary = Boundary.objects.create(
+            run=other_run,
+            sequence=(other_run.boundaries.order_by("-sequence")
+                     .values_list("sequence", flat=True).first() or 0) + 1,
+            simulation_time=other_run.simulation_time + 1000,
+            status=Boundary.Status.APPLIED,
+            base_revision=other_run.revision,
+        )
+        DecisionRequest.objects.create(
+            boundary=foreign_boundary,
+            person=self.person,
+            status=DecisionRequest.Status.APPLIED,
+            packet={"options": [{"id": "cross-run-boundary-choice", "label": "Foreign"}]},
+            answer={"option_id": "cross-run-boundary-choice"},
+        )
+        Activity.objects.create(
+            run=other_run,
+            person=self.person,
+            kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code="cross-run-person-activity",
+            status=Activity.Status.COMPLETE,
+            origin=self.location,
+            target=self.location,
+            route=[],
+            stage=ActivityStageName.SERVICE.value,
+            created_sequence=1,
+            started_at=other_run.simulation_time,
+            due_at=other_run.simulation_time + 1,
+            completed_at=other_run.simulation_time + 1,
+        )
         bounded_detail = self.client.get(self.detail_url() + "?history=bounded")
         self.assertNotIn("foreign-owner-value", str(bounded_detail.json()))
         self.assertNotIn("private-subject", str(bounded_detail.json()))
+        self.assertNotIn("cross-run-boundary-choice", str(bounded_detail.json()))
+        self.assertNotIn("cross-run-person-activity", str(bounded_detail.json()))
 
         Activity.objects.create(
             run=self.run,

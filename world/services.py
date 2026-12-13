@@ -5501,9 +5501,11 @@ def serialize_person(run, code, *, bounded_history=False):
     } for item in reception_requests]
     history_has_older = None
     if bounded_history:
-        decision_rows = list(person.decisions.select_related("boundary").order_by("-id")
+        decision_rows = list(person.decisions.filter(boundary__run_id=run.pk)
+                             .select_related("boundary").order_by("-id")
                              [:PERSON_HISTORY_PREVIEW_LIMIT + 1])
-        activity_rows = list(person.activities.select_related("causal_decision")
+        activity_rows = list(person.activities.filter(run_id=run.pk)
+                             .select_related("causal_decision")
                              .order_by("-created_sequence", "-id")
                              [:PERSON_HISTORY_PREVIEW_LIMIT + 1])
         event_rows = list(run.events.filter(actors__contains=[person.code]).defer("payload").order_by("-sequence")
