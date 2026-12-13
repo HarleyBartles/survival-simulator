@@ -2,6 +2,8 @@
 
 Use this runbook whenever starting the local v2 app after pulling code, changing Django models or migrations, debugging run creation or selection, or refreshing data after a schema or ruleset change.
 
+For linked worktrees, [the local simulation operations skill](../skills/local-simulation-operations/SKILL.md) links the worktree lifecycle plan. It provisions separate loopback ports and a project-scoped database; do not point a worktree at another checkout's database.
+
 ## Start or refresh the app
 
 1. From the repository root, inspect pending migrations with `python manage.py showmigrations --plan`.

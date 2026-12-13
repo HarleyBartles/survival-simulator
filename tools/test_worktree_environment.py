@@ -1,0 +1,369 @@
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from subprocess import CompletedProcess
+from unittest.mock import Mock
+
+import pytest
+
+from tools import worktree_environment as lifecycle
+
+
+@pytest.fixture
+def worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, dict[str, object]]:
+    root = tmp_path / "worktree"
+    root.mkdir()
+    (root / ".env.example").write_text(
+        "DJANGO_SECRET_KEY=replace-me\nDB_NAME=example\nDB_USER=example\nDB_PASSWORD=replace-me\n"
+        "DB_HOST=127.0.0.1\nDB_PORT=33336\nMYSQL_ROOT_PASSWORD=replace-me\n"
+        "OPENROUTER_API_KEY=should-not-copy\nTYPESAFE_API_KEY=should-not-copy\nJEV_API_KEY=should-not-copy\n",
+        encoding="utf-8",
+    )
+    identity = {
+        "format_version": 1,
+        "worktree_root": str(root.resolve()),
+        "git_common_dir": str((tmp_path / "repo.git").resolve()),
+        "compose_project_name": "survival-simulator-wt-test1234567890",
+        "database_name": "survival_simulator_wt_test1234567890",
+        "database_user": "sim_wt_test1234567890",
+    }
+    monkeypatch.setattr(lifecycle, "_identity", lambda _: identity)
+    monkeypatch.setattr(
+        lifecycle, "_registered_worktree_paths", lambda _: {root.resolve()}
+    )
+    monkeypatch.setattr(
+        lifecycle,
+        "_allocate_ports",
+        lambda count=1, excluded=None: [
+            port
+            for port in (43101, 43102, 43103, 43104, 43105, 43106)
+            if port not in (excluded or set())
+        ][:count],
+    )
+    return root, identity
+
+
+def test_new_environment_generates_private_credentials_and_distinct_ports(
+    worktree: tuple[Path, dict[str, object]],
+) -> None:
+    root, identity = worktree
+    manifest = lifecycle._new_environment(root, identity)
+    values = lifecycle._parse_env(root / ".env")
+
+    assert values["DJANGO_SECRET_KEY"] != "replace-me"
+    assert values["DB_PASSWORD"] != "replace-me"
+    assert values["MYSQL_ROOT_PASSWORD"] != "replace-me"
+    assert values["OPENROUTER_API_KEY"] == ""
+    assert values["TYPESAFE_API_KEY"] == ""
+    assert values["JEV_API_KEY"] == ""
+    assert [manifest[key] for key in ("database_port", "django_port", "vite_port")] == [
+        43101,
+        43102,
+        43103,
+    ]
+    assert values["VITE_API_TARGET"] == "http://127.0.0.1:43102"
+    assert (
+        json.loads((root / ".worktree-local.json").read_text(encoding="utf-8"))
+        == manifest
+    )
+
+
+def test_new_environment_reserves_ports_recorded_by_registered_sibling(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, identity = worktree
+    sibling = root.parent / "sibling"
+    sibling.mkdir()
+    sibling_identity = {
+        **identity,
+        "worktree_root": str(sibling.resolve()),
+        "compose_project_name": "survival-simulator-wt-sibling",
+        "database_name": "survival_simulator_wt_sibling",
+        "database_user": "sim_wt_sibling",
+    }
+    monkeypatch.setattr(
+        lifecycle,
+        "_identity",
+        lambda candidate: identity
+        if Path(candidate).resolve() == root.resolve()
+        else sibling_identity,
+    )
+    (sibling / ".worktree-local.json").write_text(
+        json.dumps(
+            {
+                **sibling_identity,
+                "database_port": 43101,
+                "django_port": 43102,
+                "vite_port": 43103,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        lifecycle,
+        "_registered_worktree_paths",
+        lambda _: {root.resolve(), sibling.resolve()},
+    )
+
+    manifest = lifecycle._new_environment(root, identity)
+
+    assert {
+        manifest["database_port"],
+        manifest["django_port"],
+        manifest["vite_port"],
+    }.isdisjoint({43101, 43102, 43103})
+
+
+def test_new_environment_refuses_ports_when_sibling_marker_is_invalid(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _ = worktree
+    sibling = root.parent / "sibling"
+    sibling.mkdir()
+    (sibling / ".worktree-local.json").write_text("{broken", encoding="utf-8")
+    monkeypatch.setattr(
+        lifecycle,
+        "_registered_worktree_paths",
+        lambda _: {root.resolve(), sibling.resolve()},
+    )
+    allocate = Mock(side_effect=AssertionError("ports must not be allocated"))
+    monkeypatch.setattr(lifecycle, "_allocate_ports", allocate)
+
+    with pytest.raises(
+        lifecycle.WorktreeEnvironmentError,
+        match="registered sibling worktree.*invalid environment marker",
+    ):
+        lifecycle._new_environment(root, lifecycle._identity(root))
+
+    allocate.assert_not_called()
+
+
+def test_new_environment_preserves_existing_env_and_marker(
+    worktree: tuple[Path, dict[str, object]],
+) -> None:
+    root, identity = worktree
+    existing_env = "operator-owned environment\n"
+    existing_marker = "operator-owned marker\n"
+    (root / ".env").write_text(existing_env, encoding="utf-8")
+    (root / ".worktree-local.json").write_text(existing_marker, encoding="utf-8")
+
+    with pytest.raises(lifecycle.WorktreeEnvironmentError, match="preserving both"):
+        lifecycle._new_environment(root, identity)
+
+    assert (root / ".env").read_text(encoding="utf-8") == existing_env
+    assert (root / ".worktree-local.json").read_text(
+        encoding="utf-8"
+    ) == existing_marker
+
+
+def test_verified_environment_rejects_marker_for_another_worktree(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, identity = worktree
+    lifecycle._new_environment(root, identity)
+    foreign = {**identity, "worktree_root": str(root / "other")}
+    (root / ".worktree-local.json").write_text(json.dumps(foreign), encoding="utf-8")
+
+    with pytest.raises(lifecycle.WorktreeEnvironmentError, match="ownership mismatch"):
+        lifecycle._load_verified_environment(root)
+
+
+def test_cleanup_check_is_read_only_and_apply_targets_only_verified_compose_project(
+    worktree: tuple[Path, dict[str, object]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, identity = worktree
+    lifecycle._new_environment(root, identity)
+    monkeypatch.setattr(
+        lifecycle, "_registered_worktree_paths", lambda _: {root.resolve()}
+    )
+    calls: list[list[str]] = []
+
+    def compose(
+        _root: Path, manifest: dict[str, object], *args: str
+    ) -> CompletedProcess[str]:
+        calls.append([str(manifest["compose_project_name"]), *args])
+        return CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(lifecycle, "_compose", compose)
+    lifecycle.remove_worktree_resources(root, root, apply=False)
+    assert calls == []
+    assert identity["compose_project_name"] in capsys.readouterr().out
+
+    lifecycle.remove_worktree_resources(root, root, apply=True)
+    assert calls == [
+        [str(identity["compose_project_name"]), "down", "--volumes", "--remove-orphans"]
+    ]
+
+
+def test_cleanup_refuses_unregistered_target_before_compose(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, identity = worktree
+    lifecycle._new_environment(root, identity)
+    monkeypatch.setattr(lifecycle, "_registered_worktree_paths", lambda _: set())
+    monkeypatch.setattr(
+        lifecycle,
+        "_compose",
+        lambda *_: pytest.fail("unregistered cleanup must not invoke Compose"),
+    )
+
+    with pytest.raises(
+        lifecycle.WorktreeEnvironmentError, match="not a registered worktree"
+    ):
+        lifecycle.remove_worktree_resources(root, root, apply=True)
+
+
+def test_command_bus_dispatches_worktree_cleanup_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from tools import run
+
+    remove = Mock()
+    monkeypatch.setattr(run, "remove_worktree_resources", remove)
+    target = tmp_path / "target"
+
+    assert run.main(["worktree-remove", "--check", "--worktree-root", str(target)]) == 0
+    assert run.main(["worktree-remove", "--apply", "--worktree-root", str(target)]) == 0
+    calls = [call.args for call in remove.call_args_list]
+    assert [(target_root, apply) for _, target_root, apply in calls] == [
+        (target, False),
+        (target, True),
+    ]
+
+
+def test_compose_and_migrations_ignore_conflicting_ambient_database_settings(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _ = worktree
+    lifecycle._new_environment(root, lifecycle._identity(root))
+    python = lifecycle._venv_python(root)
+    python.parent.mkdir(parents=True)
+    python.touch()
+    monkeypatch.setenv("DB_NAME", "unrelated_database")
+    monkeypatch.setenv("DB_USER", "unrelated_user")
+    monkeypatch.setenv("DB_PASSWORD", "unrelated_password")
+    monkeypatch.setenv("DB_HOST", "unrelated.host")
+    monkeypatch.setenv("DB_PORT", "64000")
+    monkeypatch.setenv("DJANGO_SECRET_KEY", "unrelated_secret")
+    monkeypatch.setenv("DJANGO_SETTINGS_MODULE", "unrelated.settings")
+    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "unrelated_project")
+    child_environments: list[dict[str, str]] = []
+
+    def run(_args, _cwd, timeout=None, env=None):
+        assert timeout is not None
+        assert env is not None
+        child_environments.append(env)
+        return CompletedProcess(_args, 0, "", "")
+
+    monkeypatch.setattr(lifecycle, "_run", run)
+    monkeypatch.setattr(lifecycle, "_wait_for_database", lambda *_: None)
+    lifecycle.setup_worktree(root)
+    generated = lifecycle._parse_env(root / ".env")
+
+    assert len(child_environments) == 2
+    for child in child_environments:
+        for key in (
+            "DB_NAME",
+            "DB_USER",
+            "DB_PASSWORD",
+            "DB_HOST",
+            "DB_PORT",
+            "DJANGO_SECRET_KEY",
+        ):
+            assert child[key] == generated[key]
+        assert child["COMPOSE_PROJECT_NAME"] == generated["COMPOSE_PROJECT_NAME"]
+        assert "DJANGO_SETTINGS_MODULE" not in child
+
+
+def test_setup_reallocates_colliding_database_port_and_preserves_project_volume(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, identity = worktree
+    allocations = iter(([43101, 43102, 43103], [43104]))
+    monkeypatch.setattr(
+        lifecycle,
+        "_allocate_ports",
+        lambda _count=1, excluded=None: next(allocations),
+    )
+    python = lifecycle._venv_python(root)
+    python.parent.mkdir(parents=True)
+    python.touch()
+    calls: list[tuple[str, ...]] = []
+
+    def compose(
+        _root: Path, _manifest: dict[str, object], *args: str
+    ) -> CompletedProcess[str]:
+        calls.append(args)
+        if args == ("up", "-d", "db") and calls.count(args) == 1:
+            return CompletedProcess(args, 1, "", "port is already allocated")
+        if args == ("ps", "-aq"):
+            container = "partial-container" if calls.count(args) == 1 else ""
+            return CompletedProcess(args, 0, container, "")
+        return CompletedProcess(args, 0, "", "")
+
+    observed_manifest: list[dict[str, object]] = []
+    monkeypatch.setattr(lifecycle, "_compose", compose)
+    monkeypatch.setattr(
+        lifecycle,
+        "_wait_for_database",
+        lambda _root, manifest: observed_manifest.append(manifest),
+    )
+    monkeypatch.setattr(
+        lifecycle,
+        "_run",
+        lambda args, _cwd, timeout=None, env=None: CompletedProcess(args, 0, "", ""),
+    )
+
+    lifecycle.setup_worktree(root)
+
+    manifest = json.loads((root / ".worktree-local.json").read_text(encoding="utf-8"))
+    env = lifecycle._parse_env(root / ".env")
+    assert manifest["database_port"] == 43104
+    assert env["DB_PORT"] == "43104"
+    assert observed_manifest == [
+        {**identity, "database_port": 43104, "django_port": 43102, "vite_port": 43103}
+    ]
+    assert ("down", "--remove-orphans") in calls
+    assert all("--volumes" not in call for call in calls)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows paths are case insensitive")
+def test_case_distinct_worktrees_get_distinct_resource_identities(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "source"
+    repository.mkdir()
+
+    def git(*args: str, cwd: Path = repository) -> str:
+        import subprocess
+
+        result = subprocess.run(
+            ["git", *args], cwd=cwd, capture_output=True, text=True, check=True
+        )
+        return result.stdout.strip()
+
+    git("init")
+    git("config", "user.name", "Worktree Test")
+    git("config", "user.email", "worktree-test@example.invalid")
+    (repository / "README.md").write_text("test\n", encoding="utf-8")
+    git("add", "README.md")
+    git("commit", "-m", "base")
+    upper = tmp_path / "CaseTree"
+    lower = tmp_path / "casetree"
+    git("worktree", "add", "-b", "case-upper", str(upper))
+    git("worktree", "add", "-b", "case-lower", str(lower))
+
+    assert (
+        _identity_for_test(upper)["compose_project_name"]
+        != _identity_for_test(lower)["compose_project_name"]
+    )
+
+
+def _identity_for_test(root: Path) -> dict[str, object]:
+    return lifecycle._identity(root)
