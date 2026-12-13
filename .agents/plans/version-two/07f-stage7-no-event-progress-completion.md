@@ -1,6 +1,6 @@
 # Stage 7 JIT: keep runs alive after quiet progress
 
-**Base:** `main@eefe83fdd84dc3a13a86f778c26f63f677641aab`.
+**Base:** `main@2ac587295d6bbece9977461fb4059be8856409b9`.
 
 **Goal:** Prevent a run from becoming complete merely because one engine advance emitted no event and created no decision boundary when the engine reported that future work remains.
 
@@ -19,11 +19,11 @@ In current source, `world.engine.advance_to_next_boundary` sets `no_future_work`
 
 ## Planned source and falsifiable coverage
 
-Inspect current main at the exact base before editing. Keep implementation localized to the final completion fallback in `world/services.py::_apply_boundary` and focused service coverage in `world/test_api.py` or the narrowest existing service test module.
+Inspect current main at the exact base before editing. Keep implementation localized to the final completion fallback in `world/services.py::_apply_boundary` and focused service coverage in `world/test_services.py` adjacent to the existing no-future service test.
 
-Add a test that exercises `advance_run` with a persisted active, future-due activity and an engine result that advances logical time while returning no events, no future-work signal and no new decision boundary. Assert that simulation time and active activity state persist and the run remains `RUNNING`. The current fallback must make this test fail. Prefer the existing real service path and a constrained engine-result seam; do not replace the behavior assertion with a static source-shape check.
+Add a test that exercises `advance_run` with a persisted active, future-due activity and an engine result that advances logical time while returning no events, `no_future_work=false` and no new decision boundary. Assert that simulation time and active activity state persist and the run remains `RUNNING`. The current fallback must make this test fail. Prefer the existing real service path and a constrained engine-result seam; do not replace the behavior assertion with a static source-shape check.
 
-Retain or add a separate service-level check that an explicit `no_future_work=true` result still transitions the run to `COMPLETE`. The existing engine-level idle test alone does not prove the service persists that lifecycle outcome.
+Retain the existing `test_run_is_marked_complete_when_no_future_work_remains` service-level check in `world/test_services.py`; it proves an explicit `no_future_work=true` result still transitions the run to `COMPLETE`.
 
 Perform the repository's required negative mutation proof: restore the old empty-events/no-boundary completion behavior and confirm the quiet-progress test fails for the intended reason, then restore the fix. Use the isolated worktree test database only; do not touch Run 212's data.
 
