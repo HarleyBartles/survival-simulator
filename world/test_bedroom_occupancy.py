@@ -213,6 +213,11 @@ class BedroomOccupancySnapshotTests(DjangoTestCase):
         self.assertEqual(evidence[0].owner_id, entrant.pk)
         self.assertEqual(evidence[0].value["reason_code"],
                          ActivityFailureReason.BEDROOM_OCCUPANCY_FULL.value)
+        evidence_value = json.dumps(evidence[0].value)
+        self.assertNotIn(occupant_a.code, evidence_value)
+        self.assertNotIn(occupant_b.code, evidence_value)
+        self.assertNotIn("occupant_count", evidence_value)
+        self.assertNotIn("occupant_codes", evidence_value)
         self.assertNotIn("occupant_count", failure.payload)
         self.assertNotIn("occupant_codes", failure.payload)
         owner_packet = run.boundaries.order_by("-sequence").first().decisions.get(
