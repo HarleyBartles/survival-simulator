@@ -33,7 +33,16 @@ def worktree(
     }
     monkeypatch.setattr(lifecycle, "_identity", lambda _: identity)
     monkeypatch.setattr(
-        lifecycle, "_allocate_ports", lambda count: [43101, 43102, 43103][:count]
+        lifecycle, "_registered_worktree_paths", lambda _: {root.resolve()}
+    )
+    monkeypatch.setattr(
+        lifecycle,
+        "_allocate_ports",
+        lambda count=1, excluded=None: [
+            port
+            for port in (43101, 43102, 43103, 43104, 43105, 43106)
+            if port not in (excluded or set())
+        ][:count],
     )
     return root, identity
 
@@ -61,6 +70,45 @@ def test_new_environment_generates_private_credentials_and_distinct_ports(
         json.loads((root / ".worktree-local.json").read_text(encoding="utf-8"))
         == manifest
     )
+
+
+def test_new_environment_reserves_ports_recorded_by_registered_sibling(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, identity = worktree
+    sibling = root.parent / "sibling"
+    sibling.mkdir()
+    sibling_identity = {
+        **identity,
+        "worktree_root": str(sibling.resolve()),
+        "compose_project_name": "survival-simulator-wt-sibling",
+        "database_name": "survival_simulator_wt_sibling",
+        "database_user": "sim_wt_sibling",
+    }
+    (sibling / ".worktree-local.json").write_text(
+        json.dumps(
+            {
+                **sibling_identity,
+                "database_port": 43101,
+                "django_port": 43102,
+                "vite_port": 43103,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        lifecycle,
+        "_registered_worktree_paths",
+        lambda _: {root.resolve(), sibling.resolve()},
+    )
+
+    manifest = lifecycle._new_environment(root, identity)
+
+    assert {
+        manifest["database_port"],
+        manifest["django_port"],
+        manifest["vite_port"],
+    }.isdisjoint({43101, 43102, 43103})
 
 
 def test_new_environment_preserves_existing_env_and_marker(
@@ -207,7 +255,11 @@ def test_setup_reallocates_colliding_database_port_and_preserves_project_volume(
 ) -> None:
     root, identity = worktree
     allocations = iter(([43101, 43102, 43103], [43104]))
-    monkeypatch.setattr(lifecycle, "_allocate_ports", lambda _count: next(allocations))
+    monkeypatch.setattr(
+        lifecycle,
+        "_allocate_ports",
+        lambda _count=1, excluded=None: next(allocations),
+    )
     python = lifecycle._venv_python(root)
     python.parent.mkdir(parents=True)
     python.touch()

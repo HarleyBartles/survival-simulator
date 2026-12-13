@@ -11,8 +11,9 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 
 class WorktreeEnvironmentError(RuntimeError):
@@ -52,6 +53,51 @@ def _registered_worktree_paths(root: Path) -> set[Path]:
         if line.startswith("worktree "):
             paths.add(Path(line.split(" ", 1)[1]).resolve())
     return paths
+
+
+@contextmanager
+def _port_allocation_lock(root: Path, identity: dict[str, object]) -> Iterator[None]:
+    """Serialize port assignment across all worktrees sharing one Git repository."""
+    common_dir = Path(str(identity["git_common_dir"]))
+    lock_path = common_dir / "worktree-local-port-allocation.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as handle:
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"\0")
+            handle.flush()
+        deadline = time.monotonic() + 30
+        locked = False
+        while not locked:
+            try:
+                handle.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+            except OSError as error:
+                if time.monotonic() >= deadline:
+                    raise WorktreeEnvironmentError(
+                        "Timed out waiting for this repository's worktree port allocator"
+                    ) from error
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            handle.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _identity(root: Path) -> dict[str, object]:
@@ -95,6 +141,36 @@ def _identity(root: Path) -> dict[str, object]:
         "database_name": f"survival_simulator_wt_{identity_digest}",
         "database_user": f"sim_wt_{identity_digest}",
     }
+
+
+def _reserved_worktree_ports(root: Path, identity: dict[str, object]) -> set[int]:
+    current_root = root.resolve()
+    common_dir = Path(str(identity["git_common_dir"])).resolve()
+    reserved: set[int] = set()
+    for registered in _registered_worktree_paths(root):
+        if registered == current_root:
+            continue
+        marker_path = _manifest_path(registered)
+        if not marker_path.is_file():
+            continue
+        try:
+            manifest = json.loads(marker_path.read_text(encoding="utf-8"))
+            if not isinstance(manifest, dict):
+                continue
+            if Path(str(manifest.get("worktree_root", ""))).resolve() != registered:
+                continue
+            if Path(str(manifest.get("git_common_dir", ""))).resolve() != common_dir:
+                continue
+            for key in ("database_port", "django_port", "vite_port"):
+                try:
+                    port = int(manifest[key])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if 1 <= port <= 65535:
+                    reserved.add(port)
+        except (OSError, UnicodeError, json.JSONDecodeError, RuntimeError):
+            continue
+    return reserved
 
 
 def _manifest_path(root: Path) -> Path:
@@ -189,19 +265,28 @@ def _write_manifest(root: Path, manifest: dict[str, object]) -> None:
     os.replace(temporary, _manifest_path(root))
 
 
-def _allocate_ports(count: int = 1) -> list[int]:
+def _allocate_ports(count: int = 1, excluded: Optional[set[int]] = None) -> list[int]:
+    excluded = excluded or set()
     ports: list[int] = []
     while len(ports) < count:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.bind(("127.0.0.1", 0))
             candidate = int(listener.getsockname()[1])
-        if candidate not in ports:
+        if candidate not in excluded and candidate not in ports:
             ports.append(candidate)
     return ports
 
 
 def _new_environment(root: Path, identity: dict[str, object]) -> dict[str, object]:
-    database_port, django_port, vite_port = _allocate_ports(3)
+    with _port_allocation_lock(root, identity):
+        return _new_environment_locked(root, identity)
+
+
+def _new_environment_locked(
+    root: Path, identity: dict[str, object]
+) -> dict[str, object]:
+    reserved = _reserved_worktree_ports(root, identity)
+    database_port, django_port, vite_port = _allocate_ports(3, excluded=reserved)
     env_values = {
         "COMPOSE_PROJECT_NAME": str(identity["compose_project_name"]),
         "DJANGO_SECRET_KEY": secrets.token_urlsafe(64),
@@ -346,6 +431,24 @@ def _reallocate_database_port(
     root: Path, manifest: dict[str, object]
 ) -> dict[str, object]:
     """Retry a bind failure only after clearing partial containers for this project."""
+    identity = {
+        key: manifest[key]
+        for key in (
+            "format_version",
+            "worktree_root",
+            "git_common_dir",
+            "compose_project_name",
+            "database_name",
+            "database_user",
+        )
+    }
+    with _port_allocation_lock(root, identity):
+        return _reallocate_database_port_locked(root, manifest, identity)
+
+
+def _reallocate_database_port_locked(
+    root: Path, manifest: dict[str, object], identity: dict[str, object]
+) -> dict[str, object]:
     listed = _compose(root, manifest, "ps", "-aq")
     if listed.returncode != 0:
         raise WorktreeEnvironmentError(
@@ -363,11 +466,14 @@ def _reallocate_database_port(
                 "The isolated worktree still has containers after port recovery; preserving its identity and volume"
             )
 
-    reserved = {int(manifest["django_port"]), int(manifest["vite_port"])}
+    reserved = _reserved_worktree_ports(root, identity) | {
+        int(manifest["database_port"]),
+        int(manifest["django_port"]),
+        int(manifest["vite_port"]),
+    }
     while True:
-        port = _allocate_ports(1)[0]
-        if port not in reserved:
-            break
+        port = _allocate_ports(1, excluded=reserved)[0]
+        break
     updated = {**manifest, "database_port": port}
     _update_env_values(_env_path(root), {"DB_PORT": str(port)})
     _write_manifest(root, updated)

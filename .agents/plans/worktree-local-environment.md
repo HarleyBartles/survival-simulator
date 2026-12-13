@@ -12,6 +12,7 @@ Goal: Make a Survival Simulator worktree self-contained for local development: t
 - Use a unique validated Compose project, DB name and loopback DB port per canonical Git worktree; add unique Django/Vite ports to the generated environment and make Vite read its configured port.
 - Ensure ambient process variables cannot override managed worktree settings for Compose or Django migrations; the generated loopback `DB_HOST` and resource identity are validated.
 - If the initial database bind fails due to a port collision, inspect and remove only partial containers for this verified project without deleting its volume, allocate a different DB port and retry once.
+- Reserve ports recorded by sibling worktree manifests and serialize allocation/reallocation through a repository-scoped OS lock so parallel helper setup cannot assign the same configured ports.
 - Preserve case-sensitive path distinctions when generating resource identities; normalize path case only on Windows.
 - `worktree-setup` creates the ignored environment and ownership marker, starts only that worktree's DB, waits for health, and applies migrations. An existing or invalid environment is preserved and causes a clear refusal.
 - `worktree-remove --check` is read-only and reports the validated project/volume; `--apply` verifies the exact registered target and marker, then uses Compose project identity to stop containers and remove that project volume only. Missing/mismatched ownership refuses cleanup.
