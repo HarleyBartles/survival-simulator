@@ -52,7 +52,7 @@ At planning base `7af92928`, `world/engine.py` records discrete `person_arrived`
 
 - [ ] Fetch `origin/main`. If its SHA differs from `7af92928`, update this branch from the latest main, refresh the roadmap/feature-map assumptions in this plan, and obtain fresh plan review before continuing.
 - [ ] Confirm this worktree remains on `codex/stage3-unforced-route-baseline` and has no uncommitted source edits. Do not switch or clean the shared checkout.
-- [ ] Run `python tools/run.py worktree-setup --apply` from this worktree. Use only the generated private environment and isolated Compose resources.
+- [ ] Run `py -3 tools/run.py worktree-setup --apply` from this worktree. Use only the generated private environment and isolated Compose resources.
 - [ ] Start Django on this worktree's generated loopback `DJANGO_PORT`; check `/api/health/` reports `schema: current`. Stop if setup, migrations or health fail; preserve the worktree and diagnostic state.
 - [ ] Record only nonsecret project/database names, ports, source SHA and schema status on the Stage 3 card. Do not print secret values.
 
