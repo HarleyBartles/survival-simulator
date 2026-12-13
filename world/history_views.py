@@ -1,13 +1,21 @@
+from django.db.models import Q
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET
 
 from world.codex import MealServiceEventName
-from world.models import Run, WorldEvent
-from world.services import clock_label
+from world.models import Activity, Person, Run, WorldEvent
+from world.services import (
+    _person_activity_history_payload,
+    _person_decision_history_payload,
+    _person_event_history_payload,
+    clock_label,
+)
 
 
 DEFAULT_EVENT_PAGE_SIZE = 50
 MAX_EVENT_PAGE_SIZE = 100
+DEFAULT_PERSON_HISTORY_PAGE_SIZE = 50
+MAX_PERSON_HISTORY_PAGE_SIZE = 100
 
 
 def _query_integer(request, name, *, default=None, minimum, maximum=None):
@@ -70,5 +78,88 @@ def run_event_history(request, run_id):
         "events": [_event_payload(event) for event in page],
         "has_older": has_older,
         "next_before_sequence": next_before_sequence,
+        "limit": limit,
+    })
+
+
+@require_GET
+def person_history(request, run_id, person_code, stream):
+    if stream not in {"decisions", "activities", "events"}:
+        return JsonResponse({"error": "invalid_request", "message": "Unknown person history stream"},
+                            status=400)
+    try:
+        limit = _query_integer(request, "limit", default=DEFAULT_PERSON_HISTORY_PAGE_SIZE,
+                               minimum=1, maximum=MAX_PERSON_HISTORY_PAGE_SIZE)
+        if stream == "decisions":
+            before_id = _query_integer(request, "before_id", minimum=1)
+            cursor = before_id
+        elif stream == "activities":
+            before_created_sequence = _query_integer(request, "before_created_sequence", minimum=1)
+            before_id = _query_integer(request, "before_id", minimum=1)
+            if (before_created_sequence is None) != (before_id is None):
+                raise ValueError("activity cursors require both before_created_sequence and before_id")
+            cursor = (before_created_sequence, before_id) if before_id is not None else None
+        else:
+            before_sequence = _query_integer(request, "before_sequence", minimum=1)
+            cursor = before_sequence
+        expected_cursor_names = {
+            "decisions": {"before_id"},
+            "activities": {"before_created_sequence", "before_id"},
+            "events": {"before_sequence"},
+        }[stream]
+        allowed_names = expected_cursor_names | {"limit"}
+        if any(name not in allowed_names for name in request.GET):
+            raise ValueError("query contains a cursor that does not apply to this stream")
+    except ValueError as error:
+        return JsonResponse({"error": "invalid_request", "message": str(error)}, status=400)
+
+    person = Person.objects.filter(run_id=run_id, code=person_code).only("id").first()
+    if person is None:
+        return JsonResponse({"error": "not_found"}, status=404)
+    person_id = person.pk
+
+    if stream == "decisions":
+        records = person.decisions.select_related(
+            "boundary",
+        ).filter(boundary__run_id=run_id).order_by("-id")
+        if cursor is not None:
+            records = records.filter(id__lt=cursor)
+        page_plus_one = list(records[:limit + 1])
+        has_older = len(page_plus_one) > limit
+        page = list(reversed(page_plus_one[:limit]))
+        items = [_person_decision_history_payload(item, include_id=True) for item in page]
+        next_cursor = page[0].pk if page and has_older else None
+    elif stream == "activities":
+        records = Activity.objects.filter(run_id=run_id, person_id=person_id).select_related(
+            "causal_decision",
+        ).order_by("-created_sequence", "-id")
+        if cursor is not None:
+            records = records.filter(
+                Q(created_sequence__lt=cursor[0])
+                | Q(created_sequence=cursor[0], id__lt=cursor[1])
+            )
+        page_plus_one = list(records[:limit + 1])
+        has_older = len(page_plus_one) > limit
+        page = list(reversed(page_plus_one[:limit]))
+        items = [_person_activity_history_payload(item, include_id=True) for item in page]
+        next_cursor = ({"created_sequence": page[0].created_sequence, "id": page[0].pk}
+                       if page and has_older else None)
+    else:
+        records = WorldEvent.objects.filter(
+            run_id=run_id, actors__contains=[person_code],
+        ).defer("payload").order_by("-sequence")
+        if cursor is not None:
+            records = records.filter(sequence__lt=cursor)
+        page_plus_one = list(records[:limit + 1])
+        has_older = len(page_plus_one) > limit
+        page = list(reversed(page_plus_one[:limit]))
+        items = [_person_event_history_payload(event, include_payload=False) for event in page]
+        next_cursor = page[0].sequence if page and has_older else None
+
+    return JsonResponse({
+        "stream": stream,
+        "records": items,
+        "has_older": has_older,
+        "next_cursor": next_cursor,
         "limit": limit,
     })

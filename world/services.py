@@ -5363,7 +5363,58 @@ def serialize_run(run):
     }
 
 
-def serialize_person(run, code):
+PERSON_HISTORY_PREVIEW_LIMIT = 50
+
+
+def _person_decision_history_payload(item, *, include_id=False):
+    payload = {
+        "time": item.boundary.simulation_time,
+        "status": item.status,
+        "reasons": item.reasons,
+        "answer": item.answer,
+        "selected_option": next((option for option in item.packet.get("options", [])
+                                  if item.answer and option.get("id") ==
+                                  item.answer.get("option_id")), None),
+        "provider_evidence": item.provider_evidence,
+    }
+    if include_id:
+        payload["id"] = item.pk
+    return payload
+
+
+def _person_activity_history_payload(item, *, include_id=False):
+    payload = {
+        "kind": item.kind,
+        "activity_code": item.activity_code,
+        "status": item.status,
+        "started_at": item.started_at,
+        "completed_at": item.completed_at,
+        "causal_decision_id": item.causal_decision_id,
+    }
+    if include_id:
+        payload["id"] = item.pk
+    return payload
+
+
+def _person_event_history_payload(event, *, include_payload=True):
+    payload = {
+        "sequence": event.sequence,
+        "time": event.simulation_time,
+        "kind": event.kind,
+        "causal_event_sequence": event.causal_event_sequence,
+        "causal_decision_id": event.causal_decision_id,
+        "is_staff_task_offer_event": event.kind in STAFF_TASK_OFFER_EVENT_NAMES,
+        "is_pressure_deferral_event": event.kind in {
+            PressureDeferralEventName.REVIEW_DUE.value,
+            PressureDeferralEventName.CLEARED.value,
+        },
+    }
+    if include_payload:
+        payload["payload"] = event.payload
+    return payload
+
+
+def serialize_person(run, code, *, bounded_history=False):
     person = run.people.select_related("location", "supervisor").filter(code=code).first()
     if person is None:
         return None
@@ -5448,7 +5499,39 @@ def serialize_person(run, code):
         "causal_event_sequence": item.causal_event.sequence,
         "response_event_sequence": item.response_event.sequence if item.response_event_id else None,
     } for item in reception_requests]
-    return {"id": person.code, "name": person.name, "role": person.role,
+    history_has_older = None
+    if bounded_history:
+        decision_rows = list(person.decisions.select_related("boundary").order_by("-id")
+                             [:PERSON_HISTORY_PREVIEW_LIMIT + 1])
+        activity_rows = list(person.activities.select_related("causal_decision")
+                             .order_by("-created_sequence", "-id")
+                             [:PERSON_HISTORY_PREVIEW_LIMIT + 1])
+        event_rows = list(run.events.filter(actors__contains=[person.code]).defer("payload").order_by("-sequence")
+                          [:PERSON_HISTORY_PREVIEW_LIMIT + 1])
+        history_has_older = {
+            "decision_history": len(decision_rows) > PERSON_HISTORY_PREVIEW_LIMIT,
+            "activities": len(activity_rows) > PERSON_HISTORY_PREVIEW_LIMIT,
+            "events": len(event_rows) > PERSON_HISTORY_PREVIEW_LIMIT,
+        }
+        decision_rows = list(reversed(decision_rows[:PERSON_HISTORY_PREVIEW_LIMIT]))
+        activity_rows = list(reversed(activity_rows[:PERSON_HISTORY_PREVIEW_LIMIT]))
+        event_rows = list(reversed(event_rows[:PERSON_HISTORY_PREVIEW_LIMIT]))
+        decision_history = [_person_decision_history_payload(item, include_id=True)
+                            for item in decision_rows]
+        activity_history = [_person_activity_history_payload(item, include_id=True)
+                            for item in activity_rows]
+        event_history = [_person_event_history_payload(item, include_payload=False)
+                         for item in event_rows]
+    else:
+        decision_history = [_person_decision_history_payload(item)
+                            for item in person.decisions.select_related("boundary").order_by("id")]
+        activity_history = [_person_activity_history_payload(item)
+                            for item in person.activities.select_related("causal_decision")
+                            .order_by("created_sequence")]
+        event_history = [_person_event_history_payload(event)
+                         for event in run.events.filter(actors__contains=[person.code])
+                         .order_by("sequence")]
+    result = {"id": person.code, "name": person.name, "role": person.role,
             "staff_profile": _staff_profile_payload(person),
             "staff_schedule": _staff_schedule_projection(person, run.simulation_time),
             "party_code": person.party_code, "age": person.age, "gender": person.gender,
@@ -5467,28 +5550,12 @@ def serialize_person(run, code):
             "known_understanding": [item.model_dump(mode="json") for item in
                                     project_understanding(person.code, understanding_evidence,
                                                          as_of=run.simulation_time)],
-            "decision_history": [{"time": item.boundary.simulation_time, "status": item.status,
-                                  "reasons": item.reasons, "answer": item.answer,
-                                  "selected_option": next((option for option in
-                                                           item.packet.get("options", [])
-                                                           if item.answer and option.get("id") ==
-                                                           item.answer.get("option_id")), None),
-                                  "provider_evidence": item.provider_evidence}
-                                 for item in person.decisions.select_related("boundary").order_by("id")],
-            "activities": [{"kind": item.kind, "activity_code": item.activity_code, "status": item.status,
-                            "started_at": item.started_at, "completed_at": item.completed_at,
-                            "causal_decision_id": item.causal_decision_id}
-                           for item in person.activities.select_related("causal_decision").order_by("created_sequence")],
-            "events": [{"sequence": event.sequence, "time": event.simulation_time, "kind": event.kind,
-                        "causal_event_sequence": event.causal_event_sequence,
-                        "causal_decision_id": event.causal_decision_id,
-                        "is_staff_task_offer_event": event.kind in STAFF_TASK_OFFER_EVENT_NAMES,
-                        "is_pressure_deferral_event": event.kind in {
-                            PressureDeferralEventName.REVIEW_DUE.value,
-                            PressureDeferralEventName.CLEARED.value,
-                        },
-                        "payload": event.payload}
-                       for event in run.events.filter(actors__contains=[person.code]).order_by("sequence")]}
+            "decision_history": decision_history,
+            "activities": activity_history,
+            "events": event_history}
+    if history_has_older is not None:
+        result["history_has_older"] = history_has_older
+    return result
 
 
 def _staff_task_payload(task):
