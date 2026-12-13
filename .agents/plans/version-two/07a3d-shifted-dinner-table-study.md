@@ -56,7 +56,7 @@ Use the run-creation API's persisted partial schedule override. Keep breakfast a
 
 Change only the seed and table list by arm. The resolved run detail must show dinner 20:00-22:00, cook breaks 22:00-23:00 and 23:00-24:00, observation end 23:00, four meal slots, 900-second prep and the exact inventory. Abort before decisions if any run differs. Confirm both overnight cooks are on shift through dinner and neither break overlaps service. The default schedule for all other runs remains unchanged.
 
-The 23:00 observation end is exclusive. At the cap, the engine pauses without stepping events due exactly at 23:00. Advance through the 20:00 service opening and 22:00 close even if demand is zero; after the window opens, finish earlier only when all dinner work is terminal and no table claim remains. If the cap is reached with outstanding dinner work, preserve the paused run and report it incomplete; do not advance into the next breakfast as part of this comparison. Explicit continuation remains available through the API but is outside this study's run horizon.
+The 23:00 observation end is exclusive. At the cap, the engine pauses without stepping events due exactly at 23:00. Every run must process the 20:00 service opening and the 22:00 close, even if demand is zero or all dinner work became terminal earlier. After processing the close, stop if all dinner work is terminal and no table claim remains; otherwise continue only until work is terminal or the exclusive 23:00 cap. If the cap is reached with outstanding dinner work, preserve the paused run and report it incomplete; do not advance into the next breakfast as part of this comparison. Explicit continuation remains available through the API but is outside this study's run horizon.
 
 ## Design and execution stages
 
@@ -90,7 +90,7 @@ Invitation/response/cohort metrics are actual same-dinner evidence only when the
 
 ## Budgets and stop conditions
 
-The previous partial run rate was approximately 12.3 decision attempts per simulated minute and 16.2 per wall-clock minute. The 18:00-23:00 interval is 300 simulated minutes, or about 3,690 attempts/run at that earlier rate. Set a hard cap of 4,500 provider attempts per run and 22,500 for the first five-arm group. Set a 1,800-minute wall-clock cap for that group, including provider queueing. These are bounded operational limits derived from one partial run, not completion guarantees. Stop and preserve if a cap is reached. Measure actual throughput and revise budgets before any later seed group.
+The previous partial run rate was approximately 12.3 System One decision attempts per simulated minute and 16.2 per wall-clock minute. The 18:00-23:00 interval is 300 simulated minutes, or about 3,690 System One decision attempts/run at that earlier rate. Set a hard cap of 4,500 total provider-triggering operations per run and 22,500 for the first five-arm group. Count each System One decision request and each Qwen notice generation or interpretation request once in these totals; no hosted fallback is allowed, and any attempted fallback is an immediate stop condition. Keep System One and Qwen counts reported separately. Set a 1,800-minute wall-clock cap for the group, including provider queueing. These are bounded operational limits derived from one partial decision run, not completion guarantees. Stop and preserve if a cap is reached. Measure actual throughput and revise budgets before any later seed group.
 
 Stop the affected run immediately and preserve it on:
 
