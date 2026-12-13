@@ -3,7 +3,7 @@
 **Roadmap:** Stage 2 follow-up candidate, physical room capacity.
 **Status:** Plan pending fresh exact independent review. The product policy is settled: cap personal occupancy; staff access/work follows its own access, task and consent rules and is not blocked or paused solely by this cap. No source implementation until exact-plan review passes.
 **Branch:** `codex/stage2-bedroom-occupancy`.
-**Base:** `main@34d8cf2f91a1fa6f48a4afc23f07eeb68db978d4`.
+**Base:** `main@4c4043b9a228846d9e0b4b0800947fe3c88e8c5d`.
 **Scope:** Enforce `Location.occupant_capacity` for bedroom entry. Keep room allocation, personal permission, sleeping capacity and activity resources separate. Do not add room sharing, time-sharing, reservations, an arrival queue, or wake behavior.
 **Governing sources:** [V2 invariants](../../../docs/v2/simulation-invariants.md), [Stage 2 roadmap](../../../docs/v2/roadmap.md), [feature map](../../../docs/v2/feature-map.md), [accommodation design](../../../docs/v2/hotel-accommodation-sleep-and-coverage.md), ADR-0009, ADR-0023, ADR-0035, ADR-0036, ADR-0042 and ADR-0044.
 
@@ -23,6 +23,8 @@ The engine currently checks bedroom access but never checks physical occupancy o
 This proposes fail-and-reconsider rather than queueing for personal-use activity arrivals at the limit. The person learns only that their own activity could not enter; they do not learn who is inside or the exact count. Staff work/access and existing consent-based room visits can exceed the cap as explicit exceptions and do not consume personal-occupancy slots. Combine physical location and persisted entry-purpose evidence with the guest-party/staff-grant entitlement; assignment alone is not occupancy.
 
 ## Source inspection and implementation boundary
+
+The plan was refreshed from `34d8cf2f` to `4c4043b` after the Session Manager's request. The intervening main commit changes dashboard question display, its documentation, and coordination guidance only; it does not change simulation source, schema, or the occupancy contract below. This JIT remains pinned to the refreshed base.
 
 At the base head, `world/engine.py::advance_to_next_boundary` rebuilds active SimPy processes from persisted activity route state. Its `work()` coroutine updates `Person.location` at each reached route waypoint, checks bedroom permission, then emits `person_arrived`; there is no physical-capacity check. Route steps persist destination and duration, not an origin; `Person.location` plus `route_index` is the current waypoint/source for active travel. Active processes are started in stable resource-request order and then `(created_sequence, id)` for other activities. `world/services.py::_apply_boundary` persists person positions, activity terminal state, task status and source-linked activity experiences. `_snapshot()` includes open activities only, so completed-work entry context needs a targeted latest-arrival projection and bulk activity-kind lookup. `serialize_run` exposes capacity but does not enforce it.
 
