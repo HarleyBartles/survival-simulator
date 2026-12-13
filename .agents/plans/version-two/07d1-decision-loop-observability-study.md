@@ -59,6 +59,8 @@ At minimum, declare and test:
 12. **Constructed benign same-time exchange:** multiple owners make different choices at the same logical time; they must not be joined into a repeated-owner signal.
 13. **Constructed multi-person cycle:** an A-B-A pattern across owners is a cross-owner candidate only; it must not be classified as a single-person loop or `no_progress_supported`.
 14. **Constructed restart/re-analysis:** analyze the same frozen matrix before and after a fresh process, then compare canonical output hashes. Identical output is required; this is analyzer determinism, not simulation restart recovery.
+15. **Constructed threshold ladder:** one owner repeats a same-time exact packet and typed failure at least five times. Assert the first candidate appears at 2, the next at 3, and the fifth at 5 for both exact-presentation and typed-failure signals.
+16. **Constructed long cycle:** one owner's situation returns after four intervening applied decisions. The cycle must be absent from the four-decision window and present in the ten-decision window.
 
 The Run 2 aggregate in the design document is a separate `observed-summary` context row only. It is not an analyzer fixture, ground-truth label, per-person trace or false-positive denominator.
 
@@ -79,7 +81,7 @@ The Run 2 aggregate in the design document is a separate `observed-summary` cont
 - Every fixture is visibly labeled `constructed`; the real historical Run 2 aggregate is not misrepresented as a trace.
 - Presentation identity, choice/outcome repetition, and progress classification remain separate outputs.
 - `no_progress_supported` requires a code-audited completeness contract and all declared fields. An omitted relevant field stays unknown; unsupported contracts stay incomparable; owner/request separation is preserved.
-- The manifest and emitted results explain all fourteen required cases and all candidate parameters.
+- The manifest and emitted results explain all sixteen required cases and all candidate parameters; the threshold ladder reaches 2/3/5 and the long cycle distinguishes windows 4/10.
 - Test-first mutations demonstrate the key safeguards are reachable and can fail.
 - No DB/run/provider/shared resource was accessed; no generated result receipt is committed.
 - Independent exact-head review is green and required checks pass before merge.
