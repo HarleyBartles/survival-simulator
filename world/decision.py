@@ -24,7 +24,7 @@ from world.provider_catalog import (DECISION_PROVIDER_CATALOG,
                                     DecisionResolutionSource,
                                     ProviderAttempt, ProviderAttemptOutcome,
                                     ProviderUsage, ProviderWinner)
-from world.provider_diagnostics import record_provider_fallback_diagnostic
+from world.provider_diagnostics import schedule_provider_fallback_diagnostic
 
 
 provider_diagnostic_logger = logging.getLogger("world.provider_fallback_diagnostics.warning")
@@ -505,13 +505,13 @@ class SystemOneWithJevFallback:
         try:
             result = await self._choose_with_deadline(packet)
         except DecisionError as error:
-            await self._write_fallback_diagnostic(packet, error.provider_evidence, None)
+            self._schedule_fallback_diagnostic(packet, error.provider_evidence, None)
             raise
         answer, evidence = result
-        await self._write_fallback_diagnostic(packet, evidence, answer)
+        self._schedule_fallback_diagnostic(packet, evidence, answer)
         return result
 
-    async def _write_fallback_diagnostic(self, packet, evidence, answer):
+    def _schedule_fallback_diagnostic(self, packet, evidence, answer):
         if not isinstance(evidence, dict):
             return
         attempts = evidence.get("attempts")
@@ -520,7 +520,7 @@ class SystemOneWithJevFallback:
                 for item in attempts):
             return
         try:
-            await asyncio.to_thread(record_provider_fallback_diagnostic, packet, evidence, answer)
+            schedule_provider_fallback_diagnostic(packet, evidence, answer)
         except Exception:
             provider_diagnostic_logger.warning("Provider fallback diagnostic write failed.")
 

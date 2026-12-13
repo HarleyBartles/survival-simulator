@@ -21,6 +21,11 @@ thread-safe for the documented one-Django-`runserver`-process-per-worktree
 topology. Multiple Django processes sharing one worktree path are unsupported
 because this rotation does not coordinate across processes.
 
+The decision path formats a privacy-filtered record and submits it to a
+single-process background writer. Its in-memory queue holds at most 64 records;
+when full, a new diagnostic is dropped with a fixed generic warning so provider
+answers never wait for file I/O or an overloaded writer.
+
 ## Inspecting records
 
 From the repository root, run:
@@ -50,7 +55,7 @@ review.
 
 The record describes provider-chain completion only. It does not prove that the
 answer was subsequently persisted, accepted by the engine, or applied as a
-world outcome. A process crash before the append can lose the newest record;
-diagnostic I/O is best-effort and does not alter a provider result. Use run and
-decision evidence separately when diagnosing later persistence or simulation
-mechanics.
+world outcome. A process crash before the append can lose queued records; an
+overloaded queue can drop new records. Diagnostic I/O is best-effort and does
+not alter a provider result. Use run and decision evidence separately when
+diagnosing later persistence or simulation mechanics.

@@ -6,6 +6,7 @@ import json
 import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+import queue
 import re
 import threading
 
@@ -41,6 +42,7 @@ DIAGNOSTIC_MAX_READ_LIMIT = 100
 DIAGNOSTIC_MAX_ELAPSED_MS = 600_000
 DIAGNOSTIC_MAX_TOKENS = 1_000_000
 DIAGNOSTIC_MAX_SIMULATION_TIME = 10_000_000_000
+DIAGNOSTIC_QUEUE_CAPACITY = 64
 
 KNOWN_MODEL_IDENTIFIERS = frozenset({
     "d1:3b",
@@ -288,6 +290,9 @@ class ProviderFallbackDiagnostics:
         entry = _diagnostic_entry(packet, evidence, answer)
         if entry is None:
             return
+        self.write_entry(entry)
+
+    def write_entry(self, entry):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.logger.info("", extra={"diagnostic_entry": entry})
 
@@ -328,9 +333,12 @@ class ProviderFallbackDiagnostics:
 
 _default_diagnostics = None
 _default_diagnostics_lock = threading.Lock()
+_diagnostic_queue = queue.Queue(maxsize=DIAGNOSTIC_QUEUE_CAPACITY)
+_diagnostic_worker_lock = threading.Lock()
+_diagnostic_worker_started = False
 
 
-def record_provider_fallback_diagnostic(packet, evidence, answer=None):
+def _write_provider_fallback_entry(entry):
     global _default_diagnostics
     with _default_diagnostics_lock:
         if _default_diagnostics is None:
@@ -340,7 +348,61 @@ def record_provider_fallback_diagnostic(packet, evidence, answer=None):
                 Path(settings.BASE_DIR) / ".local" / "diagnostics" / "provider-fallbacks.jsonl",
             )
         diagnostics = _default_diagnostics
-    diagnostics.record(packet, evidence, answer)
+    diagnostics.write_entry(entry)
+
+
+def _provider_fallback_diagnostic_worker():
+    while True:
+        entry = _diagnostic_queue.get()
+        try:
+            _write_provider_fallback_entry(entry)
+        except Exception:
+            _diagnostic_warning_logger.warning("Provider fallback diagnostic write failed.")
+        finally:
+            _diagnostic_queue.task_done()
+
+
+def _ensure_provider_fallback_diagnostic_worker():
+    global _diagnostic_worker_started
+    if _diagnostic_worker_started:
+        return
+    with _diagnostic_worker_lock:
+        if _diagnostic_worker_started:
+            return
+        worker = threading.Thread(
+            target=_provider_fallback_diagnostic_worker,
+            name="provider-fallback-diagnostics",
+            daemon=True,
+        )
+        worker.start()
+        _diagnostic_worker_started = True
+
+
+def schedule_provider_fallback_diagnostic(packet, evidence, answer=None):
+    """Queue a sanitized entry without waiting for file or rotation I/O."""
+    if not isinstance(evidence, dict):
+        return
+    attempts = evidence.get("attempts")
+    if not isinstance(attempts, list) or not any(
+            isinstance(item, dict) and item.get("provider") == DecisionProviderCode.JEV.value
+            for item in attempts):
+        return
+    try:
+        entry = _diagnostic_entry(packet, evidence, answer)
+        if entry is None:
+            return
+        _ensure_provider_fallback_diagnostic_worker()
+        _diagnostic_queue.put_nowait(entry)
+    except queue.Full:
+        _diagnostic_warning_logger.warning("Provider fallback diagnostic queue is full.")
+    except Exception:
+        _diagnostic_warning_logger.warning("Provider fallback diagnostic write failed.")
+
+
+def record_provider_fallback_diagnostic(packet, evidence, answer=None):
+    entry = _diagnostic_entry(packet, evidence, answer)
+    if entry is not None:
+        _write_provider_fallback_entry(entry)
 
 
 def read_recent_provider_fallback_diagnostics(limit=20, *, path=None):

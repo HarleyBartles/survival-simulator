@@ -19,7 +19,7 @@ When the configured local System One provider falls back to hosted Jev, or the f
 ## Evidence and source seams
 
 - `world/decision.py::SystemOneWithJevFallback.choose` owns the provider-chain boundary and has ordered `ProviderAttempt` values on both success and failure paths. Emit diagnostics only once the local attempts have exhausted and the Jev attempt has completed or failed.
-- The existing provider-chain deadline encloses provider work. Refactor the public `choose` into a thin wrapper around an inner timed operation, then emit the fallback diagnostic only after that operation has returned or raised outside the `asyncio.timeout` scope. Preserve the exact answer or exception. Diagnostic I/O must not consume provider-chain deadline or change its timeout result.
+- The existing provider-chain deadline encloses provider work. Refactor the public `choose` into a thin wrapper around an inner timed operation, then emit the fallback diagnostic only after that operation has returned or raised outside the `asyncio.timeout` scope. Preserve the exact answer or exception. The result path must not await diagnostic I/O or have a cancellation point after provider completion; enqueue only a sanitized bounded record to a background writer.
 - `world/provider_catalog.py` supplies typed provider/outcome evidence. `error_code` is free-form, so persisted diagnostics must map to an allow-list and collapse unknown values to a generic `other` category.
 - `world/services.py::_resolve_one` stores evidence with the disposable decision row. The new file is deliberately outside run/database cleanup so the provider-chain record survives deletion.
 - `world/test_decision.py` already uses `SimpleTestCase` and exercises the wrapper with mocked providers. Add focused tests at the provider boundary and for the diagnostic formatter/writer without creating a simulation run or database.
@@ -43,6 +43,7 @@ The writer is best-effort: filesystem, serialization, permission, or rotation er
 
 - Default file: `<repository>/.local/diagnostics/provider-fallbacks.jsonl`, outside run-owned data and covered by `.gitignore`.
 - Use bounded rotating storage (initial target: 1 MiB current file plus three backups). Retention bounds are constants with tests; no environment variable may redirect this file to an arbitrary path in the first slice.
+- Bound the in-memory background writer queue (initial target: 64 sanitized records). If full, drop the new diagnostic and emit only a fixed generic warning; never block a provider result.
 - Do not create directories or open the file until the first fallback event.
 - Add a read-only Django management command that reads newest records from the file, validates the schema, and prints a bounded number in safe JSON/text. It must work when the run database is absent/unavailable and must not create, migrate, or query a database.
 - Document the path, rotation, record fields, privacy exclusions, inspection command, and the limit that the file describes provider-chain completion, not whether a later database write or world outcome succeeded.
@@ -60,7 +61,7 @@ The writer is best-effort: filesystem, serialization, permission, or rotation er
 
 - Mock two failing local attempts followed by successful Jev fallback; assert exactly one safe diagnostic with ordered attempt outcomes and a bounded generic selected-option summary.
 - Mock local failure followed by Jev failure; assert terminal failure is recorded and the same provider error/evidence is returned.
-- Make the diagnostic writer block longer than the provider-chain deadline after a mocked Jev response completes; assert the completed answer returns unchanged and is not converted into a timeout.
+- Make the diagnostic writer block longer than both the provider-chain deadline and a shorter outer `asyncio.wait_for` deadline after a mocked Jev response completes; assert the completed answer returns unchanged without waiting for the writer.
 - Assert local success, direct Jev/scripted paths, and engine-singleton resolution produce no fallback record.
 - Pass labels, reasons, names, IDs, probabilities, arbitrary error text, secret-like values, and arbitrary/credential-looking model strings through synthetic packets/errors; assert none appear in stored bytes or inspection output. Assert known model identifiers survive and unknown/custom strings become `unknown`.
 - Force a diagnostic write failure; prove the original success/failure result is unchanged and only a fixed warning is emitted.
@@ -88,7 +89,7 @@ The writer is best-effort: filesystem, serialization, permission, or rotation er
 ## Risks and explicit limitations
 
 - The file is machine-local diagnostic evidence, not canonical audit history or proof that a decision was committed/applied.
-- A process crash between provider completion and file flush may lose the last entry; make a best-effort append/flush but do not block or alter simulation mechanics for diagnostics.
+- A process crash between provider completion and file flush may lose queued entries; queue overload may drop new entries. Keep the queue bounded and make a best-effort append/flush, but do not block or alter simulation mechanics for diagnostics.
 - Rotation can discard older entries by design. The selected bounds should retain enough recent fallback events for operator diagnosis without unbounded growth.
 - Generic option summaries improve aggregate diagnosis but intentionally cannot reveal exact choice wording or private context.
 - Multi-process deployment remains unsupported for a shared worktree-local diagnostics path. If the serving topology later uses multiple Django processes for one checkout, add a separately reviewed cross-process rotation/locking design before enabling it.

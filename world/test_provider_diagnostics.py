@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import shutil
 import tempfile
+import threading
 import time
 import warnings
 from io import StringIO
@@ -17,7 +18,7 @@ from world.test_decision import packet
 
 
 class ProviderFallbackHookTests(SimpleTestCase):
-    def test_jev_fallback_answer_is_logged_once_after_the_provider_chain(self):
+    def test_jev_fallback_answer_is_scheduled_once_after_the_provider_chain(self):
         decision_packet = packet()
 
         class LocalProvider:
@@ -44,14 +45,63 @@ class ProviderFallbackHookTests(SimpleTestCase):
             hosted_provider=HostedProvider(),
             deadline_seconds=2,
         )
-        with mock.patch("world.decision.record_provider_fallback_diagnostic") as write:
+        with mock.patch("world.decision.schedule_provider_fallback_diagnostic") as write:
             answer, evidence = asyncio.run(chooser.choose(decision_packet))
 
         self.assertEqual(answer.provider, "jev")
         self.assertEqual(evidence["winner"]["provider"], "jev")
         write.assert_called_once_with(decision_packet, evidence, answer)
 
-    def test_diagnostic_writer_cannot_turn_completed_fallback_into_deadline_failure(self):
+    def test_completed_fallback_is_persisted_by_background_writer(self):
+        import world.provider_diagnostics as diagnostics_module
+
+        decision_packet = packet()
+
+        class LocalProvider:
+            model = "d1:3b"
+
+            async def choose(self, _packet):
+                raise DecisionError("local_context_limit", "private detail", retryable=True)
+
+        class HostedProvider:
+            model = "jev-latest"
+
+            async def choose(self, received):
+                return ChoiceAnswer(
+                    request_id=received.request_id,
+                    option_id=received.options[0].id,
+                    provider="jev",
+                    model=self.model,
+                ), {}
+
+        chooser = SystemOneWithJevFallback(
+            local_provider=LocalProvider(),
+            hosted_provider=HostedProvider(),
+            deadline_seconds=2,
+        )
+        with tempfile.TemporaryDirectory() as directory, override_settings(BASE_DIR=Path(directory)):
+            with mock.patch.object(diagnostics_module, "_default_diagnostics", None):
+                try:
+                    answer, evidence = asyncio.run(chooser.choose(decision_packet))
+                    diagnostics_module._diagnostic_queue.join()
+                    log_path = Path(directory) / ".local" / "diagnostics" / "provider-fallbacks.jsonl"
+                    entries = diagnostics_module.read_recent_provider_fallback_diagnostics(path=log_path)
+                finally:
+                    writer = diagnostics_module._default_diagnostics
+                    if writer is not None:
+                        writer.close()
+                    diagnostics_module._default_diagnostics = None
+
+        self.assertEqual(answer.provider, "jev")
+        self.assertEqual(evidence["winner"]["provider"], "jev")
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(
+            [attempt["provider"] for attempt in entries[0]["provider_attempts"]],
+            ["system_one", "system_one", "jev"],
+        )
+        self.assertEqual(entries[0]["event_type"], "jev_fallback_answered")
+
+    def test_slow_diagnostic_writer_cannot_consume_outer_deadline_or_block_loop(self):
         decision_packet = packet()
 
         class LocalProvider:
@@ -78,9 +128,13 @@ class ProviderFallbackHookTests(SimpleTestCase):
             hosted_provider=HostedProvider(),
             deadline_seconds=0.01,
         )
+        writer_started = threading.Event()
+        writer_finished = threading.Event()
 
-        def slow_writer(*_args):
-            time.sleep(0.04)
+        def slow_writer(_entry):
+            writer_started.set()
+            time.sleep(0.15)
+            writer_finished.set()
 
         async def choose_with_concurrent_heartbeat():
             started = time.perf_counter()
@@ -90,15 +144,46 @@ class ProviderFallbackHookTests(SimpleTestCase):
                 return time.perf_counter() - started
 
             heartbeat_task = asyncio.create_task(heartbeat())
-            result = await chooser.choose(decision_packet)
+            result = await asyncio.wait_for(chooser.choose(decision_packet), timeout=0.05)
             return result, await heartbeat_task
 
-        with mock.patch("world.decision.record_provider_fallback_diagnostic", side_effect=slow_writer):
+        decision_started = time.perf_counter()
+        with mock.patch("world.provider_diagnostics._write_provider_fallback_entry", side_effect=slow_writer):
             (answer, evidence), heartbeat_elapsed = asyncio.run(choose_with_concurrent_heartbeat())
+            decision_elapsed = time.perf_counter() - decision_started
+            self.assertTrue(writer_started.wait(1))
+            self.assertFalse(writer_finished.is_set())
+            self.assertTrue(writer_finished.wait(1))
 
         self.assertEqual(answer.provider, "jev")
         self.assertEqual(evidence["winner"]["provider"], "jev")
         self.assertLess(heartbeat_elapsed, 0.03)
+        self.assertLess(decision_elapsed, 0.05)
+
+    def test_full_diagnostic_queue_drops_record_without_failing_schedule(self):
+        import queue
+
+        from world.provider_diagnostics import schedule_provider_fallback_diagnostic
+
+        decision_packet = packet()
+        evidence = {
+            "requested_provider": "system_one",
+            "attempts": [
+                {"provider": "system_one", "model": "d1:3b", "outcome": "context_limit",
+                 "elapsed_ms": 1, "usage": None, "error_code": None},
+                {"provider": "jev", "model": "jev-latest", "outcome": "answered",
+                 "elapsed_ms": 1, "usage": None, "error_code": None},
+            ],
+            "winner": {"provider": "jev", "model": "jev-latest", "probabilities": {}},
+        }
+        with (
+            mock.patch("world.provider_diagnostics._ensure_provider_fallback_diagnostic_worker"),
+            mock.patch("world.provider_diagnostics._diagnostic_queue.put_nowait", side_effect=queue.Full),
+            mock.patch("world.provider_diagnostics._diagnostic_warning_logger") as warning,
+        ):
+            schedule_provider_fallback_diagnostic(decision_packet, evidence, answer=None)
+
+        warning.warning.assert_called_once_with("Provider fallback diagnostic queue is full.")
 
     def test_fallback_failure_is_logged_but_provider_error_is_preserved(self):
         decision_packet = packet()
@@ -122,7 +207,7 @@ class ProviderFallbackHookTests(SimpleTestCase):
             hosted_provider=HostedProvider(),
             deadline_seconds=2,
         )
-        with mock.patch("world.decision.record_provider_fallback_diagnostic") as write:
+        with mock.patch("world.decision.schedule_provider_fallback_diagnostic") as write:
             with self.assertRaises(DecisionError) as raised:
                 asyncio.run(chooser.choose(decision_packet))
 
@@ -168,7 +253,7 @@ class ProviderFallbackHookTests(SimpleTestCase):
             hosted_provider=HostedProvider(),
             deadline_seconds=2,
         )
-        with mock.patch("world.decision.record_provider_fallback_diagnostic") as write:
+        with mock.patch("world.decision.schedule_provider_fallback_diagnostic") as write:
             with self.assertRaises(DecisionError):
                 asyncio.run(chooser.choose(decision_packet))
             answer, evidence = asyncio.run(chooser.choose(decision_packet))
@@ -203,7 +288,7 @@ class ProviderFallbackHookTests(SimpleTestCase):
             deadline_seconds=2,
         )
         singleton = decision_packet.model_copy(update={"options": [decision_packet.options[0]]})
-        with mock.patch("world.decision.record_provider_fallback_diagnostic") as write:
+        with mock.patch("world.decision.schedule_provider_fallback_diagnostic") as write:
             local_answer, _ = asyncio.run(chooser.choose(decision_packet))
             singleton_answer, singleton_evidence = asyncio.run(chooser.choose(singleton))
 
@@ -240,7 +325,7 @@ class ProviderFallbackHookTests(SimpleTestCase):
             deadline_seconds=2,
         )
         with mock.patch(
-            "world.decision.record_provider_fallback_diagnostic",
+            "world.decision.schedule_provider_fallback_diagnostic",
             side_effect=OSError("super secret filesystem detail"),
         ), mock.patch("world.decision.provider_diagnostic_logger") as warning_logger:
             answer, evidence = asyncio.run(chooser.choose(decision_packet))
