@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import math
 import os
 import time
@@ -23,6 +24,10 @@ from world.provider_catalog import (DECISION_PROVIDER_CATALOG,
                                     DecisionResolutionSource,
                                     ProviderAttempt, ProviderAttemptOutcome,
                                     ProviderUsage, ProviderWinner)
+from world.provider_diagnostics import record_provider_fallback_diagnostic
+
+
+provider_diagnostic_logger = logging.getLogger("world.provider_fallback_diagnostics.warning")
 
 
 ROUTES = {
@@ -497,6 +502,29 @@ class SystemOneWithJevFallback:
 
     async def choose(self, packet: DecisionPacket) -> tuple[ChoiceAnswer, dict]:
         packet = DecisionPacket.model_validate(packet)
+        try:
+            result = await self._choose_with_deadline(packet)
+        except DecisionError as error:
+            await self._write_fallback_diagnostic(packet, error.provider_evidence, None)
+            raise
+        answer, evidence = result
+        await self._write_fallback_diagnostic(packet, evidence, answer)
+        return result
+
+    async def _write_fallback_diagnostic(self, packet, evidence, answer):
+        if not isinstance(evidence, dict):
+            return
+        attempts = evidence.get("attempts")
+        if not isinstance(attempts, list) or not any(
+                isinstance(item, dict) and item.get("provider") == DecisionProviderCode.JEV.value
+                for item in attempts):
+            return
+        try:
+            await asyncio.to_thread(record_provider_fallback_diagnostic, packet, evidence, answer)
+        except Exception:
+            provider_diagnostic_logger.warning("Provider fallback diagnostic write failed.")
+
+    async def _choose_with_deadline(self, packet: DecisionPacket) -> tuple[ChoiceAnswer, dict]:
         if len(packet.options) == 1:
             option = packet.options[0]
             probabilities = {option.id: 1.0}
