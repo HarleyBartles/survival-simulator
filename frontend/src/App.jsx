@@ -365,11 +365,13 @@ function PersonPanel({ person, detail, onClose }) {
               : item.provider_evidence.winner
               ? `Selected by ${item.provider_evidence.winner.provider}${item.provider_evidence.winner.model ? ` · ${item.provider_evidence.winner.model}` : ''}`
               : 'Provider attempts'}</strong>
-            {item.provider_evidence.attempts.map((attempt, attemptIndex) => <span key={`${attempt.provider}-${attemptIndex}`}>
-              {attempt.provider}{attempt.model ? ` · ${attempt.model}` : ''} · {attempt.outcome}
-              {Number.isFinite(attempt.elapsed_ms) ? ` · ${attempt.elapsed_ms}ms` : ''}
-              {attempt.usage ? ` · ${attempt.usage.input_tokens} in / ${attempt.usage.output_tokens} out` : ''}
-            </span>)}
+            {Array.isArray(item.provider_evidence.attempts) && item.provider_evidence.attempts.length > 0
+              ? item.provider_evidence.attempts.map((attempt, attemptIndex) => <span key={`${attempt.provider}-${attemptIndex}`}>
+                {attempt.provider}{attempt.model ? ` · ${attempt.model}` : ''} · {attempt.outcome}
+                {Number.isFinite(attempt.elapsed_ms) ? ` · ${attempt.elapsed_ms}ms` : ''}
+                {attempt.usage ? ` · ${attempt.usage.input_tokens} in / ${attempt.usage.output_tokens} out` : ''}
+              </span>)
+              : <span>No provider attempt recorded</span>}
           </div>}
         </article>)}
         {detail.activities.slice(-6).reverse().map((item, index) => <article className="fact-card" key={`a-${index}`}>
