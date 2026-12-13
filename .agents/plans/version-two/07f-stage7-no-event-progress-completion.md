@@ -1,6 +1,6 @@
 # Stage 7 JIT: keep runs alive after quiet progress
 
-**Base:** `main@2ac587295d6bbece9977461fb4059be8856409b9`.
+**Implementation base:** `main@7cfb758643964f5c8ee24f0651f9d106c605e974`.
 
 **Goal:** Prevent a run from becoming complete merely because one engine advance emitted no event and created no decision boundary when the engine reported that future work remains.
 
@@ -31,12 +31,12 @@ Perform the repository's required negative mutation proof: restore the old empty
 
 ## Coordination, isolation and validation
 
-- Stage 2 confirmed its current changes are confined to `_person_state` and a separate release-choice branch of `_apply_boundary`; it will avoid this completion predicate. Recheck its live card and exact source status before editing because the function is shared.
+- Stage 2's voluntary room-release implementation is merged in PR #160 at the implementation base. Its `_person_state` and release-choice branch of `_apply_boundary` are retained; this fix only removes the independent tail completion heuristic.
 - Stage 1 has no current source edit in this branch, but its paused dinner evidence is pinned to a separate source head. Notify it that the behavior fix changes run-completion semantics and require its owner to refresh/review before any later study run.
 - Stage 3's route baseline uses a separate worktree, database and provider. Its owner reported the same early-completion pattern above and will refresh/review its JIT and use a new run only after this fix is merged. This slice is provider-free and touches no route, exposure or event-history contract; do not inspect or mutate Stage 3's run/database.
 - Own worktree/project: `Z:\_agent-worktrees\survival-simulator\codex\stage7-bounded-person-history`; Compose project `survival-simulator-wt-b5f5b37a4b94b293`; database `survival_simulator_wt_b5f5b37a4b94b293`; MySQL port `55541`. Keep Run 212, its output and this isolated database intact through review and replacement-profile planning. Do not clean, migrate other databases, or use local/hosted providers.
 - Run focused service coverage and the specified mutation proof on the isolated test database, plus `git diff --check` and `py_compile` for changed Python files. No schema migration is expected. Do not run the full suite unless the repository hook requires it.
-- Obtain fresh independent exact-head review and required checks before merging a focused PR into `main`. After merge, refresh the profiler JIT and review it against the new source before creating replacement runs; use new empty output paths and leave Run 212 untouched.
+- Obtain fresh independent exact-head review and required checks before merging a focused PR into `main`. The four remaining profiles are still required to complete the planned measurement, but do not start them in this PR. After merge, refresh `.agents/plans/version-two/07e-stage7-current-main-profile.md` to the merged source head, obtain fresh exact-plan review, and only then create replacement runs in new empty output paths; leave Run 212 untouched.
 
 ## Exit
 
