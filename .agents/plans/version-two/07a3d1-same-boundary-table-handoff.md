@@ -43,4 +43,3 @@ Do not resume or mutate Run 4 after this confirmed engine/persistence failure. T
 - [x] Fresh exact-head independent review PASS against main@c219fc5; no blocking findings.
 - [ ] Reviewed PR into `main` and roadmap/proof-plan refresh.
 - [ ] New isolated full-day proof and separate restart/recovery check.
-
