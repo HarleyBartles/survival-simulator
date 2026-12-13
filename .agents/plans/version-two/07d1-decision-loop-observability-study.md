@@ -10,7 +10,7 @@
 
 The current runtime warns when a newly frozen same-time packet is byte-equivalent under the existing fingerprint to the prior applied packet for that person. That signal detects identical presentation after an applied choice, not absence of mechanical progress. A previous failed main-proof run was summarized as 256 adjacent same-owner exact-packet repeats with a repeated task-claim conflict. That historical aggregate motivates the study only; this work will not access or reconstruct that run's database or person-level trace.
 
-Build a deterministic, pure-Python analyzer and frozen scenario matrix from explicitly **constructed** trace cases. The analyzer may identify presentation matches, repeated selected-choice/outcome patterns, bounded cycle candidates, and observable typed state/outcome changes. It must return `progress_unknown` when required outcome or before/after evidence is absent. It may return `no_progress_supported` only for a declared action-family projection whose typed failure and relevant before/after values are both present and equal. Do not infer no progress from a repeated hash, error event, revision increment, or missing event link.
+Build a deterministic, pure-Python analyzer and frozen scenario matrix from explicitly **constructed** trace cases. The analyzer may identify presentation matches, repeated selected-choice/outcome patterns, bounded cycle candidates, and observable typed state/outcome changes. It must return `progress_unknown` when required outcome or before/after evidence is absent. It may return `no_progress_supported` only for a declared action-family projection whose typed failure and relevant before/after values are both present and equal, and whose completeness contract is source-audited. A completeness contract is keyed by action-family and version and lists every persisted field required to cover the effects relevant to that classification. The code-audited registry is separate from case input: a fixture cannot declare itself complete by setting a boolean. If source review cannot establish an exhaustive relevant-effect set, do not register that action family; its cases remain `progress_unknown`. Do not infer no progress from a repeated hash, error event, revision increment, or missing event link.
 
 Compare exact packet repeat candidates with typed repeated-failure and bounded-cycle candidates. Exercise threshold parameters 2, 3 and 5 at one logical time and cycle windows 4 and 10 applied decisions as study variables only. Separate one saved request's provider attempts from distinct decisions. The study recommends whether the signal warrants later operator presentation, more evidence, or no alert. It does not select a production threshold.
 
@@ -44,7 +44,7 @@ Compare exact packet repeat candidates with typed repeated-failure and bounded-c
 
 At minimum, declare and test:
 
-1. **Constructed repeated failure:** identical supported packet, same logical time, same owner label, same selected choice, typed failed outcome, and an action-family-relevant before/after projection that is unchanged. Candidate thresholds are observable; only this complete case may classify `no_progress_supported`.
+1. **Constructed repeated failure:** identical supported packet, same logical time, same owner label, same selected choice, typed failed outcome, and an action-family-relevant before/after projection that is unchanged. Candidate thresholds are observable. Only a case bound to a code-audited action-family/version completeness contract with every required field present may classify `no_progress_supported`. If no real runtime action family passes the source audit, no real-family case may receive this classification.
 2. **Constructed repeated presentation with progress:** same packet and choice, but a typed task claim or activity start is recorded. The classification must preserve progress despite presentation identity.
 3. **Constructed time-advanced service retry:** similar choice/outcome across different logical times with a queue timeout/expiry; this must not count as a same-time loop.
 4. **Constructed saved-request provider retry:** multiple provider attempts on one request are attempt counts, not multiple applied decisions or a decision cycle.
@@ -53,6 +53,11 @@ At minimum, declare and test:
 7. **Constructed missing/incomplete outcome:** repeated packet and conflict signal without enough before/after state. It must remain `progress_unknown`, not `no_progress_supported`.
 8. **Constructed unsupported contract:** classify as `incomparable`, never normalize across unknown packet versions.
 9. **Constructed actor separation:** the same presentation/choice by two owners must not form one owner's repeated sequence.
+10. **Constructed incomplete projection:** a repeated failure has one unchanged field but omits another field required by the registered completeness contract; it must remain `progress_unknown`.
+11. **Constructed stale-claim recovery:** retry/reclaim activity on one saved request is separate from a new applied decision. Without a complete action-family projection, report the stale-claim result as unknown even if the provider attempt count rises.
+12. **Constructed benign same-time exchange:** multiple owners make different choices at the same logical time; they must not be joined into a repeated-owner signal.
+13. **Constructed multi-person cycle:** an A-B-A pattern across owners is a cross-owner candidate only; it must not be classified as a single-person loop or `no_progress_supported`.
+14. **Constructed restart/re-analysis:** analyze the same frozen matrix before and after a fresh process, then compare canonical output hashes. Identical output is required; this is analyzer determinism, not simulation restart recovery.
 
 The Run 2 aggregate in the design document is a separate `observed-summary` context row only. It is not an analyzer fixture, ground-truth label, per-person trace or false-positive denominator.
 
@@ -60,7 +65,7 @@ The Run 2 aggregate in the design document is a separate `observed-summary` cont
 
 1. **Exact source audit:** verify the current fingerprint, decision/outcome links and supported action-family fields against this base. If the design's projections cannot be derived from the selected fields, revise the plan before coding; do not guess.
 2. **Independent plan review:** request a fresh read-only GPT-6 Luna review against the exact base, checking false no-progress classifications, scenario coverage, determinism and absence of runtime/DB/provider paths. Resolve all actionable findings before implementation.
-3. **Test-first fixtures:** freeze the constructed matrix and manifest, prove at least the no-progress, progress-observed, missing-evidence and actor-separation tests fail when their evidence boundary is deliberately broken, then restore the mutations.
+3. **Test-first fixtures:** freeze the constructed matrix and manifest. Prove at least the closed-contract no-progress, progress-observed, incomplete-projection, missing-evidence and actor-separation tests fail when their evidence boundary is deliberately broken, then restore the mutations.
 4. **Pure analyzer:** implement only the functions and command listed above. Preserve exact packet semantics except removal of the documented generated request identifier. Keep packet contract versions explicit and unsupported versions incomparable.
 5. **Candidate sweeps:** run thresholds 2/3/5 and windows 4/10 over every frozen case. Report signal candidates, expected-versus-produced classification, detection point, false flags inside this authored matrix, and parameters that cannot distinguish progress. Report no sensitivity/generalization claim.
 6. **Iteration gate:** independently inspect the first output blind to expected labels. If the reviewer finds ambiguous wording, hidden assumptions, outcome misclassification or misleading thresholds, revise schema/rubric/cases and rerun the whole frozen suite with a new manifest revision. Preserve every iteration's diff/output in scratch; do not overwrite prior evidence.
@@ -72,8 +77,8 @@ The Run 2 aggregate in the design document is a separate `observed-summary` cont
 - The analyzer is pure and deterministic and has no runtime integration.
 - Every fixture is visibly labeled `constructed`; the real historical Run 2 aggregate is not misrepresented as a trace.
 - Presentation identity, choice/outcome repetition, and progress classification remain separate outputs.
-- Incomplete evidence stays unknown; unsupported contracts stay incomparable; owner/request separation is preserved.
-- The manifest and emitted results explain all nine required cases and all candidate parameters.
+- `no_progress_supported` requires a code-audited completeness contract and all declared fields. An omitted relevant field stays unknown; unsupported contracts stay incomparable; owner/request separation is preserved.
+- The manifest and emitted results explain all fourteen required cases and all candidate parameters.
 - Test-first mutations demonstrate the key safeguards are reachable and can fail.
 - No DB/run/provider/shared resource was accessed; no generated result receipt is committed.
 - Independent exact-head review is green and required checks pass before merge.
