@@ -40,6 +40,12 @@ If Ollama settings change, restart the Ollama process and Django, then query `/a
 
 The default `JEV_ROUTE` is `openrouter`; hosted fallback credentials can be set as `OPENROUTER_API_KEY`. Select `JEV_ROUTE=typesafe` with `TYPESAFE_API_KEY` for the direct TypeSafe route, or set `JEV_API_KEY` as a shared-key alternative for the selected route. Store keys only in the ignored local `.env` file or process environment, never in Git or the browser. The `/api/decision-providers/` response exposes only the boolean `fallback_ready`, not the key. Confirm it is `true` before a real-provider run that may need fallback; when false, local System One may still answer, but a local rejection or context limit cannot be recovered through hosted Jev.
 
+## Per-run schedules and observation windows
+
+New runs may provide partial `schedule.meal_windows` and `schedule.staff_breaks` overrides in the run-creation API. Omitted entries keep the current normal schedule. Times are integer seconds since midnight; 86,400 means the exclusive 24:00 endpoint. The persisted run contains the fully resolved schedule, which does not change when catalog defaults are updated. The current interface permits meal-window overrides and post-18:00 staff-break overrides only. Meal windows must be ordered, nonoverlapping and covered by on-duty cooks; cook breaks cannot overlap meal service. Bootstrap continues to hand off at 18:00.
+
+For a shifted-dinner observation, include the schedule with the run-creation request and set `observation_end_seconds` to the absolute simulation time where the first interval should stop. For example, dinner 20:00-22:00 with a 23:00 exclusive end uses `72000`, `79200` and `82800`. When the engine reaches the end it persists an end event and pauses. Continuing an ended interval requires an explicit later `observation_end_seconds` or JSON `null` to continue without a cap. Events due exactly at the old end remain pending until that explicit continuation, then run once at their original simulation time. Omitting both fields retains the ordinary schedule and unbounded run.
+
 The local Django development server auto-reloads when Python source changes. Do not edit live application code while a user is actively advancing a run unless the interruption is coordinated: an in-flight UI request can fail with a Vite proxy 502 while Django restarts, even though the saved boundary remains intact. Finish or pause interactive run inspection first, or use an isolated server and database.
 
 ## After an incompatible ruleset or schema change

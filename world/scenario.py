@@ -33,7 +33,8 @@ from world.restaurant_tables import (DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                                      restaurant_table_definitions)
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START, STAFF_SERVICE_COVERAGE_WINDOWS,
                                     INJECTED_RECEPTION_INQUIRY_AT,
-                                    STORM_START, STORM_START_EVENT_KEY, ScenarioName, MEAL_WINDOWS)
+                                    STORM_START, STORM_START_EVENT_KEY, ScenarioName)
+from world.run_schedule import resolve_run_schedule
 
 
 START_TIME = LIVE_START
@@ -241,7 +242,8 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                            meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
                            meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
                            restaurant_table_capacities=DEFAULT_RESTAURANT_TABLE_CAPACITIES,
-                           scenario=STORM_HOTEL_SCENARIO):
+                           scenario=STORM_HOTEL_SCENARIO, schedule=None,
+                           observation_end_seconds=None):
     validate_staff_roster()
     if not MINIMUM_PERSON_COUNT <= person_count <= MAX_PERSON_COUNT:
         raise ValueError(f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_PERSON_COUNT}")
@@ -261,12 +263,18 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
         raise ValueError("provider must be selected from the decision provider catalog")
     meal_slot_capacity = normalize_meal_slot_capacity(meal_slot_capacity)
     meal_preparation_seconds = normalize_meal_preparation_seconds(meal_preparation_seconds)
+    resolved_schedule = resolve_run_schedule(schedule)
+    if (observation_end_seconds is not None
+            and (type(observation_end_seconds) is not int or observation_end_seconds <= LIVE_START)):
+        raise ValueError("observation_end_seconds must be an integer later than the 18:00 live start")
     restaurant_tables = restaurant_table_definitions(restaurant_table_capacities)
     if not isinstance(scenario, str) or scenario not in SCENARIO_NAMES:
         raise ValueError("scenario must be one of the supported storm-hotel variants")
     run = Run.objects.create(scenario=scenario, seed=seed, provider=provider,
                              meal_slot_capacity=meal_slot_capacity,
                              meal_preparation_seconds=meal_preparation_seconds,
+                             schedule=resolved_schedule.model_dump(mode="json"),
+                             observation_end_seconds=observation_end_seconds,
                              simulation_time=START_TIME,
                              bootstrap_ruleset=BOOTSTRAP_RULESET_ID)
     RestaurantTable.objects.bulk_create([
@@ -467,6 +475,8 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
            for origin, destination, duration in edges],
         seed, meal_slot_capacity=meal_slot_capacity,
         meal_preparation_seconds=meal_preparation_seconds,
+        meal_windows=tuple((name.value, (item.start_seconds, item.end_seconds))
+                           for name, item in resolved_schedule.meal_windows.items()),
     )
 
     people_by_code = {}
@@ -522,8 +532,9 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
     for person in people_by_code.values():
         if person.role == Person.Role.GUEST and person.party_code:
             guest_parties[person.party_code].append(person)
-    meal_schedule = {name: {"opens_at_seconds": window[0], "closes_at_seconds": window[1]}
-                     for name, window in MEAL_WINDOWS}
+    meal_schedule = {name.value: {"opens_at_seconds": window.start_seconds,
+                                  "closes_at_seconds": window.end_seconds}
+                     for name, window in resolved_schedule.meal_windows.items()}
     for party_code, members in sorted(guest_parties.items()):
         members.sort(key=lambda person: person.code)
         member_codes = [person.code for person in members]
