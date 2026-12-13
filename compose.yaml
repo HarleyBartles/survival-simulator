@@ -8,7 +8,7 @@ services:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
     ports:
       - '127.0.0.1:${DB_PORT:-33336}:3306'
-    command: ['--skip-log-bin']
+    command: ['--skip-log-bin', '--innodb-use-native-aio=${MYSQL_INNODB_USE_NATIVE_AIO:-ON}']
     volumes:
       - survival_simulator_v2_db:/var/lib/mysql
     healthcheck:
