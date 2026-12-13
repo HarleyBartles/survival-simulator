@@ -2,7 +2,7 @@
 
 **Goal:** Measure current Stage 7 engine, API-read, SQL, memory and serialized-history costs on fresh isolated scripted runs, then compare the bounded results with the earlier Stage 6d.4 baseline without claiming a causal code-only comparison.
 
-**Base:** `main@57919192a570fef00dc04bcb090dfb27ab92991e` (PR #164 merge), including the Stage 7 quiet-progress completion fix, bounded event/person-history APIs, recorded-event playback, repeated-input signal, Stage 1 run schedules/observation windows, and Stage 2 physical bedroom occupancy enforcement. This JIT changes no simulation code.
+**Base:** `main@ba7983be72a73133edfde2a0e7146ef7079b922b` (PR #165 merge), including the Stage 7 quiet-progress completion fix, bounded event/person-history APIs, recorded-event playback, repeated-input signal, Stage 1 run schedules/observation windows, and Stage 2 physical bedroom occupancy enforcement. PR #165 changes documentation only; the runtime source pin for these profiles remains `main@57919192a570fef00dc04bcb090dfb27ab92991e` (PR #164). This JIT changes no simulation code.
 
 ## Execution disposition
 
@@ -80,7 +80,7 @@ The command's SQL execute-wrapper adds observer overhead. Mark all traced timing
 
 ## Gates, custody and stop rules
 
-- Obtain fresh independent exact-head review of this refreshed JIT against `main@57919192a570fef00dc04bcb090dfb27ab92991e` before creating any of the four runs. Review must confirm PR #164's physical bedroom occupancy change is included, Runs 213-215 remain a separate pinned-source group, all four new profiles use fresh run records/output paths, the SQL-family interpretation stays provisional, and the extended profile remains warranted.
+- Obtain fresh independent exact-head review of this refreshed JIT against `main@ba7983be72a73133edfde2a0e7146ef7079b922b` before creating any of the four runs. The review must verify that PR #165 is documentation-only relative to the pinned runtime source and does not alter the four-arm measurement interpretation. Review must confirm PR #164's physical bedroom occupancy change is included, Runs 213-215 remain a separate pinned-source group, all four new profiles use fresh run records/output paths, the SQL-family interpretation stays provisional, and the extended profile remains warranted.
 - Follow the Session Manager's scheduling direction: do not start any profile workload until Stage 1 and Stage 3 windows settle or stop and the manager explicitly opens a resource slot. Then repeat the live card/ledger, process, endpoint and DB preflight immediately before launch. This hold protects wall-time/latency measurements from overlapping host workload; it does not reserve or change shared model state.
 - Recheck the coordination cards and shared resource ledger before starting. Do not inspect or use Stage 1's paused runs or any other session's database. Do not use Ollama, Jev, GPU or provider credentials.
 - Reconfirm the recorded exact worktree/project/database/port above with the managed worktree helper without printing secrets. Confirm that the database is healthy and isolated, the migration graph is fully applied, and the schema is current before any run creation; do not provision, clear or migrate another worktree database.
