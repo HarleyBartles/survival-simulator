@@ -14,7 +14,7 @@
 - The current header `Play` calls the live pulse path, which invokes `/advance/` or `/resolve/`; `Pause playback` is also live simulation auto-advance. There is no historical playback control. Run detail and the map/person panel represent current persisted state.
 - The engine records discrete arrivals such as `person_arrived` with the actual arrival time and location. Event history is not a complete historical world snapshot: it does not establish a full map/person state at every time, and a planned route is not an observed arrival. Do not derive a historical map position, continuous path or missing event from current `Person`/`Activity` rows.
 - The frontend currently has Node's built-in `node:test` pattern in `frontend/src/floorUtils.test.js`; `frontend/package.json` has lint/build scripts but no test script. Use this existing test mechanism without adding a test framework.
-- Coordination as of this JIT: Stage 1 reports no active/planned App.jsx, App.css or frontend-test edit; Stage 2 reports backend-only edits; Stage 3 has a profile source slice in progress and has been asked whether it touches the frontend. Keep this slice UI-only and recheck cards/owners immediately before implementation.
+- Coordination as of implementation start: Stage 1 reports no active/planned App.jsx, App.css or frontend-test edit; Stage 2 reports backend-only edits; Stage 3 confirmed its source slice is limited to settings/provider catalog/readiness/diagnostics, backend tests, `.env.example` and docs, with no frontend files. Recheck cards/owners before any later source overlap or shared-doc update.
 
 ## Intended behavior
 
