@@ -13,6 +13,7 @@ from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, MealSeatW
                          PressureDeferralOption,
                          RoomVisitAccessOption,
                          RoomVisitResponseOption, ReceptionInquiryOption,
+                         StaffRoomOfferOption, StaffAccommodationRequestOption,
                          ReceptionServiceWaitActionName, ReceptionServiceWaitOption,
                          PartyMealCancellationOption, PartyMealProposalOption,
                          PartyMealResponseOption,
@@ -114,6 +115,15 @@ def build_decision_body(packet, model):
             description = ["Reception queue: choose whether to keep waiting for this request or leave.",
                            option.label, f"Eligible because: {option.reason}",
                            "Leaving closes this queue attempt and preserves the unanswered question."]
+        elif isinstance(option, StaffAccommodationRequestOption):
+            description = ["Staff accommodation request: travel to staffed reception to ask about a personal room.",
+                           option.label, f"Eligible because: {option.reason}",
+                           "The engine will check availability after reception serves the request."]
+        elif isinstance(option, StaffRoomOfferOption):
+            action = ("Accept" if option.action.value == "accept" else "Decline")
+            description = [f"Staff room offer: {action} the room {option.room_code} offered to you by reception.",
+                           option.label, f"Eligible because: {option.reason}",
+                           "Only acceptance grants your personal room permission, after an availability recheck."]
         elif isinstance(option, RoomVisitResponseOption):
             description = ["A housekeeping request is waiting at this guest's room.",
                            option.label, f"Eligible because: {option.reason}",

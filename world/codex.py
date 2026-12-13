@@ -6,14 +6,14 @@ from typing import Annotated, Literal
 from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator,
                       model_validator)
 
-from world.knowledge import KnownEvidence, KnownUnderstanding
+from world.knowledge import EvidencePredicate, KnownEvidence, KnownUnderstanding
 from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      MEAL_SLOT_CAPACITY_VALUES, MEAL_WINDOWS, SECONDS_PER_DAY)
 
 
-PREVIOUS_CONTRACT_VERSION = 33
-MIN_SUPPORTED_CONTRACT_VERSION = 32
-CONTRACT_VERSION = 34
+PREVIOUS_CONTRACT_VERSION = 34
+MIN_SUPPORTED_CONTRACT_VERSION = 35
+CONTRACT_VERSION = 35
 CONTRACT_ID = "hotel-person-decision"
 
 DEFAULT_MEAL_SLOT_CAPACITY = 4
@@ -163,6 +163,7 @@ class ScenarioEventName(StrEnum):
     RESTAURANT_MEAL_SERVICE_REOPENED = "restaurant_meal_service_reopened"
     HEAD_CHEF_REPORTED_FOOD_STOCKOUT = "head_chef_reported_food_stockout"
     RECEPTION_INQUIRY_PROMPT = "reception_inquiry_prompt_injected"
+    STAFF_ACCOMMODATION_POLICY_PROVIDED = "staff_accommodation_policy_provided"
 
 
 class NoticeEventName(StrEnum):
@@ -173,6 +174,12 @@ class NoticeEventName(StrEnum):
 
 class ReceptionQuestionName(StrEnum):
     ROAD_STATUS = "road_status"
+    STAFF_ACCOMMODATION = "staff_accommodation"
+
+
+class StaffRoomOfferActionName(StrEnum):
+    ACCEPT = "accept"
+    DECLINE = "decline"
 
 
 class ReceptionInquiryStatusName(StrEnum):
@@ -203,6 +210,12 @@ class ReceptionServiceEventName(StrEnum):
     RESPONSE_DELIVERED = "reception_response_delivered"
     REQUEST_ABANDONED = "reception_request_abandoned"
     REQUEST_TIMED_OUT = "reception_request_timed_out"
+
+
+class StaffAccommodationEventName(StrEnum):
+    ROOM_ACCEPTED = "staff_room_offer_accepted"
+    ROOM_DECLINED = "staff_room_offer_declined"
+    ROOM_UNAVAILABLE = "staff_room_offer_unavailable"
 
 
 class StaffWorkCreationModeName(StrEnum):
@@ -781,6 +794,7 @@ CODEX = {
     "activity_interruption": "The person's currently open activity, including its status, stage and remaining time, when a newly selected eligible action will interrupt it.",
     "activity_outcome_value": "A JSON object with activity_code, outcome (completed, failed, or interrupted), and target_location_code; reason_code is included only when the source event identifies a reason the owner experienced. A meal-seat patience expiry also includes the elapsed wait in wait_duration_seconds and the originating service_window_code.",
     "sleep": "A guest activity in the guest's assigned bedroom that lasts a seeded 6-9 simulated hours, restores fatigue at 0.072 per hour, and is not interrupted by ordinary need thresholds.",
+    "staff_accommodation_outcome": "This staff member's own reception offer response and resulting room availability or exclusive run-long bedroom allocation.",
     "meal_seat_patience_expired": "This person's bounded wait for a meal seat ended before a seat opened. The wait did not create a meal order or satisfy hunger; its duration and service window come from the source event.",
     "room_visit_request": "A time-bounded housekeeping request to enter a named guest room for a stated purpose; it is delivered only to its requester and each actual occupant and does not imply permission or establish occupancy.",
     "room_visit_response": "This person's private allow, refuse, or ignore choice for a delivered room-entry request; silence or an unanswered timeout is not a response and reveals no other occupant's choice.",
@@ -819,6 +833,8 @@ CODEX = {
     "may_precede_due_work": "A typed activity policy allowing one bounded pressure or safety action to happen before already-due shift work; the worker is reconsidered at that activity's expected completion.",
     "staff_work_demand": "A person-scoped aggregate of queued orders and current cook-slot capacity, including oldest wait age and preparation time; it contains no diner identities or private need values.",
     "reception_inquiry": "A guest-owned unresolved question that can ground asking reception; the provider sees the question and reason, not the answer or other guests' requests.",
+    "staff_accommodation_policy": "You were told that staffed reception can arrange a personal staff bedroom; this does not tell you which rooms are available.",
+    "staff_room_offer": "A room personally offered to this staff member by reception; the offer does not grant access until accepted and current eligibility is rechecked.",
     "reception_service_request": "One durable queue attempt for a reception inquiry; leaving or timing out closes the attempt but leaves the question unresolved until a reply is delivered.",
     "reception_queue_observation": "A requester's own snapshot of visible reception busyness and people ahead; it does not reveal identities, private state, or later queue changes.",
     "reception_wait": "A purposeful wait for this person's own reception request, bounded by a patience deadline and distinct from meal-seat waiting.",
@@ -897,8 +913,10 @@ ACTIVITY_DEFINITIONS = {
                                            effect={},
                                            ongoing_effects_per_hour={PressureName.FATIGUE: -0.072},
                                            verb="Sleep",
-                                           eligible_contexts=[ActivityContextEligibility(
-                                               role="guest", settings=[SettingName.PRIVATE])],
+                                           eligible_contexts=[
+                                               ActivityContextEligibility(role="guest", settings=[SettingName.PRIVATE]),
+                                               ActivityContextEligibility(role="staff", settings=[SettingName.PRIVATE]),
+                                           ],
                                            local_label="Sleep here", remote_label="Sleep at {location}"),
     ActivityName.WATCH_TV: ActivityDefinition(pressure=PressureName.RECREATION, duration_seconds=1_800,
                                               effect={PressureName.RECREATION: -0.3}, verb="Watch TV",
@@ -1083,6 +1101,17 @@ def staff_duty_context(schedule_code: StaffScheduleName | str, simulation_time: 
     return schedule, duty_state, remaining
 
 
+def next_staff_shift_start(schedule_code: StaffScheduleName | str, simulation_time: int) -> int:
+    """Return the next scheduled shift start after this simulation instant."""
+    schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(schedule_code)]
+    shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
+    day_start = simulation_time - simulation_time % SECONDS_PER_DAY
+    today_start = day_start + shift.start_seconds
+    if simulation_time < today_start:
+        return today_start
+    return today_start + SECONDS_PER_DAY
+
+
 def staff_work_fits_shift(schedule_code: StaffScheduleName | str, simulation_time: int,
                           travel_seconds: int, service_seconds: int):
     """Whether a new task can be reached and completed before this shift ends."""
@@ -1187,6 +1216,7 @@ class PersonState(TypedModel):
     gender: Literal["female", "male", "nonbinary"]
     conditions: dict[str, StrictBool] = Field(default_factory=dict)
     location_id: str
+    personal_room_code: str | None = None
     known_location_codes: list[str] = Field(default_factory=list)
     needs: dict[str, NormalizedScalar]
     traits: dict[str, NormalizedScalar]
@@ -1299,6 +1329,7 @@ def reception_wait_seconds(patience, policy=RECEPTION_WAIT_POLICY):
 class ReceptionServiceWaitContext(TypedModel):
     request_id: str
     owner_id: str
+    question_code: ReceptionQuestionName
     queued_at: StrictInt = Field(ge=0)
     observed_busy: StrictBool
     observed_queue_ahead: StrictInt = Field(ge=0)
@@ -1582,6 +1613,35 @@ class ReceptionInquiryNeedContext(TypedModel):
     reason: str = "You still need the latest road report."
 
 
+class StaffRoomOfferContext(TypedModel):
+    offer_id: str
+    owner_id: str
+    room_code: str
+
+
+class StaffRoomOfferOption(TypedModel):
+    id: str
+    kind: Literal["staff_room_offer"]
+    offer_id: str
+    action: StaffRoomOfferActionName
+    room_code: str
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[0] = 0
+
+
+class StaffAccommodationRequestOption(TypedModel):
+    id: str
+    kind: Literal["staff_accommodation_request"]
+    action: Literal["ask"] = "ask"
+    target_location_id: Literal["reception"] = "reception"
+    target_location_name: str
+    interrupts_activity: "ActivityInterruptionContext | None" = None
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[0] = 0
+
+
 class ReceptionInquiryOption(TypedModel):
     id: str
     kind: Literal["reception_inquiry"]
@@ -1609,6 +1669,7 @@ class DecisionPacket(TypedModel):
     meal_seat_wait: MealSeatWaitContext | None = None
     reception_inquiry_need: ReceptionInquiryNeedContext | None = None
     reception_service_wait: ReceptionServiceWaitContext | None = None
+    staff_room_offer: StaffRoomOfferContext | None = None
     direct_reports: list[StaffDirectReportContext] = Field(default_factory=list, max_length=20)
     pressure_definitions: dict[PressureName, PressureDefinition]
     pressure_deferral_policy: PressureDeferralPolicy
@@ -1629,7 +1690,8 @@ class DecisionPacket(TypedModel):
     options: list[DecisionOption | PressureDeferralOption | MealSeatWaitOption | NoticeReadOption |
                   StaffWorkOption | StaffTaskOfferOption | RoomVisitResponseOption | RoomVisitAccessOption |
                   PartyMealProposalOption | PartyMealResponseOption | PartyMealCancellationOption |
-                  ReceptionInquiryOption | ReceptionServiceWaitOption] = Field(
+                  ReceptionInquiryOption | ReceptionServiceWaitOption | StaffRoomOfferOption |
+                  StaffAccommodationRequestOption] = Field(
         min_length=1, max_length=255,
     )
 
@@ -1719,6 +1781,28 @@ class DecisionPacket(TypedModel):
             if isinstance(option, RoomVisitResponseOption):
                 if self.person.role != "guest" or option.request_id not in visit_request_ids:
                     raise ValueError("room visit responses require this guest's own pending request")
+                continue
+            if isinstance(option, StaffAccommodationRequestOption):
+                policy_known = any(
+                    item.predicate == EvidencePredicate.STAFF_ACCOMMODATION_POLICY.value
+                    and item.subject_id == "hotel" for item in self.known_evidence
+                )
+                if (self.person.role != "staff" or self.person.staff_profile is None
+                        or self.person.staff_profile.duty_state != StaffDutyStateName.OFF_SHIFT
+                        or self.person.personal_room_code is not None or not policy_known
+                        or self.staff_room_offer is not None
+                        or self.person.needs.get(PressureName.FATIGUE.value, 0)
+                        < self.pressure_definitions[PressureName.FATIGUE].offers_at
+                        or option.interrupts_activity != expected_interruption):
+                    raise ValueError("staff accommodation request must match this person's fatigue, duty, room, "
+                                     "policy knowledge and current activity")
+                continue
+            if isinstance(option, StaffRoomOfferOption):
+                context = self.staff_room_offer
+                if (self.person.role != "staff" or context is None
+                        or context.owner_id != self.person.id
+                        or option.offer_id != context.offer_id or option.room_code != context.room_code):
+                    raise ValueError("staff room responses must match this person's current offer")
                 continue
             if isinstance(option, StaffWorkOption):
                 definition = self.staff_work_definitions.get(option.task_code)
@@ -1825,7 +1909,13 @@ class DecisionPacket(TypedModel):
                 continue
             if isinstance(option, ReceptionServiceWaitOption):
                 wait = self.reception_service_wait
-                if (self.person.role != "guest" or wait is None
+                eligible_role = (self.person.role == "guest"
+                                 and wait is not None
+                                 and wait.question_code == ReceptionQuestionName.ROAD_STATUS) or (
+                                     self.person.role == "staff"
+                                     and wait is not None
+                                     and wait.question_code == ReceptionQuestionName.STAFF_ACCOMMODATION)
+                if (not eligible_role or wait is None
                         or wait.owner_id != self.person.id
                         or option.request_id != wait.request_id):
                     raise ValueError("reception waiting choices require this guest's own queued request")

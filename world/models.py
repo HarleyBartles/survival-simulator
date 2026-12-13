@@ -135,6 +135,53 @@ class RestaurantTableClaim(models.Model):
         ]
 
 
+class StaffRoomAllocation(models.Model):
+    """A run-long personal bedroom grant for one staff member."""
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="staff_room_allocations")
+    person = models.ForeignKey("Person", on_delete=models.PROTECT, related_name="room_allocations")
+    room = models.ForeignKey("Location", on_delete=models.PROTECT, related_name="staff_allocations")
+    allocated_at = models.PositiveBigIntegerField()
+    causal_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT,
+                                     related_name="staff_room_allocations")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "person"], name="unique_run_staff_room_owner"),
+            models.UniqueConstraint(fields=["run", "room"], name="unique_run_staff_room_location"),
+        ]
+
+
+class StaffRoomOffer(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        ACCEPTED = "accepted", "Accepted"
+        DECLINED = "declined", "Declined"
+        UNAVAILABLE = "unavailable", "Unavailable"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="staff_room_offers")
+    code = models.CharField(max_length=140)
+    request = models.OneToOneField("ReceptionServiceRequest", on_delete=models.PROTECT,
+                                   related_name="staff_room_offer")
+    owner = models.ForeignKey("Person", on_delete=models.PROTECT, related_name="staff_room_offers")
+    room = models.ForeignKey("Location", on_delete=models.PROTECT, related_name="staff_room_offers")
+    offered_at = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    responded_at = models.PositiveBigIntegerField(null=True, blank=True)
+    causal_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT,
+                                     related_name="staff_room_offers")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_staff_room_offer_code"),
+            models.CheckConstraint(
+                condition=(Q(status="pending", responded_at__isnull=True)
+                           | Q(status__in=["accepted", "declined", "unavailable"],
+                               responded_at__isnull=False)),
+                name="staff_room_offer_response_matches_status",
+            ),
+        ]
+
+
 class Connection(models.Model):
     run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="connections")
     origin = models.ForeignKey(Location, on_delete=models.CASCADE, related_name="outgoing")

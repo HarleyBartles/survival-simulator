@@ -2,10 +2,10 @@
 
 **Roadmap:** Stage 2, first implementation slice (staff accommodation and sleep/wake).
 **Branch:** `codex/stage2-staff-accommodation`.
-**Base:** `main@7af92928f2d4547bc2d1d9a64d8630bbc2a6151f`.
+**Initial base:** `main@7af92928f2d4547bc2d1d9a64d8630bbc2a6151f`; refresh target is current `origin/main@4a8258e8f38ed6b1ca478e4c1e55a7490d8baac7`.
 **Design:** [Hotel accommodation, sleep and management coverage](../../../docs/v2/hotel-accommodation-sleep-and-coverage.md).
 **Governing constraints:** [V2 invariants](../../../docs/v2/simulation-invariants.md), [feature map](../../../docs/v2/feature-map.md), [roadmap](../../../docs/v2/roadmap.md), ADR-0009, ADR-0010, ADR-0015, ADR-0025, ADR-0030, ADR-0035, ADR-0036, ADR-0037 and ADR-0038.
-**Coordination:** Session 1 owns Stage 1 PR #121 (`codex/dinner-table-mix-study-plan`), current head `9ea9a17a469c24b2fb29eb0cd7242ea562512e60` on base `main@7af92928f2d4547bc2d1d9a64d8630bbc2a6151f`. Its current diff changes `world/engine.py` in `advance_to_next_boundary`; `world/models.py` restaurant table/claim fields; and `world/services.py` in `_snapshot`, `_ensure_meal_work` and `advance_run`. The exact PR head and these hunk boundaries were rechecked before implementation. Do not edit the Stage 1 branch, run artifacts or databases. Coordinate before any Stage 2 edit to these shared files/functions outside staff accommodation/sleep blocks. Refresh and independently review the implementation after a Stage 1 merge if overlapping hunks exist.
+**Coordination:** Session 1 owns Stage 1 PR #121 (`codex/dinner-table-mix-study-plan`), current head `96a3ffe99e6fc619502b2bad245a3e19db8b62d5` on base `main@7af92928f2d4547bc2d1d9a64d8630bbc2a6151f`, still draft and unmerged. Its current diff changes `world/engine.py` in `advance_to_next_boundary`; `world/models.py` restaurant table/claim fields; and `world/services.py` in `_snapshot`, `_ensure_meal_work` and `advance_run`. The exact PR head and these hunk boundaries were rechecked before implementation. Do not edit the Stage 1 branch, run artifacts or databases. Coordinate before any Stage 2 edit to these shared files/functions outside staff accommodation/sleep blocks. Refresh and independently review the implementation after a Stage 1 merge if overlapping hunks exist.
 
 ## Goal and bounded exit
 
@@ -74,8 +74,8 @@ Update Stage 2's status to show this slice accurately, not all of Stage 2 comple
 - [x] Confirm sleep is offered only off shift and only if its frozen duration ends strictly before the next scheduled shift; suppress on-shift, break and shift-overlap cases. Current 06:00-18:00 / 18:00-06:00 shifts provide bounded off-duty periods, and schedule remains a boundary rather than a wake stimulus.
 - [x] Fresh independent JIT review passed these exact scope refinements. Reviewer found the knowledge source, run-persistent allocation boundary and sleep/shift rule grounded and bounded; external wake remains unfinished absent a real stimulus. No tests/services/databases used for plan review.
 - [x] Resolve wake-stimulus scope with Session 1: no generic shift alarm; use only an already-modeled attributable stimulus or keep external wake delivery visibly unfinished.
-- [ ] Record any accepted architecture decision and model contracts before code changes.
-- [ ] Implement only after reviewed plan; preserve Stage 1 artifacts and coordinate if files/hunks overlap.
-- [ ] Add falsifiable behavior and negative/reachability tests; perform required mutation proofs.
-- [ ] Update feature map and keep later Stage 2 work visible on roadmap.
-- [ ] Validate final head, obtain fresh independent exact-head review and green required checks.
+- [x] Record the accepted staff allocation/sleep contract in ADR-0042 and align ADR-0035/0036, the design, roadmap and feature map.
+- [x] Implement the reviewed staff accommodation and sleep scope in the isolated Stage 2 worktree; Stage 1 code, run artifacts and databases remain untouched.
+- [ ] Finish missing outcome tests for no-room/refusal and stale offer; positive eligibility/reachability/service/allocation/sleep coverage is present, and the missing-policy negative test failed under a behavior-breaking mutation.
+- [x] Update the feature map and keep later Stage 2 work visible on roadmap.
+- [ ] Refresh from current main while preserving Stage 1 and Stage 7b.2 hunks; then validate final head, obtain fresh independent exact-head review and green required checks.

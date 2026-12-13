@@ -1,6 +1,6 @@
 # ADR-0035: Restrict personal use of bedrooms to assigned guests
 
-- Status: Accepted
+- Status: Accepted; staff personal use amended by [ADR-0042](0042-exclusive-staff-room-allocation-and-sleep.md)
 - Date: 2026-12-11
 - Supersedes: None
 - Amends: [ADR-0009](0009-separate-room-knowledge-and-entry-permission.md)

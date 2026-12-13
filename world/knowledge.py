@@ -30,6 +30,8 @@ class EvidencePredicate(StrEnum):
     PARTY_MEAL_RESPONSE = "party_meal_response"
     PARTY_MEAL_PLAN_OPENING = "party_meal_plan_opening"
     PARTY_MEAL_PLAN_CANCELLATION = "party_meal_plan_cancellation"
+    STAFF_ACCOMMODATION_POLICY = "staff_accommodation_policy"
+    STAFF_ACCOMMODATION_OUTCOME = "staff_accommodation_outcome"
 
 
 class ActivityExperienceOutcome(StrEnum):

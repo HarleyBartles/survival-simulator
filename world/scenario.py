@@ -12,6 +12,7 @@ from faker import Faker
 
 from world.bootstrap import EVENT as BOOTSTRAP_EVENT, simulate_bootstrap_day
 from world.codex import (ActivityName, DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
+                         ScenarioEventName,
                          StaffDutyStateName, StaffJobName, StaffScheduleName, StaffShiftName,
                          PartyMealEventName,
                          TraitName,
@@ -552,6 +553,27 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
 
     manager = people_by_code["staff-manager"]
     staff = [person for person in people_by_code.values() if person.role == Person.Role.STAFF and person != manager]
+    accommodation_policy_key = "staff-accommodation-policy"
+    event_specs.append({
+        "key": accommodation_policy_key, "time": START_TIME, "priority": 7,
+        "kind": ScenarioEventName.STAFF_ACCOMMODATION_POLICY_PROVIDED.value,
+        "actors": sorted(person.code for person in people_by_code.values()
+                          if person.role == Person.Role.STAFF),
+        "location": None,
+        "payload": {"service": "staff_accommodation", "location_code": "reception",
+                    "source": "hotel_staff_accommodation_policy"},
+    })
+    for person in people_by_code.values():
+        if person.role == Person.Role.STAFF:
+            evidence_specs.append({
+                "event_key": accommodation_policy_key, "owner": person,
+                "subject_kind": "world", "subject_code": "hotel",
+                "predicate": EvidencePredicate.STAFF_ACCOMMODATION_POLICY.value,
+                "value": {"service": "staff_accommodation", "location_code": "reception"},
+                "kind": EvidenceKind.REPORTED.value,
+                "source": "hotel_staff_accommodation_policy",
+                "learned_at": START_TIME, "effective_at": START_TIME,
+            })
     task_specs = []
     for template_code, definition in STAFF_WORK_DEFINITIONS.items():
         if definition.creation_mode == StaffWorkCreationModeName.DEMAND_DRIVEN:

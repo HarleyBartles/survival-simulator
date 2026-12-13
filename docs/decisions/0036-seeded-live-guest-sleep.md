@@ -1,6 +1,6 @@
 # ADR-0036: Model live guest sleep as a seeded sustained activity
 
-- Status: Accepted
+- Status: Accepted; staff sleep application amended by [ADR-0042](0042-exclusive-staff-room-allocation-and-sleep.md)
 - Date: 2026-12-11
 - Supersedes: None
 - Amends: [ADR-0022](0022-record-engine-owned-activity-outcomes.md)

@@ -60,6 +60,7 @@ def test_new_environment_generates_private_credentials_and_distinct_ports(
     assert values["OPENROUTER_API_KEY"] == ""
     assert values["TYPESAFE_API_KEY"] == ""
     assert values["JEV_API_KEY"] == ""
+    assert values["MYSQL_INNODB_USE_NATIVE_AIO"] == "OFF"
     assert [manifest[key] for key in ("database_port", "django_port", "vite_port")] == [
         43101,
         43102,
@@ -266,7 +267,7 @@ def test_compose_and_migrations_ignore_conflicting_ambient_database_settings(
     lifecycle.setup_worktree(root)
     generated = lifecycle._parse_env(root / ".env")
 
-    assert len(child_environments) == 2
+    assert len(child_environments) == 5
     for child in child_environments:
         for key in (
             "DB_NAME",
@@ -278,7 +279,79 @@ def test_compose_and_migrations_ignore_conflicting_ambient_database_settings(
         ):
             assert child[key] == generated[key]
         assert child["COMPOSE_PROJECT_NAME"] == generated["COMPOSE_PROJECT_NAME"]
+        assert child["MYSQL_INNODB_USE_NATIVE_AIO"] == "OFF"
         assert "DJANGO_SETTINGS_MODULE" not in child
+
+
+def test_failed_first_setup_removes_only_its_incomplete_project_and_volume(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, identity = worktree
+    python = lifecycle._venv_python(root)
+    python.parent.mkdir(parents=True)
+    python.touch()
+    calls: list[tuple[str, ...]] = []
+
+    def compose(_root: Path, manifest: dict[str, object], *args: str) -> CompletedProcess[str]:
+        assert manifest["compose_project_name"] == identity["compose_project_name"]
+        calls.append(args)
+        return CompletedProcess(args, 0, "", "")
+
+    def run(args, _cwd, timeout=None, env=None):
+        if args[:3] == ["docker", "volume", "ls"]:
+            return CompletedProcess(args, 0, "", "")
+        raise AssertionError("migration must not run after database readiness fails")
+
+    monkeypatch.setattr(lifecycle, "_compose", compose)
+    monkeypatch.setattr(lifecycle, "_wait_for_database", Mock(side_effect=lifecycle.WorktreeEnvironmentError(
+        "database startup failed"
+    )))
+    monkeypatch.setattr(lifecycle, "_run", run)
+
+    with pytest.raises(lifecycle.WorktreeEnvironmentError, match="database startup failed"):
+        lifecycle.setup_worktree(root)
+
+    assert calls == [
+        ("up", "-d", "db"),
+        ("down", "--volumes", "--remove-orphans"),
+        ("ps", "-aq"),
+    ]
+    marker = json.loads((root / ".worktree-local.json").read_text(encoding="utf-8"))
+    assert marker["setup_state"] == "starting"
+    assert (root / ".env").is_file()
+
+
+def test_retry_cleans_a_stale_incomplete_project_before_starting_it_again(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, identity = worktree
+    lifecycle._new_environment(root, lifecycle._identity(root))
+    python = lifecycle._venv_python(root)
+    python.parent.mkdir(parents=True)
+    python.touch()
+    calls: list[tuple[str, ...]] = []
+
+    def compose(_root: Path, actual: dict[str, object], *args: str) -> CompletedProcess[str]:
+        assert actual["compose_project_name"] == identity["compose_project_name"]
+        calls.append(args)
+        return CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(lifecycle, "_compose", compose)
+    monkeypatch.setattr(lifecycle, "_wait_for_database", lambda *_: None)
+    monkeypatch.setattr(
+        lifecycle,
+        "_run",
+        lambda args, _cwd, timeout=None, env=None: CompletedProcess(args, 0, "", ""),
+    )
+
+    lifecycle.setup_worktree(root)
+
+    assert calls[:3] == [
+        ("down", "--volumes", "--remove-orphans"),
+        ("ps", "-aq"),
+        ("up", "-d", "db"),
+    ]
+    assert json.loads((root / ".worktree-local.json").read_text(encoding="utf-8"))["setup_state"] == "ready"
 
 
 def test_setup_reallocates_colliding_database_port_and_preserves_project_volume(
@@ -327,7 +400,8 @@ def test_setup_reallocates_colliding_database_port_and_preserves_project_volume(
     assert manifest["database_port"] == 43104
     assert env["DB_PORT"] == "43104"
     assert observed_manifest == [
-        {**identity, "database_port": 43104, "django_port": 43102, "vite_port": 43103}
+        {**identity, "database_port": 43104, "django_port": 43102, "vite_port": 43103,
+         "setup_state": "starting"}
     ]
     assert ("down", "--remove-orphans") in calls
     assert all("--volumes" not in call for call in calls)
