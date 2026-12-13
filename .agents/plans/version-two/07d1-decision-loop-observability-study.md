@@ -61,7 +61,7 @@ At minimum, declare and test:
 12. **Constructed benign same-time exchange:** multiple owners make different choices at the same logical time; they must not be joined into a repeated-owner signal.
 13. **Constructed multi-person cycle:** an A-B-A pattern across owners is a cross-owner candidate only; it must not be classified as a single-person loop or `no_progress_supported`.
 14. **Constructed restart/re-analysis:** analyze the same frozen matrix before and after a fresh process, then compare canonical output hashes. Identical output is required; this is analyzer determinism, not simulation restart recovery.
-15. **Constructed threshold ladder:** one owner repeats a same-time exact packet and typed failure at least five times. Assert the first candidate appears at 2, the next at 3, and the fifth at 5 for both exact-presentation and typed-failure signals.
+15. **Constructed threshold ladder:** one owner has at least five same-time decision occurrences with the same exact packet and typed failure, counting the first occurrence toward the total. Assert the candidate first appears at occurrence 2, the next at occurrence 3, and the fifth at occurrence 5 for both exact-presentation and typed-failure signals.
 16. **Constructed long cycle:** one owner's situation returns after four intervening applied decisions. The cycle must be absent from the four-decision window and present in the ten-decision window.
 
 The Run 2 aggregate in the design document is a separate `observed-summary` context row only. It is not an analyzer fixture, ground-truth label, per-person trace or false-positive denominator.
