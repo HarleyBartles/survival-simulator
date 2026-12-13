@@ -6,7 +6,7 @@ The active application is v2, built on SimPy, Django, MySQL and React. V1 remain
 
 This is an unauthenticated local development application. Keep both web services bound to loopback. Do not expose them to a LAN or the public internet.
 
-The standard single-checkout setup below is unchanged. New linked worktrees can use the repository command bus (`tools/run.py`) to create a private Python environment, fresh ignored `.env`, isolated MySQL Compose project and migrations. Once the generic Marketplace worktree helper's lifecycle hooks are available, it invokes these capabilities during create/remove; provider credentials are deliberately not copied from another checkout.
+The standard single-checkout setup below is unchanged. The generic Marketplace worktree helper invokes the repository command bus (`tools/run.py`) to create a linked worktree's private Python environment, fresh ignored `.env`, isolated MySQL Compose project and migrations. Before Git removes a worktree, the helper checks and removes only its verified Compose resources; provider credentials are deliberately not copied from another checkout.
 
 1. Create an environment file and replace every placeholder with local values:
 
