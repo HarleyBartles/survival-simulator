@@ -413,10 +413,10 @@ def schedule_provider_fallback_diagnostic(packet, evidence, answer=None):
             for item in attempts):
         return
     try:
+        _ensure_provider_fallback_diagnostic_worker()
         entry = _diagnostic_entry(packet, evidence, answer)
         if entry is None:
             return
-        _ensure_provider_fallback_diagnostic_worker()
         _diagnostic_queue.put_nowait(entry)
     except queue.Full:
         _diagnostic_warning_pending.set()
