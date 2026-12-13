@@ -20,7 +20,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          PartyMealCancellationOption, PartyMealInvitationContext,
                          PartyMealProposalOption, PartyMealResponseOption,
                          RoomVisitAccessActionName,
-                         StaffWorkName)
+                         StaffWorkName, StaffRoomReleaseOption)
 from world.decision import (DecisionError, JevProvider, ScriptedProvider, SystemOneProvider,
                             SystemOneWithJevFallback, build_decision_body, provider_for)
 from world.provider_catalog import DecisionProviderCode, ProviderAttemptOutcome
@@ -159,6 +159,90 @@ def httpx_transport(handler):
 
 
 class DecisionProviderTests(SimpleTestCase):
+    def _staff_room_release_packet(self, *, contract_version=CONTRACT_VERSION, grant_sequence=17):
+        raw = task_packet().model_dump(mode="json")
+        raw["contract_version"] = contract_version
+        raw["person"].update({
+            "location_id": "lobby",
+            "personal_room_code": "staff-bedroom",
+            "personal_room_allocation_event_sequence": grant_sequence,
+            "is_asleep": False,
+            "needs": {"hunger": 0.1, "thirst": 0.1, "fatigue": 0.2, "recreation": 0.1, "danger": 0},
+            "staff_profile": {
+                "job_code": "cook", "title": "Cook", "department": "kitchen",
+                "reports_to": {"id": "staff-head-chef", "name": "Taylor Chef", "job_code": "head_chef"},
+                "schedule_code": "overnight_cook_early", "shift_code": "overnight",
+                "duty_state": "off_shift", "remaining_shift_seconds": 0,
+            },
+        })
+        raw["options"] = [{
+            "id": "staff-room-release:staff-cook:64800", "kind": "staff_room_release",
+            "room_code": "staff-bedroom", "allocation_event_sequence": 17,
+            "reason": "You are rested and outside your personal room.",
+            "label": "Release your staff room", "estimated_duration_seconds": 0,
+        }]
+        return raw
+
+    def test_room_release_contract_requires_current_generation_and_version_36(self):
+        for label, edits in (
+            ("wrong generation", {"person_sequence": 18}),
+            ("previous contract", {"contract_version": PREVIOUS_CONTRACT_VERSION}),
+        ):
+            with self.subTest(label=label):
+                raw = self._staff_room_release_packet()
+                if "person_sequence" in edits:
+                    raw["person"]["personal_room_allocation_event_sequence"] = edits["person_sequence"]
+                if "contract_version" in edits:
+                    raw["contract_version"] = edits["contract_version"]
+
+                with self.assertRaises(ValidationError):
+                    DecisionPacket.model_validate(raw)
+
+    def test_room_release_frozen_packet_round_trip_keeps_option_generation(self):
+        original = DecisionPacket.model_validate(self._staff_room_release_packet())
+
+        restored = DecisionPacket.model_validate(original.model_dump(mode="json"))
+
+        self.assertIsNone(restored.person.personal_room_allocation_event_sequence)
+        self.assertEqual(restored.options[0].allocation_event_sequence, 17)
+
+    def test_room_release_packet_rejects_sleeping_inside_or_tired_owner(self):
+        invalid_states = (
+            ("asleep", {"is_asleep": True}),
+            ("inside room", {"location_id": "staff-bedroom"}),
+            ("fatigue at threshold", {"needs": {
+                "hunger": 0.1, "thirst": 0.1, "fatigue": 0.45, "recreation": 0.1, "danger": 0,
+            }}),
+        )
+        for label, changes in invalid_states:
+            with self.subTest(label=label):
+                raw = self._staff_room_release_packet()
+                raw["person"].update(changes)
+
+                with self.assertRaises(ValidationError):
+                    DecisionPacket.model_validate(raw)
+
+    def test_room_release_generation_is_internal_and_not_sent_to_provider(self):
+        typed = DecisionPacket.model_validate(self._staff_room_release_packet())
+        option = typed.options[0]
+
+        body, criteria = build_decision_body(typed, "d1:3b")
+
+        serialized_person = body["state"]["person"]
+        self.assertNotIn("personal_room_allocation_event_sequence", serialized_person)
+        self.assertNotIn("is_asleep", serialized_person)
+        self.assertNotIn(str(option.allocation_event_sequence), criteria[option.id])
+        self.assertIn("release the exclusive room", criteria[option.id])
+        self.assertIn("release a personal staff room", body["questions"]["request-1"]["instructions"])
+
+    def test_supported_contract_35_packets_remain_accepted_without_release_option(self):
+        raw = task_packet().model_dump(mode="json")
+        raw["contract_version"] = PREVIOUS_CONTRACT_VERSION
+
+        typed = DecisionPacket.model_validate(raw)
+
+        self.assertEqual(typed.contract_version, PREVIOUS_CONTRACT_VERSION)
+
     def test_meal_wait_criteria_explain_patience_scale_and_bounded_wait_policy(self):
         typed = meal_seat_wait_packet()
 

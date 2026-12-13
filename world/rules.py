@@ -17,6 +17,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          NoticeReadOption, NoticeReadReasonName, MealWindowName,
                          ReceptionServiceWaitContext, ReceptionServiceWaitOption,
                          StaffRoomOfferContext, StaffRoomOfferOption, StaffRoomOfferActionName,
+                         StaffRoomReleaseOption,
                          StaffAccommodationRequestOption, next_staff_shift_start,
                          ReceptionServiceWaitActionName,
                          PartyMealActionName, PartyMealInvitationStatusName,
@@ -196,6 +197,22 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                 reason="You may decline this room and keep your current accommodation.",
                 label="Decline the offered staff room", estimated_duration_seconds=0,
             ),
+        ))
+    if (person.role == "staff" and person.staff_profile is not None
+            and person.personal_room_code is not None
+            and person.personal_room_allocation_event_sequence is not None
+            and not person.is_asleep
+            and person.location_id != person.personal_room_code
+            and person.needs.get(PressureName.FATIGUE.value, 0)
+            < PRESSURE_DEFINITIONS[PressureName.FATIGUE].offers_at):
+        options.append(StaffRoomReleaseOption(
+            id=f"staff-room-release:{person.id}:{simulation_time}",
+            kind="staff_room_release", room_code=person.personal_room_code,
+            allocation_event_sequence=person.personal_room_allocation_event_sequence,
+            reason=("You are awake and outside your personal staff room, and your fatigue is below the sleep "
+                    "threshold. You can keep it reserved or release it; getting a room again later requires "
+                    "another reception request."),
+            label="Release your staff room", estimated_duration_seconds=0,
         ))
     if (inquiry_need is not None and person.role == "guest"
             and inquiry_need.owner_id == person.id

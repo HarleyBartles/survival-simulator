@@ -47,6 +47,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          NOTICE_CLAIM_BUNDLES, NOTICE_CLAIM_TEXT, NoticeEventName,
                          ReceptionInquiryOption, ReceptionServiceEventName,
                          StaffAccommodationRequestOption, StaffRoomOfferOption,
+                         StaffRoomReleaseOption,
                          StaffRoomOfferActionName, StaffRoomOfferContext, StaffAccommodationEventName,
                          PartyMealActionName, PartyMealInvitationStatusName,
                          PartyMealPlanStatusName, PartyMealProposalOption,
@@ -131,16 +132,25 @@ def clock_label(simulation_time):
 
 
 def _person_state(person, activity=None, simulation_time=LIVE_START, run_schedule=None):
-    personal_room_code = (StaffRoomAllocation.objects.filter(
+    personal_room = (StaffRoomAllocation.objects.filter(
         run_id=person.run_id, person=person,
-    ).values_list("room__code", flat=True).first() if person.role == Person.Role.STAFF else None)
+    ).select_related("room", "causal_event").first() if person.role == Person.Role.STAFF else None)
+    current_sleep = bool(
+        activity is not None
+        and activity.kind == ActivityKindName.PERSONAL_ACTIVITY.value
+        and activity.activity_code == ActivityName.SLEEP.value
+        and activity.status == Activity.Status.RUNNING
+    )
     return PersonState(
         id=person.code, name=person.name, role=person.role,
         staff_profile=_staff_profile(person, simulation_time, run_schedule),
         party_code=person.party_code or None, age=person.age, gender=person.gender,
         conditions=person.conditions,
         location_id=person.location.code,
-        personal_room_code=personal_room_code,
+        personal_room_code=personal_room.room.code if personal_room is not None else None,
+        personal_room_allocation_event_sequence=(
+            personal_room.causal_event.sequence if personal_room is not None else None),
+        is_asleep=current_sleep,
         known_location_codes=person.known_location_codes,
         needs={pressure: float(getattr(person, field)) for field, pressure in NEED_MODEL_FIELDS.items()},
         traits={key: float(value) for key, value in person.traits.items()},
@@ -2881,6 +2891,46 @@ def _apply_boundary(boundary_id):
                 option_payload.update({"offer_id": offer.code,
                                        "staff_room_action": selected.action.value,
                                        "outcome": outcome})
+            elif isinstance(selected, StaffRoomReleaseOption):
+                owner = Person.objects.select_for_update().select_related("location").get(
+                    pk=person.pk, run=run,
+                )
+                grant = StaffRoomAllocation.objects.select_for_update().select_related(
+                    "room", "causal_event",
+                ).filter(run=run, person=owner).first()
+                active_sleep = Activity.objects.select_for_update().filter(
+                    run=run, person=owner, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+                    activity_code=ActivityName.SLEEP.value, status=Activity.Status.RUNNING,
+                ).exists()
+                if (owner.role != Person.Role.STAFF or grant is None
+                        or grant.causal_event.run_id != run.pk
+                        or grant.room.code != selected.room_code
+                        or grant.causal_event.sequence != selected.allocation_event_sequence
+                        or owner.location.code == grant.room.code or active_sleep
+                        or pressure_decimal(owner.fatigue)
+                        >= pressure_decimal(PRESSURE_DEFINITIONS[PressureName.FATIGUE].offers_at)):
+                    raise DecisionError("stale_staff_room_release",
+                                        "The owner's rested, awake room grant is no longer releasable")
+                option_payload.update({"room_code": grant.room.code, "outcome": "room_released"})
+                release_event = WorldEvent.objects.create(
+                    run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
+                    kind=StaffAccommodationEventName.ROOM_RELEASED.value,
+                    actors=[owner.code], location=owner.location,
+                    causal_event_sequence=grant.causal_event.sequence,
+                    causal_decision=request, payload=option_payload.copy(),
+                )
+                next_event_sequence += 1
+                Evidence.objects.create(
+                    run=run, owner=owner, event=release_event,
+                    subject_kind=EvidenceSubjectKind.EVENT.value,
+                    subject_code=grant.room.code,
+                    predicate=EvidencePredicate.STAFF_ACCOMMODATION_OUTCOME.value,
+                    value={"outcome": "room_released", "room_code": grant.room.code},
+                    kind=EvidenceKind.EXPERIENCED.value,
+                    source=StaffAccommodationEventName.ROOM_RELEASED.value,
+                    learned_at=run.simulation_time, effective_at=run.simulation_time,
+                )
+                grant.delete()
             elif isinstance(selected, ReceptionInquiryOption):
                 inquiry = ReceptionInquiryNeed.objects.select_for_update().select_related(
                     "requester", "trigger_event",

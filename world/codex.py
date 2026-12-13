@@ -11,9 +11,9 @@ from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIO
                                      MEAL_SLOT_CAPACITY_VALUES, MEAL_WINDOWS, SECONDS_PER_DAY)
 
 
-PREVIOUS_CONTRACT_VERSION = 34
+PREVIOUS_CONTRACT_VERSION = 35
 MIN_SUPPORTED_CONTRACT_VERSION = 35
-CONTRACT_VERSION = 35
+CONTRACT_VERSION = 36
 CONTRACT_ID = "hotel-person-decision"
 
 DEFAULT_MEAL_SLOT_CAPACITY = 4
@@ -221,6 +221,7 @@ class StaffAccommodationEventName(StrEnum):
     ROOM_DECLINED = "staff_room_offer_declined"
     ROOM_UNAVAILABLE = "staff_room_offer_unavailable"
     ROOM_EXPIRED = "staff_room_offer_expired"
+    ROOM_RELEASED = "staff_room_released"
 
 
 class StaffWorkCreationModeName(StrEnum):
@@ -1260,6 +1261,8 @@ class PersonState(TypedModel):
     conditions: dict[str, StrictBool] = Field(default_factory=dict)
     location_id: str
     personal_room_code: str | None = None
+    personal_room_allocation_event_sequence: StrictInt | None = Field(default=None, exclude=True)
+    is_asleep: StrictBool = Field(default=False, exclude=True)
     known_location_codes: list[str] = Field(default_factory=list)
     needs: dict[str, NormalizedScalar]
     traits: dict[str, NormalizedScalar]
@@ -1322,6 +1325,14 @@ class PersonState(TypedModel):
                                        else StaffJobName.HOTEL_MANAGER)
                 if profile.reports_to.job_code != expected_supervisor:
                     raise ValueError("staff direct supervisor does not match the reporting structure")
+        return self
+
+    @model_validator(mode="after")
+    def private_room_grant_identity_is_staff_scoped(self):
+        if (self.personal_room_allocation_event_sequence is not None
+                and (self.role != "staff" or self.personal_room_code is None
+                     or self.personal_room_allocation_event_sequence <= 0)):
+            raise ValueError("staff room grant identity requires this staff member's active room")
         return self
 
 
@@ -1674,6 +1685,16 @@ class StaffRoomOfferOption(TypedModel):
     estimated_duration_seconds: Literal[0] = 0
 
 
+class StaffRoomReleaseOption(TypedModel):
+    id: str
+    kind: Literal["staff_room_release"]
+    room_code: StrictStr
+    allocation_event_sequence: StrictInt = Field(gt=0, strict=True)
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[0] = 0
+
+
 class StaffAccommodationRequestOption(TypedModel):
     id: str
     kind: Literal["staff_accommodation_request"]
@@ -1735,6 +1756,7 @@ class DecisionPacket(TypedModel):
                   StaffWorkOption | StaffTaskOfferOption | RoomVisitResponseOption | RoomVisitAccessOption |
                   PartyMealProposalOption | PartyMealResponseOption | PartyMealCancellationOption |
                   ReceptionInquiryOption | ReceptionServiceWaitOption | StaffRoomOfferOption |
+                  StaffRoomReleaseOption |
                   StaffAccommodationRequestOption] = Field(
         min_length=1, max_length=255,
     )
@@ -1847,6 +1869,19 @@ class DecisionPacket(TypedModel):
                         or context.owner_id != self.person.id
                         or option.offer_id != context.offer_id or option.room_code != context.room_code):
                     raise ValueError("staff room responses must match this person's current offer")
+                continue
+            if isinstance(option, StaffRoomReleaseOption):
+                if (self.contract_version < CONTRACT_VERSION
+                        or self.person.role != "staff" or self.person.staff_profile is None
+                        or self.person.is_asleep
+                        or self.person.personal_room_code != option.room_code
+                        or self.person.location_id == option.room_code
+                        or self.person.needs.get(PressureName.FATIGUE.value, 0)
+                        >= self.pressure_definitions[PressureName.FATIGUE].offers_at
+                        or (self.person.personal_room_allocation_event_sequence is not None
+                            and option.allocation_event_sequence
+                            != self.person.personal_room_allocation_event_sequence)):
+                    raise ValueError("staff room release must match this awake owner's active grant")
                 continue
             if isinstance(option, StaffWorkOption):
                 definition = self.staff_work_definitions.get(option.task_code)
