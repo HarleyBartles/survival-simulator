@@ -309,7 +309,7 @@ class SystemOneProvider:
     def __init__(self, base_url=None, model=None, timeout=None, transport=None, tokenizer_path=None):
         from django.conf import settings
 
-        self.base_url = (base_url or settings.OLLAMA_BASE_URL).rstrip("/")
+        self.base_url = (base_url or settings.SYSTEM_ONE_OLLAMA_BASE_URL).rstrip("/")
         self.model = model or settings.SYSTEM_ONE_MODEL
         definition = DECISION_PROVIDER_CATALOG[DecisionProviderCode.SYSTEM_ONE]
         self.timeout = float(timeout if timeout is not None else definition.per_attempt_timeout_seconds)

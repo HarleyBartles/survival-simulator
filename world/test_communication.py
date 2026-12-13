@@ -1,5 +1,7 @@
 import json
+import os
 import unittest
+from unittest.mock import patch
 
 import httpx
 
@@ -17,6 +19,7 @@ class NoticeGenerationTests(unittest.TestCase):
         def respond(request):
             requests.append(request)
             self.assertEqual(request.url.path, "/api/generate")
+            self.assertEqual(request.url.host, "qwen.test")
             body = json.loads(request.content)
             self.assertEqual(body["model"], "qwen3.5:4b")
             self.assertFalse(body["stream"])
@@ -25,8 +28,12 @@ class NoticeGenerationTests(unittest.TestCase):
             self.assertIn("The Head Chef reports", body["prompt"])
             return httpx.Response(200, json={"response": "Breakfast service is unavailable."})
 
-        result = generate_notice(self.claims, transport=httpx.MockTransport(respond),
-                                 hosted_api_key="test-key")
+        with patch.dict(os.environ, {
+                "OLLAMA_BASE_URL": "http://qwen.test",
+                "SYSTEM_ONE_OLLAMA_BASE_URL": "http://system-one.test",
+        }):
+            result = generate_notice(self.claims, transport=httpx.MockTransport(respond),
+                                     hosted_api_key="test-key")
 
         self.assertEqual(result.text, "Breakfast service is unavailable.")
         self.assertEqual(result.provider, "ollama")

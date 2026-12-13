@@ -48,7 +48,7 @@ def probe_system_one(*, base_url=None, model=None, transport=None):
     from world.systemone_context import verify_context_profile
 
     profile = SYSTEM_ONE_VERIFIED_PROFILE
-    base_url = (base_url or settings.OLLAMA_BASE_URL).rstrip("/")
+    base_url = (base_url or settings.SYSTEM_ONE_OLLAMA_BASE_URL).rstrip("/")
     model = model or settings.SYSTEM_ONE_MODEL
     fallback_ready = hosted_jev_ready()
     if (model != profile.model
