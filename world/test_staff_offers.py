@@ -563,7 +563,7 @@ class StaffTaskOfferPacketTests(TestCase):
                           and option.action == StaffTaskOfferActionName.ACCEPT)
         self.assertIsNone(acceptance.commitment)
 
-    def test_same_packet_after_no_progress_decision_is_not_refrozen(self):
+    def test_repeated_packet_is_logged_but_not_suppressed(self):
         cook = self.run.people.get(code="staff-cook-1")
         chef = self.run.people.get(code="staff-head-chef")
         task = self.run.staff_tasks.get(code="kitchen_preparation:001")
@@ -601,19 +601,25 @@ class StaffTaskOfferPacketTests(TestCase):
         with patch("world.services.logger.warning") as warning:
             repeated = freeze_decisions(self.run, person_codes=[cook.code])
 
-        self.assertIsNone(repeated)
-        self.assertEqual(self.run.boundaries.count(), 1)
+        self.assertIsNotNone(repeated)
         warning.assert_called_once()
-        self.assertIn("without decision-relevant change", warning.call_args.args[0])
+        self.assertIn("provider-visible packet content is unchanged", warning.call_args.args[0])
 
+        repeated_decision = repeated.decisions.get(person=cook)
+        repeated_decision.status = DecisionRequest.Status.APPLIED
+        repeated_decision.answer = {"option_id": acceptance["id"]}
+        repeated_decision.save(update_fields=["status", "answer"])
+        repeated.status = Boundary.Status.APPLIED
+        repeated.save(update_fields=["status"])
         cook.recreation = 0.9
         cook.save(update_fields=["recreation"])
         with patch("world.services.logger.warning") as warning:
             changed = freeze_decisions(self.run, person_codes=[cook.code])
 
         self.assertIsNotNone(changed)
-        self.assertEqual(self.run.boundaries.count(), 2)
         warning.assert_not_called()
+        changed_decision = changed.decisions.get(person=cook)
+        self.assertNotEqual(repeated_decision.packet, changed_decision.packet)
 
     def test_offer_acceptance_frozen_before_shift_end_conflicts_after_shift_ends(self):
         self.run.simulation_time = 18 * 3_600 - 1

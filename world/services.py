@@ -1180,27 +1180,22 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
            reception_inquiry_need, reception_service_wait, notice_read_reason,
            request_id in candidate_contexts]
 
-    filtered_candidates = []
     for person, packet in candidates:
         previous = DecisionRequest.objects.filter(
             person=person, boundary__run=run,
             boundary__simulation_time=run.simulation_time,
             status=DecisionRequest.Status.APPLIED,
         ).order_by("-boundary__sequence", "-id").first()
+        fingerprint = _decision_packet_fingerprint(packet.model_dump(mode="json"))
         if (previous is not None
-                and _decision_packet_fingerprint(previous.packet)
-                == _decision_packet_fingerprint(packet.model_dump(mode="json"))):
+                and _decision_packet_fingerprint(previous.packet) == fingerprint):
             logger.warning(
-                "suppressing repeated same-time decision packet without decision-relevant change "
+                "repeated same-time decision packet after an applied choice; "
+                "provider-visible packet content is unchanged "
                 "run_id=%s person_id=%s simulation_time=%s previous_decision_id=%s packet_fingerprint=%s",
                 run.pk, person.code, run.simulation_time, previous.pk,
-                _decision_packet_fingerprint(previous.packet),
+                fingerprint,
             )
-            continue
-        filtered_candidates.append((person, packet))
-    candidates = filtered_candidates
-    if not candidates:
-        return None
 
     sequence = (current.sequence + 1) if current else 1
     boundary = Boundary.objects.create(run=run, sequence=sequence,

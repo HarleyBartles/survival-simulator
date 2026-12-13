@@ -6,7 +6,7 @@ The preserved main-promotion proof run reached simulation time 151200, then crea
 
 The current rules permit an off-shift person to accept an offered task when the work definition allows voluntary help. The task-offer application path nevertheless applies `_staff_task_shift_conflict` unconditionally, rejecting every such acceptance. The resulting conflict wakes the same person immediately, so a provider can repeat the unchanged choice without progress.
 
-This exposed a wider guard gap: after a no-progress choice, the engine can immediately freeze an identical decision packet again. A deterministic packet fingerprint (excluding its generated request ID) should suppress any exact same-time repeat after an applied choice and log the run, owner, prior decision and fingerprint. A changed packet remains eligible for a fresh choice.
+This exposed a wider observability gap: after an applied choice, the engine can immediately freeze an identical decision packet again at the same logical time. A deterministic packet fingerprint (excluding its generated request ID) can identify unchanged provider-visible content, but it cannot prove that the selected choice made no mechanical progress. Record a warning with run, owner, prior decision and fingerprint, then leave the decision eligible. Durable outcome-linked diagnostics and any recoverable pause require a separate evaluated design; do not silently suppress choices.
 
 ## Intended behavior
 
@@ -17,17 +17,17 @@ This exposed a wider guard gap: after a no-progress choice, the engine can immed
 - A stale shift-duty acceptance after shift end remains a conflict. The engine does not reinterpret it as voluntary after the frozen boundary.
 - Contract version 33 distinguishes the new typed field while version 32 packets remain readable; legacy acceptance derives its commitment from the saved staff duty context.
 - Successful voluntary acceptance claims the task and starts its normal timed activity with the chosen decision as cause. It does not create a retry conflict loop.
-- After any applied choice, an exact same-time frozen packet is not sent to the provider again. A structured warning identifies the suppressed repeat without logging private packet contents. New decision-relevant state produces a different fingerprint and remains eligible for reconsideration.
+- After any applied choice, an exact same-time frozen packet is identified by its canonical fingerprint (excluding generated request ID). Emit an operator warning without private packet contents, but do not suppress the new decision. Changed packet content remains eligible and produces no exact-repeat warning.
 
 ## Scope
 
-Update `StaffTaskOfferOption`, staff-offer option construction, offer-acceptance revalidation, same-packet retry suppression and focused staff-offer tests. Update the v2 feature map with the observed defect and merged disposition. Do not mutate or reuse the preserved proof run as implementation validation. Do not change staffing schedules, owner data or provider routing.
+Update `StaffTaskOfferOption`, staff-offer option construction, offer-acceptance revalidation, exact-repeat warning and focused staff-offer tests. Update the v2 feature map with the observed defect and accurate implementation disposition. Do not mutate or reuse the preserved proof run as implementation validation. Do not change staffing schedules, owner data or provider routing.
 
 ## Acceptance evidence
 
 - A regression test fails on the old behavior because an eligible off-shift recipient cannot accept an offered task as voluntary help.
-- A separate regression test fails if an identical same-time packet is refrozen after an applied choice with no decision-relevant state change.
-- The same regression test verifies a changed person state yields a different packet and remains eligible for reconsideration.
+- A diagnostic test proves that an identical same-time packet after an applied choice reaches the warning and remains eligible for reconsideration.
+- The diagnostic test verifies a changed person state yields a different packet and does not trigger the exact-repeat warning.
 - The test passes after the fix and demonstrates task ownership, activity creation, causal linkage and absence of an off-shift conflict.
 - Existing on-shift acceptance, decline, stale-after-shift-end and packet-validation behavior remains covered.
 - Existing version-32 frozen packets remain readable and resolve with their saved duty context.
@@ -41,7 +41,7 @@ Preserve [V2 simulation invariants](../../../docs/v2/simulation-invariants.md), 
 ## Status
 
 - [x] Reproduce and trace the repeated conflict on the preserved run.
-- [x] Implement the typed commitment, mechanics alignment, same-packet suppression and warning.
-- [x] Demonstrate both regressions fail without their fixes; targeted adjacent staff-offer checks pass.
+- [x] Implement the typed commitment, mechanics alignment, and non-blocking exact-repeat warning.
+- [x] Demonstrate the original off-shift acceptance regression and missing-warning regression fail without their fixes; three focused adjacent staff-offer checks pass.
 - [ ] Complete fresh independent review of the exact PR head and check the preserved run recovery implications.
 - [ ] Merge the focused PR into `main` and record the SHA.
