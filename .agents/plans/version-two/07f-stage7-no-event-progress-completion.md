@@ -10,6 +10,8 @@ The read-only current-main profile in `.agents/plans/version-two/07e-stage7-curr
 
 In current source, `world.engine.advance_to_next_boundary` sets `no_future_work` only when the next logical event time is infinite. `world.services.advance_run` already completes the run on that explicit result. Later, `_apply_boundary` has a second completion rule: it marks the run complete when `result["events"]` is empty and `freeze_decisions` creates no boundary. That heuristic conflates a quiet progress interval with exhaustion. The saved run provides one concrete counterexample.
 
+The Stage 3 route-baseline owner separately reported the same terminal pattern in its own unforced run: Run 1, seed `20261213`, source `2ac5872`, status `complete` at simulation time `65,583` / revision `212` with 141 activities, before route SQL was collected. The Stage 3 owner says the run is preserved, with no resume or retry. Stage 7 did not access that database or independently audit its rows; this is a coordinated owner report, not a second measured performance sample. It means the route baseline needs a new run after this completion fix is merged and the Stage 3 JIT is refreshed/reviewed.
+
 ## Behavioral contract
 
 - The engine's explicit `no_future_work=true` result remains the signal for exhaustion; retain its existing complete-state handling and unresolved-boundary check.
@@ -31,7 +33,7 @@ Perform the repository's required negative mutation proof: restore the old empty
 
 - Stage 2 confirmed its current changes are confined to `_person_state` and a separate release-choice branch of `_apply_boundary`; it will avoid this completion predicate. Recheck its live card and exact source status before editing because the function is shared.
 - Stage 1 has no current source edit in this branch, but its paused dinner evidence is pinned to a separate source head. Notify it that the behavior fix changes run-completion semantics and require its owner to refresh/review before any later study run.
-- Stage 3's route baseline uses a separate worktree, database and provider. This slice is provider-free and touches no route, exposure or event-history contract; check its current card before the source edit.
+- Stage 3's route baseline uses a separate worktree, database and provider. Its owner reported the same early-completion pattern above and will refresh/review its JIT and use a new run only after this fix is merged. This slice is provider-free and touches no route, exposure or event-history contract; do not inspect or mutate Stage 3's run/database.
 - Own worktree/project: `Z:\_agent-worktrees\survival-simulator\codex\stage7-bounded-person-history`; Compose project `survival-simulator-wt-b5f5b37a4b94b293`; database `survival_simulator_wt_b5f5b37a4b94b293`; MySQL port `55541`. Keep Run 212, its output and this isolated database intact through review and replacement-profile planning. Do not clean, migrate other databases, or use local/hosted providers.
 - Run focused service coverage and the specified mutation proof on the isolated test database, plus `git diff --check` and `py_compile` for changed Python files. No schema migration is expected. Do not run the full suite unless the repository hook requires it.
 - Obtain fresh independent exact-head review and required checks before merging a focused PR into `main`. After merge, refresh the profiler JIT and review it against the new source before creating replacement runs; use new empty output paths and leave Run 212 untouched.
