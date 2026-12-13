@@ -4,7 +4,7 @@
 
 **Goal:** Make the unchanged Stage 3 decision that was rejected at 16,620 estimated input tokens fit the exact pinned d1 serving profile, then return to the unforced route-baseline JIT. Preserve the System One request, state, criteria, evidence, option set, order, and simulation mechanics.
 
-**Planning base:** current `main@9317a1c4880dd70778754c3711278d8853d6fb05`, refreshed into the isolated Stage 3 branch. Stage 1 PR #134 merged its schedule/observation slice at this SHA.
+**Planning base:** current `main@cffbe4b1a2a02010f504d29b2aaac1775df487aa`, refreshed into the isolated Stage 3 branch. Stage 1 PR #134 merged schedule/observation source; PR #135 changed only the Stage 1 JIT, feature map and roadmap.
 
 ## Evidence and verified boundary
 
@@ -12,6 +12,7 @@
 - Read-only `GET /api/version`, `/api/ps`, `/api/tags`, and `POST /api/show` metadata calls to both `127.0.0.1:11537` and `127.0.0.1:11434` at 2026-12-13 16:43-16:44 UTC found Ollama `0.40.21`, no resident model on either endpoint, and the same installed `d1:3b` digest `8c2d9ddae4413c38b183644320b6f4bca4c5f629ae9e5104c3b13a150ed85e7e`. Its metadata advertises `lfm2.context_length=32768`, while its Modelfile parameters set `num_ctx=16384`. RTX 3060 memory was 688/12288 MiB used at the snapshot. This is an inventory snapshot only; the GPU and endpoints may have changed.
 - The SHA256 of the exact `model_info["tokenizer.chat_template.systemone"]` from `/api/show` was `b47201d762e02dcc447fe22f76d7375deb341d3f52714f2689b4c70e1de67a7e` on both endpoints; this is the field the app verifies. The tokenizer SHA remains `8096ecb9f54599d756c8de728a598a340bc1e43c0deb77ddd62456c38349fcee`. The separate top-level display template is not the System One template. The reported architecture ceiling does not override the configured serving context.
 - Ollama `v0.40.21` `SystemOneHandler` schedules a runner with no per-request options; its model-options function applies model defaults, and `usesAutomaticNumCtx` returns false when the model has an explicit `num_ctx`. Therefore changing only `OLLAMA_CONTEXT_LENGTH` cannot override this model's explicit `num_ctx=16384`. See the pinned [`SystemOneHandler` and model-options code](https://github.com/ollama/ollama/blob/v0.40.21/server/routes.go#L2384-L2427) and [`usesAutomaticNumCtx`](https://github.com/ollama/ollama/blob/v0.40.21/server/routes.go#L2491-L2511).
+- Ollama 0.40.21's `/api/create` request accepts a `model`, `from`, and `parameters` map; the `CreateRequest` has no `modelfile` field. Use the pinned [`CreateRequest` fields](https://github.com/ollama/ollama/blob/v0.40.21/api/types.go#L3494-L3552) and [`CreateHandler`](https://github.com/ollama/ollama/blob/v0.40.21/server/create.go#L2278-L2379), not examples that may target a newer release.
 - Ollama's current official d1 page confirms this is a decision model using typed `/v1/systemone` scoring and reports the same digest and `num_ctx=16384`; this is corroboration, while the exact local metadata above governs the installed artifact. The page states d1 is not a chat/generation model: [Ollama d1:3b](https://ollama.com/library/d1:3b).
 - No inference, model load, model creation, server setting change, Run 1/API/database access, or Stage 3 source change occurred during these checks. Stage 1 cleared these read-only metadata calls and reports no active provider caller; its dinner-study JIT remains pinned to the old profile and must be paused/refreshed/reviewed before inference if the profile on `main` changes. Stage 2 reports no provider use planned through the Stage 3 run, and Stage 7's active work is provider-free.
 
@@ -48,16 +49,16 @@ Excluded:
 ### 2. Review the exact model-profile maintenance procedure
 
 - Obtain fresh independent exact-head review of this JIT. The review must verify that `num_ctx=32768` is within the installed digest's advertised 32,768 architecture ceiling, that the original tag remains unchanged, that the derived alias is the only candidate, that endpoint/profile sharing is explicit, and that the rollback does not remove another session's model.
-- Review and record the exact alias name, Modelfile, endpoint, current inventory and owner before any `/api/create` call. No token or prompt content belongs in the JIT or shared card.
+- Review and record the exact alias name, `/api/create` JSON fields and values, endpoint, current inventory and owner before any mutating call. No token or prompt content belongs in the JIT or shared card.
 - If any exact profile detail differs from the read-only snapshot, refresh this plan and obtain a fresh exact review before proceeding.
 
 ### 3. Create the derived profile under an exclusive maintenance lease
 
 **Exclusive resource:** Ollama model/profile inventory and runner configuration on `127.0.0.1:11537`. Acquire only after an immediate fresh check confirms no active or imminent caller on either session and the resource ledger grants the exclusive maintenance interval. Ordinary inference is stopped for all sessions during this interval. Stage 1's dinner-study JIT remains paused until refreshed/reviewed for the merged profile.
 
-1. Recheck both endpoints' version, `/api/ps`, installed digest, and the shared-model caller status. Confirm the original tag still has the expected digest and `num_ctx=16384`.
-2. Use Ollama's create-model API on `11537` with `name=d1:3b-v2-32768` and a Modelfile containing exactly `FROM d1:3b` plus `PARAMETER num_ctx 32768`. Do not restart Ollama, change its environment, load the model, or touch `11434`.
-3. Use read-only `/api/show` and `/api/tags` to record the alias's exact digest, parent/base digest, context parameter, model architecture ceiling and System One template hash. Verify the original model digest and parameter remain unchanged.
+1. Recheck both endpoints' version, `/api/ps`, installed digest, and the shared-model caller status. Confirm the original tag still has the expected digest and `num_ctx=16384`, and confirm `d1:3b-v2-32768` is absent from `/api/tags`. If the alias exists, stop without overwriting it.
+2. Use Ollama 0.40.21 `/api/create` on `11537` with the exact JSON body `{"model":"d1:3b-v2-32768","from":"d1:3b","parameters":{"num_ctx":32768},"stream":false}`. Do not send a `modelfile` field, restart Ollama, change its environment, load the model, or touch `11434`.
+3. Use read-only `/api/show`, `/api/tags`, and `/api/ps` to record the alias's exact digest, base model, context parameter, model architecture ceiling, System One template hash, and unloaded state. Verify the original model digest and parameter remain unchanged and the new alias is not resident.
 4. If any verification fails, preserve the original model, record the failure, and stop. Delete only the newly created alias if and only if the exact alias is unused, no request is in flight, and a fresh exclusive maintenance lease authorizes rollback.
 5. Release the lease only after alias metadata verification and the original profile check; notify every active session. The alias remains unloaded until an approved simulation call needs it.
 
@@ -92,7 +93,7 @@ Excluded:
 - Does pinned source prove why an explicit Modelfile `num_ctx` defeats environment-only configuration for System One?
 - Does exact installed metadata support 32,768 without mistaking an upstream library page or tag for the installed digest?
 - Are shared alias adoption, `provider_catalog.py` ownership, the single-resident model rule and the exclusive maintenance lease all explicit?
-- Does creation preserve the original model and restrict mutation/rollback to one deterministic alias?
+- Does the `/api/create` body match Ollama 0.40.21's `CreateRequest` fields, preserve the original model, reject an existing alias, and restrict mutation/rollback to one deterministic alias?
 - Are exact resulting alias metadata and a source-level profile verification planned before inference?
 - Does the eventual run use only its first normal System One decision as the load path, with no generate/chat/warm-up call?
 - Are Run 1, session resources, frozen packet, personal evidence, replay and route/notice distinctions protected?
