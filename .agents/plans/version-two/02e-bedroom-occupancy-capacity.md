@@ -1,7 +1,7 @@
 # JIT: Physical bedroom occupancy capacity
 
 **Roadmap:** Stage 2 follow-up candidate, physical room capacity.
-**Status:** Plan pending fresh exact independent review. The product policy is settled: cap personal occupancy; staff access/work follows its own access, task and consent rules and is not blocked or paused solely by this cap. No source implementation until exact-plan review passes.
+**Status:** Implementation is underway after exact independent plan review passed on commit `0b977c67` against `main@4c4043b`. The product policy is settled: cap personal occupancy; staff access/work follows its own access, task and consent rules and is not blocked or paused solely by this cap. No migration, provider call, or run activity is in scope.
 **Branch:** `codex/stage2-bedroom-occupancy`.
 **Base:** `main@4c4043b9a228846d9e0b4b0800947fe3c88e8c5d`.
 **Scope:** Enforce `Location.occupant_capacity` for bedroom entry. Keep room allocation, personal permission, sleeping capacity and activity resources separate. Do not add room sharing, time-sharing, reservations, an arrival queue, or wake behavior.
