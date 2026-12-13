@@ -15,15 +15,15 @@
 - Ollama's current official d1 page confirms this is a decision model using typed `/v1/systemone` scoring and reports the same digest and `num_ctx=16384`; this is corroboration, while the exact local metadata above governs the installed artifact. The page states d1 is not a chat/generation model: [Ollama d1:3b](https://ollama.com/library/d1:3b).
 - No inference, model load, model creation, server setting change, Run 1/API/database access, or Stage 3 source change occurred during these checks. Stage 1 reports no active or planned provider call and cleared these read-only GETs. Stage 2 and Stage 7 also report no active model call or maintenance.
 
-**Shared-interface blocker:** A `d1:3b`-derived model with a larger `num_ctx` has a new digest. The Stage 3 app currently verifies an exact model/profile pair, and all concurrent sessions are expected to share one resident model at one coordinated endpoint. Do not create or use a derived alias until Session 1 (Stage 1) agrees on the common model name/profile and the active-session code ownership/merge order for `world/provider_catalog.py` is clear. Do not load a second copy on `11434` as a workaround.
+**Shared-interface coordination:** A `d1:3b`-derived model with a larger `num_ctx` has a new digest. The Stage 3 app verifies an exact model/profile pair, and concurrent sessions are expected to share one resident model at one coordinated endpoint. Session 1 reports its current PR #134 does not change the provider catalog or depend on this profile. It agrees that its dinner-study run will not occur during profile maintenance and that its JIT must be refreshed and independently reviewed against the profile on `main` before later inference. Session 2 has no provider use planned before the Stage 3 run; Stage 7's active work is provider-free. This sequences current work safely but does not pre-approve future provider use by any session. Do not load a second copy on `11434` as a workaround.
 
 ## Scope
 
 Included:
 
 - Keep the published `d1:3b` artifact and its 16,384-token setting unchanged.
-- If all active sessions agree, create one named derived profile (`d1:3b-v2-32768`) from the installed model with `PARAMETER num_ctx 32768` on the coordinated shared endpoint `11537`. The resulting digest must be recorded exactly before source integration.
-- Update the application profile allowlist to verify the alias, exact resulting digest, exact System One template, pinned tokenizer, and serving context `32768`. This is profile metadata only; it must not change any model-visible request content.
+- After the coordination gates below, create one named derived profile (`d1:3b-v2-32768`) from the installed model with `PARAMETER num_ctx 32768` on the coordinated shared endpoint `11537`. Record its resulting digest exactly before source integration.
+- Update the application's single default verified profile to that alias, exact resulting digest, exact System One template, pinned tokenizer, and serving context `32768`; update the documented default configuration accordingly. This is profile metadata only; it must not change any model-visible request content. Keep the published `d1:3b` artifact and its manifest unchanged.
 - Refresh and re-review the route-baseline JIT after the profile source change, then start a new isolated unforced baseline under the standard run API.
 
 Excluded:
@@ -38,11 +38,12 @@ Excluded:
 
 ### 1. Confirm the shared profile contract
 
-1. Obtain written coordination from Session 1 that a single common 32,768-context alias is acceptable for active d1 sessions after the exact code profile is merged. Confirm no provider request or profile maintenance is active or imminent across Sessions 1, 2 and 7.
-2. Inspect their current branch heads and pending changes for `world/provider_catalog.py`, context verification, or endpoint configuration. Agree one merge order. If Session 1 requires the current `d1:3b` name/digest/profile, stop here; Stage 3 remains blocked rather than creating a parallel resident model.
-3. Refresh the coordination card and resource ledger with this proposal, shared-profile decision, branch/head, and no-lease status.
+1. Record Session 1's coordination: PR #134 has no provider-catalog conflict; its current dinner-study JIT pins the old profile and must be paused, then refreshed and independently reviewed against the profile on `main` before inference. Session 1 agrees not to run that study during profile maintenance. Confirm there is no provider request or profile maintenance active or imminent across Sessions 1, 2 and 7.
+2. Confirm Stage 2 remains provider-free through the Stage 3 run and Stage 7 remains provider-free while its offline study continues. Inspect current branch heads for `world/provider_catalog.py`, context verification, or endpoint configuration. Keep PR #134's code review/merge order separate, and refresh Stage 3 from current `main` before source edits.
+3. Do not let any session use the old model profile after the new profile is merged. Any session seeking provider use must refresh and independently review its JIT against the current profile and endpoint first. If an owner cannot pause or refresh before its next call, stop profile maintenance and Stage 3 inference until sequencing is resolved.
+4. Refresh the coordination card and resource ledger with the agreed sequence, exact branch/head, and no-lease status.
 
-**Exit:** shared alias/profile and source ownership are agreed, or the work stops without changing endpoint state.
+**Exit:** all other sessions have confirmed a provider-free interval through the Stage 3 baseline and commit to refreshing/reviewing their JIT before later provider use, or the work stops without changing endpoint state.
 
 ### 2. Review the exact model-profile maintenance procedure
 
@@ -52,7 +53,7 @@ Excluded:
 
 ### 3. Create the derived profile under an exclusive maintenance lease
 
-**Exclusive resource:** Ollama model/profile inventory and runner configuration on `127.0.0.1:11537`. Acquire only after an immediate fresh check confirms no active or imminent caller on either session and the resource ledger grants the exclusive maintenance interval. Ordinary inference is stopped for all sessions during this interval.
+**Exclusive resource:** Ollama model/profile inventory and runner configuration on `127.0.0.1:11537`. Acquire only after an immediate fresh check confirms no active or imminent caller on either session and the resource ledger grants the exclusive maintenance interval. Ordinary inference is stopped for all sessions during this interval. Stage 1's dinner-study JIT remains paused until refreshed/reviewed for the merged profile.
 
 1. Recheck both endpoints' version, `/api/ps`, installed digest, and the shared-model caller status. Confirm the original tag still has the expected digest and `num_ctx=16384`.
 2. Use Ollama's create-model API on `11537` with `name=d1:3b-v2-32768` and a Modelfile containing exactly `FROM d1:3b` plus `PARAMETER num_ctx 32768`. Do not restart Ollama, change its environment, load the model, or touch `11434`.
@@ -64,9 +65,9 @@ Excluded:
 
 **Files:** `world/provider_catalog.py`, `world/systemone_context.py` if its profile constants require a distinct named profile, and the existing decision-context coverage only where a real contract gap exists.
 
-- Pin the discovered alias name and digest, System One template hash, tokenizer SHA, server version, 32,768 context and one-token output reserve as one verified profile.
+- Replace the single default verified profile with the discovered alias name and digest, System One template hash, tokenizer SHA, server version, 32,768 context and one-token output reserve. Update `config/settings.py` defaults and `.env.example`; every active worktree must use the same alias/context on the shared endpoint.
 - Keep the request renderer, estimator algorithm, JSON formatting, state fields, evidence and options byte-for-byte unchanged. The only difference is the serving-profile identity and context value.
-- Before source edits, add the exact alias metadata to this JIT and obtain a fresh exact-head review for the revised plan. Respect the agreed `world/provider_catalog.py` merge owner.
+- Before source edits, add the exact alias metadata to this JIT and obtain a fresh exact-head review for the revised plan. Stage 3 owns the `world/provider_catalog.py` change; Session 1 confirmed it has no edit there. Refresh the Stage 1 JIT after the source PR merges and before Stage 1 inference.
 - Do not add a test that only checks catalog constants or code shape. If no existing behavior test exercises rejection of an unsupported model/profile or admission of the exact boundary, identify that actual gap and define a falsifiable test plan in the review. Tests are outside this JIT unless separately authorized.
 - Publish a focused draft PR. Merge only after exact-head independent review and required checks are green; fast-forward from the merged main before any run.
 
