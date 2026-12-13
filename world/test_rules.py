@@ -759,6 +759,30 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         self.assertEqual(defer.review_at, 64_800 + defer.review_interval_seconds)
         self.assertIn("does not require it", defer.reason)
 
+    def test_pressure_deferral_is_not_added_when_guest_has_a_party_invitation_choice(self):
+        person = guest({"hunger": 0.1, "thirst": 0.4, "fatigue": 0.1,
+                        "recreation": 0.1, "danger": 0.0})
+        room = {"id": "room-a", "name": "Room A", "activities": ["drink_water"],
+                "access_roles": ["guest", "staff"], "party_code": "party-a", "setting": "private"}
+        invitation = {
+            "invitation_id": "invitation-1", "plan_id": "plan-1",
+            "initiator_id": "guest-2", "initiator_name": "Alex Guest",
+            "service_window": "dinner", "opening_at": 70_000,
+            "source_event_sequence": 12, "status": "pending",
+        }
+
+        packet = freeze_packet(
+            "request-1", 64_800, person, [room], [],
+            reachable_location_codes={"room-a"}, party_meal_invitations=[invitation],
+        )
+
+        self.assertEqual(sum(isinstance(option, DecisionOption) for option in packet.options), 1)
+        self.assertEqual(sum(isinstance(option, PressureDeferralOption) for option in packet.options), 0)
+        self.assertEqual([option.activity_code for option in packet.options
+                          if isinstance(option, DecisionOption)], ["drink_water"])
+        self.assertEqual({option.action.value for option in packet.options if option.kind == "party_meal"},
+                         {"accept", "decline"})
+
     def test_deferral_is_not_added_to_multi_activity_or_staff_task_choices(self):
         thirsty_guest = PersonState.model_validate({
             **guest({"hunger": 0.4, "thirst": 0.4, "fatigue": 0.1,

@@ -599,23 +599,6 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                     kind="room_visit_access", request_id=visit["request_id"], action=action,
                     reason=reason, label=label, estimated_duration_seconds=0,
                 ))
-    if include_pressure_deferral and len(options) == 1 and isinstance(options[0], DecisionOption):
-        activity_option = options[0]
-        activity = ACTIVITY_DEFINITIONS[ActivityName(activity_option.activity_code)]
-        pressure = activity.pressure
-        prior_deferral = person.pressure_deferrals.get(pressure, PressureDeferralState())
-        review_interval = pressure_deferral_review_interval(prior_deferral.repeat_count)
-        review_at = simulation_time + review_interval
-        pressure_value = person.needs[pressure.value]
-        options.append(PressureDeferralOption(
-            id=f"pressure-deferral:{pressure.value}", kind="pressure_deferral",
-            pressure=pressure, review_at=review_at, review_interval_seconds=review_interval,
-            reason=(f"{pressure.value} pressure is {pressure_value:.2f}; meeting the offer threshold makes "
-                    f"{activity_option.activity_code} available, but does not require it. You can keep your "
-                    f"current activity and location and reconsider at simulated second {review_at}."),
-            label=f"Defer {pressure.value} and reconsider in {review_interval // 60} minutes",
-            estimated_duration_seconds=0,
-        ))
     if party_meal_proposal is not None and person.role == "guest":
         proposal = PartyMealProposalContext.model_validate(party_meal_proposal)
         options.append(PartyMealProposalOption(
@@ -657,6 +640,23 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
     if reception_service_wait is not None and person.role == "guest":
         if any(isinstance(option, ReceptionServiceWaitOption) for option in options):
             return [option for option in options if isinstance(option, ReceptionServiceWaitOption)]
+    if include_pressure_deferral and len(options) == 1 and isinstance(options[0], DecisionOption):
+        activity_option = options[0]
+        activity = ACTIVITY_DEFINITIONS[ActivityName(activity_option.activity_code)]
+        pressure = activity.pressure
+        prior_deferral = person.pressure_deferrals.get(pressure, PressureDeferralState())
+        review_interval = pressure_deferral_review_interval(prior_deferral.repeat_count)
+        review_at = simulation_time + review_interval
+        pressure_value = person.needs[pressure.value]
+        options.append(PressureDeferralOption(
+            id=f"pressure-deferral:{pressure.value}", kind="pressure_deferral",
+            pressure=pressure, review_at=review_at, review_interval_seconds=review_interval,
+            reason=(f"{pressure.value} pressure is {pressure_value:.2f}; meeting the offer threshold makes "
+                    f"{activity_option.activity_code} available, but does not require it. You can keep your "
+                    f"current activity and location and reconsider at simulated second {review_at}."),
+            label=f"Defer {pressure.value} and reconsider in {review_interval // 60} minutes",
+            estimated_duration_seconds=0,
+        ))
     return options
 
 
