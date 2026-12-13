@@ -14,11 +14,11 @@
 
 ## Source Boundary
 
-At planning base `7af92928`, `world/engine.py` records discrete `person_arrived` events as route segments arrive. Route arrival does not itself expose the board or create notice evidence. However, ordinary staff work may post a notice, and a guest may choose the explicit `notice_read` activity; both are possible in an unforced full-day run. Allow those naturally generated events, do not induce them, and report aggregate notice-post/read counts and their timing relative to the route interval as covariates. This run measures route feasibility under ordinary progression; it cannot support a claim that routes were unexposed or establish a notice effect. Recheck these paths at the exact run source SHA.
+At planning base `4a8258e8`, `world/engine.py` records discrete `person_arrived` events as route segments arrive. Route arrival does not itself expose the board or create notice evidence. However, ordinary staff work may post a notice, and a guest may choose the explicit `notice_read` activity; both are possible in an unforced full-day run. Allow those naturally generated events, do not induce them, and report aggregate notice-post/read counts and their timing relative to the route interval as covariates. This run measures route feasibility under ordinary progression; it cannot support a claim that routes were unexposed or establish a notice effect. Recheck these paths at the exact run source SHA.
 
 ## Global Constraints
 
-- Start from the latest fetched `origin/main`; current planning base is `7af92928`. If `origin/main` changes before execution, refresh this plan and branch and obtain a new exact-plan review before setup.
+- Start from the latest fetched `origin/main`; current planning base is `4a8258e8`. If `origin/main` changes before execution, refresh this plan and branch and obtain a new exact-plan review before setup.
 - Use scenario `storm_hotel`, `person_count=100`, seed `20261213`, provider `system_one`, and current default meal/table settings (4 meal slots, 900-second preparation, table capacities 2 and 4). Do not change options after observing outcomes.
 - Run from simulation time `64800` through `151200`, inclusive. This is one 24-hour interval; route counts are a feasibility observation for one seed, not a calibrated population rate.
 - Use only the isolated worktree's Compose database and loopback API. Never connect to, migrate, advance, pause, resume, clear or copy another session's database/run.
@@ -51,7 +51,7 @@ At planning base `7af92928`, `world/engine.py` records discrete `person_arrived`
 - Consumes: current `origin/main`, the isolated worktree at `C:\Users\hbart\.codex\worktrees\stage3-unforced-route-baseline\survival-simulator`, and the Stage 3 session card.
 - Produces: clean current-main source, unique project/database identity, loopback ports, healthy isolated MySQL and Django health `schema: current`.
 
-- [ ] Fetch `origin/main`. If its SHA differs from `7af92928`, update this branch from the latest main, refresh the roadmap/feature-map assumptions in this plan, and obtain fresh plan review before continuing.
+- [ ] Fetch `origin/main`. If its SHA differs from `4a8258e8`, update this branch from latest main, refresh the roadmap/feature-map assumptions and source boundaries in this plan, and obtain fresh plan review before continuing.
 - [ ] Confirm this worktree remains on `codex/stage3-unforced-route-baseline` and has no uncommitted source edits. Do not switch or clean the shared checkout.
 - [ ] Run `py -3 tools/run.py install-deps --apply` to create this worktree's private Python 3.12 environment and frontend dependencies, then run `py -3 tools/run.py worktree-setup --apply`. Use only generated private environment and isolated Compose resources.
 - [ ] If initial MySQL startup reports the documented AIO `EAGAIN`, follow the Global Constraints recovery exactly; do not run setup a second time on its partially initialized volume.
