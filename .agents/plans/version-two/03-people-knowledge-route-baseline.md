@@ -14,7 +14,7 @@
 
 ## Source Boundary
 
-At planning base `4a8258e8`, `world/engine.py` records discrete `person_arrived` events as route segments arrive. Route arrival does not itself expose the board or create notice evidence. However, ordinary staff work may post a notice, and a guest may choose the explicit `notice_read` activity; both are possible in an unforced full-day run. Allow those naturally generated events, do not induce them, and report aggregate notice-post/read counts and their timing relative to the route interval as covariates. This run measures route feasibility under ordinary progression; it cannot support a claim that routes were unexposed or establish a notice effect. Recheck these paths at the exact run source SHA.
+At planning base `4a8258e8`, `world/engine.py` records discrete `person_arrived` events as route segments arrive. Route arrival does not itself expose the board or create notice evidence. However, ordinary staff work may post a notice, and a guest may choose the explicit `notice_read` activity; both are possible in an unforced full-day run. Allow those naturally generated events, do not induce them, and report aggregate notice-post/read counts and their timing relative to the route interval as covariates. This run measures route feasibility under ordinary progression; it cannot support a claim that routes were unexposed or establish a notice effect. Main `4a8258e8` also adds fallback-diagnostic scheduling in `world/decision.py`; the run keeps `fallback_ready=false`, so no Jev attempt is possible and the new scheduler has no fallback evidence to process. Recheck these paths at the exact run source SHA.
 
 ## Global Constraints
 
