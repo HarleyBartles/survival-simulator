@@ -187,6 +187,41 @@ class ProviderFallbackHookTests(SimpleTestCase):
         warning_pending.set.assert_called_once_with()
         warning_logger.warning.assert_not_called()
 
+    def test_first_record_format_failure_is_reported_by_background_worker(self):
+        import world.provider_diagnostics as diagnostics_module
+
+        warning_delivered = threading.Event()
+        warning_messages = []
+        warning_thread_ids = []
+
+        def record_warning(message):
+            warning_messages.append(message)
+            warning_thread_ids.append(threading.get_ident())
+            warning_delivered.set()
+
+        diagnostics_module._diagnostic_warning_pending.clear()
+        with (
+            mock.patch(
+                "world.provider_diagnostics._diagnostic_entry",
+                side_effect=ValueError("private serialization detail"),
+            ),
+            mock.patch("world.provider_diagnostics._diagnostic_warning_logger") as warning_logger,
+        ):
+            warning_logger.warning.side_effect = record_warning
+            schedule = diagnostics_module.schedule_provider_fallback_diagnostic
+            evidence = {"attempts": [{"provider": "jev"}]}
+            started = time.perf_counter()
+            schedule(packet(), evidence)
+            schedule_elapsed = time.perf_counter() - started
+            self.assertTrue(warning_delivered.wait(1))
+
+        self.assertLess(schedule_elapsed, 0.05)
+        self.assertEqual(
+            warning_messages,
+            ["Provider fallback diagnostics were dropped or could not be written."],
+        )
+        self.assertNotEqual(warning_thread_ids[0], threading.get_ident())
+
     def test_fallback_failure_is_logged_but_provider_error_is_preserved(self):
         decision_packet = packet()
 
