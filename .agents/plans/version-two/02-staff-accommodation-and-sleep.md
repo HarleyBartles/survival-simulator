@@ -2,9 +2,9 @@
 
 **Roadmap:** Stage 2, first implementation slice (staff accommodation and sleep/wake).
 **Branch:** `codex/stage2-staff-accommodation`.
-**Initial base:** `main@7af92928f2d4547bc2d1d9a64d8630bbc2a6151f`; refresh target is current `origin/main@4a8258e8f38ed6b1ca478e4c1e55a7490d8baac7`.
+**Initial base:** `main@7af92928f2d4547bc2d1d9a64d8630bbc2a6151f`; refresh target is current `origin/main@503bba1f9df1225eeb55646965c956f17b2f8f41`.
 **Design:** [Hotel accommodation, sleep and management coverage](../../../docs/v2/hotel-accommodation-sleep-and-coverage.md).
-**Governing constraints:** [V2 invariants](../../../docs/v2/simulation-invariants.md), [feature map](../../../docs/v2/feature-map.md), [roadmap](../../../docs/v2/roadmap.md), ADR-0009, ADR-0010, ADR-0015, ADR-0025, ADR-0030, ADR-0035, ADR-0036, ADR-0037 and ADR-0038.
+**Governing constraints:** [V2 invariants](../../../docs/v2/simulation-invariants.md), [feature map](../../../docs/v2/feature-map.md), [roadmap](../../../docs/v2/roadmap.md), ADR-0009, ADR-0010, ADR-0015, ADR-0025, ADR-0030, ADR-0035, ADR-0036, ADR-0037, ADR-0038 and ADR-0042.
 **Coordination:** Session 1 owns Stage 1 PR #121 (`codex/dinner-table-mix-study-plan`), current head `96a3ffe99e6fc619502b2bad245a3e19db8b62d5` on base `main@7af92928f2d4547bc2d1d9a64d8630bbc2a6151f`, still draft and unmerged. Its current diff changes `world/engine.py` in `advance_to_next_boundary`; `world/models.py` restaurant table/claim fields; and `world/services.py` in `_snapshot`, `_ensure_meal_work` and `advance_run`. The exact PR head and these hunk boundaries were rechecked before implementation. Do not edit the Stage 1 branch, run artifacts or databases. Coordinate before any Stage 2 edit to these shared files/functions outside staff accommodation/sleep blocks. Refresh and independently review the implementation after a Stage 1 merge if overlapping hunks exist.
 
 ## Goal and bounded exit
@@ -55,7 +55,7 @@ For every new option, state the person's own drive/intention/condition or receiv
 
 - Add a failure-first pure rules/packet test showing staff without an allocation cannot receive/use bedroom sleep and an allocated staff member can only use their own room. Mutating the authorization premise must make the negative test fail.
 - Show only a grounded/reachable staff accommodation request is offered; no job-title-only, hidden-vacancy or arbitrary global-ledger choice. Prove request reaches an on-duty, present and service-available receptionist through ordinary movement and queue/task rules.
-- Cover no-room, refusal, silence/timeout, inaccessible reception, stale offer and successful atomic allocation. Include two requests racing for one last room, duplicate/stale application, replay, transaction rollback and process reconstruction; exactly one exclusive owner may be created.
+- Cover no-room response, refusal, stale offer and successful atomic allocation. Two same-boundary acceptances for the last room must yield one grant and one unavailable outcome. Staff-specific silence/offer expiry, timeout and inaccessible reception remain explicit follow-up; generic reception timeout coverage already exists. Continue duplicate/replay/reconstruction checks as the shared lifecycle changes.
 - Prove request/offer/response projections show only the owner's permitted facts and actual delivered response. Mutation-disable the specific privacy/eligibility guard and ensure its negative test fails for that reason.
 - Prove staff sleep is fatigue/routine-grounded, requires off-shift status, room permission and physical location, carries a frozen duration that ends before the next scheduled shift, accumulates other needs, recovers fatigue over elapsed time, and completes once at its persisted wake time across an ordinary boundary/restart. A non-fatigued, on-shift, shift-overlapping or unauthorized staff member must not gain the option.
 - Prove off-duty rest is available only under its typed location/role policy and recovers only for actual resting time. Demonstrate on-duty staff do not receive generic rest as an escape from due role work; breaks remain governed by current rules.
@@ -76,6 +76,6 @@ Update Stage 2's status to show this slice accurately, not all of Stage 2 comple
 - [x] Resolve wake-stimulus scope with Session 1: no generic shift alarm; use only an already-modeled attributable stimulus or keep external wake delivery visibly unfinished.
 - [x] Record the accepted staff allocation/sleep contract in ADR-0042 and align ADR-0035/0036, the design, roadmap and feature map.
 - [x] Implement the reviewed staff accommodation and sleep scope in the isolated Stage 2 worktree; Stage 1 code, run artifacts and databases remain untouched.
-- [ ] Finish missing outcome tests for no-room/refusal and stale offer; positive eligibility/reachability/service/allocation/sleep coverage is present, and the missing-policy negative test failed under a behavior-breaking mutation.
+- [x] Add no-room, offer-decline, stale-offer and same-boundary last-room behavior tests; behavior-breaking mutations of no-room response, decline application, stale-offer guard, last-room acceptance and request policy knowledge each caused their intended tests to fail.
 - [x] Update the feature map and keep later Stage 2 work visible on roadmap.
 - [ ] Refresh from current main while preserving Stage 1 and Stage 7b.2 hunks; then validate final head, obtain fresh independent exact-head review and green required checks.
