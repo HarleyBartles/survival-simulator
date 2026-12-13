@@ -121,6 +121,48 @@ def session_cards(directory):
     return cards
 
 
+def design_questions(directory):
+    """Read only questions that have passed the user's response window."""
+    path = directory / "design-questions.md"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return None
+
+    rows = []
+    in_open_section = False
+    for line in lines:
+        if line.startswith("## "):
+            if in_open_section:
+                break
+            in_open_section = line.strip().lower() == "## open questions"
+            continue
+        if not in_open_section or not line.strip().startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) != 4:
+            continue
+        if [cell.lower() for cell in cells] == ["details", "question", "consequence", "recommendation"]:
+            continue
+        if all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
+            continue
+        rows.append(cells)
+    return rows
+
+
+def design_question_table(rows):
+    if rows is None:
+        return "<p>Design question queue unavailable. Check the shared coordination directory.</p>"
+    if not rows:
+        return "<p>No unanswered design questions.</p>"
+    table_rows = "".join(
+        "<tr>" + "".join(f"<td>{escape(cell)}</td>" for cell in row) + "</tr>"
+        for row in rows
+    )
+    return ("<table><thead><tr><th>Details</th><th>Question</th><th>Consequence</th>"
+            f"<th>Recommendation</th></tr></thead><tbody>{table_rows}</tbody></table>")
+
+
 def percentage(done, total):
     # Never display 100% while any checklist item remains open.
     if not total:
@@ -146,6 +188,7 @@ def render_dashboard():
         roadmap_text = ""
     roadmap = roadmap_records(roadmap_text, [])
     sessions = session_cards(COORDINATION)
+    questions = design_question_table(design_questions(COORDINATION))
     try:
         resource_lines = (COORDINATION / "resources.md").read_text(encoding="utf-8").splitlines()
         marker = "## Current resource snapshot"
@@ -257,6 +300,7 @@ def render_dashboard():
          {stage_counts['paused']} paused · {stage_counts['pending']} pending · {stage_counts['future']} future</p></div>
     <div class="stage-grid">{''.join(stage_cards)}</div><p>{roadmap_link}</p>
   </section>
+  <section class="panel"><div class="panel-head"><h2>Q&amp;A</h2><p>Unanswered design questions. After ten minutes without a reply, the recommendation is the working default until you change it.</p></div>{questions}</section>
   <section class="panel"><div class="panel-head"><h2>Session handoffs</h2><p>Shared board: {escape(str(COORDINATION))}. File times show edits, not verified live status; read the owner card and verify before acting.</p></div>{session_html}<details><summary>Recent shared resource ledger</summary><pre style="white-space:pre-wrap">{escape(resources)}</pre></details></section>
 </main>
 </body>
