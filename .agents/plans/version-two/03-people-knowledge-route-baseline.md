@@ -14,7 +14,7 @@
 
 ## Source Boundary
 
-At planning base `7af92928`, `world/engine.py` records discrete `person_arrived` events as route segments arrive. `world/services.py` exposes notice reading through an explicit `notice_read` activity and does not connect those arrival events to a passive read; `world/knowledge.py` has no arrival-triggered notice evidence path. Recheck these paths at the exact run source SHA. If route arrivals can expose a notice or add owner evidence by then, stop and refresh this baseline plan before creating a run.
+At planning base `7af92928`, `world/engine.py` records discrete `person_arrived` events as route segments arrive. Route arrival does not itself expose the board or create notice evidence. However, ordinary staff work may post a notice, and a guest may choose the explicit `notice_read` activity; both are possible in an unforced full-day run. Allow those naturally generated events, do not induce them, and report aggregate notice-post/read counts and their timing relative to the route interval as covariates. This run measures route feasibility under ordinary progression; it cannot support a claim that routes were unexposed or establish a notice effect. Recheck these paths at the exact run source SHA.
 
 ## Global Constraints
 
@@ -24,7 +24,7 @@ At planning base `7af92928`, `world/engine.py` records discrete `person_arrived`
 - Use only the isolated worktree's Compose database and loopback API. Never connect to, migrate, advance, pause, resume, clear or copy another session's database/run.
 - Do not begin local inference until the Stage 1 owner has released its exclusive d1/GPU lease and a fresh resource check shows no in-flight call. Acquire and record a new exclusive lease for this run, then release it only after all calls stop.
 - Require the exact pinned local System One profile and `fallback_ready=false`; do not copy or configure hosted credentials. If readiness or local calls fail, preserve the incomplete run and stop.
-- Do not add a board, post a notice for this study, change paths, insert read events, or induce decision wakeups. Route arrival is only an opportunity and does not prove exposure, attention, reading, belief, trust or action.
+- Do not add a board, post a notice for this study, change paths, insert read events, or induce decision wakeups. Ordinary system-generated notice posting and guest-selected reads may occur; capture aggregate counts and timing as covariates. Route arrival is only an opportunity and does not prove exposure, attention, reading, belief, trust or action.
 - Preserve the run and scratch artifacts after any error. No automatic retry of unresolved provider claims; poll existing claim state and stop if ownership remains uncertain.
 - Keep packets, prompts, choices, person identifiers/codes, profile values and provider response bodies out of scratch telemetry and aggregate output.
 
@@ -69,7 +69,7 @@ At planning base `7af92928`, `world/engine.py` records discrete `person_arrived`
 - [ ] Implement a small controller that creates exactly one run with `POST /api/runs/` and the frozen config: `scenario=storm_hotel`, `person_count=100`, `seed=20261213`, `provider=system_one`; omit meal/table overrides so current defaults apply.
 - [ ] After creation, verify the response and `GET /api/runs/{id}/` show the exact run ID, scenario, provider, seed, 100 people and sim start `64800`; verify the selected database name matches Task 1. Stop without advancing on any mismatch.
 - [ ] Drive only the standard endpoints. When a frozen boundary has unclaimed `pending` decisions, call `POST /api/runs/{id}/resolve/` once. When all frozen decisions are `answered` but the boundary is not yet applied, call `resolve/` once to commit them. If any decision is `failed`, stop and preserve without retry. If any decision has a fresh `claimed` state, poll run detail and do not reissue. Call `POST /api/runs/{id}/advance/` once only when no unapplied decision boundary remains. Never send provider, choice or packet data through a custom path.
-- [ ] Stop at `151200` only after the current boundary is settled and all decisions are applied. Do not advance beyond the interval. Pause the owned run only after settlement.
+- [ ] Advance one standard boundary at a time and inspect the resulting simulation time. If an advance places the run after `151200`, preserve it as incomplete and do not use it to pass the gate; the engine boundary API does not promise a caller-selected endpoint. Stop at `151200` only after that boundary is settled and all decisions are applied. Pause the owned run only after settlement.
 - [ ] Emit metadata-only monitor records: wall time, simulation time, revision/boundary, applied/pending/claimed/failed decision counts, provider attempt/fallback/error counts, event counts by kind, and API/engine/SQL/storage timings where available. Do not log packet contents or person identifiers.
 - [ ] Stop and preserve the run on an API error, local provider rejection, context limit, duplicate/uncertain claim, absent progress, unexpected provider/fallback, or identity mismatch. Do not retry/restart the run or configure hosted fallback.
 - [ ] Obtain independent review of the exact controller SHA and its run/database/provider fences before the first call. The Stage 1 owner's dinner-only controller is not a valid full-day source or reusable full-day driver.
@@ -102,9 +102,9 @@ At planning base `7af92928`, `world/engine.py` records discrete `person_arrived`
 - Produces: reviewed, read-only route aggregates for `corridor-f0`, interval `64800..151200`, and a zero/nonzero linkage integrity result.
 
 - [ ] Freeze SQL with exact `DATABASE()`, run ID, seed, source SHA, interval and `corridor-f0` predicates. Begin with a database identity check; stop unless it matches.
-- [ ] In one read-only consistent snapshot, count all in-interval `person_arrived` events in this run with missing or cross-run activity/person/location links or without the linked person's code in `actors`. Require zero before interpreting the aggregate.
+- [ ] In one read-only consistent snapshot, count all in-interval `person_arrived` events in this run with missing or cross-run activity/person/location links or where the linked person's code is absent from `actors` (the route event writer omits explicit actor codes, so the persistence layer must apply its documented `person_id` fallback). Additional legitimate actors are allowed; require owner membership, not exact actor-list equality. Require zero before interpreting the aggregate.
 - [ ] For valid `person_arrived` events at `corridor-f0`, join activity, person and location within the same run. Classify `destination` when the arrived location is the activity target, otherwise `intermediate`.
-- [ ] Return activity-detail aggregates grouped by role/location/activity/position and a cross-activity location-position summary grouped by role/location/position. Include counts and distinct people, not person IDs/codes.
+- [ ] Return activity-detail aggregates grouped by role/location/activity/position and a cross-activity location-position summary grouped by role/location/position. Include counts and distinct people, not person IDs/codes. Also return aggregate notice-post and notice-read counts by kind and simulation-time bucket, with no person identifiers.
 - [ ] Obtain fresh independent review of the exact SQL and expected output schema before execution. The old JIT27 query review does not cover this run/database/SQL.
 - [ ] Execute the reviewed SQL once against the owned isolated database after run settlement. Save only the database identity receipt, integrity count, aggregates and SQL/output hashes.
 
@@ -120,6 +120,6 @@ At planning base `7af92928`, `world/engine.py` records discrete `person_arrived`
 
 - [ ] Independently audit run identity, source SHA, provider history, interval, event-link integrity and output grouping.
 - [ ] Pass only if the `location_position_summary` row for `(guest, corridor-f0, intermediate)` contains at least two distinct guests, the full interval is covered, and integrity errors equal zero.
-- [ ] Report this as one-seed route feasibility, not a population frequency, attention/read rate or board-exposure result.
+- [ ] Report this as one-seed route feasibility under ordinary progression, not a population frequency, attention/read rate, unexposed-route result or board-exposure effect. Include naturally occurring notice counts and timing as context only.
 - [ ] On pass, refresh and review a separate owner-scoped board-exposure JIT using the run result and current main. On fail or incomplete, preserve evidence and prepare a separate layout/run JIT; do not change nodes or add exposure in this plan.
 - [ ] Update the Stage 3 roadmap/feature-map disposition only if the gate result supports it. Record artifact locations, limitations and resource release on the Stage 3 card.
