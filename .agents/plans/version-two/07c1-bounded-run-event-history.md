@@ -62,7 +62,7 @@
 - Event objects match the existing run-detail contract, including the seat-queue payload redaction. No packet, provider-attempt evidence or person-owned evidence appears in the response.
 - The frontend starts with the existing latest events, loads one older bounded page on explicit request, appends without duplicates, handles a run change by resetting page state, and leaves live simulation Play/Pause behavior unchanged.
 - Mutation proof: remove run scoping or change the exclusive cursor predicate and show the focused negative/cursor test fails; restore and rerun.
-- Run focused API/UI validation and `git diff --check`; do not run the full local gate. No simulation DB/run/provider access.
+- Run focused API tests with the verified isolated-worktree wrapper, frontend lint/build and `git diff --check`; do not run the full local gate. No simulation runs, shared DBs, provider calls, or changes to other worktrees.
 
 ## Review focus
 
@@ -84,9 +84,9 @@
 
 ## Coordination
 
-- Base: `main@0cb756b8dabd3a0021286aa5e30bc536acb0ff55`.
+- Base: `main@adca6b0fd41be62782d20355ce799464caa28aca` (Stage 2 PR #127 is now merged; the event model/projection, route table and frontend event feed remain compatible with this additive slice).
 - Worktree: `C:\Users\hbart\.codex\worktrees\stage7-event-history\survival-simulator`.
 - Branch: `codex/stage7-bounded-event-history`.
-- Stage 1 owner was sent this exact additive scope. The branch must remain isolated from its event-window/JIT work; no `world/services.py` edits are planned.
+- Stage 1 owner confirmed there are no planned edits to `config/urls.py` or `frontend/src/App.jsx`; its run-window work is in engine/service/model paths. Keep this slice out of those files and coordinate any future endpoint or UI expansion first.
 - Stage 3 owner confirmed the new endpoint is compatible if run-detail remains unchanged. No Stage 3 source, controller, DB or run will be touched.
-- Stage 2's last shared card described an integration branch, but its thread is archived and there is no open PR at this checkpoint. Recheck if it becomes active before implementation.
+- Stage 2 PR #127 merged at the current base. Its `world/models.py` and `world/services.py` additions do not touch `WorldEvent`, `config/urls.py` or the frontend event feed; no direct overlap was found.
