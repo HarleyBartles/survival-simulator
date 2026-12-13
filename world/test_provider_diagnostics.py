@@ -18,6 +18,33 @@ from world.test_decision import packet
 
 
 class ProviderFallbackHookTests(SimpleTestCase):
+    def test_jev_configuration_failure_is_recorded_before_provider_creation(self):
+        decision_packet = packet()
+
+        class LocalProvider:
+            name = "system_one"
+            model = "d1:3b"
+
+            async def choose(self, _packet):
+                raise DecisionError("local_unavailable", "private local failure")
+
+        def initialize_hosted_provider():
+            raise DecisionError("authentication", "missing hosted credentials")
+
+        chooser = SystemOneWithJevFallback(
+            local_provider=LocalProvider(),
+            hosted_factory=initialize_hosted_provider,
+            deadline_seconds=2,
+        )
+        with mock.patch("world.decision.schedule_provider_fallback_diagnostic") as schedule:
+            with self.assertRaises(DecisionError) as raised:
+                asyncio.run(chooser.choose(decision_packet))
+
+        attempts = raised.exception.provider_evidence["attempts"]
+        self.assertEqual([attempt["provider"] for attempt in attempts], ["system_one", "jev"])
+        self.assertEqual(attempts[-1]["outcome"], "unavailable")
+        schedule.assert_called_once_with(decision_packet, raised.exception.provider_evidence, None)
+
     def test_jev_fallback_answer_is_scheduled_once_after_the_provider_chain(self):
         decision_packet = packet()
 
@@ -186,6 +213,66 @@ class ProviderFallbackHookTests(SimpleTestCase):
 
         warning_pending.set.assert_called_once_with()
         warning_logger.warning.assert_not_called()
+
+    def test_first_record_format_failure_is_reported_by_background_worker(self):
+        import world.provider_diagnostics as diagnostics_module
+
+        worker_started = threading.Event()
+        warning_delivered = threading.Event()
+        warning_messages = []
+        warning_thread_ids = []
+
+        def record_warning(message):
+            warning_messages.append(message)
+            warning_thread_ids.append(threading.get_ident())
+            warning_delivered.set()
+
+        worker_thread = None
+
+        def start_worker():
+            nonlocal worker_thread
+            worker_started.set()
+
+            def emit_after_failure_is_signalled():
+                if diagnostics_module._diagnostic_warning_pending.wait(1):
+                    diagnostics_module._emit_pending_diagnostic_warning()
+
+            worker_thread = threading.Thread(target=emit_after_failure_is_signalled, daemon=True)
+            worker_thread.start()
+
+        def fail_formatting_after_worker_start(*_args, **_kwargs):
+            self.assertTrue(worker_started.is_set())
+            raise ValueError("private serialization detail")
+
+        diagnostics_module._diagnostic_warning_pending.clear()
+        with (
+            mock.patch(
+                "world.provider_diagnostics._diagnostic_entry",
+                side_effect=fail_formatting_after_worker_start,
+            ),
+            mock.patch(
+                "world.provider_diagnostics._ensure_provider_fallback_diagnostic_worker",
+                side_effect=start_worker,
+            ),
+            mock.patch("world.provider_diagnostics._diagnostic_warning_logger") as warning_logger,
+        ):
+            warning_logger.warning.side_effect = record_warning
+            schedule = diagnostics_module.schedule_provider_fallback_diagnostic
+            evidence = {"attempts": [{"provider": "jev"}]}
+            started = time.perf_counter()
+            schedule(packet(), evidence)
+            schedule_elapsed = time.perf_counter() - started
+            self.assertTrue(warning_delivered.wait(1))
+            worker_thread.join(1)
+
+        self.assertLess(schedule_elapsed, 0.05)
+        self.assertTrue(worker_started.is_set())
+        self.assertFalse(worker_thread.is_alive())
+        self.assertEqual(
+            warning_messages,
+            ["Provider fallback diagnostics were dropped or could not be written."],
+        )
+        self.assertNotEqual(warning_thread_ids[0], threading.get_ident())
 
     def test_fallback_failure_is_logged_but_provider_error_is_preserved(self):
         decision_packet = packet()
