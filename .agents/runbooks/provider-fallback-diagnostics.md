@@ -1,10 +1,11 @@
 # Provider fallback diagnostics
 
 The local `SystemOneWithJevFallback` provider chain writes one bounded record
-when it attempts hosted Jev after local System One failures. Records cover a
-completed Jev answer or a terminal provider-chain failure. Local-only success,
-direct Jev calls, scripted decisions and engine sole-option decisions do not
-write records.
+when it reaches the Jev provider stage after local System One attempts. The Jev
+stage can fail during provider initialization or readiness before any outbound
+hosted request is made. Records cover a completed Jev answer or a terminal
+provider-chain failure. Local-only success, direct Jev calls, scripted
+decisions and engine sole-option decisions do not write records.
 
 ## Location and retention
 
@@ -14,12 +15,12 @@ The ignored worktree-local file is:
 .local/diagnostics/provider-fallbacks.jsonl
 ```
 
-It is created on the first completed fallback only. Rotation retains a current
-file up to 1 MiB and three numbered backups. Each compact JSON line is limited
-to 8 KiB. Rotation may discard older entries. The standard rotating handler is
-thread-safe for the documented one-Django-`runserver`-process-per-worktree
-topology. Multiple Django processes sharing one worktree path are unsupported
-because this rotation does not coordinate across processes.
+It is created on the first recorded Jev-stage attempt only. Rotation retains a
+current file up to 1 MiB and three numbered backups. Each compact JSON line is
+limited to 8 KiB. Rotation may discard older entries. The standard rotating
+handler is thread-safe for the documented one-Django-`runserver`-process-per-
+worktree topology. Multiple Django processes sharing one worktree path are
+unsupported because this rotation does not coordinate across processes.
 
 The decision path formats a privacy-filtered record and submits it to a
 single-process background writer. Its in-memory queue holds at most 64 records;

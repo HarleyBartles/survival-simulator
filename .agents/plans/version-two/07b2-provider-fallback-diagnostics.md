@@ -4,11 +4,11 @@ Status: Implementation merged through [PR #123](https://github.com/HarleyBartles
 
 ## Goal
 
-When the configured local System One provider falls back to hosted Jev, or the full provider chain fails, retain enough bounded, privacy-safe evidence to diagnose the provider path after disposable run data is deleted. A diagnostic write must never change the provider answer, retry/fallback behavior, decision persistence, simulation time, or outcome.
+When the configured local System One provider reaches the Jev provider stage, or the full provider chain fails, retain enough bounded, privacy-safe evidence to diagnose the provider path after disposable run data is deleted. A Jev attempt may fail during provider initialization/readiness before any outbound hosted request. A diagnostic write must never change the provider answer, retry/fallback behavior, decision persistence, simulation time, or outcome.
 
 ## Scope and exclusions
 
-- Observe only `SystemOneWithJevFallback` chains that attempted the Jev fallback. Record successful fallback and terminal chain failure.
+- Observe only `SystemOneWithJevFallback` chains that reached the Jev provider stage after local attempts. Record successful fallback and terminal chain failure, including initialization/readiness failures that make no outbound hosted request.
 - Preserve the ordered provider attempts, safe outcome/error categories, provider/model identifiers, bounded elapsed time and token counts, and a bounded choice result summary.
 - Use an ignored worktree-local diagnostic file with bounded rotation and a read-only operator inspection command that does not require a live simulation run or database query.
 - Do not log ordinary local success, direct Jev, scripted provider, or engine-singleton resolution.
