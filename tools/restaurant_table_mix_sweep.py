@@ -92,7 +92,7 @@ def _compatible_table_ids(tables: list[dict], parties: list[Party], *,
         two_tops = sorted((t for t in free if t["seats"] == 2),
                           key=lambda t: t["index"])
         if len(two_tops) >= 2:
-            compatible_ids.update(t["index"] for t in two_tops[:2])
+            compatible_ids.update(t["index"] for t in two_tops)
     return compatible_ids
 
 
