@@ -432,8 +432,8 @@ def _raise_compose_error(
 ) -> None:
     if result.returncode == 0:
         return
-    output = (result.stderr or result.stdout or "").lower()
-    if "port is already allocated" in output or "address already in use" in output:
+    output = f"{result.stderr}\n{result.stdout}"
+    if _is_port_collision_text(output):
         raise WorktreeEnvironmentError(
             f"Docker could not reserve this worktree's local database port during {operation}; retry setup"
         )
@@ -443,8 +443,16 @@ def _raise_compose_error(
 
 
 def _is_port_collision(result: subprocess.CompletedProcess[str]) -> bool:
-    output = (result.stderr + "\n" + result.stdout).lower()
-    return "port is already allocated" in output or "address already in use" in output
+    return _is_port_collision_text(f"{result.stderr}\n{result.stdout}")
+
+
+def _is_port_collision_text(output: str) -> bool:
+    normalized = output.lower()
+    return any(phrase in normalized for phrase in (
+        "port is already allocated",
+        "address already in use",
+        "only one usage of each socket address",
+    ))
 
 
 def _reallocate_database_port(

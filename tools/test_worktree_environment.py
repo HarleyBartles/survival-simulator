@@ -354,8 +354,14 @@ def test_retry_cleans_a_stale_incomplete_project_before_starting_it_again(
     assert json.loads((root / ".worktree-local.json").read_text(encoding="utf-8"))["setup_state"] == "ready"
 
 
+@pytest.mark.parametrize("collision_message", [
+    "port is already allocated",
+    "ports are not available: bind: Only one usage of each socket address "
+    "(protocol/network address/port) is normally permitted",
+])
 def test_setup_reallocates_colliding_database_port_and_preserves_project_volume(
-    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch,
+    collision_message: str,
 ) -> None:
     root, identity = worktree
     allocations = iter(([43101, 43102, 43103], [43104]))
@@ -374,9 +380,10 @@ def test_setup_reallocates_colliding_database_port_and_preserves_project_volume(
     ) -> CompletedProcess[str]:
         calls.append(args)
         if args == ("up", "-d", "db") and calls.count(args) == 1:
-            return CompletedProcess(args, 1, "", "port is already allocated")
+            return CompletedProcess(args, 1, "", collision_message)
         if args == ("ps", "-aq"):
-            container = "partial-container" if calls.count(args) == 1 else ""
+            cleanup_started = any(call and call[0] == "down" for call in calls[:-1])
+            container = "" if cleanup_started else "partial-container"
             return CompletedProcess(args, 0, container, "")
         return CompletedProcess(args, 0, "", "")
 
