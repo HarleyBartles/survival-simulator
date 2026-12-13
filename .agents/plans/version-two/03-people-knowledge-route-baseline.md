@@ -1,97 +1,121 @@
 # Stage 3 unforced route baseline plan
 
-> **For agentic workers:** Use `executing-plans` only after this plan is reviewed and the source owner has authorized the exact read. Steps use checkbox syntax for tracking.
+> **For agentic workers:** Use the `manual` execution lane after plan review and resource preflight. Steps use checkbox syntax for tracking.
 
-**Goal:** Determine whether ordinary unforced guest activity produces enough intermediate arrivals at the preselected `corridor-f0` node to justify a separate, controlled owner-scoped board-exposure study.
+**Goal:** Measure whether ordinary, unforced guest routes produce intermediate arrivals at the preselected `corridor-f0` node during a full hotel day, before any board-exposure study.
 
-**Architecture:** Use one source-approved, settled full-target run and one read-only consistent-snapshot SQL extraction over persisted arrival events and their linked activity, person and location records. Return grouped aggregates only. Do not alter a run, generate an exposure event, call a provider or infer attention, reading, trust or action from route opportunity.
+**Architecture:** Create one fresh, isolated 100-person run on current `main` using the normal System One provider path, then extract route aggregates from its own database after the full interval is settled. A scratch-only API controller advances the run through the standard resolve/advance endpoints and records bounded operational metadata. No notice treatment, path edit, scripted decision, or forced read is introduced.
 
-**Tech Stack:** MySQL read-only transaction; Django/MySQL persisted v2 event schema; PowerShell and Git for coordination.
+**Tech Stack:** Django/MySQL isolated worktree environment; local d1 System One provider; loopback run API; reviewed scratch-only controller; read-only MySQL aggregate query.
 
-**Spec:** `docs/v2/roadmap.md` Stage 3; `docs/v2/simulation-invariants.md`; `docs/v2/codex-and-personal-knowledge-design.md`; prior isolated proposal `jit27-unforced-route-baseline.md` (preserved in the personal-knowledge JIT26 worktree, not an execution source).
+**Spec:** `docs/v2/roadmap.md` Stage 3; `docs/v2/simulation-invariants.md`; `docs/v2/codex-and-personal-knowledge-design.md`; `docs/v2/feature-map.md`. The prior source-only JIT27 plan is preserved in its separate dirty worktree and is not an execution source.
 
-**Execution Strategy:** `manual` - the only operation is a narrowly scoped, owner-authorized data read whose exact source and query must be frozen after a current run receipt; there are no independent code tasks to delegate.
+**Execution Strategy:** `manual` - environment, provider, long-run and source-integrity gates are coupled operational steps. The controller and exact query each require fresh independent review; there are no independent implementation tasks to delegate.
 
 ## Global Constraints
 
-- Keep candidate exposure, attention, observation, belief and decision separate; a route arrival proves only route opportunity.
-- Preserve the fixed candidate `corridor-f0`; do not choose a different node after seeing results.
-- Use only an owner-approved, settled full interval `64800..151200` from one identified run.
-- Require both database identity and exact run/source/seed/status/endpoint/settlement receipts before reading rows.
-- Query only event linkage and route aggregates; do not select decision packets, choices, probabilities, evidence values, names, traits, provider output, credentials or other runs.
-- Retain only aggregate output and hashes in the authorized scratch location; do not emit person IDs/codes or person-level histories.
-- Do not migrate, start, stop, advance, pause, repair or clear another session's run or database.
+- Start from the latest fetched `origin/main`; current planning base is `7af92928`. If `origin/main` changes before execution, refresh this plan and branch and obtain a new exact-plan review before setup.
+- Use scenario `storm_hotel`, `person_count=100`, seed `20261213`, provider `system_one`, and current default meal/table settings (4 meal slots, 900-second preparation, table capacities 2 and 4). Do not change options after observing outcomes.
+- Run from simulation time `64800` through `151200`, inclusive. This is one 24-hour interval; route counts are a feasibility observation for one seed, not a calibrated population rate.
+- Use only the isolated worktree's Compose database and loopback API. Never connect to, migrate, advance, pause, resume, clear or copy another session's database/run.
+- Do not begin local inference until the Stage 1 owner has released its exclusive d1/GPU lease and a fresh resource check shows no in-flight call. Acquire and record a new exclusive lease for this run, then release it only after all calls stop.
+- Require the exact pinned local System One profile and `fallback_ready=false`; do not copy or configure hosted credentials. If readiness or local calls fail, preserve the incomplete run and stop.
+- Do not add a board, post a notice for this study, change paths, insert read events, or induce decision wakeups. Route arrival is only an opportunity and does not prove exposure, attention, reading, belief, trust or action.
+- Preserve the run and scratch artifacts after any error. No automatic retry of unresolved provider claims; poll existing claim state and stop if ownership remains uncertain.
+- Keep packets, prompts, choices, person identifiers/codes, profile values and provider response bodies out of scratch telemetry and aggregate output.
 
 ## Review Focus
 
-- Missing, cross-run or actor-mismatched event/activity/person/location links; the extraction must expose a nonzero integrity count and stop interpretation.
-- Destination versus intermediate classification; classify by whether the linked activity target is the arrived location.
-- Cross-activity unique-person overcount; use the all-activity summary row for the gate, never sum per-activity distinct counts.
-- Incomplete endpoint or unsettled target boundary; report incomplete and do not run the query.
-- Unauthorized or changed database/run identity; stop before selecting run rows.
+- The worktree or API points to a non-isolated database; fail before creating a run.
+- The provider lease is held or a request is active; do not start or unload a model.
+- Controller confuses a fresh provider claim with a settled decision and duplicates a request; poll once and stop on uncertain ownership.
+- The run is incomplete, below 100 people, uses the wrong provider/seed/config, or does not reach sim `151200`; it cannot pass the route gate.
+- Event/activity/person/location links are missing, cross-run or actor-mismatched; integrity count must be zero before route results are interpreted.
+- Activity-group distinct counts are summed into a cross-activity unique count; the gate uses the explicit location-position summary row.
 
 ---
 
-### Task 1: Confirm a queryable source and authorization
+### Task 1: Refresh the source base and prepare an isolated environment
 
 **Files:**
-- Read: shared coordination card for the current full-day run owner.
-- Read: `docs/v2/roadmap.md` and the source tree at the run's recorded commit.
+- Read: `.agents/skills/local-simulation-operations/SKILL.md`.
+- Read: `.agents/runbooks/local-simulation-schema-and-runs.md`.
+- Environment only: generated ignored `.env`, per-worktree virtual environment and this worktree's Compose project/database.
 
 **Interfaces:**
-- Consumes: a run-owner source receipt containing database/project identity and port (no credentials), run ID, seed, exact source SHA, status, current simulation time, settled target boundary, and covered interval.
-- Produces: either a source-approved receipt for the exact route query, or a recorded incomplete/unauthorized stop. A status report alone is not query authorization.
+- Consumes: current `origin/main`, the isolated worktree at `C:\Users\hbart\.codex\worktrees\stage3-unforced-route-baseline\survival-simulator`, and the Stage 3 session card.
+- Produces: clean current-main source, unique project/database identity, loopback ports, healthy isolated MySQL and Django health `schema: current`.
 
-- [ ] Verify the receipt describes a full target at simulation time `151200`, a settled boundary, and the full interval `64800..151200`.
-- [ ] Obtain the run owner's explicit authorization for one read-only aggregate extraction from that exact source.
-- [ ] Stop before connecting if any field is absent, the run is incomplete, the owner declines, or the source changed. Do not substitute an unfinished, synthetic or different-seed run under this plan.
+- [ ] Fetch `origin/main`. If its SHA differs from `7af92928`, update this branch from the latest main, refresh the roadmap/feature-map assumptions in this plan, and obtain fresh plan review before continuing.
+- [ ] Confirm this worktree remains on `codex/stage3-unforced-route-baseline` and has no uncommitted source edits. Do not switch or clean the shared checkout.
+- [ ] Run `python tools/run.py worktree-setup --apply` from this worktree. Use only the generated private environment and isolated Compose resources.
+- [ ] Start Django on this worktree's generated loopback `DJANGO_PORT`; check `/api/health/` reports `schema: current`. Stop if setup, migrations or health fail; preserve the worktree and diagnostic state.
+- [ ] Record only nonsecret project/database names, ports, source SHA and schema status on the Stage 3 card. Do not print secret values.
 
-**Current source check:** The coordination card read for this session reports `survival_simulator_main_proof_20261213_run6`, run ID `1`, at sim `66799` with one frozen decision and migration `world.0046_shared_party_table_allocation` pending. This does not meet the source gate and is not authorized for query. Refresh the card and source receipt before execution.
-
-### Task 2: Freeze and independently review the exact query
+### Task 2: Prepare and independently review the run controller
 
 **Files:**
-- Create after Task 1: `.agents/plans/version-two/03-people-knowledge-route-baseline.sql`.
-- Record exact SQL and output hashes in the Stage 3 session card.
+- Create off-repository: `Z:/_agent-scratch/survival-simulator/stage3-route-baseline-20261213/run_baseline.py`.
+- Create off-repository: `Z:/_agent-scratch/survival-simulator/stage3-route-baseline-20261213/run-monitor.jsonl` during execution.
 
 **Interfaces:**
-- Consumes: Task 1 source receipt and explicit read authorization.
-- Produces: a frozen SQL query that selects only the fixed run, interval and candidate location, plus an independent PASS on query correctness and output grouping.
+- Consumes: Task 1's verified loopback API/isolated database identity and an active Stage 3 inference lease.
+- Produces: one controlled run and metadata-only progress records; it must not write to another run or database.
 
-- [ ] Begin with `SELECT DATABASE()` and require an exact database-name match before issuing the extraction.
-- [ ] In one read-only consistent snapshot, count arrival rows in the exact run and interval that have a missing or cross-run activity/person/location link, or whose linked person's code is absent from the event's `actors` list. Require the result to equal zero.
-- [ ] For valid `person_arrived` rows at `corridor-f0`, derive person through the linked activity and location through the event. Classify an arrival as `destination` only when `location.id = activity.target_id`; otherwise classify it as `intermediate`.
-- [ ] Return activity-detail aggregates grouped by role, location, activity code and position, plus all-activity summary aggregates grouped by role, location and position. Each row contains only run ID, interval, codes, position, arrival count and distinct-person count.
-- [ ] Put the exact expected database predicate, run ID, interval, candidate node and actor-link validation in the SQL itself as second fences. Do not include person IDs/codes in output.
-- [ ] Obtain independent review of the frozen SQL against the exact current source schema before execution. A plan review of an older SQL hash does not review a changed query.
+- [ ] Implement a small controller that creates exactly one run with `POST /api/runs/` and the frozen config: `scenario=storm_hotel`, `person_count=100`, `seed=20261213`, `provider=system_one`; omit meal/table overrides so current defaults apply.
+- [ ] After creation, verify the response and `GET /api/runs/{id}/` show the exact run ID, scenario, provider, seed, 100 people and sim start `64800`; verify the selected database name matches Task 1. Stop without advancing on any mismatch.
+- [ ] Drive only the standard endpoints. If decisions are pending/failed and none is freshly claimed, call `POST /api/runs/{id}/resolve/` once for that boundary; if no decision batch is pending, call `POST /api/runs/{id}/advance/` once. After each call, read run detail and poll a fresh claim without reissuing it. Never send provider, choice or packet data through a custom path.
+- [ ] Stop at `151200` only after the current boundary is settled and all decisions are applied. Do not advance beyond the interval. Pause the owned run only after settlement.
+- [ ] Emit metadata-only monitor records: wall time, simulation time, revision/boundary, applied/pending/claimed/failed decision counts, provider attempt/fallback/error counts, event counts by kind, and API/engine/SQL/storage timings where available. Do not log packet contents or person identifiers.
+- [ ] Stop and preserve the run on an API error, local provider rejection, context limit, duplicate/uncertain claim, absent progress, unexpected provider/fallback, or identity mismatch. Do not retry/restart the run or configure hosted fallback.
+- [ ] Obtain independent review of the exact controller SHA and its run/database/provider fences before the first call. The Stage 1 owner's dinner-only controller is not a valid full-day source or reusable full-day driver.
 
-### Task 3: Execute the authorized read once
+### Task 3: Run the unforced full-day baseline
 
 **Files:**
-- Read only: the exact database authorized in Task 1.
-- Write only: aggregate results and identity/integrity receipts to the approved `Z:/_agent-scratch/survival-simulator/` study directory.
+- Read/write: this worktree's isolated Compose database and API only.
+- Write: `Z:/_agent-scratch/survival-simulator/stage3-route-baseline-20261213/run-monitor.jsonl` and run receipt.
 
 **Interfaces:**
-- Consumes: Task 1 receipt/authorization and Task 2 reviewed SQL/hash.
-- Produces: selected database identity, integrity count, aggregate rows, execution receipt and SHA-256 hashes.
+- Consumes: reviewed controller, exact current-main source, provider profile, exclusive inference lease and isolated run config.
+- Produces: a settled or explicitly incomplete run with a source receipt and privacy-bounded run telemetry.
 
-- [ ] Recheck the exact database identity using the same connection that will run the extraction; stop if it does not match.
-- [ ] Execute the frozen SQL once in the read-only consistent snapshot. Do not retry after a changed source or query without a new review.
-- [ ] Retain the identity receipt, zero-or-nonzero integrity result, aggregate output and SQL/output hashes. Keep credentials out of all receipts and console output.
+- [ ] Immediately before the first request, verify the Stage 1 lease is released, no shared d1 call is in flight, GPU/provider state is at an acceptable baseline, the exact System One version/model/digest/template/context is pinned, and `fallback_ready=false`.
+- [ ] Record an exclusive Stage 3 lease in `resources.md` with owner, run scope, d1/GPU resource and release condition. Recheck that lease before the first provider request.
+- [ ] Run the independently reviewed controller once. Do not manually choose decisions, inject events or create an exposure treatment.
+- [ ] Monitor simulation-time progress, decision reasons, provider attempts/errors/fallback, identical same-owner/same-time packets or choices, event/decision rates, engine/API/database time and storage. Preserve an uncertain in-flight request until resolved.
+- [ ] If the run reaches the exact interval with a settled boundary, retain the source receipt and stop the controller. If it does not, classify it as incomplete, preserve all state, and do not use partial counts to pass the gate.
+- [ ] Verify no provider request is in flight, release the owned d1/GPU lease in `resources.md`, and notify Session 1 once with the release state.
 
-### Task 4: Audit the route gate and hand off the next slice
+### Task 4: Freeze, review and execute the route aggregate query
+
+**Files:**
+- Create after Task 3: `.agents/plans/version-two/03-people-knowledge-route-baseline.sql`.
+- Write off-repository: `Z:/_agent-scratch/survival-simulator/stage3-route-baseline-20261213/database-identity.json`, `integrity.json`, and `route-aggregates.csv`.
+
+**Interfaces:**
+- Consumes: Task 3's settled run receipt and exact generated database/run identifiers.
+- Produces: reviewed, read-only route aggregates for `corridor-f0`, interval `64800..151200`, and a zero/nonzero linkage integrity result.
+
+- [ ] Freeze SQL with exact `DATABASE()`, run ID, seed, source SHA, interval and `corridor-f0` predicates. Begin with a database identity check; stop unless it matches.
+- [ ] In one read-only consistent snapshot, count all in-interval `person_arrived` events in this run with missing or cross-run activity/person/location links or without the linked person's code in `actors`. Require zero before interpreting the aggregate.
+- [ ] For valid `person_arrived` events at `corridor-f0`, join activity, person and location within the same run. Classify `destination` when the arrived location is the activity target, otherwise `intermediate`.
+- [ ] Return activity-detail aggregates grouped by role/location/activity/position and a cross-activity location-position summary grouped by role/location/position. Include counts and distinct people, not person IDs/codes.
+- [ ] Obtain fresh independent review of the exact SQL and expected output schema before execution. The old JIT27 query review does not cover this run/database/SQL.
+- [ ] Execute the reviewed SQL once against the owned isolated database after run settlement. Save only the database identity receipt, integrity count, aggregates and SQL/output hashes.
+
+### Task 5: Assess the gate and hand off the next Stage 3 slice
 
 **Files:**
 - Update: this plan and `Z:/_agent-scratch/survival-simulator/roadmap-coordination/sessions/stage3-people-knowledge-communication.md`.
-- Update: `docs/v2/roadmap.md` and `docs/v2/feature-map.md` only when the evidence changes a disposition; preserve source and limitations.
+- Update `docs/v2/roadmap.md` and `docs/v2/feature-map.md` only if this evidence changes their current disposition.
 
 **Interfaces:**
-- Consumes: independently reviewed SQL, source receipt, identity/integrity receipts and aggregate output.
-- Produces: a pass, fail or incomplete route-gate result and a bounded next-step recommendation.
+- Consumes: independently reviewed controller, run receipt, SQL/output hashes, identity and integrity receipts, and aggregate rows.
+- Produces: route gate pass/fail/incomplete with a narrow board-exposure next-step decision.
 
-- [ ] Independently verify the output schema, run/interval scope, integrity count and exact gate row against the reviewed SQL.
-- [ ] Pass only if `location_position_summary` for `(guest, corridor-f0, intermediate)` reports at least two distinct guests and the full interval is covered with zero integrity errors.
-- [ ] Treat counts as one-run feasibility evidence, not a population-frequency estimate. Do not sum activity-level distinct counts across groups.
-- [ ] On pass, prepare a separate refreshed JIT for the owner-scoped board-exposure pilot; the route result does not establish exposure, attention, reading, belief or decision change.
-- [ ] On fail or incomplete, preserve the result and stop. Reconsider layout/topology or prepare a separate run JIT; do not switch nodes or add exposure within this plan.
-- [ ] Update roadmap/feature-map status only if the result warrants it, then record artifacts, limitations and resource state on the Stage 3 card.
+- [ ] Independently audit run identity, source SHA, provider history, interval, event-link integrity and output grouping.
+- [ ] Pass only if the `location_position_summary` row for `(guest, corridor-f0, intermediate)` contains at least two distinct guests, the full interval is covered, and integrity errors equal zero.
+- [ ] Report this as one-seed route feasibility, not a population frequency, attention/read rate or board-exposure result.
+- [ ] On pass, refresh and review a separate owner-scoped board-exposure JIT using the run result and current main. On fail or incomplete, preserve evidence and prepare a separate layout/run JIT; do not change nodes or add exposure in this plan.
+- [ ] Update the Stage 3 roadmap/feature-map disposition only if the gate result supports it. Record artifact locations, limitations and resource release on the Stage 3 card.
