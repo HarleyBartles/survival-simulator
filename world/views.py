@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          CONTRACT_VERSION, INTENTION_DEFINITIONS, MEAL_SERVICE_WINDOWS,
                          DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
+                         DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
                          PRESSURE_DEFINITIONS, SETTING_DEFINITIONS,
                          PRESSURE_DEFERRAL_POLICY,
                          TRAIT_DEFINITIONS, serialize_catalog)
@@ -99,6 +100,7 @@ def scenario_configuration(request):
         "meal_preparation_duration_seconds": MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
         "default_meal_slot_capacity": DEFAULT_MEAL_SLOT_CAPACITY,
         "default_meal_preparation_seconds": DEFAULT_MEAL_PREPARATION_SECONDS,
+        "default_staff_room_offer_response_seconds": DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
         "default_restaurant_table_capacities": DEFAULT_RESTAURANT_TABLE_CAPACITIES,
     })
 
@@ -114,6 +116,7 @@ def run_list(request):
                                        "meal_preparation_seconds": item.meal_preparation_seconds,
                                        "schedule": item.schedule,
                                        "observation_end_seconds": item.observation_end_seconds,
+                                       "staff_room_offer_response_seconds": item.staff_room_offer_response_seconds,
                                        "restaurant_table_capacities": list(item.restaurant_tables.order_by(
                                            "code").values_list("seat_capacity", flat=True))}
                               for item in Run.objects.order_by("-id")[:50]]})
@@ -124,6 +127,9 @@ def run_list(request):
         person_count = body.get("person_count", 12)
         meal_slot_capacity = body.get("meal_slot_capacity", DEFAULT_MEAL_SLOT_CAPACITY)
         meal_preparation_seconds = body.get("meal_preparation_seconds", DEFAULT_MEAL_PREPARATION_SECONDS)
+        staff_room_offer_response_seconds = body.get(
+            "staff_room_offer_response_seconds", DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
+        )
         restaurant_table_capacities = body.get(
             "restaurant_table_capacities", DEFAULT_RESTAURANT_TABLE_CAPACITIES,
         )
@@ -135,10 +141,15 @@ def run_list(request):
         if not isinstance(scenario, str) or scenario not in SCENARIO_NAMES:
             raise ValueError("scenario must be one of the supported storm-hotel variants")
         if (type(person_count) is not int or type(meal_slot_capacity) is not int
-                or type(meal_preparation_seconds) is not int or (seed is not None and type(seed) is not int)):
-            raise ValueError("person count, meal settings and any supplied seed must be integers")
+                or type(meal_preparation_seconds) is not int
+                or type(staff_room_offer_response_seconds) is not int
+                or (seed is not None and type(seed) is not int)):
+            raise ValueError("person count, meal settings, offer response duration and any supplied seed "
+                             "must be integers")
         if not MINIMUM_PERSON_COUNT <= person_count <= MAX_PERSON_COUNT:
             raise ValueError(f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_PERSON_COUNT}")
+        if staff_room_offer_response_seconds <= 0:
+            raise ValueError("staff_room_offer_response_seconds must be a positive integer")
         if seed is not None and not 0 <= seed < 2**31:
             raise ValueError("seed must be an integer from 0 through 2147483647")
         run = create_run(person_count=person_count, seed=seed, provider=provider, scenario=scenario,
@@ -146,7 +157,8 @@ def run_list(request):
                          meal_preparation_seconds=meal_preparation_seconds,
                          restaurant_table_capacities=restaurant_table_capacities,
                          schedule=body.get("schedule"),
-                         observation_end_seconds=body.get("observation_end_seconds"))
+                         observation_end_seconds=body.get("observation_end_seconds"),
+                         staff_room_offer_response_seconds=staff_room_offer_response_seconds)
         return JsonResponse(serialize_run(run), status=201)
     except (DecisionError, ValueError, DatabaseError) as error:
         return _error(error)
