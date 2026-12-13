@@ -1,10 +1,10 @@
 # Stage 3 d1 serving-context profile follow-up
 
-> **Status:** The maintenance procedure, execution record and source scope passed exact-head review at `a03c2a4c2c39fcd9c460f61d11f5d706ff12e89a`. This narrow extension for existing context-boundary fixtures is awaiting fresh exact-head review. The exclusive lease is released; no inference is authorized.
+> **Status:** The maintenance procedure, execution record and source scope passed exact-head review at `a03c2a4c2c39fcd9c460f61d11f5d706ff12e89a`, and the context-boundary fixture extension passed at `5649c9eb8d7009ddc6d9e8e61d6b6c3a73c97757`. PR #140 advanced main after that review. This refreshed-base revision is awaiting exact-head review. The exclusive lease is released; no inference is authorized.
 
 **Goal:** Make the unchanged Stage 3 decision that was rejected at 16,620 estimated input tokens fit the exact pinned d1 serving profile, then return to the unforced route-baseline JIT. Preserve the System One request, state, criteria, evidence, option set, order, and simulation mechanics.
 
-**Planning base:** current `main@33b275f565094731c0e535ee7c039c88d98a9a4e`, refreshed into the isolated Stage 3 branch. Stage 1 PR #134 merged schedule/observation source; PRs #135, #136, #138 and #139 updated Stage 1 JIT/roadmap documents. PR #139 adds explicit Qwen notice-generation and hosted-fallback gates for Stage 1; it does not change application code or provider catalog.
+**Planning base:** current `main@8e9e689f4441b2e3cadd023ce93197e4d8e95559`, refreshed into the isolated Stage 3 branch. Stage 1 PR #134 merged schedule/observation source; PRs #135, #136, #138, #139 and #140 updated Stage 1 JIT/roadmap documents. PR #139 adds explicit Qwen notice-generation and hosted-fallback gates for Stage 1; PR #140 only corrected its JIT status. Neither changes application code or provider catalog.
 
 ## Evidence and verified boundary
 
