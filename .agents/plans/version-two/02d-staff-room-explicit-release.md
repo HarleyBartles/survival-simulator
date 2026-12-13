@@ -2,8 +2,8 @@
 
 **Roadmap:** Stage 2, staff, rooms and hotel services.
 **Branch:** `codex/stage2-staff-room-release-impl`.
-**Base:** `main@2195b3e0cc64a179a4e17dd60c4f5422b43ebfa1` (after Stage 7 docs disposition PR #156).
-**Status:** Owner approved ADR-0044 in chat on 2026-12-13. Fresh exact-main JIT review passed at `a368043` against `main@2195b3e0`. ADR-0044 remains marked Proposed on main until the implementation PR records its accepted status.
+**Base:** `main@eefe83fdd84dc3a13a86f778c26f63f677641aab` (after Stage 1 provider-retry JIT PR #158).
+**Status:** Owner approved ADR-0044 in chat on 2026-12-13. Fresh exact-main JIT review passed at `a368043` against `main@2195b3e0`; a current-main refresh review is pending after PR #158. ADR-0044 remains marked Proposed on main until the implementation PR records its accepted status.
 **Goal:** Let an owner voluntarily return their own exclusive staff-room grant to available stock after they are rested and have left the room, without automatic release, transfer, sharing, or notification to other people.
 
 ## Accepted behavior
@@ -43,14 +43,14 @@ Applying the choice atomically removes the active grant and emits a source-linke
 ## Coordination and sequencing
 
 - Session 1 owns five isolated dinner-study databases; do not query or modify them. Coordinate before edits to `world/rules.py` or `world/services.py` if study evidence prompts a kitchen-capacity code fix. This release slice requires no provider/model calls.
-- Session 7's serializer-only PR #155 is merged at `3d37ecbe`; PR #156 updated only its docs disposition. Its `serialize_run` change is separate from the Stage 2 `_person_state` and `_apply_boundary` seams. Stage 1 has no source edits in flight but is evaluating a provider-timeout issue; coordinate exact `world/decision.py` hunks before making overlapping edits. Its five study DBs remain under its ownership.
+- Session 7's serializer-only PR #155 is merged at `3d37ecbe`; PR #156 updated only its docs disposition. Its `serialize_run` change is separate from the Stage 2 `_person_state` and `_apply_boundary` seams. Stage 1 merged provider-retry JIT PR #158; its next source scope is unconfirmed. Coordinate exact `world/decision.py` hunks before making overlapping edits. Its five study DBs remain under its ownership.
 - This deterministic slice needs no provider/model calls. Use only this worktree's new owned MySQL project after exact JIT review. The prior Stage 2 project volume has been removed; do not reuse another session's database.
 - The first `worktree-setup --apply` attempt failed because Docker reported `all predefined address pools have been fully subnetted`. Inspection found the closed prior Stage 2 project had no container/listener but retained its unused project network and tagged volume. The owner/user-authorized `worktree-remove --apply` cleared only that verified project, after which the ordinary helper setup succeeded for this worktree. Use `tools/run.py worktree-setup --apply` and the matching `worktree-remove --check/--apply` command bus for this project's lifecycle; do not create a manual DB, use broad pruning, or reuse another session's DB/network. If pool exhaustion recurs after verified stale-project cleanup, Session 4's scoped fallback is a scratch Compose overlay defining only `networks.default.ipam.config[].subnet`, passed by a scratch Python wrapper that replaces `worktree_environment._compose` while invoking the same `tools/run.py` command bus. Select a new CIDR only after checking every Docker network IPAM config and Windows IPv4 routes/addresses, and use the same overlay for cleanup. No tracked Compose/helper change is required for this slice.
 
 ## Gates
 
 1. Confirm the user's acceptance of ADR-0044 (complete: explicit approval in chat on 2026-12-13).
-2. Refresh `origin/main` (done at `2195b3e0`); exact-main JIT review passed at `a368043` against this base. Stage 4 PRs #153/#154 changed only their Stage 3 JITs. Stage 1's five isolated databases remain under its ownership. Stage 7 PR #155 merged its serializer-only change; `_person_state` and `_apply_boundary` remain clear.
+2. Refresh `origin/main` (done at `eefe83fd`) and request exact-main JIT review before further service edits (pending). Stage 4 PRs #153/#154 changed only their Stage 3 JITs. Stage 1's five isolated databases remain under its ownership. Stage 7 PR #155 merged its serializer-only change; `_person_state` and `_apply_boundary` remain clear.
 3. Implement only the accepted release boundary. Add behavior-breaking tests before source changes, then run focused MySQL, API/contract and migration checks on a uniquely owned database.
 4. Obtain a fresh independent exact-head code review and green required checks before PR merge. Fast-forward main before selecting another Stage 2 item.
 
@@ -59,6 +59,7 @@ Applying the choice atomically removes the active grant and emits a source-linke
 - [x] Confirm migration 0049 and offer-expiry behavior are integrated through PR #146.
 - [x] Read current ADR-0042, Stage 2 design, roadmap and active `StaffRoomAllocation`/offer paths.
 - [x] Obtain user acceptance of ADR-0044; record its Accepted status with implementation.
-- [x] Refresh current main to `2195b3e0` and establish isolated implementation branch/worktree.
+- [x] Refresh current main to `eefe83fd` and establish isolated implementation branch/worktree.
 - [x] Coordinate with Session 1; its current work is run-only and does not touch release eligibility. Confirm with Session 7 that PR #155 changes only `serialize_run` and is merged; do not overlap its hunk.
-- [x] Fresh exact-main JIT review passed at `a368043` against current main `2195b3e0` after PR #156; review covered internal sleep derivation, packet round trip, owner privacy and project-scoped setup/cleanup.
+- [x] Prior exact-main JIT review passed at `a368043` against `2195b3e0` after PR #156; review covered internal sleep derivation, packet round trip, owner privacy and project-scoped setup/cleanup.
+- [ ] Refresh and pass exact-main JIT review against `eefe83fd` after PR #158 before further service edits.
