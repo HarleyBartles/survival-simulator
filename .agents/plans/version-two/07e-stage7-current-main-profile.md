@@ -65,7 +65,7 @@ Apply the same summary/JSONL gate before arm 3:
 & $profilePython manage.py profile_longitudinal_run --person-count 100 --provider scripted --seed 61503 --meal-slot-capacity 4 --meal-preparation-seconds 900 --max-simulation-seconds 3600 --wall-seconds 3600 --output-dir "$profileRoot\\seed-61503-1h" --trace-sql
 ```
 
-Apply the same gate before the extended arm. Require the three one-hour summaries to be accepted and the manager's quiet slot to remain open:
+Before the extended arm, require all three one-hour summaries to be accepted and the manager's quiet slot to remain open. For the extended summary, require `terminal_reason=simulation_limit`, `actual_simulation_seconds >= 50400`, zero `choice_requests_issued`, and zero provider attempts in every pulse:
 
 ```powershell
 & $profilePython manage.py profile_longitudinal_run --person-count 100 --provider scripted --seed 61501 --meal-slot-capacity 4 --meal-preparation-seconds 900 --max-simulation-seconds 50400 --wall-seconds 28800 --output-dir "$profileRoot\\seed-61501-14h" --trace-sql
