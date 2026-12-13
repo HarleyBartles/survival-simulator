@@ -1373,6 +1373,8 @@ class ReceptionServiceJourneyTests(TestCase):
         _apply_boundary(sleep_boundary.pk)
         sleep_activity = Activity.objects.get(run=run, person=requester, activity_code="sleep",
                                               status__in=[Activity.Status.RUNNING, Activity.Status.WAITING_RESOURCE])
+        requester.refresh_from_db()
+        fatigue_before_sleep = float(requester.fatigue)
 
         for _ in range(30):
             if sleep_activity.status == Activity.Status.COMPLETE:
@@ -1387,6 +1389,7 @@ class ReceptionServiceJourneyTests(TestCase):
         requester.refresh_from_db()
         self.assertEqual(sleep_activity.status, Activity.Status.COMPLETE)
         self.assertLess(sleep_activity.completed_at, 64_800)
+        self.assertLess(float(requester.fatigue), fatigue_before_sleep)
         self.assertGreater(float(requester.hunger), 0)
         self.assertGreater(float(requester.thirst), 0)
         self.assertTrue(Evidence.objects.filter(
