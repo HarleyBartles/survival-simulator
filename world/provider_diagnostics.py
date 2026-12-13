@@ -336,6 +336,7 @@ _default_diagnostics_lock = threading.Lock()
 _diagnostic_queue = queue.Queue(maxsize=DIAGNOSTIC_QUEUE_CAPACITY)
 _diagnostic_worker_lock = threading.Lock()
 _diagnostic_worker_started = False
+_diagnostic_warning_pending = threading.Event()
 
 
 def _write_provider_fallback_entry(entry):
@@ -351,15 +352,34 @@ def _write_provider_fallback_entry(entry):
     diagnostics.write_entry(entry)
 
 
+def _emit_pending_diagnostic_warning():
+    if not _diagnostic_warning_pending.is_set():
+        return
+    _diagnostic_warning_pending.clear()
+    try:
+        _diagnostic_warning_logger.warning(
+            "Provider fallback diagnostics were dropped or could not be written."
+        )
+    except Exception:
+        pass
+
+
 def _provider_fallback_diagnostic_worker():
     while True:
-        entry = _diagnostic_queue.get()
+        try:
+            entry = _diagnostic_queue.get(timeout=0.5)
+        except queue.Empty:
+            entry = None
+        if entry is None:
+            _emit_pending_diagnostic_warning()
+            continue
         try:
             _write_provider_fallback_entry(entry)
         except Exception:
-            _diagnostic_warning_logger.warning("Provider fallback diagnostic write failed.")
+            _diagnostic_warning_pending.set()
         finally:
             _diagnostic_queue.task_done()
+        _emit_pending_diagnostic_warning()
 
 
 def _ensure_provider_fallback_diagnostic_worker():
@@ -378,6 +398,11 @@ def _ensure_provider_fallback_diagnostic_worker():
         _diagnostic_worker_started = True
 
 
+def note_provider_fallback_diagnostic_failure():
+    """Signal a generic warning for the worker to emit outside the decision path."""
+    _diagnostic_warning_pending.set()
+
+
 def schedule_provider_fallback_diagnostic(packet, evidence, answer=None):
     """Queue a sanitized entry without waiting for file or rotation I/O."""
     if not isinstance(evidence, dict):
@@ -394,9 +419,9 @@ def schedule_provider_fallback_diagnostic(packet, evidence, answer=None):
         _ensure_provider_fallback_diagnostic_worker()
         _diagnostic_queue.put_nowait(entry)
     except queue.Full:
-        _diagnostic_warning_logger.warning("Provider fallback diagnostic queue is full.")
+        _diagnostic_warning_pending.set()
     except Exception:
-        _diagnostic_warning_logger.warning("Provider fallback diagnostic write failed.")
+        _diagnostic_warning_pending.set()
 
 
 def record_provider_fallback_diagnostic(packet, evidence, answer=None):

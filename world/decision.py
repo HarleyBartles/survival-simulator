@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import logging
 import math
 import os
 import time
@@ -24,10 +23,10 @@ from world.provider_catalog import (DECISION_PROVIDER_CATALOG,
                                     DecisionResolutionSource,
                                     ProviderAttempt, ProviderAttemptOutcome,
                                     ProviderUsage, ProviderWinner)
-from world.provider_diagnostics import schedule_provider_fallback_diagnostic
-
-
-provider_diagnostic_logger = logging.getLogger("world.provider_fallback_diagnostics.warning")
+from world.provider_diagnostics import (
+    note_provider_fallback_diagnostic_failure,
+    schedule_provider_fallback_diagnostic,
+)
 
 
 ROUTES = {
@@ -522,7 +521,7 @@ class SystemOneWithJevFallback:
         try:
             schedule_provider_fallback_diagnostic(packet, evidence, answer)
         except Exception:
-            provider_diagnostic_logger.warning("Provider fallback diagnostic write failed.")
+            note_provider_fallback_diagnostic_failure()
 
     async def _choose_with_deadline(self, packet: DecisionPacket) -> tuple[ChoiceAnswer, dict]:
         if len(packet.options) == 1:

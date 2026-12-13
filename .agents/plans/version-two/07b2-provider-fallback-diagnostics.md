@@ -43,7 +43,7 @@ The writer is best-effort: filesystem, serialization, permission, or rotation er
 
 - Default file: `<repository>/.local/diagnostics/provider-fallbacks.jsonl`, outside run-owned data and covered by `.gitignore`.
 - Use bounded rotating storage (initial target: 1 MiB current file plus three backups). Retention bounds are constants with tests; no environment variable may redirect this file to an arbitrary path in the first slice.
-- Bound the in-memory background writer queue (initial target: 64 sanitized records). If full, drop the new diagnostic and emit only a fixed generic warning; never block a provider result.
+- Bound the in-memory background writer queue (initial target: 64 sanitized records). If full, drop the new diagnostic and signal a coalesced fixed generic warning for the worker to emit; the decision path must not call a potentially blocking log handler.
 - Do not create directories or open the file until the first fallback event.
 - Add a read-only Django management command that reads newest records from the file, validates the schema, and prints a bounded number in safe JSON/text. It must work when the run database is absent/unavailable and must not create, migrate, or query a database.
 - Document the path, rotation, record fields, privacy exclusions, inspection command, and the limit that the file describes provider-chain completion, not whether a later database write or world outcome succeeded.

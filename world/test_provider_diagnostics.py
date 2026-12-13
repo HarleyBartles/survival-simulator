@@ -179,11 +179,13 @@ class ProviderFallbackHookTests(SimpleTestCase):
         with (
             mock.patch("world.provider_diagnostics._ensure_provider_fallback_diagnostic_worker"),
             mock.patch("world.provider_diagnostics._diagnostic_queue.put_nowait", side_effect=queue.Full),
-            mock.patch("world.provider_diagnostics._diagnostic_warning_logger") as warning,
+            mock.patch("world.provider_diagnostics._diagnostic_warning_pending") as warning_pending,
+            mock.patch("world.provider_diagnostics._diagnostic_warning_logger") as warning_logger,
         ):
             schedule_provider_fallback_diagnostic(decision_packet, evidence, answer=None)
 
-        warning.warning.assert_called_once_with("Provider fallback diagnostic queue is full.")
+        warning_pending.set.assert_called_once_with()
+        warning_logger.warning.assert_not_called()
 
     def test_fallback_failure_is_logged_but_provider_error_is_preserved(self):
         decision_packet = packet()
@@ -327,12 +329,12 @@ class ProviderFallbackHookTests(SimpleTestCase):
         with mock.patch(
             "world.decision.schedule_provider_fallback_diagnostic",
             side_effect=OSError("super secret filesystem detail"),
-        ), mock.patch("world.decision.provider_diagnostic_logger") as warning_logger:
+        ), mock.patch("world.decision.note_provider_fallback_diagnostic_failure") as note_failure:
             answer, evidence = asyncio.run(chooser.choose(decision_packet))
 
         self.assertEqual(answer.provider, "jev")
         self.assertEqual(evidence["winner"]["provider"], "jev")
-        self.assertEqual(warning_logger.warning.call_args.args, ("Provider fallback diagnostic write failed.",))
+        note_failure.assert_called_once_with()
 
 
 class ProviderFallbackDiagnosticFileTests(SimpleTestCase):

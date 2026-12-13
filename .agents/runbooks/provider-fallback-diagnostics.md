@@ -23,8 +23,9 @@ because this rotation does not coordinate across processes.
 
 The decision path formats a privacy-filtered record and submits it to a
 single-process background writer. Its in-memory queue holds at most 64 records;
-when full, a new diagnostic is dropped with a fixed generic warning so provider
-answers never wait for file I/O or an overloaded writer.
+when full, a new diagnostic is dropped and a coalesced fixed generic warning is
+emitted by the background worker. Provider answers do not wait for file I/O,
+queue pressure, or warning-handler I/O.
 
 ## Inspecting records
 
