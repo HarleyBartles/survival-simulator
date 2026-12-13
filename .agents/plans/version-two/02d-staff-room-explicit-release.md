@@ -2,7 +2,7 @@
 
 **Roadmap:** Stage 2, staff, rooms and hotel services.
 **Branch:** `codex/stage2-staff-room-release-impl`.
-**Base:** `main@697e1c5c3730beac9d6165f2e8213d07aba21940` (after Stage 3 JIT PR #153).
+**Base:** `main@4315f5277370ad245db18e388117c61e42492415` (after Stage 3 route-baseline plan PR #154).
 **Status:** Owner approved ADR-0044 in chat on 2026-12-13. Implementation is gated on fresh exact-main JIT review and coordination with active source owners. ADR-0044 remains marked Proposed on main until the implementation PR records its accepted status.
 **Goal:** Let an owner voluntarily return their own exclusive staff-room grant to available stock after they are rested and have left the room, without automatic release, transfer, sharing, or notification to other people.
 
@@ -47,7 +47,7 @@ Applying the choice atomically removes the active grant and emits a source-linke
 ## Gates
 
 1. Confirm the user's acceptance of ADR-0044 (complete: explicit approval in chat on 2026-12-13).
-2. Refresh `origin/main` (done at `697e1c5c`) and request exact-main JIT review before source edits (pending). Stage 4 PR #153 changed only its own two Stage 3 JITs. Stage 1's five isolated databases remain under its ownership. Stage 7 has uncommitted changes in `world/services.py` and its test worktree, so wait to edit `_apply_boundary` until its reviewed PR merges.
+2. Refresh `origin/main` (done at `4315f527`) and request exact-main JIT review before source edits (pending). Stage 4 PRs #153/#154 changed only their Stage 3 JITs. Stage 1's five isolated databases remain under its ownership. Stage 7 has uncommitted changes in `world/services.py` and its test worktree, so wait to edit `_apply_boundary` until its reviewed PR merges.
 3. Implement only the accepted release boundary. Add behavior-breaking tests before source changes, then run focused MySQL, API/contract and migration checks on a uniquely owned database.
 4. Obtain a fresh independent exact-head code review and green required checks before PR merge. Fast-forward main before selecting another Stage 2 item.
 
@@ -56,5 +56,5 @@ Applying the choice atomically removes the active grant and emits a source-linke
 - [x] Confirm migration 0049 and offer-expiry behavior are integrated through PR #146.
 - [x] Read current ADR-0042, Stage 2 design, roadmap and active `StaffRoomAllocation`/offer paths.
 - [x] Obtain user acceptance of ADR-0044; record its Accepted status with implementation.
-- [x] Refresh current main to `697e1c5c` and establish isolated implementation branch/worktree.
+- [x] Refresh current main to `4315f527` and establish isolated implementation branch/worktree.
 - [ ] Complete fresh exact-main JIT review. Coordinate with Session 1 before edits to `rules.py` and wait for Session 7's exact service PR merge before `_apply_boundary` edits.
