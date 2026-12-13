@@ -16,6 +16,8 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          PRESSURE_DEFERRAL_POLICY,
                          SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS, TRAIT_DEFINITIONS, DecisionOption,
                          ChoiceAnswer, DecisionPacket, IntentionName, MealSeatWaitOption, PersonState,
+                         PartyMealCancellationOption, PartyMealInvitationContext,
+                         PartyMealProposalOption, PartyMealResponseOption,
                          RoomVisitAccessActionName,
                          StaffWorkName)
 from world.decision import (DecisionError, JevProvider, ScriptedProvider, SystemOneProvider,
@@ -139,6 +141,14 @@ def meal_seat_wait_packet():
     return DecisionPacket.model_validate(raw)
 
 
+def party_meal_packet(option, invitations=None):
+    raw = packet().model_dump(mode="json")
+    raw["person"]["party_code"] = "party-001"
+    raw["options"] = [option]
+    raw["party_meal_invitations"] = invitations or []
+    return DecisionPacket.model_validate(raw)
+
+
 def httpx_transport(handler):
     def send(request):
         status, payload = handler(str(request.url), json.loads(request.content), request.headers, 30)
@@ -158,6 +168,68 @@ class DecisionProviderTests(SimpleTestCase):
         self.assertIn("1 is most tolerant", context)
         self.assertIn("300 through 1,800 simulated seconds", context)
         self.assertIn("675 seconds", context)
+
+    def test_party_meal_proposal_is_serialized_without_activity_only_fields(self):
+        option = PartyMealProposalOption(
+            id="party-meal:propose:party-001:dinner:64800",
+            kind="party_meal", action="propose", service_window="dinner", opening_at=64_800,
+            invitee_ids=["p2", "p3"], roster_evidence_id=17, schedule_evidence_id=18,
+            reason="The known party roster and dinner schedule support an opt-in plan.",
+            label="Invite your party to dinner",
+        )
+
+        body, criteria = build_decision_body(party_meal_packet(option), "d1:3b")
+
+        text = criteria[option.id].lower()
+        self.assertIn("dinner", text)
+        self.assertIn("individually", text)
+        self.assertIn("sends invitations only", text)
+        self.assertIn("does not reserve a table", text)
+        self.assertIn("create a meal order", text)
+        self.assertEqual(set(body["questions"]["request-1"]["criteria"]), {option.id})
+
+    def test_party_meal_response_is_scoped_to_the_invitee(self):
+        responses = (
+            ("accept", "pending", "accept"),
+            ("decline", "pending", "decline"),
+            ("withdraw", "accepted", "withdraw your acceptance"),
+        )
+        for action, status, expected_action in responses:
+            with self.subTest(action=action):
+                context = PartyMealInvitationContext(
+                    invitation_id="meal-invite-1", plan_id="meal-plan-1", initiator_id="p2",
+                    initiator_name="Jordan Lee", service_window="dinner", opening_at=64_800,
+                    source_event_sequence=25, status=status,
+                )
+                option = PartyMealResponseOption(
+                    id=f"party-meal:meal-invite-1:{action}", kind="party_meal", action=action,
+                    invitation_id=context.invitation_id, reason="You received this invitation.",
+                    label=f"{action.title()} Jordan's dinner invitation",
+                )
+
+                _body, criteria = build_decision_body(party_meal_packet(option, [context]), "d1:3b")
+
+                text = criteria[option.id].lower()
+                self.assertIn("jordan lee", text)
+                self.assertIn(expected_action, text)
+                self.assertIn("opening at simulated second 64800", text)
+                self.assertIn("your own later choice", text)
+
+    def test_party_meal_cancellation_describes_cancellation_without_booking_a_meal(self):
+        option = PartyMealCancellationOption(
+            id="party-meal:plan-1:cancel", kind="party_meal", action="cancel", plan_id="meal-plan-1",
+            reason="You initiated this plan and it is still pending.",
+            label="Cancel your party meal plan",
+        )
+
+        _body, criteria = build_decision_body(party_meal_packet(option), "d1:3b")
+
+        text = criteria[option.id].lower()
+        self.assertIn("cancel", text)
+        self.assertIn("invitees", text)
+        self.assertIn("invitees retain their own choices", text)
+        self.assertIn("does not reserve a table", text)
+        self.assertIn("create a meal order", text)
 
     def test_seat_wait_option_must_match_its_owner_activity_and_waiting_state(self):
         mutations = (

@@ -14,6 +14,8 @@ from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, MealSeatW
                          RoomVisitAccessOption,
                          RoomVisitResponseOption, ReceptionInquiryOption,
                          ReceptionServiceWaitActionName, ReceptionServiceWaitOption,
+                         PartyMealCancellationOption, PartyMealProposalOption,
+                         PartyMealResponseOption,
                          StaffTaskOfferOption, StaffWorkOption)
 from world.provider_catalog import (DECISION_PROVIDER_CATALOG,
                                     DECISION_PROVIDER_CHAIN_DEADLINE_SECONDS,
@@ -120,7 +122,37 @@ def build_decision_body(packet, model):
                            option.label, f"Eligible because: {option.reason}",
                            "This does not say whether any individual occupant responded.",
                            "Actual room occupancy remains unknown until the work key is used."]
-        else:
+        elif isinstance(option, PartyMealProposalOption):
+            window = packet.meal_service_windows[option.service_window]
+            description = ["Party meal proposal: invite eligible members of your known party to join a meal.",
+                           option.label, f"Eligible because: {option.reason}",
+                           f"Service window: {window.label}, opening at simulated second {option.opening_at}.",
+                           f"Invitees: {len(option.invitee_ids)} party members.",
+                           "Each invitee decides individually. This choice sends invitations only; it does not "
+                           "reserve a table, create a meal order, or require anyone to eat."]
+        elif isinstance(option, PartyMealResponseOption):
+            invitation = next((item for item in packet.party_meal_invitations
+                               if item.invitation_id == option.invitation_id), None)
+            if invitation is None:
+                raise DecisionError("unsupported_option_contract",
+                                    "The party-meal response has no matching invitation context")
+            response = {
+                "accept": "Accept",
+                "decline": "Decline",
+                "withdraw": "Withdraw your acceptance of",
+            }[option.action.value]
+            window = packet.meal_service_windows[invitation.service_window]
+            description = [f"Party meal invitation: {response} {invitation.initiator_name}'s invitation "
+                           f"for {window.label.lower()}, opening at simulated second {invitation.opening_at}.",
+                           option.label, f"Eligible because: {option.reason}",
+                           "This changes only your invitation response. Your own later choice determines "
+                           "whether you eat; this does not reserve a table or create a meal order."]
+        elif isinstance(option, PartyMealCancellationOption):
+            description = ["Party meal cancellation: cancel your shared plan and notify its invitees.",
+                           option.label, f"Eligible because: {option.reason}",
+                           "This ends the plan and invitees retain their own choices. This action does not "
+                           "reserve a table or create a meal order."]
+        elif isinstance(option, DecisionOption):
             setting = packet.setting_definitions.get(option.setting)
             intention = packet.intention_definitions[option.intention_code]
             description = [f"Purpose: {intention.label}. {intention.meaning}", option.label,
@@ -128,6 +160,9 @@ def build_decision_body(packet, model):
             if setting is not None:
                 description.append(f"Setting: {setting.meaning}")
             description.append(f"Estimated duration: {option.estimated_duration_seconds} simulated seconds")
+        else:
+            raise DecisionError("unsupported_option_contract",
+                                "This typed decision option has no provider criteria mapping")
         criteria[option.id] = ". ".join(description)
     body = {
         "model": model,
