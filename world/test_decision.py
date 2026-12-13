@@ -3,7 +3,7 @@ import json
 from unittest.mock import AsyncMock, patch
 
 import httpx
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 from pydantic import ValidationError
 from asgiref.sync import async_to_sync
 
@@ -322,7 +322,7 @@ class DecisionProviderTests(SimpleTestCase):
 
     def test_system_one_sends_the_frozen_state_and_exact_offered_choice_ids(self):
         typed = packet()
-        expected_body, _ = build_decision_body(typed, "d1:3b")
+        expected_body, _ = build_decision_body(typed, "d1:3b-v2-32768")
         requests = []
 
         def handler(request):
@@ -330,19 +330,19 @@ class DecisionProviderTests(SimpleTestCase):
                 return httpx.Response(200, json={"version": "0.40.21"})
             if request.url.path == "/api/tags":
                 return httpx.Response(200, json={"models": [{
-                    "name": "d1:3b", "digest": "8c2d9ddae4413c38b183644320b6f4bca4c5f629ae9e5104c3b13a150ed85e7e",
+                    "name": "d1:3b-v2-32768", "digest": "b914d2c69dc5c8ab442dc7ebbdd53c3d0abaa2fdc8a1b8a4c4248be33c250ffa",
                 }]})
             if request.url.path == "/api/show":
                 return httpx.Response(200, json={"model_info": {
                     "tokenizer.chat_template.systemone": "template is checked by the profile validator",
                 }})
             if request.url.path == "/api/ps":
-                return httpx.Response(200, json={"models": [{"name": "d1:3b", "context_length": 16384}]})
+                return httpx.Response(200, json={"models": [{"name": "d1:3b-v2-32768", "context_length": 32768}]})
             if request.url.path == "/v1/systemone":
                 body = json.loads(request.content)
                 requests.append(body)
                 ids = list(body["questions"][typed.request_id]["criteria"])
-                return httpx.Response(200, json={"model": "d1:3b", "usage": {
+                return httpx.Response(200, json={"model": "d1:3b-v2-32768", "usage": {
                     "input_tokens": 4321, "output_tokens": 0,
                 }, "answers": {typed.request_id: {"type": "choice", "choice": ids[0],
                     "probabilities": {ids[0]: 0.7, ids[1]: 0.3}, "confidence": 0.7}}})
@@ -365,7 +365,7 @@ class DecisionProviderTests(SimpleTestCase):
     def test_system_one_refuses_context_at_the_limit_before_network_inference(self):
         calls = []
         transport = httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(500))
-        with patch("world.systemone_context.count_prompt_tokens", return_value=16384):
+        with patch("world.systemone_context.count_prompt_tokens", return_value=32768):
             with self.assertRaises(DecisionError) as error:
                 async_to_sync(SystemOneProvider(transport=transport).choose)(packet())
 
@@ -382,27 +382,31 @@ class DecisionProviderTests(SimpleTestCase):
             calls.append(request)
             ids = list(packet_value.model_dump(mode="json")["options"][0:2])
             option_ids = [item["id"] for item in ids]
-            return httpx.Response(200, json={"model": "d1:3b", "usage": {
-                "input_tokens": 16383, "output_tokens": 0,
+            return httpx.Response(200, json={"model": "d1:3b-v2-32768", "usage": {
+                "input_tokens": 32767, "output_tokens": 0,
             }, "answers": {packet_value.request_id: {"type": "choice", "choice": option_ids[0],
                 "probabilities": {option_ids[0]: 0.6, option_ids[1]: 0.4}, "confidence": 0.6}}})
 
-        with patch("world.systemone_context.count_prompt_tokens", return_value=16383), \
+        with override_settings(
+                SYSTEM_ONE_OLLAMA_BASE_URL="http://system-one.test",
+                OLLAMA_BASE_URL="http://qwen.test",
+        ), patch("world.systemone_context.count_prompt_tokens", return_value=32767), \
                 patch.object(SystemOneProvider, "_verify_profile", new=AsyncMock()):
             answer, evidence = async_to_sync(SystemOneProvider(
                 transport=httpx.MockTransport(handler),
             ).choose)(packet_value)
 
         self.assertEqual(len(calls), 1)
+        self.assertEqual(str(calls[0].url), "http://system-one.test/v1/systemone")
         self.assertEqual(answer.option_id, "eat")
-        self.assertEqual(evidence["prompt_tokens"], 16383)
+        self.assertEqual(evidence["prompt_tokens"], 32767)
 
     def test_system_one_rejects_probability_keys_that_do_not_match_the_packet(self):
         typed = packet()
 
         def handler(request):
             ids = [option.id for option in typed.options]
-            return httpx.Response(200, json={"model": "d1:3b", "usage": {
+            return httpx.Response(200, json={"model": "d1:3b-v2-32768", "usage": {
                 "input_tokens": 4321, "output_tokens": 0,
             }, "answers": {typed.request_id: {"type": "choice", "choice": ids[0],
                 "probabilities": {ids[0]: 1.0, "unoffered": 0.0}, "confidence": 1.0}}})
