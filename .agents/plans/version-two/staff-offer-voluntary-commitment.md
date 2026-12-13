@@ -43,5 +43,8 @@ Preserve [V2 simulation invariants](../../../docs/v2/simulation-invariants.md), 
 - [x] Reproduce and trace the repeated conflict on the preserved run.
 - [x] Implement the typed commitment, mechanics alignment, and non-blocking exact-repeat warning.
 - [x] Demonstrate the original off-shift acceptance regression and missing-warning regression fail without their fixes; focused tests cover version-32 off-shift application and adjacent staff-offer behavior.
-- [ ] Complete fresh independent review of the exact PR head and check the preserved run recovery implications.
-- [ ] Merge the focused PR into `main` and record the SHA.
+- [x] Complete fresh independent review of the exact PR head; review found no actionable findings.
+- [x] Merge PR #104 into `main` at `8518898094127efd4b790ff859fa64492e9e32f2`.
+- [x] Run focused verification: 3 tests passed, including the off-shift offer acceptance, version-32 packet application and warning-without-suppression behavior. The warning assertion was failure-first verified by temporarily downgrading the log level and observing the test fail.
+- [x] Audit the preserved Run 2 read-only. PR #104 resolves the confirmed cause; the old run remains paused and failed/incomplete, and is not reused as proof.
+- [ ] Run a fresh isolated current-main provider/recovery proof under the separate reviewed JIT and live-monitoring plan.

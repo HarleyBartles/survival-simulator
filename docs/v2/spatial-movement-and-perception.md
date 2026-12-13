@@ -1,6 +1,6 @@
 # Spatial movement and perception design
 
-Status: agreed direction for future v2 work; implementation choices and numeric parameters require a bounded prototype and a just-in-time plan.
+Status: agreed direction for future v2 work; implementation choices and numeric parameters require a bounded prototype and a just-in-time plan. Proposed sound/barrier, door/key action and action-selection comparisons are tracked as Stage 8d sub-studies in [spatial interaction and action selection](spatial-interaction-and-action-selection.md). They remain evaluations and do not select production geometry or an action framework.
 Architecture: see [ADR-0024](../decisions/0024-shared-spatial-geometry-for-simulation-and-display.md) for the accepted shared-geometry boundary; the walkable representation and perception parameters remain open.
 
 ## Purpose and scope
