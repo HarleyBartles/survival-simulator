@@ -5370,6 +5370,58 @@ def _room_visit_occupant_payload(response):
             "responded_at": response.responded_at}
 
 
+def _latest_applied_decisions(latest_boundary, person_ids):
+    if not person_ids:
+        return []
+    return list(DecisionRequest.objects.filter(
+        person_id__in=person_ids,
+        boundary__run_id=latest_boundary.run_id,
+        boundary__simulation_time=latest_boundary.simulation_time,
+        boundary__sequence__lt=latest_boundary.sequence,
+        status=DecisionRequest.Status.APPLIED,
+    ).annotate(
+        _prior_rank=Window(
+            expression=RowNumber(),
+            partition_by=[F("person_id")],
+            order_by=[F("boundary__sequence").desc(), F("pk").desc()],
+        ),
+    ).filter(
+        _prior_rank=1,
+    ).select_related("person", "boundary").order_by("person_id")
+    )
+
+
+def _decision_input_signals(latest_boundary, current_decisions):
+    """Return fixed, read-only signals for exact repeated input after an applied choice."""
+    current = [decision for decision in current_decisions
+               if decision.status != DecisionRequest.Status.APPLIED]
+    if not current:
+        return []
+
+    prior_decisions = _latest_applied_decisions(
+        latest_boundary, [decision.person_id for decision in current],
+    )
+    prior_by_person = {decision.person_id: decision for decision in prior_decisions}
+
+    signals = []
+    for decision in current:
+        previous = prior_by_person.get(decision.person_id)
+        if (previous is None
+                or _decision_packet_fingerprint(previous.packet)
+                != _decision_packet_fingerprint(decision.packet)):
+            continue
+        signals.append({
+            "signal_code": "repeated_input_after_applied_choice",
+            "simulation_time": latest_boundary.simulation_time,
+            "boundary_sequence": latest_boundary.sequence,
+            "owner_code": decision.person.code,
+            "owner_name": decision.person.name,
+            "current_decision_id": decision.pk,
+            "previous_applied_decision_id": previous.pk,
+        })
+    return signals
+
+
 def serialize_run(run):
     run_schedule = run_schedule_for(run)
     people = list(run.people.select_related("location", "supervisor").prefetch_related(
@@ -5410,10 +5462,12 @@ def serialize_run(run):
         room_responses_by_occupant[response.person_id] = response
     latest_boundary = run.boundaries.order_by("-sequence").first()
     pending = []
+    decision_input_signals = []
     if latest_boundary and latest_boundary.status != Boundary.Status.APPLIED:
         now = timezone.now()
-        pending = []
-        for item in latest_boundary.decisions.select_related("person").order_by("id"):
+        latest_decisions = list(latest_boundary.decisions.select_related("person").order_by("id"))
+        decision_input_signals = _decision_input_signals(latest_boundary, latest_decisions)
+        for item in latest_decisions:
             claim_age_seconds, claim_is_stale = _decision_claim_state(item, now)
             pending.append({"id": item.id, "person_id": item.person.code, "person_name": item.person.name,
                             "status": item.status, "reasons": item.reasons, "packet": item.packet,
@@ -5513,6 +5567,7 @@ def serialize_run(run):
                          "travel_seconds": edge.travel_seconds, "door": edge.door}
                         for edge in run.connections.select_related("origin", "destination").order_by("id")],
         "pending_decisions": pending,
+        "decision_input_signals": decision_input_signals,
         "latest_boundary": ({"sequence": latest_boundary.sequence, "status": latest_boundary.status,
                              "simulation_time": latest_boundary.simulation_time}
                             if latest_boundary else None),
