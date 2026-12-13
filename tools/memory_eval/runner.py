@@ -169,6 +169,45 @@ class _CaptureTransport(httpx.AsyncBaseTransport):
         await self.inner.aclose()
 
 
+def prepare_choice_calls(calls: list[dict[str, Any]], manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    """Validate and freeze all Choice bodies before ledger access or provider I/O."""
+    from world.codex import DecisionPacket
+    from world.systemone_context import PINNED_MODEL, count_prompt_tokens
+    from .choice_requests import freeze_choice_request
+
+    frozen = []
+    for item in calls:
+        cost_manifest = item.get("cost_manifest")
+        source_keys = item.get("selected_source_keys")
+        if not isinstance(cost_manifest, dict) or not isinstance(source_keys, list):
+            raise CaseError("Choice call must include its frozen token-cost manifest and ordered source keys")
+        cost_digest = cost_manifest.get("manifest_sha256")
+        unhashed_cost = {key: value for key, value in cost_manifest.items() if key != "manifest_sha256"}
+        if (cost_digest != sha256(unhashed_cost)
+                or cost_digest != manifest["choice_cost_manifest_sha256"].get(item.get("call_id"))):
+            raise CaseError("Choice token-cost manifest differs from its frozen run manifest")
+        source_digest = sha256(source_keys)
+        if not any(row.get("source_keys") == source_keys and row.get("subset_sha256") == source_digest
+                   for row in cost_manifest.get("tested_subsets", [])):
+            raise CaseError("Choice selected evidence order is absent from its token-cost manifest")
+        packet = DecisionPacket.model_validate(item["packet"])
+        _validate_cost_projection(packet, cost_manifest, source_keys)
+        frozen_request = freeze_choice_request(packet, PINNED_MODEL)
+        body = frozen_request["body"]
+        body_json = frozen_request["request_json"]
+        body_hash = frozen_request["request_sha256"]
+        if body_hash != manifest["choice_request_sha256"].get(item["call_id"]):
+            raise CaseError(f"{item['call_id']} differs from its frozen Choice request hash")
+        expected_prompt_tokens = count_prompt_tokens(body)
+        if expected_prompt_tokens > manifest["limits"]["per_request_tokens"]:
+            raise CaseError(f"{item['call_id']} prompt exceeds the frozen per-request token ceiling")
+        frozen.append({"call_id": item["call_id"], "packet": packet,
+                       "body_json": body_json,
+                       "body_sha256": body_hash,
+                       "expected_prompt_tokens": expected_prompt_tokens})
+    return frozen
+
+
 async def run_score_batches(batches: list[dict[str, Any]], *, base_url: str,
                             manifest_path: str | Path, manifest_sha256: str) -> dict[str, Any]:
     base_url = _validate_local_endpoint(base_url)
@@ -308,39 +347,9 @@ async def run_choice_packets(calls: list[dict[str, Any]], *, base_url: str,
     os.environ.setdefault("DB_PORT", "33336")
     import django
     django.setup()
-    from world.codex import DecisionPacket
-    from world.decision import SystemOneProvider, build_decision_body
-    from world.systemone_context import PINNED_MODEL, count_prompt_tokens
-
-    frozen = []
-    for item in calls:
-        cost_manifest = item.get("cost_manifest")
-        source_keys = item.get("selected_source_keys")
-        if not isinstance(cost_manifest, dict) or not isinstance(source_keys, list):
-            raise CaseError("Choice call must include its frozen token-cost manifest and ordered source keys")
-        cost_digest = cost_manifest.get("manifest_sha256")
-        unhashed_cost = {key: value for key, value in cost_manifest.items() if key != "manifest_sha256"}
-        if (cost_digest != sha256(unhashed_cost)
-                or cost_digest != manifest["choice_cost_manifest_sha256"].get(item.get("call_id"))):
-            raise CaseError("Choice token-cost manifest differs from its frozen run manifest")
-        source_digest = sha256(source_keys)
-        if not any(row.get("source_keys") == source_keys and row.get("subset_sha256") == source_digest
-                   for row in cost_manifest.get("tested_subsets", [])):
-            raise CaseError("Choice selected evidence order is absent from its token-cost manifest")
-        packet = DecisionPacket.model_validate(item["packet"])
-        _validate_cost_projection(packet, cost_manifest, source_keys)
-        body, _ = build_decision_body(packet, PINNED_MODEL)
-        body_json = httpx.Request("POST", "http://127.0.0.1/v1/systemone", json=body).read().decode("utf-8")
-        body_hash = hashlib.sha256(body_json.encode()).hexdigest()
-        if body_hash != manifest["choice_request_sha256"].get(item["call_id"]):
-            raise CaseError(f"{item['call_id']} differs from its frozen Choice request hash")
-        expected_prompt_tokens = count_prompt_tokens(body)
-        if expected_prompt_tokens > manifest["limits"]["per_request_tokens"]:
-            raise CaseError(f"{item['call_id']} prompt exceeds the frozen per-request token ceiling")
-        frozen.append({"call_id": item["call_id"], "packet": packet,
-                       "body_json": body_json,
-                       "body_sha256": body_hash,
-                       "expected_prompt_tokens": expected_prompt_tokens})
+    from world.decision import SystemOneProvider
+    from world.systemone_context import PINNED_MODEL
+    frozen = prepare_choice_calls(calls, manifest)
     ledger = open_ledger(manifest)
     attempts_by_id = {row["call_id"]: row for row in ledger["attempts"]}
     for item in frozen:

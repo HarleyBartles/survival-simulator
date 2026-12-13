@@ -38,16 +38,17 @@ class TokenCostOracle:
         self._source_by_id = self._candidate_map.copy()
         self._candidate_id_by_source = {source: candidate_id
                                         for candidate_id, source in self._candidate_map.items()}
-        from world.decision import build_decision_body
         from world.provider_catalog import SYSTEM_ONE_VERIFIED_PROFILE
         from world.systemone_context import count_prompt_tokens
+        from .choice_requests import freeze_choice_request
 
-        self._build_decision_body = build_decision_body
+        self._freeze_choice_request = freeze_choice_request
         self._count_prompt_tokens = count_prompt_tokens
         self._profile = SYSTEM_ONE_VERIFIED_PROFILE.model_dump(mode="json")
         source_paths = (
             Path(__file__),
             Path(__file__).with_name("packets.py"),
+            Path(__file__).with_name("choice_requests.py"),
             Path(__file__).resolve().parents[2] / "world" / "decision.py",
             Path(__file__).resolve().parents[2] / "world" / "systemone_context.py",
         )
@@ -72,8 +73,8 @@ class TokenCostOracle:
         )
         from world.codex import DecisionPacket
         packet = DecisionPacket.model_validate(projected)
-        body, _ = self._build_decision_body(packet, self._profile["model"])
-        return self._count_prompt_tokens(body)
+        frozen = self._freeze_choice_request(packet, self._profile["model"])
+        return self._count_prompt_tokens(frozen["body"])
 
     def cost(self, selected_ids: list[str]) -> int:
         if len(set(selected_ids)) != len(selected_ids) or set(selected_ids) - set(self._candidate_map):

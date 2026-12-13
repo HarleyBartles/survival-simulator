@@ -31,6 +31,7 @@ from tools.memory_eval.run_manifest import (MAX_CHOICE_CALLS, MAX_SCORE_CALLS, C
                                             bounded_attempt_timeout, finish_attempt, freeze_run_manifest, load_manifest,
                                             open_ledger, reserve_attempt, sha256)
 from tools.memory_eval.token_costs import TokenCostOracle
+from tools.memory_eval.choice_requests import freeze_choice_request
 
 
 def _sha(value):
@@ -265,7 +266,7 @@ class MemoryEvaluationTests(unittest.TestCase):
                      if item["candidate_ids"] == ["m000"])
         self.assertEqual(entry["incremental_prompt_tokens"], delta)
         self.assertEqual(entry["source_keys"], ["syn:costed"])
-        self.assertEqual(len(manifest["calculation_source_sha256"]), 4)
+        self.assertEqual(len(manifest["calculation_source_sha256"]), 5)
         self.assertEqual(manifest["projection_mode"], "production_full_ledger")
         oracle.verify_binding(fixture, "S-v1")
         with self.assertRaises(CaseError):
@@ -300,6 +301,89 @@ class MemoryEvaluationTests(unittest.TestCase):
         altered = packet.model_copy(update={"known_evidence": []})
         with self.assertRaisesRegex(CaseError, "differs from the measured token-cost subset"):
             runner._validate_cost_projection(altered, cost_manifest, source_keys)
+
+    def test_typed_party_choice_packets_share_offline_serializer_and_cost_projection(self):
+        from world.codex import (DecisionOption, DecisionPacket, PartyMealCancellationOption, PartyMealInvitationContext,
+                                 PartyMealProposalOption, PartyMealResponseOption)
+        from world.test_decision import party_meal_packet
+
+        invitation = PartyMealInvitationContext(
+            invitation_id="invite-constructed", plan_id="plan-constructed", initiator_id="p2",
+            initiator_name="Jordan Lee", service_window="dinner", opening_at=64_800,
+            source_event_sequence=25, status="pending",
+        )
+        options = (
+            PartyMealProposalOption(
+                id="party-meal:propose:party-001:dinner:64800", kind="party_meal", action="propose",
+                service_window="dinner", opening_at=64_800, invitee_ids=["p2"],
+                roster_evidence_id=17, schedule_evidence_id=18,
+                reason="Constructed party roster supports an opt-in plan.", label="Invite Jordan to dinner",
+            ),
+            PartyMealResponseOption(
+                id="party-meal:invite-constructed:accept", kind="party_meal", action="accept",
+                invitation_id="invite-constructed", reason="Constructed invitation is pending.",
+                label="Accept Jordan's dinner invitation",
+            ),
+            PartyMealCancellationOption(
+                id="party-meal:plan-constructed:cancel", kind="party_meal", action="cancel",
+                plan_id="plan-constructed", reason="Constructed plan is pending.",
+                label="Cancel your constructed dinner plan",
+            ),
+        )
+        expected_criteria = (
+            "does not reserve a table", "jordan lee", "pending invitations end",
+        )
+        for option, expected in zip(options, expected_criteria):
+            with self.subTest(option=type(option).__name__):
+                fixture = case([record("typed-choice-evidence", 1)])
+                party_packet = party_meal_packet(
+                    option, [invitation] if isinstance(option, PartyMealResponseOption) else [])
+                packet = party_packet.model_copy(update={
+                    "options": [option, DecisionOption(
+                        id="drink_water", kind="drink_water", activity_code="drink_water",
+                        intention_code="quench_thirst", setting="private", reason="Constructed alternative.",
+                        label="Drink water here", estimated_duration_seconds=5,
+                    )]
+                })
+                fixture["owner_id"] = packet.person.id
+                fixture["as_of"] = packet.simulation_time
+                fixture["options"] = [item.model_dump(mode="json") for item in packet.options]
+                fixture["frozen_packet"] = packet.model_dump(mode="json")
+                fixture["candidates"][0]["owner_id"] = packet.person.id
+                fixture["owner_ledger"] = json.loads(json.dumps(fixture["candidates"]))
+
+                oracle = TokenCostOracle(fixture, "S-v1")
+                oracle.cost(["m000"])
+                cost_manifest = oracle.manifest()
+                source_keys = [cost_manifest["tested_subsets"][0]["source_keys"][0]]
+                projected = project_packet(
+                    fixture["frozen_packet"], owner_id=str(fixture["owner_id"]),
+                    as_of=fixture["as_of"], full_ledger=fixture["owner_ledger"],
+                    selected_source_keys=source_keys,
+                )
+                frozen_packet = projected
+                serialized = freeze_choice_request(DecisionPacket.model_validate(frozen_packet),
+                                                   cost_manifest["profile"]["model"])
+                call_id = "constructed-" + type(option).__name__
+                manifest = {
+                    "choice_cost_manifest_sha256": {call_id: cost_manifest["manifest_sha256"]},
+                    "choice_request_sha256": {call_id: serialized["request_sha256"]},
+                    "limits": {"per_request_tokens": 16_383},
+                }
+                call = {"call_id": call_id, "packet": frozen_packet,
+                        "cost_manifest": cost_manifest, "selected_source_keys": source_keys}
+
+                with mock.patch.object(runner, "open_ledger", side_effect=AssertionError("ledger opened")), \
+                        mock.patch.object(runner, "_new_http_client", side_effect=AssertionError("HTTP client created")):
+                    prepared = runner.prepare_choice_calls([call], manifest)
+
+                self.assertEqual(prepared[0]["body_json"], serialized["request_json"])
+                self.assertEqual(prepared[0]["body_sha256"], serialized["request_sha256"])
+                self.assertGreater(prepared[0]["expected_prompt_tokens"], 0)
+                self.assertEqual(prepared[0]["expected_prompt_tokens"],
+                                 oracle._count_prompt_tokens(serialized["body"]))
+                criteria_text = " ".join(serialized["body"]["questions"][packet.request_id]["criteria"].values()).lower()
+                self.assertIn(expected, criteria_text)
 
     def test_duplicate_and_missing_correction_targets_fail_closed(self):
         duplicate = case([record("same", 1), record("same", 2)])
