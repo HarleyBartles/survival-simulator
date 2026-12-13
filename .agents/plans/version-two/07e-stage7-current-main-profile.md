@@ -27,7 +27,7 @@ The command's SQL execute-wrapper adds observer overhead. Mark all traced timing
 
 ## Gates, custody and stop rules
 
-- Obtain fresh independent exact-head review of this refreshed JIT against `main@e2890f1d69513f167c33b52c7c957b4e53fe7ef8` before creating runs. The review must confirm the merged completion behavior is included and the four profiles remain warranted.
+- Obtain fresh independent exact-head review of this refreshed JIT against `main@184dd0b0725eb35eb243700912bb14180d1097c4` before creating runs. The review must confirm the merged completion behavior is included and the four profiles remain warranted.
 - Recheck the coordination cards and shared resource ledger before starting. Do not inspect or use Stage 1's paused runs or any other session's database. Do not use Ollama, Jev, GPU or provider credentials.
 - Read the managed worktree environment identity without printing secrets. Confirm the exact worktree Compose project/database and that the database is healthy and isolated. Confirm the migration graph is fully applied and the schema is current before any run creation; do not clear or migrate another worktree database.
 - Inventory existing run IDs read-only before the batch. Preserve Run 212 and stop if any run is unrecognized or belongs to another task. Do not resume, mutate, or repair Run 212. Check that all four new output directories are absent or empty before each corresponding command. Never call `clear_simulation_runs` in this study.
