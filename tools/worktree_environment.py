@@ -310,6 +310,9 @@ def _new_environment_locked(
         "VITE_PORT": str(vite_port),
         "VITE_API_TARGET": f"http://127.0.0.1:{django_port}",
         "MYSQL_ROOT_PASSWORD": secrets.token_urlsafe(32),
+        # AIO setup fails with EAGAIN in some Docker Desktop environments.
+        # Worktree databases are small and disposable, so use the portable path.
+        "MYSQL_INNODB_USE_NATIVE_AIO": "OFF",
         "OPENROUTER_API_KEY": "",
         "TYPESAFE_API_KEY": "",
         "JEV_API_KEY": "",
@@ -326,6 +329,7 @@ def _new_environment_locked(
         "database_port": database_port,
         "django_port": django_port,
         "vite_port": vite_port,
+        "setup_state": "starting",
     }
     _write_manifest(root, manifest)
     return manifest
@@ -371,6 +375,11 @@ def _load_verified_environment(root: Path) -> Optional[dict[str, object]]:
     ) != len(ports):
         raise WorktreeEnvironmentError(
             "The worktree environment marker has invalid or duplicate local ports"
+        )
+    setup_state = manifest.get("setup_state")
+    if setup_state not in (None, "starting", "ready"):
+        raise WorktreeEnvironmentError(
+            "The worktree environment marker has an invalid setup state"
         )
 
     values = _parse_env(env_path)
@@ -423,8 +432,8 @@ def _raise_compose_error(
 ) -> None:
     if result.returncode == 0:
         return
-    output = (result.stderr or result.stdout or "").lower()
-    if "port is already allocated" in output or "address already in use" in output:
+    output = f"{result.stderr}\n{result.stdout}"
+    if _is_port_collision_text(output):
         raise WorktreeEnvironmentError(
             f"Docker could not reserve this worktree's local database port during {operation}; retry setup"
         )
@@ -434,8 +443,16 @@ def _raise_compose_error(
 
 
 def _is_port_collision(result: subprocess.CompletedProcess[str]) -> bool:
-    output = (result.stderr + "\n" + result.stdout).lower()
-    return "port is already allocated" in output or "address already in use" in output
+    return _is_port_collision_text(f"{result.stderr}\n{result.stdout}")
+
+
+def _is_port_collision_text(output: str) -> bool:
+    normalized = output.lower()
+    return any(phrase in normalized for phrase in (
+        "port is already allocated",
+        "address already in use",
+        "only one usage of each socket address",
+    ))
 
 
 def _reallocate_database_port(
@@ -521,6 +538,31 @@ def _wait_for_database(root: Path, manifest: dict[str, object]) -> None:
     )
 
 
+def _cleanup_incomplete_setup(root: Path, manifest: dict[str, object]) -> None:
+    """Remove only Compose resources from a setup that never reached ready state."""
+    stopped = _compose(root, manifest, "down", "--volumes", "--remove-orphans")
+    if stopped.returncode != 0:
+        raise WorktreeEnvironmentError(
+            "Could not remove the incomplete isolated worktree database; its ownership marker and volume are preserved"
+        )
+    remaining = _compose(root, manifest, "ps", "-aq")
+    if remaining.returncode != 0 or remaining.stdout.strip():
+        raise WorktreeEnvironmentError(
+            "The incomplete worktree database still has containers; preserving its ownership marker"
+        )
+    volumes = _run(
+        ["docker", "volume", "ls", "--quiet", "--filter",
+         f"label=com.docker.compose.project={manifest['compose_project_name']}"],
+        root,
+        timeout=30,
+        env=_managed_environment(root),
+    )
+    if volumes.returncode != 0 or volumes.stdout.strip():
+        raise WorktreeEnvironmentError(
+            "The incomplete worktree database still has volumes; preserving its ownership marker"
+        )
+
+
 def _venv_python(root: Path) -> Path:
     if os.name == "nt":
         return root / ".venv" / "Scripts" / "python.exe"
@@ -598,32 +640,58 @@ def install_dependencies(root: Path) -> None:
 def setup_worktree(root: Path) -> None:
     identity = _identity(root)
     manifest = _load_verified_environment(root)
+    cleanup_incomplete_setup = (
+        manifest is None or manifest.get("setup_state") == "starting"
+    )
+    needs_ready_mark = manifest is None or manifest.get("setup_state") != "ready"
     if manifest is None:
         manifest = _new_environment(root, identity)
+    elif manifest.get("setup_state") == "starting":
+        # A prior setup process exited before declaring this generated DB ready.
+        # Its project identity is verified above, so only that incomplete project
+        # and its volumes are eligible for recovery cleanup.
+        _cleanup_incomplete_setup(root, manifest)
 
-    started = _compose(root, manifest, "up", "-d", "db")
-    if started.returncode != 0 and _is_port_collision(started):
-        manifest = _reallocate_database_port(root, manifest)
+    # The worktree owns this generated .env. Keep its database on the portable
+    # InnoDB I/O path even when the environment predates this helper setting.
+    _update_env_values(_env_path(root), {"MYSQL_INNODB_USE_NATIVE_AIO": "OFF"})
+
+    try:
         started = _compose(root, manifest, "up", "-d", "db")
-    if started.returncode != 0:
-        _raise_compose_error(started, "database startup")
-    _wait_for_database(root, manifest)
+        if started.returncode != 0 and _is_port_collision(started):
+            manifest = _reallocate_database_port(root, manifest)
+            started = _compose(root, manifest, "up", "-d", "db")
+        if started.returncode != 0:
+            _raise_compose_error(started, "database startup")
+        _wait_for_database(root, manifest)
 
-    python = _venv_python(root)
-    if not python.is_file():
-        raise WorktreeEnvironmentError(
-            "The worktree .venv is missing; run install-deps before worktree-setup"
+        python = _venv_python(root)
+        if not python.is_file():
+            raise WorktreeEnvironmentError(
+                "The worktree .venv is missing; run install-deps before worktree-setup"
+            )
+        migrated = _run(
+            [str(python), "manage.py", "migrate", "--noinput"],
+            root,
+            timeout=300,
+            env=_managed_environment(root),
         )
-    migrated = _run(
-        [str(python), "manage.py", "migrate", "--noinput"],
-        root,
-        timeout=300,
-        env=_managed_environment(root),
-    )
-    if migrated.returncode != 0:
-        raise WorktreeEnvironmentError(
-            "Could not apply migrations to this isolated worktree database"
-        )
+        if migrated.returncode != 0:
+            raise WorktreeEnvironmentError(
+                "Could not apply migrations to this isolated worktree database"
+            )
+    except WorktreeEnvironmentError as error:
+        if cleanup_incomplete_setup:
+            try:
+                _cleanup_incomplete_setup(root, manifest)
+            except WorktreeEnvironmentError as cleanup_error:
+                raise WorktreeEnvironmentError(
+                    f"{error}; automatic cleanup also failed: {cleanup_error}"
+                ) from error
+        raise
+    if needs_ready_mark:
+        manifest = {**manifest, "setup_state": "ready"}
+        _write_manifest(root, manifest)
     print(
         f"Prepared isolated worktree database project {manifest['compose_project_name']} on 127.0.0.1:{manifest['database_port']}"
     )
