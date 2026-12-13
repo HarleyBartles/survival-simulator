@@ -2,9 +2,9 @@
 
 **Goal:** Measure how candidate repeat and cycle signals distinguish unchanged presentation, observed progress, supported no-progress cases and uncertainty, without changing decisions or touching any simulation run.
 
-**Base:** `main@cffbe4b1a2a02010f504d29b2aaac1775df487aa` (PR #132 bounded person-history reads; PR #123/#124 fallback diagnostics, PR #126 roadmap sync, Stage 1 PR #134 schedules/observation windows, and PR #135 Stage 1 status closeout are included).
+**Base:** `main@16b94802cda88a2e325b09193620893a7d5f2490` (PR #132 bounded person-history reads; PR #123/#124 fallback diagnostics, PR #126 roadmap sync, Stage 1 PR #134 schedules/observation windows, PR #135 status closeout, and PR #136 shifted-dinner JIT/roadmap pointer are included).
 
-**Upstream refresh:** This branch was merged with current main after Stage 1 PR #135. PR #134 introduced persisted run schedules and observation windows in `world/services.py`/`world/engine.py`; PR #135 updated Stage 1 roadmap/feature-map status. A read-only check confirms `_decision_packet_fingerprint` and its warning call remain semantically unchanged. This study remains provider-free and does not touch those simulation paths.
+**Upstream refresh:** This branch was merged with current main after Stage 1 PR #136. PR #134 introduced persisted run schedules and observation windows in `world/services.py`/`world/engine.py`; PR #135 updated Stage 1 roadmap/feature-map status; PR #136 added the shifted-dinner JIT and refreshed its roadmap pointer. These later changes do not alter the study's source boundary. A read-only check confirms `_decision_packet_fingerprint` and its warning call remain semantically unchanged. This study remains provider-free and does not touch those simulation paths.
 
 **Design:** [Decision-loop observability study](../../../docs/v2/decision-loop-observability.md). This plan turns its bounded scripted evaluation into an executable, offline-only study. It is not a runtime alert, pause, retry, suppression or tuning change.
 
