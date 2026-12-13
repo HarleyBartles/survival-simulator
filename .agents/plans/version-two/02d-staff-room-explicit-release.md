@@ -3,7 +3,7 @@
 **Roadmap:** Stage 2, staff, rooms and hotel services.
 **Branch:** `codex/stage2-staff-room-release-impl`.
 **Base:** `main@2195b3e0cc64a179a4e17dd60c4f5422b43ebfa1` (after Stage 7 docs disposition PR #156).
-**Status:** Owner approved ADR-0044 in chat on 2026-12-13. A fresh exact-main JIT review is pending after PR #156; no further implementation proceeds until plan findings are closed. ADR-0044 remains marked Proposed on main until the implementation PR records its accepted status.
+**Status:** Owner approved ADR-0044 in chat on 2026-12-13. Fresh exact-main JIT review passed at `a368043` against `main@2195b3e0`. ADR-0044 remains marked Proposed on main until the implementation PR records its accepted status.
 **Goal:** Let an owner voluntarily return their own exclusive staff-room grant to available stock after they are rested and have left the room, without automatic release, transfer, sharing, or notification to other people.
 
 ## Accepted behavior
@@ -61,4 +61,4 @@ Applying the choice atomically removes the active grant and emits a source-linke
 - [x] Obtain user acceptance of ADR-0044; record its Accepted status with implementation.
 - [x] Refresh current main to `2195b3e0` and establish isolated implementation branch/worktree.
 - [x] Coordinate with Session 1; its current work is run-only and does not touch release eligibility. Confirm with Session 7 that PR #155 changes only `serialize_run` and is merged; do not overlap its hunk.
-- [ ] Complete fresh exact-main JIT review after PR #155, including exact internal sleep derivation, packet round trip, and the owned Docker subnet setup path.
+- [x] Fresh exact-main JIT review passed at `a368043` against current main `2195b3e0` after PR #156; review covered internal sleep derivation, packet round trip, owner privacy and project-scoped setup/cleanup.
