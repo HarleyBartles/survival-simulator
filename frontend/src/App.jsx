@@ -891,6 +891,18 @@ export default function App() {
       </section>
 
       {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={() => setError('')}>Dismiss</button></div>}
+      {(run?.decision_input_signals || []).length > 0 && <section className="repeat-input-panel"
+        aria-label="Repeated decision input">
+        <div className="eyebrow">Repeated decision input</div>
+        <p>An identical provider-visible decision input followed an applied choice at the same simulation time.
+          This compares presentation only. It does not establish whether the earlier choice changed the world or
+          whether the current choice is futile.</p>
+        <ul>{run.decision_input_signals.map((signal) => <li key={signal.current_decision_id}>
+          <strong>{signal.owner_name}</strong>
+          <span>Previous decision {signal.previous_applied_decision_id} · current decision {signal.current_decision_id}
+            {' '}· boundary {signal.boundary_sequence}</span>
+        </li>)}</ul>
+      </section>}
       {pendingCount > 0 && <section className="decision-banner">
         <span className="decision-icon">◇</span><div><strong>{pendingCount} frozen person decisions</strong>
           <small>{freshClaimedDecisions.length
