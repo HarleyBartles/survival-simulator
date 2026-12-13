@@ -23,3 +23,7 @@ At closeout, record the delivered PR and merge SHA or remaining branch/patch, te
 Preserve user-owned runs and artifacts. A new session must establish its own scoped authorization and use the repository's local simulation operations runbook before modifying or cleaning data. When the board and live state disagree, reconcile them before using the shared resource.
 
 If a slice closes while its roadmap stage remains open, the owner sets a new session goal for the next unblocked, bounded slice. Continue through the refreshed and independently reviewed JIT, implementation evidence, exact-head review, PR integration and resource cleanup. A merged slice does not close an unfinished stage.
+
+## Design Q&A while the user is away
+
+Ask the user in chat before putting a product-design question on the dashboard. Record its ask time and response deadline in `Z:/_agent-scratch/survival-simulator/roadmap-coordination/design-questions.md` so it survives context changes; keep waiting questions off the dashboard for ten minutes. If the user answers first, carry the decision into the owning JIT/design/roadmap/ADR and tell the owner. If there is no answer after ten minutes, move the question into the file's four-column open table; the recommendation is the working default, and the owner proceeds until the user changes direction. When the user later overrides a recommendation, update the owning artifacts and remove the open row.
