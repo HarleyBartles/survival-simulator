@@ -4,6 +4,12 @@ Use this runbook whenever starting the local v2 app after pulling code, changing
 
 For linked worktrees, [the local simulation operations skill](../skills/local-simulation-operations/SKILL.md) links the worktree lifecycle plan. It provisions separate loopback ports and a project-scoped database; do not point a worktree at another checkout's database.
 
+## Sequential study runs and completion evidence
+
+For a sequential comparison, one isolated worktree/API/database can hold a fresh run record per study arm when run configuration and mutable simulation state are scoped to each run. Use a separate project only when the reviewed plan names a real need for parallel execution, a different source/configuration pin, or database-level isolation. Never reuse or continue an earlier arm's run unless the plan explicitly studies continuation.
+
+Do not treat an API `complete` status alone as proof that a planned observation target was reached. Compare the persisted simulation time and boundary with the JIT target or exclusive observation end; inspect pending decisions and due work when early termination is unexpected. Mark an early exit incomplete, reconcile its saved evidence, and withhold success-only analysis until the target and evidence conditions are met. A status can describe an engine terminal condition while the planned run remains incomplete.
+
 ## Start or refresh the app
 
 1. From the repository root, inspect pending migrations with `python manage.py showmigrations --plan`.
