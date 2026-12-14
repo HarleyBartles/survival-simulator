@@ -161,6 +161,31 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
                 self.assertEqual(calls, [("get", "/api/scenario-configuration/")])
                 self.assertFalse(output_dir.exists())
 
+    def test_advertised_shift_schedule_mismatch_stops_before_output_or_run_creation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory) / "profile-output"
+            options = self.profile_options(
+                output_dir, scenario=MANAGEMENT_COVERAGE_CONTROL_SCENARIO, person_count=112,
+            )
+            configuration = self.scenario_configuration()
+            control = next(item for item in configuration["scenarios"]
+                           if item["code"] == MANAGEMENT_COVERAGE_CONTROL_SCENARIO)
+            control["schedule"] = "Manager 08:00-20:00; deputy 20:00-08:00"
+            calls = []
+
+            def request(_client, method, path, **kwargs):
+                calls.append((method, path))
+                return self.response(200, configuration), self.metrics(path)
+
+            with mock.patch.object(Command, "_request", side_effect=request), \
+                    mock.patch.object(Path, "mkdir") as mkdir:
+                with self.assertRaisesMessage(
+                        CommandError, "advertised staff schedule does not match"):
+                    Command().handle(**options)
+
+            mkdir.assert_not_called()
+            self.assertEqual(calls, [("get", "/api/scenario-configuration/")])
+
     def exercise_profile(self, *, scenario, person_count, requested_scenario, output_dir):
         options = self.profile_options(output_dir,
                                        scenario=requested_scenario, person_count=person_count)

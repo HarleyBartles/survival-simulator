@@ -23,7 +23,7 @@ from django.test import Client
 
 from world.decision import DecisionError, JevProvider
 from world.codex import (DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
-                         STAFF_SCHEDULE_DEFINITIONS)
+                         STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS)
 from world.models import Boundary, DecisionRequest, Run, WorldEvent
 from world.scenario import (MAX_SUPPORTED_PERSON_COUNT, MINIMUM_PERSON_COUNT,
                             SCENARIO_NAMES, STORM_HOTEL_SCENARIO,
@@ -720,6 +720,17 @@ class Command(BaseCommand):
             raise CommandError(
                 f"scenario {scenario!r} advertised staff count does not match its supported roster"
             )
+        expected_schedule_summary = self._scenario_schedule_summary(scenario)
+        advertised_schedule_summary = advertised.get("schedule")
+        if expected_schedule_summary is None:
+            if advertised_schedule_summary is not None:
+                raise CommandError(
+                    f"scenario {scenario!r} has an unsupported advertised staff schedule"
+                )
+        elif advertised_schedule_summary != expected_schedule_summary:
+            raise CommandError(
+                f"scenario {scenario!r} advertised staff schedule does not match its supported roster"
+            )
 
         advertised_selection = {
             "code": scenario,
@@ -741,6 +752,27 @@ class Command(BaseCommand):
             "advertised": advertised_selection,
             "expected_staff_schedule_counts": expected_schedule,
         }, metrics)
+
+    @staticmethod
+    def _scenario_schedule_summary(scenario):
+        schedules_by_job = {}
+        for member in staff_roster_for_scenario(scenario):
+            job_code = member.job_code.value
+            if job_code not in {"hotel_manager", "deputy_manager"}:
+                continue
+            schedule = STAFF_SCHEDULE_DEFINITIONS[member.schedule_code]
+            shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
+            schedules_by_job[job_code] = (shift.start_seconds, shift.end_seconds)
+        if set(schedules_by_job) != {"hotel_manager", "deputy_manager"}:
+            return None
+
+        def clock_time(seconds):
+            return f"{seconds // 3600:02}:{seconds % 3600 // 60:02}"
+
+        manager_start, manager_end = schedules_by_job["hotel_manager"]
+        deputy_start, deputy_end = schedules_by_job["deputy_manager"]
+        return (f"Manager {clock_time(manager_start)}-{clock_time(manager_end)}; "
+                f"deputy {clock_time(deputy_start)}-{clock_time(deputy_end)}")
 
     @staticmethod
     def _verify_scenario_observation(run_id, payload, selection, source):
