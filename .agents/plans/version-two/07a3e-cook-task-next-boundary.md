@@ -25,7 +25,7 @@ Relevant existing coverage on the pinned base:
 - `test_accepted_cook_fills_independent_slots_from_oldest_orders` calls `_assign_meal_preparations` directly, so it does not prove engine event emission or service persistence wiring.
 - `test_late_order_fills_free_slot_of_a_cook_already_preparing_another_order` covers later demand entering an already active cook's free slot, not a newly accepted cook starting against previously pending orders.
 
-These helpers and cases do not currently provide the end-to-end assertion below. Recheck this coverage after Stage3 03d merges; do not add a duplicate test if its merged tests already cover this exact path and causal state.
+These helpers and cases do not provide the end-to-end assertion below on the merged Stage3 03d tree; that exact coverage check was repeated for this implementation assignment. Do not add a duplicate test if newer merged tests cover this exact path and causal state.
 
 ## Acceptance behavior
 
@@ -56,5 +56,5 @@ The behavior is satisfied if the ordinary `advance_run` path produces this state
 - Stop before source edits if the exact-plan review is not green or if the current source/test tree changes assumptions/interfaces in this plan. Report the exact overlap and clearing event.
 - Stop if fixture construction cannot represent a seated pending meal with a valid active table claim, if the service path emits no attributable start event, or if the proposed test cannot distinguish the engine-start path from direct helper assignment. Return a precise blocker rather than weakening the assertions.
 - Do not access or clean the preserved Run2 ID2 project/database/API. It is not evidence required by this test and remains under its owner custody.
-- For a later implementation assignment, use only a fresh, identity-verified disposable test database/project in the implementation worktree. Remove that exact project and named volume after the focused test/evidence review, then verify the exact identities are absent. Do not clean shared or unrelated containers, databases or volumes.
+- For this implementation assignment, use only a fresh, identity-verified disposable test database/project in the implementation worktree. Remove that exact project and named volume after the focused test/evidence review, then verify the exact identities are absent. Do not clean shared or unrelated containers, databases or volumes.
 - This assignment authorizes only focused test/source work and its isolated disposable MySQL test cycle. It does not authorize live simulation/API/provider work or any access to the preserved Run2 ID2 project/database/API.
