@@ -14,12 +14,13 @@
 
 ## Global constraints
 
-- Current source baseline for this draft: `main@0474736131d62df802b7f0b93d366c3d38a285d4`.
+- Current source baseline for this refreshed draft: `main@cbc036b8b98c60f4e49806f0c5b10297685c234d`.
 - The user-suggested 80-guest/20-staff point is a proposed test package only, not a preferred ratio, product cap or product decision.
 - The 80/20 arm is unsupported by the current staff roster/scenario configuration. Do not approximate it with the ordinary 80-person scenario, whose roster is 11 staff, or change a roster ad hoc.
 - The current supported total-person ceiling is 112. Do not add an arm above it or interpret that technical ceiling as a hotel-size recommendation.
 - Do not access or mutate Stage 1's run, API, database or provider resources. Do not begin any study run while Stage 1 remains active.
-- Stage 2's active implementation must merge before a later execution refresh. Re-read current `main`, scenario/configuration, service and profiler interfaces and obtain a new exact JIT review before setup or runs.
+- Stage 1 Run2 remains an incomplete, preserved dinner-study arm at sim73854/rev1199. Stage 1 is active; this capacity study remains blocked from setup and execution. Do not inspect or access that run's API, database, provider or project.
+- Stage 2 time-sharing implementation is already on this main. This does not clear the Stage 1 gate or authorize a capacity arm; refresh current scenario/configuration, service and profiler interfaces and obtain a fresh exact JIT review before any later setup or run.
 - The profiler presently creates a run without forwarding a scenario code. Any future use for the named manager-coverage scenarios requires a bounded, reviewed scenario-selection path in the profiler or another explicitly reviewed measurement harness. This JIT does not authorize or implement that change.
 - Preserve logical-time, replay, causal-event and role-eligibility invariants. Scripted results measure mechanics and resource demand under the scripted policy, not human preferences or calibrated staffing adequacy.
 - Keep raw run output outside the repository. No credentials, private prompt/response bodies or person names in the report; use run IDs and aggregate counts.
@@ -37,7 +38,7 @@
 
 ## Current source contract and gates
 
-Verified against the exact base above:
+Verified against exact `main@cbc036b8b98c60f4e49806f0c5b10297685c234d`:
 
 - `world/scenario.py` defines an 11-person fixed ordinary staff roster and two 12-person manager-coverage rosters. The manager-coverage control and experimental scenarios each require exactly 112 total people (100 guests + 12 staff). The variants change manager/deputy schedules, not staffing count.
 - `world/scenario.py` derives guest count as total `person_count` minus the selected scenario roster. Thus total 100 in the ordinary scenario means 89 guests + 11 staff, not 80 + 20. `world/views.py::scenario_configuration` likewise advertises the two 100/12 coverage variants and their schedule split.
@@ -45,7 +46,7 @@ Verified against the exact base above:
 - `world/management/commands/profile_longitudinal_run.py` accepts a person count and scripted/Jev provider, seed, meal settings and bounds, but its run-creation request does not include a scenario. It currently cannot profile the named manager-coverage variants as written.
 - Per-run meal, dining and reception settings exist in `world/models.py::Run`; guest rooms persist occupant and sleeping capacities on `Location`; restaurant table inventory and claims, `MealRequest`, cook slots/preparations, reception requests and typed staff tasks have run-scoped models. Stage 6d.4 already measures API/service/engine/SQL timing, process working set, model row counts and serialized JSON-field bytes.
 
-The current source can instantiate the existing 100/12 coverage packages through the run API, but the existing profiler cannot select them. It cannot instantiate an 80/20 package at all. The study execution gate therefore stays closed until a separately reviewed, supported scenario/roster contract exists for 80/20 and a reviewed measurement path can select all matrix scenarios. Do not substitute a nearby package. The later JIT refresh must reassess whether these prerequisites were met or whether the study should close with the 80/20 arm blocked.
+The current source can instantiate the existing 100/12 coverage packages through the run API, but the existing profiler cannot select them. It cannot instantiate an 80/20 package at all. The study execution gate therefore stays closed until a separately reviewed, supported scenario/roster contract exists for 80/20 and a reviewed measurement path can select all matrix scenarios. The separate, plan-only profiler-selection JIT is [06e1](06e1-profiler-scenario-selection.md); until its implementation is independently reviewed and merged, the profiler gap remains. Do not substitute a nearby package. Even after that tool change, do not run this study until Stage 1 closes and 80/20 has its own reviewed supported scenario contract.
 
 ## Comparison matrix
 
@@ -130,9 +131,9 @@ Report both absolute counts and sensible denominators: per guest, per staff memb
 
 ## Stops and dependencies
 
-- **Stage 1 active:** no run setup or execution. Clear only after the manager confirms the Stage 1 study has closed; do not inspect its DB/API/run.
-- **Stage 2 implementation not merged:** no scenario/profiler setup. After its merge, refresh source contracts and this JIT from exact current `main`, then obtain a fresh exact-plan review.
+- **Stage 1 active, Run2 incomplete:** no run setup or execution. The preserved Run2 remains incomplete at sim73854/rev1199. Clear only after the manager confirms the Stage 1 study has closed; do not inspect its DB/API/run.
+- **Stage 2 time-sharing merged:** its implementation is present on this base. This clears only the prior source-dependency statement; it does not clear Stage 1 or 80/20 gates. Refresh source contracts and this JIT from exact current `main` before any eventual study setup, then obtain a fresh exact-plan review.
 - **80/20 scenario unsupported:** stop before run creation. A separately reviewed scenario/roster/configuration implementation must identify 20 staff by typed job, schedule, supervisor and role coverage. The current fixed roster is not a template to extend by guesswork.
-- **Profiler lacks scenario selection:** stop before run creation until a separate bounded, reviewed measurement-path change can faithfully select each named scenario. Do not use default `storm_hotel` output as if it were B or C.
+- **Profiler lacks scenario selection:** stop before run creation until [06e1](06e1-profiler-scenario-selection.md) is implemented, reviewed and merged and its no-run validation proves the selected scenario. Do not use default `storm_hotel` output as if it were B or C.
 - **Source/settings/instrumentation changes after refresh:** stop and refresh/re-review this JIT before the next run. Do not combine this study with feature development, staff-room changes, inference, architecture comparisons or calibration.
 - **Wall cap, provider/configuration failure or incomplete evidence:** pause the owned run at the next safe boundary, classify it incomplete and report actual coverage. Do not extend a cap, retry uncertain provider work, or promote a partial window into a full-day result.
