@@ -161,6 +161,30 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
                 self.assertEqual(calls, [("get", "/api/scenario-configuration/")])
                 self.assertFalse(output_dir.exists())
 
+    def test_explicit_empty_scenario_is_rejected_before_output_or_run_creation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory) / "profile-output"
+            options = self.profile_options(output_dir, scenario="", person_count=112)
+            calls = []
+
+            def request(_client, method, path, **kwargs):
+                calls.append((method, path))
+                if (method, path) == ("get", "/api/scenario-configuration/"):
+                    return self.response(200, self.scenario_configuration()), self.metrics(path)
+                return self.response(400, {}), self.metrics(path)
+
+            error = None
+            with mock.patch.object(Command, "_request", side_effect=request):
+                try:
+                    Command().handle(**options)
+                except CommandError as caught:
+                    error = caught
+
+            self.assertEqual(calls, [("get", "/api/scenario-configuration/")])
+            self.assertFalse(output_dir.exists())
+            self.assertIsInstance(error, CommandError)
+            self.assertEqual(str(error), "scenario '' is not supported by this profiler revision")
+
     def test_advertised_shift_schedule_mismatch_stops_before_output_or_run_creation(self):
         with tempfile.TemporaryDirectory() as directory:
             output_dir = Path(directory) / "profile-output"

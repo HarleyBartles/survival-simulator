@@ -293,7 +293,8 @@ class Command(BaseCommand):
         requested_scenario = options.get("scenario")
         if options["validate_only"] and not requested_scenario:
             raise CommandError("--validate-only requires an explicit --scenario")
-        scenario = requested_scenario or STORM_HOTEL_SCENARIO
+        scenario = (STORM_HOTEL_SCENARIO if requested_scenario is None
+                    else requested_scenario)
         client = Client(HTTP_HOST="127.0.0.1")
         selection, scenario_config_metrics = self._resolve_scenario_selection(
             client, scenario, person_count, trace_sql=options["trace_sql"],
