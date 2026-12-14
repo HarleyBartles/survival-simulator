@@ -12,7 +12,7 @@ This is a JIT for a later implementation and evidence slice, not approval to imp
 
 ## Current source and design baseline
 
-Refreshed against `main@7af0045e28e5ddcbec72ea2198734cdbab62cdee`. Since the prior `6cb9da65` snapshot, PR #192 merged a Stage 1 cook-start boundary characterization JIT; it changes no simulation source. The Stage 3 notice projection remains in the source baseline and does not deliver meal schedules or change Stage 1 meal-service behavior.
+Refreshed against `main@7866963b2971f301569463144aba76debde14f38`. Since the prior `7af0045e` snapshot, PR #189 added the Stage 6 profiler scenario-selection JIT and refreshed its capacity-study plan; no simulation source or Stage 1/3 service contracts changed. Stage 3's merged notice projection does not deliver meal schedules.
 
 - `docs/v2/meal-service-design.md` (schedule-aware waiting section and durable meal-order lifecycle) and `docs/v2/roadmap.md` Stage 5 specify guest schedule knowledge as a scenario assumption, a voluntary choice, no pre-opening order/seat/portion, and a separate post-opening seat queue.
 - `docs/decisions/0043-per-run-schedules-and-observation-windows.md` makes the resolved meal schedule run-owned and stable for the run.
