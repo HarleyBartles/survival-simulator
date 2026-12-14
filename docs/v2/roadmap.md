@@ -10,7 +10,7 @@ Earlier numbering remains in historical designs and active branch plans. The old
 
 ## Working in parallel
 
-Use the [coordination board](../../.agents/coordination/README.md) before claiming overlapping work or shared resources. Each active session records its scope, branch, PR, dependencies, overlapping files, resources and next handoff. Route routine updates and merge order through the session manager; contact another owner directly only to resolve a concrete shared interface or blocking dependency. Do not require completed sessions to remain available. A finished session records its result, unresolved work, artifact locations and released leases before closing its row. If a roadmap stage remains open, the owner sets a new goal for its next unblocked slice. A session may use a completed handoff without waiting for its author.
+Use the [coordination board](../../.agents/coordination/README.md) before claiming overlapping work or shared resources. Each active session records its scope, branch, PR, dependencies, overlapping files, resources and next handoff. Route routine updates and merge order through the session manager; contact another owner directly only to resolve a concrete shared interface or blocking dependency. Do not require completed sessions to remain available. A finished session records its result, unresolved work, artifact locations and released leases before closing its row. The manager assigns each session's next bounded goal after checking dependencies, roadmap value and available capacity; sessions are not permanently tied to one stage, and independent slices may proceed in parallel. A session may use a completed handoff without waiting for its author.
 
 ### Stage 2 physical room occupancy disposition
 
