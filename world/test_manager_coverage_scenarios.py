@@ -8,14 +8,14 @@ from world.codex import (StaffDutyStateName, StaffScheduleName,
                          STAFF_JOB_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS,
                          StaffJobName, StaffScheduleEventName, next_staff_shift_start,
                          staff_duty_context)
-from world.models import Person, WorldEvent
+from world.models import Location, Person, Run, WorldEvent
 from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                             MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO,
                             create_storm_hotel_run)
 from world.rules import build_options
 from world.codex import DecisionOption, PersonState
 from world.engine import advance_to_next_boundary
-from world.services import _snapshot
+from world.services import _snapshot, freeze_decisions
 
 
 class ManagementCoverageScheduleTests(SimpleTestCase):
@@ -328,3 +328,72 @@ class ManagementCoverageApiTests(TestCase):
             )
             self.assertEqual(response.status_code, 400)
             self.assertIn("require exactly 112 people", response.json()["message"])
+
+    def test_six_staff_rooms_are_opt_in_and_persisted_per_run(self):
+        base = {"provider": "scripted", "scenario": MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
+                "person_count": 112, "seed": 7315}
+        ordinary = self.client.post(
+            reverse("run-list"), data=json.dumps(base), content_type="application/json",
+        )
+        self.assertEqual(ordinary.status_code, 201, ordinary.json())
+        self.assertEqual(ordinary.json()["staff_room_count"], 0)
+        self.assertEqual(ordinary.json()["staff_rooms_per_staff"], 0)
+        ordinary_run = Run.objects.get(pk=ordinary.json()["id"])
+        self.assertFalse(Location.objects.filter(run=ordinary_run, designated_staff_bedroom=True).exists())
+
+        opted_in = self.client.post(
+            reverse("run-list"),
+            data=json.dumps({**base, "seed": 7316, "staff_room_count": 6}),
+            content_type="application/json",
+        )
+        self.assertEqual(opted_in.status_code, 201, opted_in.json())
+        payload = opted_in.json()
+        self.assertEqual(payload["staff_room_count"], 6)
+        self.assertEqual(payload["staff_rooms_per_staff"], 0.5)
+        opted_in_run = Run.objects.get(pk=payload["id"])
+        designated = Location.objects.filter(run=opted_in_run, designated_staff_bedroom=True)
+        self.assertEqual(designated.count(), 6)
+        self.assertEqual(set(designated.values_list("sleeping_capacity", flat=True)), {2})
+
+        invalid_values = [
+            {**base, "seed": 7317, "staff_room_count": True},
+            {**base, "seed": 7318, "staff_room_count": 1},
+            {**base, "seed": 7319, "staff_room_count": 7},
+            {**base, "scenario": "storm_hotel", "seed": 7320, "staff_room_count": 6},
+        ]
+        for payload in invalid_values:
+            with self.subTest(staff_room_count=payload["staff_room_count"], scenario=payload["scenario"]):
+                invalid = self.client.post(
+                    reverse("run-list"), data=json.dumps(payload), content_type="application/json",
+                )
+                self.assertEqual(invalid.status_code, 400, invalid.json())
+
+    def test_opted_in_staff_packet_explains_unanimous_sharing_without_revealing_a_room(self):
+        response = self.client.post(
+            reverse("run-list"),
+            data=json.dumps({"provider": "scripted", "scenario": MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
+                             "person_count": 112, "seed": 7318, "staff_room_count": 6}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 201, response.json())
+        run = Run.objects.get(pk=response.json()["id"])
+        run.simulation_time = 20 * 3_600
+        run.save(update_fields=["simulation_time"])
+        manager = run.people.get(job_code=StaffJobName.HOTEL_MANAGER.value)
+        manager.location = run.locations.get(code="reception")
+        manager.known_location_codes = ["reception"]
+        manager.fatigue = 0.8
+        manager.save(update_fields=["location", "known_location_codes", "fatigue"])
+
+        boundary = freeze_decisions(run, person_codes=[manager.code])
+
+        self.assertIsNotNone(boundary)
+        packet = boundary.decisions.get(person=manager).packet
+        option = next(item for item in packet["options"]
+                      if item["kind"] == "staff_accommodation_request")
+        self.assertIn("each current holder", option["reason"])
+        self.assertIn("unanimous consent", option["reason"])
+        self.assertIn("each holder can release only their own grant", option["reason"])
+        self.assertNotIn("room_code", option)
+        self.assertNotIn("holder_id", option)
+        self.assertNotIn("sleeping_entitlements", option)

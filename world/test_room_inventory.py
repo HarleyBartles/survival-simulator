@@ -11,7 +11,7 @@ from world import scenario
 from world.decision import DecisionError
 from world.map_layout import grid_capacity
 from world.models import Activity, Boundary, Connection, DecisionRequest, Location, Person, Run, StaffTask
-from world.room_inventory import make_room_inventory
+from world.room_inventory import make_room_inventory, make_staff_room_inventory
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import BOOTSTRAP_RULESET_ID
 from world.services import _snapshot, advance_run, create_run, freeze_decisions, resolve_decisions
@@ -20,6 +20,32 @@ from world.engine import advance_to_next_boundary
 
 
 class RoomInventoryTests(SimpleTestCase):
+    def test_staff_room_inventory_is_an_opt_in_appended_floor(self):
+        guest_floor_count = 6
+
+        self.assertEqual(make_staff_room_inventory(
+            guest_floor_count=guest_floor_count, staff_room_count=0,
+        ), [])
+
+        first = make_staff_room_inventory(guest_floor_count=guest_floor_count, staff_room_count=6)
+        second = make_staff_room_inventory(guest_floor_count=guest_floor_count, staff_room_count=6)
+
+        self.assertEqual(first, second)
+        self.assertEqual([floor for floor, _, _ in first], [guest_floor_count + 1] * 6)
+        self.assertEqual([position for _, position, _ in first], list(range(1, 7)))
+        self.assertEqual([code for _, _, code in first], [f"staff-bedroom-{index:02}" for index in range(1, 7)])
+
+    def test_staff_room_inventory_rejects_unsupported_values_and_bool(self):
+        for count in (True, 1, 5, 7, 6.0, "6"):
+            with self.subTest(count=count):
+                with self.assertRaises(ValueError):
+                    make_staff_room_inventory(guest_floor_count=6, staff_room_count=count)
+
+        for floor_count in (True, 0, -1, 1.5):
+            with self.subTest(floor_count=floor_count):
+                with self.assertRaises(ValueError):
+                    make_staff_room_inventory(guest_floor_count=floor_count, staff_room_count=6)
+
     def assert_inventory(self, *, party_count, rooms_per_floor, expected_floors,
                          expected_vacancies, seed=61308):
         party_codes = [f"party-{index:03}" for index in range(1, party_count + 1)]

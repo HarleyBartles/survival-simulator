@@ -29,7 +29,7 @@ from world.meal_capacity import (normalize_meal_preparation_seconds,
 from world.map_layout import doorway_between, grid_capacity
 from world.knowledge import EvidenceKind, EvidencePredicate
 from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER, DecisionProviderCode
-from world.room_inventory import make_room_inventory
+from world.room_inventory import STAFF_ROOM_COUNT_VALUES, make_room_inventory, make_staff_room_inventory
 from world.restaurant_tables import (DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                                      restaurant_table_definitions)
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START, STAFF_SERVICE_COVERAGE_WINDOWS,
@@ -272,13 +272,17 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                            meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
                            restaurant_table_capacities=DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                            scenario=STORM_HOTEL_SCENARIO, schedule=None,
-                           observation_end_seconds=None,
+                           observation_end_seconds=None, staff_room_count=0,
                            staff_room_offer_response_seconds=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS):
     if not isinstance(scenario, str) or scenario not in SCENARIO_NAMES:
         raise ValueError("scenario must be one of the supported storm-hotel variants")
     roster = staff_roster_for_scenario(scenario)
     validate_staff_roster(roster)
     validate_scenario_population(scenario, person_count)
+    if type(staff_room_count) is not int or staff_room_count not in STAFF_ROOM_COUNT_VALUES:
+        raise ValueError("staff_room_count must be 0 or 6")
+    if staff_room_count and scenario not in MANAGEMENT_COVERAGE_SCENARIOS:
+        raise ValueError("staff_room_count=6 requires a management coverage scenario")
     if seed is None:
         seed = secrets.randbits(31)
     if type(seed) is not int or not 0 <= seed < 2**31:
@@ -308,6 +312,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                              meal_preparation_seconds=meal_preparation_seconds,
                              schedule=resolved_schedule.model_dump(mode="json"),
                              observation_end_seconds=observation_end_seconds,
+                             staff_room_count=staff_room_count,
                              staff_room_offer_response_seconds=staff_room_offer_response_seconds,
                              simulation_time=START_TIME,
                              bootstrap_ruleset=BOOTSTRAP_RULESET_ID)
@@ -443,6 +448,40 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
         corridor.x = geometry["x"] + geometry["width"] / 2
         corridor.occupant_capacity = min(corridor.occupant_capacity, grid_capacity(geometry))
         corridor.save(update_fields=["map_geometry", "x", "occupant_capacity"])
+
+    staff_rooms = make_staff_room_inventory(
+        guest_floor_count=guest_floor_count, staff_room_count=staff_room_count,
+    )
+    if staff_rooms:
+        floor = guest_floor_count + 1
+        stairs = f"stairs-f{floor}"
+        corridor = f"corridor-f{floor}"
+        room_width = 105
+        corridor_width = ((len(staff_rooms) + 1) // 2) * room_width
+        for code, name, x, width, height in (
+            (stairs, "Staff floor stairs", 0, 220, 244),
+            (corridor, "Staff bedroom corridor", 220, corridor_width, 140),
+        ):
+            locations[code] = Location.objects.create(
+                run=run, code=code, name=name, floor=floor, x=x + width / 2,
+                y=400 + height / 2,
+                map_geometry={"x": x, "y": 400, "width": width, "height": height},
+                occupant_capacity=12, access_roles=["staff"], known_to_roles=["staff"],
+                setting="staff_only",
+            )
+        edges.extend([(f"stairs-f{guest_floor_count}", stairs, 75), (stairs, corridor, 35)])
+        for _, position, code in staff_rooms:
+            x = 220 + ((position - 1) // 2) * room_width
+            y = 245 if position % 2 else 540
+            locations[code] = Location.objects.create(
+                run=run, code=code, name=f"Staff bedroom {position}", floor=floor,
+                x=x + room_width / 2, y=y + 77.5,
+                map_geometry={"x": x, "y": y, "width": room_width, "height": 155},
+                designated_staff_bedroom=True, sleeping_capacity=2, occupant_capacity=2,
+                activities=["rest", "sleep"], capacities={"rest": 2, "sleep": 2},
+                access_roles=["staff"], known_to_roles=["staff"], setting="private",
+            )
+            edges.append((code, corridor, 30))
 
     if any(location.occupant_capacity > grid_capacity(location.map_geometry)
            for location in locations.values()):
