@@ -19,6 +19,8 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          StaffRoomOfferContext, StaffRoomOfferOption, StaffRoomOfferActionName,
                          StaffRoomReleaseOption,
                          StaffRoomCoallocationOption,
+                         StaffRoomTimeSharingContext, StaffRoomTimeSharingOption,
+                         StaffRoomTimeSharingRequestOption,
                          StaffAccommodationRequestOption, next_staff_shift_start,
                          ReceptionServiceWaitActionName,
                          PartyMealActionName, PartyMealInvitationStatusName,
@@ -143,6 +145,7 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                   reception_inquiry_need=None, reception_service_wait=None, staff_room_offer=None,
                   staff_room_coallocation_enabled=False,
                   staff_room_coallocation=None, staff_room_coallocation_outcomes=None,
+                  staff_room_time_sharing_enabled=False, staff_room_time_sharing=None,
                   staff_accommodation_policy_known=False,
                   run_seed=0,
                   party_meal_proposal=None, party_meal_invitations=None,
@@ -152,7 +155,8 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                             NoticeReadOption | ReceptionInquiryOption | PartyMealProposalOption |
                             PartyMealResponseOption | PartyMealCancellationOption |
                             StaffRoomOfferOption | StaffRoomCoallocationOption |
-                            StaffAccommodationRequestOption]:
+                            StaffAccommodationRequestOption | StaffRoomTimeSharingOption |
+                            StaffRoomTimeSharingRequestOption]:
     """Match pressures to catalogued activities in accessible, reachable spaces."""
     options = []
     interruption = (ActivityInterruptionContext.model_validate(current_activity)
@@ -165,6 +169,28 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                     if reception_inquiry_need is not None else None)
     reception = next((location for location in locations if location["id"] == "reception"), None)
     can_start_inquiry = person.activity_id is None or current_activity_interruptible
+    if (staff_room_time_sharing_enabled and person.role == "staff"
+            and person.staff_profile is not None
+            and person.staff_profile.duty_state == StaffDutyStateName.OFF_SHIFT
+            and person.needs.get(PressureName.FATIGUE.value, 0)
+            >= PRESSURE_DEFINITIONS[PressureName.FATIGUE].offers_at
+            and person.personal_room_code is None and staff_accommodation_policy_known
+            and "reception" in person.known_location_codes
+            and "reception" in reachable_location_codes and reception is not None
+            and "staff" in reception.get("access_roles", []) and can_start_inquiry):
+        interval_end = next_staff_shift_start(person.staff_profile.schedule_code, simulation_time)
+        if interval_end > simulation_time:
+            options.append(StaffRoomTimeSharingRequestOption(
+                id=f"staff-room-time-share-request:{person.id}:{simulation_time}",
+                kind="staff_room_time_sharing_request", target_location_name=reception["name"],
+                interval_start_at=simulation_time, interval_end_at=interval_end,
+                interrupts_activity=interruption,
+                reason=("You are off shift, meet the sleep threshold, have no personal staff room, know "
+                        "the accommodation policy, and can reach reception. Reception will ask an existing "
+                        "holder privately; agreeing only permits a later explicit handover, and the requested "
+                        "window ends when your next shift begins."),
+                label="Ask reception about time-sharing a staff sleeping place",
+            ))
     if (person.role == "staff" and person.staff_profile is not None
             and person.staff_profile.duty_state == StaffDutyStateName.OFF_SHIFT
             and person.needs.get(PressureName.FATIGUE.value, 0)
@@ -226,7 +252,76 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                 label="Decline the shared staff room",
             ),
         ))
-    if (person.role == "staff" and person.staff_profile is not None
+    for time_share in staff_room_time_sharing or []:
+        if time_share.get("owner_id") != person.id:
+            continue
+        context = StaffRoomTimeSharingContext.model_validate(time_share)
+        if context.phase == "holder_consent":
+            options.extend((
+                StaffRoomTimeSharingOption(
+                    id=f"time-share:{context.request_id}:holder-accept", kind="staff_room_time_sharing",
+                    request_id=context.request_id, action="holder_accept",
+                    sleeping_place_generation=time_share["generation"],
+                    allocation_event_sequence=time_share["allocation_event_sequence"],
+                    reason=(f"{context.requester_name} asks to use your sleeping place during the "
+                            f"off-duty interval ending at {context.interval_end_at}. Accepting only "
+                            "allows them to consider the terms; it does not transfer your room."),
+                    label="Consider the private time-sharing request"),
+                StaffRoomTimeSharingOption(
+                    id=f"time-share:{context.request_id}:holder-decline", kind="staff_room_time_sharing",
+                    request_id=context.request_id, action="holder_decline",
+                    sleeping_place_generation=time_share["generation"],
+                    allocation_event_sequence=time_share["allocation_event_sequence"],
+                    reason="Declining keeps your existing room permission unchanged.",
+                    label="Decline the private time-sharing request"),
+            ))
+        elif context.phase == "requester_consent":
+            options.extend((
+                StaffRoomTimeSharingOption(
+                    id=f"time-share:{context.request_id}:requester-accept", kind="staff_room_time_sharing",
+                    request_id=context.request_id, action="requester_accept",
+                    sleeping_place_generation=time_share["generation"],
+                    allocation_event_sequence=time_share["allocation_event_sequence"],
+                    reason="These anonymous terms describe a possible future handover, not current room access.",
+                    label="Accept the anonymous time-sharing terms"),
+                StaffRoomTimeSharingOption(
+                    id=f"time-share:{context.request_id}:requester-decline", kind="staff_room_time_sharing",
+                    request_id=context.request_id, action="requester_decline",
+                    sleeping_place_generation=time_share["generation"],
+                    allocation_event_sequence=time_share["allocation_event_sequence"],
+                    reason="Declining ends this proposal without changing the holder's room permission.",
+                    label="Decline the anonymous time-sharing terms"),
+            ))
+        elif context.phase == "holder_handover":
+            options.append(StaffRoomTimeSharingOption(
+                id=f"time-share:{context.request_id}:handover", kind="staff_room_time_sharing",
+                request_id=context.request_id, action="handover",
+                sleeping_place_generation=time_share["generation"],
+                allocation_event_sequence=time_share["allocation_event_sequence"],
+                reason="Both people agreed. You are awake and outside; handing over now changes room permission.",
+                label="Hand over the staff sleeping place"))
+        elif context.phase == "successor_release":
+            options.append(StaffRoomTimeSharingOption(
+                id=f"time-share:{context.request_id}:release", kind="staff_room_time_sharing",
+                request_id=context.request_id, action="release",
+                sleeping_place_generation=time_share["generation"],
+                allocation_event_sequence=time_share["allocation_event_sequence"],
+                reason="You are the current successor, awake and outside. Release the temporary room grant now.",
+                label="Release the temporary staff sleeping place"))
+        if context.phase in {"holder_consent", "requester_consent", "holder_handover",
+                             "holder_waiting", "requester_waiting", "requester_handover"}:
+            options.append(StaffRoomTimeSharingOption(
+                id=f"time-share:{context.request_id}:cancel", kind="staff_room_time_sharing",
+                request_id=context.request_id, action="cancel",
+                sleeping_place_generation=time_share["generation"],
+                allocation_event_sequence=time_share["allocation_event_sequence"],
+                reason="Cancel the pending agreement without transferring room permission.",
+                label="Cancel the time-sharing proposal"))
+    has_temporary_room_release = any(item.get("owner_id") == person.id
+                                     and item.get("phase") == "successor_release"
+                                     for item in staff_room_time_sharing or [])
+    if (not has_temporary_room_release
+            and person.role == "staff" and person.staff_profile is not None
             and person.personal_room_code is not None
             and person.personal_room_allocation_event_sequence is not None
             and not person.is_asleep
@@ -267,7 +362,8 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
         wait_for_role = ((person.role == "guest"
                           and wait_context.question_code == ReceptionQuestionName.ROAD_STATUS)
                          or (person.role == "staff"
-                             and wait_context.question_code == ReceptionQuestionName.STAFF_ACCOMMODATION))
+                             and wait_context.question_code in (ReceptionQuestionName.STAFF_ACCOMMODATION,
+                                                                ReceptionQuestionName.STAFF_ROOM_TIME_SHARING)))
         if (wait_for_role and wait_context.owner_id == person.id
                 and wait_context.deadline_at > simulation_time
                 and "reception" in person.known_location_codes
@@ -880,6 +976,7 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  reception_inquiry_need=None, reception_service_wait=None, staff_room_offer=None, run_seed=0,
                  staff_room_coallocation=None, staff_room_coallocation_outcomes=None,
                  staff_room_coallocation_enabled=False,
+                 staff_room_time_sharing_enabled=False, staff_room_time_sharing=None,
                  party_meal_proposal=None, party_meal_invitations=None,
                  cancellable_party_meal_plans=None,
                  meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
@@ -898,6 +995,8 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                             staff_room_coallocation=staff_room_coallocation,
                             staff_room_coallocation_outcomes=staff_room_coallocation_outcomes,
                             staff_room_coallocation_enabled=staff_room_coallocation_enabled,
+                            staff_room_time_sharing_enabled=staff_room_time_sharing_enabled,
+                            staff_room_time_sharing=staff_room_time_sharing,
                              meal_windows=meal_windows,
                              staff_break_windows=staff_break_windows,
                             staff_accommodation_policy_known=any(
@@ -939,6 +1038,12 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                           else None),
         staff_room_coallocation=staff_room_coallocation,
         staff_room_coallocation_outcomes=staff_room_coallocation_outcomes or [],
+        staff_room_time_sharing=[StaffRoomTimeSharingContext.model_validate(item)
+                                 for item in (staff_room_time_sharing or [])
+                                 if item.get("owner_id") == person.id
+                                 and any(isinstance(option, StaffRoomTimeSharingOption)
+                                         and option.request_id == item.get("request_id")
+                                         for option in options)],
         party_meal_invitations=party_meal_invitations or [],
         pressure_definitions=PRESSURE_DEFINITIONS,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,

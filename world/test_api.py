@@ -651,6 +651,50 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(Run.objects.get(pk=prototype.json()["id"]).scenario,
                          "injected_breakfast_report")
 
+    def test_time_sharing_opt_in_is_snapshotted_and_visible_only_when_requested(self):
+        response = self.client.post(
+            reverse("run-list"),
+            data=json.dumps({"provider": "scripted", "seed": 2205,
+                             "scenario": "management_coverage_control",
+                             "person_count": 112, "staff_room_count": 6,
+                             "staff_room_time_sharing_enabled": True}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.json())
+        run = Run.objects.get(pk=response.json()["id"])
+        self.assertIs(run.staff_room_time_sharing_enabled, True)
+        self.assertEqual(run.staff_sleeping_places.count(), 12)
+        self.assertIs(response.json()["staff_room_time_sharing_enabled"], True)
+        self.assertIs(self.client.get(reverse("run-detail", args=[run.pk])).json()
+                      ["staff_room_time_sharing_enabled"], True)
+        listed = self.client.get(reverse("run-list")).json()["runs"]
+        self.assertIs(listed[0]["staff_room_time_sharing_enabled"], True)
+
+        ordinary = self.client.post(
+            reverse("run-list"), data=json.dumps({"provider": "scripted", "seed": 2206}),
+            content_type="application/json",
+        )
+        self.assertEqual(ordinary.status_code, 201, ordinary.json())
+        self.assertIs(ordinary.json()["staff_room_time_sharing_enabled"], False)
+
+    def test_time_sharing_rejects_non_boolean_and_unsupported_scenarios(self):
+        for supplied in (1, "true", None):
+            response = self.client.post(
+                reverse("run-list"), data=json.dumps({"provider": "scripted",
+                    "staff_room_time_sharing_enabled": supplied}), content_type="application/json",
+            )
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("must be a boolean", response.json()["message"])
+
+        response = self.client.post(
+            reverse("run-list"), data=json.dumps({"provider": "scripted",
+                "staff_room_time_sharing_enabled": True, "staff_room_count": 6}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("management coverage scenario", response.json()["message"])
+
     def test_run_creation_persists_custom_meal_and_cook_break_schedule(self):
         schedule = {
             "meal_windows": {"dinner": {"start_seconds": 20 * 3_600,

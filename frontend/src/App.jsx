@@ -521,6 +521,7 @@ export default function App() {
   const [personCount, setPersonCount] = useState(12)
   const [scenarioCode, setScenarioCode] = useState('storm_hotel')
   const [staffRoomCount, setStaffRoomCount] = useState(0)
+  const [staffRoomTimeSharingEnabled, setStaffRoomTimeSharingEnabled] = useState(false)
   const [mealSlotCapacity, setMealSlotCapacity] = useState(4)
   const [mealPreparationSeconds, setMealPreparationSeconds] = useState(900)
   const [seed, setSeed] = useState('')
@@ -639,7 +640,7 @@ export default function App() {
     try {
       const request = buildRunCreationRequest({
         provider, scenarioCode, personCount, scenarioDefinition: selectedScenarioDefinition,
-        mealSlotCapacity, mealPreparationSeconds, staffRoomCount, seed,
+        mealSlotCapacity, mealPreparationSeconds, staffRoomCount, staffRoomTimeSharingEnabled, seed,
       })
       const value = await api('/api/runs/', { method: 'POST', body: JSON.stringify(request) })
       setRun(value); setFloor(floorWithMostPeople(value)); setSelectedId(null); setPersonDetail(null)
@@ -654,6 +655,7 @@ export default function App() {
   const selectScenario = (code) => {
     setScenarioCode(code)
     setStaffRoomCount(0)
+    setStaffRoomTimeSharingEnabled(false)
   }
 
   const resolve = async () => {
@@ -876,6 +878,12 @@ export default function App() {
               {selectedScenarioDefinition.staff_room_count_options.map((count) =>
                 <option value={count} key={count}>{count === 0 ? 'Standard allocation' : count}</option>)}
             </select>
+          </label>}
+        {selectedScenarioDefinition?.staff_room_time_sharing_supported && staffRoomCount === 6 &&
+          <label className="count-wrap"><span>TIME-SHARE STAFF ROOMS</span>
+            <input type="checkbox" checked={staffRoomTimeSharingEnabled}
+              onChange={(event) => setStaffRoomTimeSharingEnabled(event.target.checked)} />
+            <small>Experimental. Each logical sleeping place is shared only after both staff agree and a holder explicitly hands it over.</small>
           </label>}
         <label className="count-wrap"><span>COOK SLOTS</span>
           <select value={mealSlotCapacity} onChange={(event) => setMealSlotCapacity(Number(event.target.value))}

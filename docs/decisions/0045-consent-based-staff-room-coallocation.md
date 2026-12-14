@@ -1,6 +1,6 @@
 # ADR-0045: Add consent-based co-allocation of staff sleeping rooms
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR-0047](0047-temporary-staff-room-time-sharing.md) for temporary sleeping-place handover
 - Date: 2026-12-14
 - Supersedes: None
 - Amends: [ADR-0042](0042-exclusive-staff-room-allocation-and-sleep.md)
@@ -30,5 +30,5 @@ The requester sees only aggregate status until unanimous approval. After approva
 - The opt-in run can compare six private rooms with up to six two-person grants while preserving the ordinary scenario and current exclusive grants.
 - Delivery, private responses, aggregate outcomes, captured generations and deadlines must survive reconstruction and exact observation-cap continuation without waking people, reserving a place or replaying a stale response.
 - The 900-second window and six-room arrangement are initial experiment settings, not calibrated preferences. Stage 6 may compare other population and room-count configurations.
-- Time-sharing, bed identity, late-sleeper handover, external wake delivery and person-authorized operator APIs remain outside this decision.
+- The separate temporary between-shift sleeping-place transfer is defined by [ADR-0047](0047-temporary-staff-room-time-sharing.md). Physical bed identity, late-sleeper handover, external wake delivery and person-authorized operator APIs remain outside this decision.
 - The ADR describes accepted architecture; implementation status is tracked by the [Stage 2 roadmap](../v2/roadmap.md) and [implementation JIT](../../.agents/plans/version-two/02i-staff-room-coallocation-implementation.md).

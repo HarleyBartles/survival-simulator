@@ -47,6 +47,7 @@ class Run(models.Model):
         default=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
     )
     staff_room_count = models.PositiveSmallIntegerField(default=0)
+    staff_room_time_sharing_enabled = models.BooleanField(default=False)
     meal_slot_capacity = models.PositiveSmallIntegerField(
         choices=[(value, str(value)) for value in MEAL_SLOT_CAPACITY_VALUES],
         default=DEFAULT_MEAL_SLOT_CAPACITY,
@@ -80,6 +81,10 @@ class Run(models.Model):
                                    name="run_staff_room_offer_response_positive"),
             models.CheckConstraint(condition=Q(staff_room_count__in=[0, 6]),
                                    name="run_staff_room_count_supported"),
+            models.CheckConstraint(
+                condition=Q(staff_room_time_sharing_enabled=False) | Q(staff_room_count=6),
+                name="run_time_sharing_requires_staff_rooms",
+            ),
         ]
 
 
@@ -157,10 +162,153 @@ class StaffRoomAllocation(models.Model):
     allocated_at = models.PositiveBigIntegerField()
     causal_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT,
                                      related_name="staff_room_allocations")
+    sleeping_place = models.ForeignKey("StaffRoomSleepingPlace", on_delete=models.PROTECT,
+                                       null=True, blank=True, related_name="allocations")
 
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["run", "person"], name="unique_run_staff_room_owner"),
+            models.UniqueConstraint(fields=["sleeping_place"], name="unique_active_staff_sleeping_place"),
+        ]
+
+
+class StaffRoomSleepingPlace(models.Model):
+    """Stable abstract sleeping entitlement slot, not a physical bed identity."""
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="staff_sleeping_places")
+    room = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="staff_sleeping_places")
+    ordinal = models.PositiveSmallIntegerField()
+    generation = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "room", "ordinal"],
+                                    name="unique_run_staff_sleep_place_ordinal"),
+            models.CheckConstraint(condition=Q(ordinal__gt=0), name="staff_sleep_place_ordinal_positive"),
+        ]
+
+
+class StaffRoomTimeShareRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING_HOLDER = "pending_holder", "Pending holder"
+        PENDING_REQUESTER = "pending_requester", "Pending requester"
+        APPROVED = "approved", "Approved"
+        DECLINED = "declined", "Declined"
+        CANCELLED = "cancelled", "Cancelled"
+        EXPIRED = "expired", "Expired"
+        NOT_COMPLETED = "not_completed", "Not completed"
+        STALE = "stale", "Stale"
+        TRANSFERRED = "transferred", "Transferred"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="staff_room_time_share_requests")
+    code = models.CharField(max_length=160)
+    sleeping_place = models.ForeignKey(StaffRoomSleepingPlace, on_delete=models.PROTECT,
+                                       related_name="time_share_requests")
+    reception_request = models.OneToOneField("ReceptionServiceRequest", on_delete=models.PROTECT,
+                                             related_name="staff_room_time_share_request")
+    requester = models.ForeignKey("Person", on_delete=models.PROTECT,
+                                  related_name="staff_room_time_share_requests")
+    holder = models.ForeignKey("Person", on_delete=models.PROTECT,
+                               related_name="staff_room_time_share_holders")
+    requested_at = models.PositiveBigIntegerField()
+    interval_end_at = models.PositiveBigIntegerField()
+    sleeping_place_generation = models.PositiveIntegerField()
+    holder_allocation_event_sequence = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING_HOLDER)
+    resolved_at = models.PositiveBigIntegerField(null=True, blank=True)
+    reception_response_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT,
+                                                 related_name="staff_room_time_share_requests")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_staff_time_share_code"),
+            models.CheckConstraint(condition=Q(interval_end_at__gt=F("requested_at")),
+                                   name="staff_time_share_interval_positive"),
+            models.CheckConstraint(
+                condition=(Q(status__in=["pending_holder", "pending_requester", "approved"],
+                             resolved_at__isnull=True)
+                           | Q(status__in=["declined", "cancelled", "expired", "not_completed",
+                                           "stale", "transferred"], resolved_at__isnull=False)),
+                name="staff_time_share_resolution_matches_status",
+            ),
+        ]
+
+
+class StaffRoomTimeShareReservation(models.Model):
+    """Database-enforced single successor reservation for a logical place."""
+    sleeping_place = models.OneToOneField(StaffRoomSleepingPlace, on_delete=models.CASCADE,
+                                          related_name="active_reservation")
+    request = models.OneToOneField(StaffRoomTimeShareRequest, on_delete=models.CASCADE,
+                                   related_name="reservation")
+
+
+class StaffRoomTimeShareConsent(models.Model):
+    class Role(models.TextChoices):
+        HOLDER = "holder", "Holder"
+        REQUESTER = "requester", "Requester"
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending delivery"
+        DELIVERED = "delivered", "Delivered"
+        ACCEPTED = "accepted", "Accepted"
+        DECLINED = "declined", "Declined"
+        EXPIRED = "expired", "Expired"
+        CANCELLED = "cancelled", "Cancelled"
+        STALE = "stale", "Stale"
+
+    request = models.ForeignKey(StaffRoomTimeShareRequest, on_delete=models.CASCADE,
+                                related_name="consents")
+    person = models.ForeignKey("Person", on_delete=models.PROTECT, related_name="staff_time_share_consents")
+    role = models.CharField(max_length=12, choices=Role.choices)
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING)
+    delivered_at = models.PositiveBigIntegerField(null=True, blank=True)
+    response_deadline_at = models.PositiveBigIntegerField(null=True, blank=True)
+    responded_at = models.PositiveBigIntegerField(null=True, blank=True)
+    response_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT, null=True, blank=True,
+                                       related_name="staff_time_share_consent_responses")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["request", "person", "role"],
+                                    name="unique_staff_time_share_consent_party"),
+            models.CheckConstraint(
+                condition=(Q(status="pending", delivered_at__isnull=True,
+                             response_deadline_at__isnull=True, responded_at__isnull=True,
+                             response_event__isnull=True)
+                           | Q(status="delivered", delivered_at__isnull=False,
+                               response_deadline_at__gt=F("delivered_at"), responded_at__isnull=True,
+                               response_event__isnull=True)
+                           | Q(status__in=["accepted", "declined"], delivered_at__isnull=False,
+                               response_deadline_at__gt=F("delivered_at"), responded_at__isnull=False,
+                               responded_at__gte=F("delivered_at"),
+                               responded_at__lt=F("response_deadline_at"),
+                               response_event__isnull=False)
+                           | Q(status__in=["expired", "cancelled", "stale"],
+                               responded_at__isnull=True)),
+                name="staff_time_share_consent_delivery_valid",
+            ),
+        ]
+
+
+class StaffRoomTimeShareTransfer(models.Model):
+    """Immutable record of the explicit permission transfer, separate from consent."""
+    request = models.OneToOneField(StaffRoomTimeShareRequest, on_delete=models.PROTECT,
+                                   related_name="transfer")
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="staff_room_time_share_transfers")
+    sleeping_place = models.ForeignKey(StaffRoomSleepingPlace, on_delete=models.PROTECT,
+                                       related_name="transfers")
+    previous_holder = models.ForeignKey("Person", on_delete=models.PROTECT,
+                                        related_name="staff_room_time_share_departures")
+    successor = models.ForeignKey("Person", on_delete=models.PROTECT,
+                                  related_name="staff_room_time_share_arrivals")
+    transferred_at = models.PositiveBigIntegerField()
+    source_allocation_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT,
+                                                related_name="staff_room_time_share_source_transfers")
+    transfer_event = models.ForeignKey("WorldEvent", on_delete=models.PROTECT,
+                                       related_name="staff_room_time_share_transfers")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["transfer_event"], name="unique_staff_time_share_transfer_event"),
         ]
 
 

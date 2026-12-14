@@ -1076,6 +1076,20 @@ def advance_to_next_boundary(snapshot):
              or (process_current_deadlines and item["response_deadline_at"] == now))
     ]
     earliest_coallocation = min(coallocation_deadlines, default=float("inf"))
+    time_share_response_deadlines = [
+        item["response_deadline_at"] for item in state.get("staff_room_time_share_consents", [])
+        if item["status"] == "delivered" and item.get("response_deadline_at") is not None
+        and (item["response_deadline_at"] > now
+             or (process_current_deadlines and item["response_deadline_at"] == now))
+    ]
+    earliest_time_share_response = min(time_share_response_deadlines, default=float("inf"))
+    time_share_interval_deadlines = [
+        item["interval_end_at"] for item in state.get("staff_room_time_share_requests", [])
+        if item["status"] in ("pending_holder", "pending_requester", "approved")
+        and (item["interval_end_at"] > now
+             or (process_current_deadlines and item["interval_end_at"] == now))
+    ]
+    earliest_time_share_interval = min(time_share_interval_deadlines, default=float("inf"))
     visit_deadlines = [(request["deadline_at"], request) for request in room_visits
                        if request["status"] == "pending" and request["deadline_at"] >= now]
     earliest_visit_time = min((item[0] for item in visit_deadlines), default=float("inf"))
@@ -1085,7 +1099,8 @@ def advance_to_next_boundary(snapshot):
     earliest_reception_deadline = min(reception_deadlines, default=float("inf"))
     next_time = min(physical_next_time, earliest_threshold, earliest_deferral,
                     earliest_task_time, earliest_category_offer, earliest_room_offer,
-                    earliest_coallocation, earliest_visit_time,
+                    earliest_coallocation, earliest_time_share_response,
+                    earliest_time_share_interval, earliest_visit_time,
                     earliest_reception_deadline)
     staff_transitions = _staff_schedule_transitions(
         state["people"], now, staff_break_windows, include_current=process_current_deadlines,
@@ -1233,6 +1248,27 @@ def advance_to_next_boundary(snapshot):
                     "kind": "staff_room_coallocation_expired", "time": next_time,
                     "recipient_id": recipient["id"], "request_id": recipient["request_id"],
                     "holder_id": recipient["holder_id"], "_skip_persist": True,
+                })
+        for consent in state.get("staff_room_time_share_consents", []):
+            if (consent["status"] == "delivered"
+                    and consent["response_deadline_at"] == next_time):
+                consent["status"] = "expired"
+                for request in state.get("staff_room_time_share_requests", []):
+                    if request["request_id"] == consent["request_id"]:
+                        request["status"] = "expired"
+                state["events"].append({
+                    "kind": "staff_room_time_share_consent_expired", "time": next_time,
+                    "consent_id": consent["id"], "request_id": consent["request_id"],
+                    "person_id": consent["person_id"], "role": consent["role"],
+                    "_skip_persist": True,
+                })
+        for request in state.get("staff_room_time_share_requests", []):
+            if (request["status"] in ("pending_holder", "pending_requester", "approved")
+                    and request["interval_end_at"] == next_time):
+                request["status"] = "expired"
+                state["events"].append({
+                    "kind": "staff_room_time_share_interval_expired", "time": next_time,
+                    "request_id": request["request_id"], "_skip_persist": True,
                 })
         for offer in sorted(state.get("staff_room_offers", []), key=lambda item: item["id"]):
             if offer["status"] == "pending" and offer["expires_at"] == next_time:
