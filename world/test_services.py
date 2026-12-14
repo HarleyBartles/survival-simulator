@@ -4076,6 +4076,104 @@ class StaffRoomReleasePersistenceTests(TestCase):
         request.save(update_fields=["answer", "status"])
         return boundary, request, option
 
+    def test_selected_staff_sleep_duration_is_persisted_exactly(self):
+        run, owner, room, _grant = self._run_and_grant(owner_code="staff-cook-1")
+        run.simulation_time = 22 * 3_600
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["simulation_time", "status"])
+        owner.location = room
+        owner.fatigue = 0.8
+        owner.save(update_fields=["location", "fatigue"])
+
+        boundary = freeze_decisions(run, person_codes=[owner.code])
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        selected = next(option for option in packet.options
+                        if isinstance(option, DecisionOption)
+                        and option.activity_code == ActivityName.SLEEP.value
+                        and option.estimated_duration_seconds == 9 * 3_600)
+        request.answer = {"option_id": selected.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        sleep = Activity.objects.get(run=run, person=owner, activity_code=ActivityName.SLEEP.value,
+                                     status=Activity.Status.RUNNING)
+        self.assertEqual(sleep.duration_seconds, selected.estimated_duration_seconds)
+        self.assertEqual(sleep.due_at, 31 * 3_600)
+
+    def test_advance_run_completes_staff_sleep_after_crossing_shift_start(self):
+        run, owner, room, _grant = self._run_and_grant(owner_code="staff-housekeeping")
+        run.simulation_time = 22 * 3_600
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["simulation_time", "status"])
+        run.people.update(hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0)
+        owner.location = room
+        owner.fatigue = 0.8
+        owner.save(update_fields=["location", "fatigue"])
+        target_room = run.locations.filter(code__startswith="room-").exclude(pk=room.pk).order_by("code").first()
+        self.assertIsNotNone(target_room)
+        owner.known_location_codes = sorted(set(owner.known_location_codes) | {target_room.code})
+        owner.save(update_fields=["known_location_codes"])
+        task = StaffTask.objects.create(
+            run=run, code="sleep-boundary-cleaning", template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=StaffTask.Status.SCHEDULED, target=target_room,
+            available_at=31 * 3_600, expires_at=32 * 3_600,
+            causal_event=run.events.order_by("sequence").first(),
+        )
+        sleep = Activity.objects.create(
+            run=run, person=owner, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.SLEEP.value, status=Activity.Status.RUNNING,
+            origin=room, target=room, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=901,
+            started_at=22 * 3_600, due_at=31 * 3_600,
+            duration_seconds=9 * 3_600, remaining_seconds=9 * 3_600, open_token=owner.code,
+        )
+
+        for _ in range(20):
+            run.refresh_from_db()
+            if run.simulation_time >= 30 * 3_600:
+                break
+            advance_run(run)
+            run.refresh_from_db()
+            latest_boundary = run.boundaries.order_by("-sequence").first()
+            if latest_boundary and latest_boundary.status not in (Boundary.Status.APPLIED,
+                                                                  Boundary.Status.STALE):
+                resolve_decisions(run)
+        run.refresh_from_db()
+        sleep.refresh_from_db()
+
+        self.assertEqual(run.simulation_time, 30 * 3_600)
+        self.assertFalse(DecisionRequest.objects.filter(boundary__run=run, person=owner).exists())
+        self.assertEqual(sleep.status, Activity.Status.RUNNING)
+
+        for _ in range(20):
+            run.refresh_from_db()
+            if run.simulation_time >= 31 * 3_600:
+                break
+            advance_run(run)
+            run.refresh_from_db()
+            latest_boundary = run.boundaries.order_by("-sequence").first()
+            if latest_boundary and latest_boundary.status not in (Boundary.Status.APPLIED,
+                                                                  Boundary.Status.STALE):
+                resolve_decisions(run)
+        run.refresh_from_db()
+        sleep.refresh_from_db()
+        self.assertEqual(run.simulation_time, 31 * 3_600)
+        self.assertEqual(sleep.status, Activity.Status.COMPLETE)
+        self.assertFalse(run.events.filter(kind=ActivityEventName.INTERRUPTED.value,
+                                           payload__activity_id=str(sleep.pk)).exists())
+        boundary_after_sleep = run.boundaries.order_by("-sequence").first()
+        request = boundary_after_sleep.decisions.filter(person=owner).first()
+        self.assertIsNotNone(request, "the completed sleeper must receive a decision with newly due work")
+        packet = DecisionPacket.model_validate(request.packet)
+        self.assertTrue(any(isinstance(option, StaffWorkOption)
+                            and option.task_code == StaffWorkName.GUEST_ROOM_CLEANING
+                            and option.action == StaffWorkActionName.ACCEPT
+                            and task.code in (option.candidate_task_ids or [])
+                            for option in packet.options))
+
     def test_person_state_loads_only_owners_grant_and_derives_running_sleep(self):
         run, owner, room, grant = self._run_and_grant()
         other = run.people.get(code="staff-cook-4")

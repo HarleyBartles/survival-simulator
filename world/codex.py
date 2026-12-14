@@ -12,9 +12,10 @@ from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIO
                                      MEAL_SLOT_CAPACITY_VALUES, MEAL_WINDOWS, SECONDS_PER_DAY)
 
 
-PREVIOUS_CONTRACT_VERSION = 36
+PREVIOUS_CONTRACT_VERSION = 37
 MIN_SUPPORTED_CONTRACT_VERSION = 36
-CONTRACT_VERSION = 37
+CONTRACT_VERSION = 38
+STAFF_ROOM_RELEASE_CONTRACT_VERSION = 37
 CONTRACT_ID = "hotel-person-decision"
 
 DEFAULT_MEAL_SLOT_CAPACITY = 4
@@ -1989,7 +1990,7 @@ class DecisionPacket(TypedModel):
                     raise ValueError("staff room responses must match this person's current offer")
                 continue
             if isinstance(option, StaffRoomReleaseOption):
-                if (self.contract_version < CONTRACT_VERSION
+                if (self.contract_version < STAFF_ROOM_RELEASE_CONTRACT_VERSION
                         or self.person.role != "staff" or self.person.staff_profile is None
                         or self.person.is_asleep
                         or self.person.personal_room_code != option.room_code

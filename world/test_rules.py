@@ -18,7 +18,9 @@ from world.codex import (ActivityName, ActivityInterruptionContext, ActivityStag
 from world.codex import meal_seat_wait_seconds
 from world.knowledge import EvidenceKind, EvidencePredicate, EvidenceRecord, EvidenceSubjectKind
 from world.rules import (build_options as evaluate_options, build_packet as freeze_packet,
-                         activity_duration_seconds, project_knowledge, project_understanding)
+                         activity_duration_seconds, project_knowledge, project_understanding,
+                         _scheduled_work_overlap_seconds,
+                         _staff_break_interval_for_shift)
 
 
 def build_options(person, locations, reachable_location_codes=None, **kwargs):
@@ -1439,7 +1441,11 @@ class DriveDrivenOptionsTests(SimpleTestCase):
 class StaffAccommodationAndSleepEligibilityTests(SimpleTestCase):
     def _staff(self, *, duty=StaffDutyStateName.OFF_SHIFT, fatigue=0.8,
                location_id="lobby", personal_room_code=None,
-               personal_room_allocation_event_sequence=None, is_asleep=False):
+               personal_room_allocation_event_sequence=None, is_asleep=False,
+               job_code="cook", title="Cook", department="kitchen",
+               schedule_code="day_cook_early", reports_to=None):
+        if reports_to is None and job_code == "cook":
+            reports_to = {"id": "head-chef", "name": "Chef", "job_code": "head_chef"}
         return PersonState(
             id="staff-cook", name="Casey Cook", role="staff", age=30, gender="female",
             location_id=location_id,
@@ -1450,9 +1456,9 @@ class StaffAccommodationAndSleepEligibilityTests(SimpleTestCase):
             needs={"hunger": 0.1, "thirst": 0.1, "fatigue": fatigue,
                    "recreation": 0.1, "danger": 0},
             traits={"composure": 0.5, "risk_tolerance": 0.5, "social_preference": 0.5},
-            staff_profile={"job_code": "cook", "title": "Cook", "department": "kitchen",
-                           "reports_to": {"id": "head-chef", "name": "Chef", "job_code": "head_chef"},
-                           "schedule_code": "day_cook_early", "shift_code": "day",
+            staff_profile={"job_code": job_code, "title": title, "department": department,
+                           "reports_to": reports_to,
+                           "schedule_code": schedule_code, "shift_code": "day",
                            "duty_state": duty, "remaining_shift_seconds": 0},
         )
 
@@ -1513,8 +1519,9 @@ class StaffAccommodationAndSleepEligibilityTests(SimpleTestCase):
         options = build_options(staff, rooms, simulation_time=72_000, run_seed=61311)
         sleep = [item for item in options
                  if isinstance(item, DecisionOption) and item.activity_code == "sleep"]
-        self.assertEqual(len(sleep), 1)
-        self.assertLess(72_000 + sleep[0].estimated_duration_seconds, 108_000)
+        self.assertEqual({item.estimated_duration_seconds for item in sleep},
+                         {6 * 3_600, 7 * 3_600, 8 * 3_600, 9 * 3_600})
+        self.assertTrue(all(72_000 + item.estimated_duration_seconds < 108_000 for item in sleep))
 
         cases = (
             ("different allocation", self._staff(location_id="staff-bedroom",
@@ -1532,14 +1539,63 @@ class StaffAccommodationAndSleepEligibilityTests(SimpleTestCase):
                                      for item in build_options(candidate, rooms,
                                                                simulation_time=at, run_seed=61311)))
 
-    def test_staff_sleep_is_suppressed_if_frozen_duration_reaches_shift_start(self):
+    def test_staff_sleep_context_shows_shift_start_sleep_end_and_overlap(self):
         rooms = self._rooms()
-        staff = self._staff(location_id="staff-bedroom", personal_room_code="staff-bedroom")
-        with patch("world.rules.activity_duration_seconds", return_value=28_000):
-            options = build_options(staff, rooms, simulation_time=80_000, run_seed=61311)
+        staff = self._staff(location_id="staff-bedroom", personal_room_code="staff-bedroom",
+                            job_code="hotel_manager", title="Hotel Manager",
+                            department="management", schedule_code="day_manager")
+        sleep = [item for item in build_options(staff, rooms, simulation_time=79_200,
+                                                run_seed=61311)
+                 if isinstance(item, DecisionOption) and item.activity_code == "sleep"]
 
-        self.assertFalse(any(isinstance(item, DecisionOption) and item.activity_code == "sleep"
-                             for item in options))
+        by_duration = {item.estimated_duration_seconds: item for item in sleep}
+        self.assertEqual(len(by_duration), 4)
+        self.assertEqual(len({item.id for item in sleep}), 4)
+        for duration, overlap in ((21_600, 0), (25_200, 0), (28_800, 0), (32_400, 3_600)):
+            with self.subTest(duration=duration):
+                option = by_duration[duration]
+                self.assertIn("next scheduled shift runs from simulated second 108000 to 151200",
+                              option.reason)
+                self.assertIn("the scheduled break is from simulated second 133200 to 136800",
+                              option.reason)
+                self.assertIn(f"sleep ends at simulated second {79_200 + duration}", option.reason)
+                self.assertIn(f"scheduled-work overlap excluding the break is {overlap} seconds",
+                              option.reason)
+                self.assertIn(f"{duration // 3_600} hours", option.label)
+
+    def test_staff_sleep_overlap_is_clipped_to_the_half_open_shift_interval(self):
+        self.assertEqual(_scheduled_work_overlap_seconds(
+            79_200, 170_000, 108_000, 151_200, 133_200, 136_800,
+        ), 39_600)
+        self.assertEqual(_scheduled_work_overlap_seconds(
+            43_200, 54_000, 21_600, 64_800, 46_800, 50_400,
+        ), 7_200)
+        self.assertEqual(_scheduled_work_overlap_seconds(
+            151_200, 160_000, 108_000, 151_200, 133_200, 136_800,
+        ), 0)
+
+    def test_staff_overnight_break_is_aligned_to_the_shift_day(self):
+        break_start, break_end = _staff_break_interval_for_shift(
+            StaffScheduleName.OVERNIGHT_DEPUTY, 18 * 3_600,
+        )
+
+        self.assertEqual((break_start, break_end), (25 * 3_600, 26 * 3_600))
+        self.assertEqual(_scheduled_work_overlap_seconds(
+            24 * 3_600, 27 * 3_600, 18 * 3_600, 30 * 3_600, break_start, break_end,
+        ), 2 * 3_600)
+
+    def test_staff_sleep_offers_distinct_durations_through_shift_boundary(self):
+        staff = self._staff(location_id="staff-bedroom", personal_room_code="staff-bedroom")
+
+        options = [item for item in build_options(
+            staff, self._rooms(), simulation_time=79_200, run_seed=61311,
+        ) if isinstance(item, DecisionOption) and item.activity_code == "sleep"]
+
+        self.assertEqual(
+            {item.estimated_duration_seconds for item in options},
+            {6 * 3_600, 7 * 3_600, 8 * 3_600, 9 * 3_600},
+        )
+        self.assertEqual(len({item.id for item in options}), 4)
 
     def test_pending_room_offer_replaces_a_second_accommodation_request(self):
         staff = self._staff()

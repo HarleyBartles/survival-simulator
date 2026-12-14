@@ -22,6 +22,8 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          StaffRoomTimeSharingContext, StaffRoomTimeSharingOption,
                          StaffRoomTimeSharingRequestOption,
                          StaffAccommodationRequestOption, next_staff_shift_start,
+                         SECONDS_PER_DAY, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
+                         StaffScheduleName,
                          ReceptionServiceWaitActionName,
                          PartyMealActionName, PartyMealInvitationStatusName,
                          PartyMealProposalContext, PartyMealProposalOption,
@@ -131,6 +133,35 @@ def activity_duration_seconds(activity_name, person, simulation_time, run_seed=0
     return definition.duration_min_seconds + sample % (
         definition.duration_max_seconds - definition.duration_min_seconds + 1
     )
+
+
+def _interval_overlap_seconds(start, end, interval_start, interval_end):
+    """Return the length of intersection between two half-open intervals."""
+    return max(0, min(end, interval_end) - max(start, interval_start))
+
+
+def _staff_break_interval_for_shift(schedule_code, shift_start, *, break_start=None, break_end=None):
+    """Place the frozen daily break interval on the calendar date inside this shift."""
+    schedule_name = StaffScheduleName(schedule_code)
+    schedule = STAFF_SCHEDULE_DEFINITIONS[schedule_name]
+    shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
+    break_start = schedule.break_start_seconds if break_start is None else break_start
+    break_end = schedule.break_end_seconds if break_end is None else break_end
+    shift_day_start = shift_start - shift.start_seconds
+    break_day_start = shift_day_start
+    if break_start < shift.start_seconds:
+        break_day_start += SECONDS_PER_DAY
+    return break_day_start + break_start, break_day_start + break_end
+
+
+def _scheduled_work_overlap_seconds(sleep_start, sleep_end, shift_start, shift_end,
+                                    break_start, break_end):
+    """Return sleep/shift overlap excluding the scheduled break interval."""
+    shift_overlap = _interval_overlap_seconds(sleep_start, sleep_end, shift_start, shift_end)
+    break_overlap = _interval_overlap_seconds(
+        max(sleep_start, shift_start), min(sleep_end, shift_end), break_start, break_end,
+    )
+    return max(0, shift_overlap - break_overlap)
 
 
 def _value(item, key):
@@ -541,39 +572,78 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                     meal_reason = (f"; the {window.label.lower()} window is open until "
                                    f"{window.end_seconds // 3600:02}:"
                                    f"{window.end_seconds % 3600 // 60:02}")
-            exact_duration = activity_duration_seconds(activity_name, person, simulation_time, run_seed)
-            if (activity_name == ActivityName.SLEEP and person.role == "staff"
-                    and person.staff_profile.schedule_code is not None
-                    and simulation_time + exact_duration >= next_staff_shift_start(
-                        person.staff_profile.schedule_code, simulation_time)):
-                continue
-            options.append(DecisionOption(
-                id=(f"continue:{interruption.activity_id}" if continuing else
-                    f"{activity_name.value}:{target or location['id']}"),
-                kind=option_kind,
-                target_location_id=target,
-                service_window=service_window,
-                service_location_code=service_location_code,
-                activity_code=activity_name.value,
-                interrupts_activity=interrupts_activity,
-                intention_code=intention_name,
-                setting=setting,
-                reason=(f"{pressure_name.value} pressure is {pressure:.2f}, meeting threshold {threshold:.2f}; "
-                        f"{activity_name.value} is offered in the {setting} setting at {location['name']}, "
-                        f"which this person knows and can reach and access; it pursues "
-                        f"{intention.label.lower()}"
-                        + meal_reason
-                        + interruption_reason
-                        + (f"; sleep duration is {exact_duration // 3600} hours, sampled from the defined "
-                           f"{definition.duration_min_seconds // 3600}- to "
-                           f"{definition.duration_max_seconds // 3600}-hour range"
-                           if activity_name == ActivityName.SLEEP else "")
-                        + (f"; you are off shift and sleep ends before your next shift at simulated second "
-                           f"{next_staff_shift_start(person.staff_profile.schedule_code, simulation_time)}"
-                           if activity_name == ActivityName.SLEEP and person.role == "staff" else "")),
-                label=label,
-                estimated_duration_seconds=exact_duration,
-            ))
+            staff_sleep = activity_name == ActivityName.SLEEP and person.role == "staff"
+            if staff_sleep:
+                durations = range(
+                    definition.duration_min_seconds,
+                    definition.duration_max_seconds + 1,
+                    3_600,
+                )
+                next_shift_at = next_staff_shift_start(
+                    person.staff_profile.schedule_code, simulation_time,
+                )
+                shift = STAFF_SHIFT_DEFINITIONS[
+                    STAFF_SCHEDULE_DEFINITIONS[person.staff_profile.schedule_code].shift
+                ]
+                shift_duration = (shift.end_seconds - shift.start_seconds) % SECONDS_PER_DAY
+                next_shift_end_at = next_shift_at + shift_duration
+                next_break_start_at, next_break_end_at = _staff_break_interval_for_shift(
+                    person.staff_profile.schedule_code,
+                    next_shift_at,
+                    break_start=person.staff_profile.break_start_seconds,
+                    break_end=person.staff_profile.break_end_seconds,
+                )
+            else:
+                durations = (activity_duration_seconds(activity_name, person, simulation_time, run_seed),)
+                next_shift_at = None
+                next_shift_end_at = None
+                next_break_start_at = None
+                next_break_end_at = None
+            for exact_duration in durations:
+                projected_end = simulation_time + exact_duration
+                sleep_context = ""
+                option_id = (f"continue:{interruption.activity_id}" if continuing else
+                             f"{activity_name.value}:{target or location['id']}")
+                option_label = label
+                if staff_sleep:
+                    overlap = _scheduled_work_overlap_seconds(
+                        simulation_time, projected_end, next_shift_at, next_shift_end_at,
+                        next_break_start_at, next_break_end_at,
+                    )
+                    option_id = f"{option_id}:duration:{exact_duration}"
+                    option_label = f"Sleep for {exact_duration // 3_600} hours ({setting_definition.meaning})"
+                    sleep_context = (
+                        f"; you are off shift; your next scheduled shift runs from simulated second "
+                        f"{next_shift_at} to {next_shift_end_at}; the scheduled break is from simulated second "
+                        f"{next_break_start_at} to {next_break_end_at}; this sleep ends at simulated second "
+                        f"{projected_end}; scheduled-work overlap excluding the break is {overlap} seconds"
+                    )
+                elif activity_name == ActivityName.SLEEP:
+                    sleep_context = (
+                        f"; sleep duration is {exact_duration // 3600} hours, sampled from the defined "
+                        f"{definition.duration_min_seconds // 3600}- to "
+                        f"{definition.duration_max_seconds // 3600}-hour range"
+                    )
+                options.append(DecisionOption(
+                    id=option_id,
+                    kind=option_kind,
+                    target_location_id=target,
+                    service_window=service_window,
+                    service_location_code=service_location_code,
+                    activity_code=activity_name.value,
+                    interrupts_activity=interrupts_activity,
+                    intention_code=intention_name,
+                    setting=setting,
+                    reason=(f"{pressure_name.value} pressure is {pressure:.2f}, meeting threshold {threshold:.2f}; "
+                            f"{activity_name.value} is offered in the {setting} setting at {location['name']}, "
+                            f"which this person knows and can reach and access; it pursues "
+                            f"{intention.label.lower()}"
+                            + meal_reason
+                            + interruption_reason
+                            + sleep_context),
+                    label=option_label,
+                    estimated_duration_seconds=exact_duration,
+                ))
     if (person.role == "guest" and notice_read_reason is not None
             and (interruption is None or current_activity_interruptible)):
         board = next((location for location in locations if location["id"] == "reception"), None)

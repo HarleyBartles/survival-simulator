@@ -183,10 +183,10 @@ class DecisionProviderTests(SimpleTestCase):
         }]
         return raw
 
-    def test_room_release_contract_requires_current_generation_and_version_36(self):
+    def test_room_release_contract_requires_current_generation_and_minimum_version(self):
         for label, edits in (
             ("wrong generation", {"person_sequence": 18}),
-            ("previous contract", {"contract_version": PREVIOUS_CONTRACT_VERSION}),
+            ("contract predating release option", {"contract_version": MIN_SUPPORTED_CONTRACT_VERSION}),
         ):
             with self.subTest(label=label):
                 raw = self._staff_room_release_packet()
@@ -197,6 +197,39 @@ class DecisionProviderTests(SimpleTestCase):
 
                 with self.assertRaises(ValidationError):
                     DecisionPacket.model_validate(raw)
+
+    def test_room_release_option_remains_valid_in_contract_37(self):
+        raw = self._staff_room_release_packet(contract_version=37)
+
+        packet = DecisionPacket.model_validate(raw)
+
+        self.assertEqual(packet.contract_version, 37)
+        self.assertIsInstance(packet.options[0], StaffRoomReleaseOption)
+
+    def test_frozen_contract_37_sleep_option_keeps_its_identity_and_duration(self):
+        raw = task_packet().model_dump(mode="json")
+        raw["contract_version"] = 37
+        raw["activity_definitions"][ActivityName.SLEEP.value] = (
+            ACTIVITY_DEFINITIONS[ActivityName.SLEEP].model_dump(mode="json")
+        )
+        raw["intention_definitions"][IntentionName.REST.value] = (
+            INTENTION_DEFINITIONS[IntentionName.REST].model_dump(mode="json")
+        )
+        raw["options"] = [{
+            "id": "sleep:staff-bedroom:sampled-v37",
+            "kind": "sleep",
+            "activity_code": "sleep",
+            "intention_code": "rest",
+            "setting": "private",
+            "reason": "The frozen historical sleep choice lasts 27,210 seconds.",
+            "label": "Sleep here",
+            "estimated_duration_seconds": 27_210,
+        }]
+
+        restored = DecisionPacket.model_validate(raw).model_dump(mode="json")
+
+        self.assertEqual(restored["options"][0]["id"], "sleep:staff-bedroom:sampled-v37")
+        self.assertEqual(restored["options"][0]["estimated_duration_seconds"], 27_210)
 
     def test_room_release_frozen_packet_round_trip_keeps_option_generation(self):
         original = DecisionPacket.model_validate(self._staff_room_release_packet())
@@ -235,13 +268,13 @@ class DecisionProviderTests(SimpleTestCase):
         self.assertIn("release the exclusive room", criteria[option.id])
         self.assertIn("release a personal staff room", body["questions"]["request-1"]["instructions"])
 
-    def test_supported_contract_35_packets_remain_accepted_without_release_option(self):
+    def test_minimum_supported_contract_packets_remain_accepted_without_release_option(self):
         raw = task_packet().model_dump(mode="json")
-        raw["contract_version"] = PREVIOUS_CONTRACT_VERSION
+        raw["contract_version"] = MIN_SUPPORTED_CONTRACT_VERSION
 
         typed = DecisionPacket.model_validate(raw)
 
-        self.assertEqual(typed.contract_version, PREVIOUS_CONTRACT_VERSION)
+        self.assertEqual(typed.contract_version, MIN_SUPPORTED_CONTRACT_VERSION)
 
     def test_saved_packet_without_notice_projection_defaults_to_empty(self):
         raw = task_packet().model_dump(mode="json")
