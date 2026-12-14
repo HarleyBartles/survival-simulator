@@ -4,7 +4,7 @@
 
 **Goal:** Record, once per guest and the latest eligible reception-board guest notice at advance start, a source-linked candidate opportunity when a later persisted arrival places that guest at the board location, without making the guest aware of the notice or creating a decision.
 
-**Status:** Draft JIT refreshed against `origin/main@7516821f4564f39bdc031c088301660afe65ac9f` and merged by PR #175 at `bb9bd9ce73e12a465fb070401810b8ef69a3410e`. Since the earlier base `b14dfa6609357308d0c5b25ecb3e3f74258178ad`, PRs #171 and #172 changed worktree setup and Django test-database support; PR #173 added Stage 7 response-only notice-projection JITs; PR #174 documented the cross-session message contract; PR #175 refreshed this Stage 3 JIT. None changes Stage 3 candidate-exposure runtime behavior or the recorded Stage 3/Stage 4 ownership boundary. The Session Manager assigns Stage 3 ownership of notice selection/exposure and the general decision-context boundary, with Stage 2 owning its consent-relay lifecycle and minimal typed relay context. Stage 2's 02i packet-context implementation remains pending and is absent from current main `bb9bd9ce`; Stage 3 source work remains queued until that implementation merges and this JIT is refreshed against that main. This JIT authorizes no source changes, tests, runtime, database, API, run or provider activity.
+**Status:** Refreshed against `origin/main@5781f5b41cf350562a11069597d71870ccb09793`. Stage 2 PR #178 merged its consent-relay lifecycle and private holder packet context at `cc216fa81caa7bf46e676ce9898e1427911f195b`; PR #179 then changed Stage 2 documentation and roadmap status only. The Stage 2 packet fields are present, and this Stage 3 candidate is separate from personal knowledge, attention, observation, reading and decision wakeup. After fresh exact-plan review, send the manager the precise overlap map against Stage 2's current 02j and wait for its implementation-order assignment before source edits. This is a plan-only refresh; it authorizes no live run, API server, or provider activity.
 
 **Architecture:** At each `advance_run` start, select only the latest eligible guest-audience post already persisted for each board, matching the current board-reading path. Pair that post with later same-run guest arrivals at the reception board location. Persist an idempotent, owner-attributed candidate record linking both source events. Candidate exposure is an engine opportunity record, not personal Evidence: attention, observation, reading, interpretation and decision remain separate future facts.
 
@@ -26,9 +26,9 @@
 
 ## Cross-stage ownership and sequencing
 
-The Session Manager's 2026-12-14 decision assigns Stage 3 the existing notice-selection/exposure and general decision-context boundary. This JIT records only a guest's candidate opportunity from a guest notice already present at advance start and a later reception arrival. It does not implement attention, observation, personal Evidence, reading, interpretation, belief or decision wakeups; those remain separate reviewed work.
+The Session Manager's 2026-12-14 ownership ruling assigns Stage 3 notice selection/exposure and knowledge semantics, and Stage 2 its consent-relay lifecycle and minimal typed relay context. Stage 4 is out of scope unless the work adds bed identity or spatial-access behavior. This JIT uses an existing persisted reception arrival only to record a candidate opportunity from a guest notice already present at advance start. It does not model line of sight, attention, observation, personal Evidence, reading, interpretation, belief or decision wakeups; those remain separate reviewed work.
 
-Stage 2 owns consent-relay state, delivery, responses and aggregate outcomes. The Stage 2 02i packet-context work is a separately reviewed pending implementation and is not present on current main `bb9bd9ce`; its proposed minimal typed relay context during packet construction in `freeze_decisions` / `build_packet` shares the seam with this JIT's candidate capture. Do not begin this JIT's source implementation until Stage 2's implementation merges. Then refresh this JIT from `origin/main`, recheck the exact shared hunk and migration graph, and obtain a fresh exact-plan review. No Stage 2 relay fields, Stage 2 lifecycle rows, or Stage 4 attention behavior are part of the Stage 3 candidate representation.
+Stage 2 owns consent-relay state, delivery, responses and aggregate outcomes. PR #178 merged its lifecycle and private holder packet context at `cc216fa81caa7bf46e676ce9898e1427911f195b`; the current migration leaf is `0052_staffroomcoallocationupdate`, after `0051_staff_room_coallocation`. This candidate is not a relay field and is never added to `DecisionPacket`, `Evidence` or personal knowledge. Its implementation should touch `advance_run` only at the pre-advance watermark and at candidate persistence after source events are persisted and before the existing final `freeze_decisions` call. It must not edit `freeze_decisions`, `build_packet`, packet schemas or Stage 2 co-allocation handlers. If Stage 2's current 02j claims the same `advance_run` persistence hunk, stop and sequence that exact overlap with the manager before editing. No Stage 2 relay lifecycle rows or Stage 4 attention behavior are part of the Stage 3 candidate representation.
 
 ## Review Focus
 
@@ -46,11 +46,11 @@ The Stage 3 unforced `storm_hotel` baseline is complete at pinned runtime source
 
 Current source already persists `guest_notice_posted` after notice-posting task completion. The reception information board is identified as `reception-information-board`; its current location is reception. A person's chosen board-reading activity creates a separate `guest_notice_read` event and, when interpretation succeeds, owner-scoped `notice_interpretation` Evidence. At packet freeze, only owner-scoped Evidence learned by the current simulation time is projected to that owner. No passive candidate-exposure record or attention/allocation model currently exists.
 
-Relevant source seams on base `b14dfa6609357308d0c5b25ecb3e3f74258178ad`:
+Relevant source seams on base `5781f5b41cf350562a11069597d71870ccb09793`:
 
 - `world/codex.py`: `NoticeEventName`, `NOTICE_BOARD_ID`.
 - `world/engine.py`: `person_arrived` generation as route segments are completed.
-- `world/services.py`: `advance_run` snapshots before advancing, persists results within the run-locked boundary transaction, finalizes notice events, then calls `freeze_decisions`.
+- `world/services.py`: `advance_run` snapshots before `advance_to_next_boundary`, persists route arrivals and notice events in the run-locked boundary transaction, then calls `freeze_decisions`. Stage 2 relay packet assembly occurs in `freeze_decisions`; this JIT does not modify that packet-building seam.
 - `world/models.py`: `WorldEvent` is a run-wide sequenced record; `Evidence` is owner-scoped and links to a source event.
 - `world/services.py::_knowledge_for_people` and `world/rules.py::project_knowledge`: owner and `learned_at` filtering for decision packets.
 - `world/services.py::serialize_run` and `serialize_person`: operator event history and actor-scoped person history are separate from a simulated person's decision packet.
@@ -113,11 +113,11 @@ The proposed durable representation is a dedicated `NoticeExposureCandidate` row
 
 ## Review and stop gates
 
-- This JIT's current status snapshot is `main@bb9bd9ce73e12a465fb070401810b8ef69a3410e`; it is a plan only, not a source-change authorization. After Stage 2's packet-context implementation merges, refresh 03c and obtain fresh exact review before source edits.
+- This JIT's current status snapshot is `main@5781f5b41cf350562a11069597d71870ccb09793`; Stage 2 PR #178 is merged. Obtain fresh exact review of this refreshed plan, then send the Stage 2 02j overlap map to the manager and wait for its implementation-order assignment before source edits.
 - Obtain fresh independent exact-head plan review before source edits.
-- The manager has assigned Stage 3 candidate notice exposure and kept Stage 4 attention/observation separate. No attention or observation behavior is authorized by this JIT.
+- The manager's current ownership ruling assigns Stage 3 notice selection/exposure and knowledge semantics, Stage 2 consent-relay state/context, and keeps Stage 4 out unless bed identity or spatial-access behavior is added. This candidate introduces none of that Stage 4 behavior. No attention or observation behavior is authorized by this JIT.
 - If the system cannot distinguish candidate opportunity from an actual witnessed/attended event at the chosen representation, stop and return to design. Never use a global arrival event as personal knowledge.
-- Keep this JIT separate from Stage 2's private holder relay implementation. Stage 3 source work waits for the Stage 2 packet-construction implementation to merge; after that merge, refresh this JIT and re-review any changed base/interface before editing shared functions.
+- Keep this JIT separate from Stage 2's private holder relay implementation. The merged Stage 2 context remains unchanged. Candidate persistence shares `advance_run`'s transaction but does not change `freeze_decisions`, packet assembly or decision eligibility. Obtain a fresh exact review, provide the Stage 2 02j overlap map to the manager and wait for its source-order assignment before implementation.
 
 ## Review focus
 
