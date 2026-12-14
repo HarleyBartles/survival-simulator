@@ -5,7 +5,7 @@ import secrets
 from collections import defaultdict
 from hashlib import sha256
 from heapq import heappop, heappush
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from django.db import transaction
 from faker import Faker
@@ -14,7 +14,7 @@ from world.bootstrap import EVENT as BOOTSTRAP_EVENT, simulate_bootstrap_day
 from world.codex import (ActivityName, DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
                          DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
                          ScenarioEventName,
-                         StaffDutyStateName, StaffJobName, StaffScheduleName, StaffShiftName,
+                         StaffDutyStateName, StaffJobName, StaffScheduleName,
                          PartyMealEventName,
                          TraitName,
                          STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
@@ -40,13 +40,18 @@ from world.run_schedule import resolve_run_schedule
 
 START_TIME = LIVE_START
 STORM_TIME = STORM_START
-MAX_PERSON_COUNT = 100
+MAX_SUPPORTED_PERSON_COUNT = 112
 ROOMS_PER_GUEST_FLOOR = 20
 BEDROOM_SLEEPING_CAPACITY = 3
 BEDROOM_OCCUPANT_CAPACITY = 6
 STORM_HOTEL_SCENARIO = ScenarioName.STORM_HOTEL.value
 INJECTED_BREAKFAST_REPORT_SCENARIO = ScenarioName.INJECTED_BREAKFAST_REPORT.value
 INJECTED_RECEPTION_INQUIRY_SCENARIO = ScenarioName.INJECTED_RECEPTION_INQUIRY.value
+MANAGEMENT_COVERAGE_CONTROL_SCENARIO = ScenarioName.MANAGEMENT_COVERAGE_CONTROL.value
+MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO = ScenarioName.MANAGEMENT_COVERAGE_EXPERIMENTAL.value
+MANAGEMENT_COVERAGE_SCENARIOS = frozenset({MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
+                                            MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO})
+MANAGEMENT_COVERAGE_PERSON_COUNT = 112
 SCENARIO_NAMES = frozenset(item.value for item in ScenarioName)
 
 
@@ -92,6 +97,34 @@ STAFF_ROSTER = (
 STAFF_COUNT = len(STAFF_ROSTER)
 MINIMUM_PERSON_COUNT = STAFF_COUNT + 1
 
+_DEPUTY_MANAGER = StaffRosterMember(
+    "staff-deputy-manager", StaffJobName.DEPUTY_MANAGER,
+    StaffScheduleName.OVERNIGHT_DEPUTY, "female", "manager-office", "staff-manager")
+_COVERAGE_CONTROL_ROSTER = (*STAFF_ROSTER, _DEPUTY_MANAGER)
+_COVERAGE_EXPERIMENTAL_ROSTER = tuple(
+    replace(member, schedule_code=StaffScheduleName.COVERAGE_LATE_MANAGER)
+    if member.code == "staff-manager" else member
+    for member in (*STAFF_ROSTER, replace(
+        _DEPUTY_MANAGER, schedule_code=StaffScheduleName.COVERAGE_LATE_DEPUTY))
+)
+_SCENARIO_STAFF_ROSTERS = {
+    MANAGEMENT_COVERAGE_CONTROL_SCENARIO: _COVERAGE_CONTROL_ROSTER,
+    MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO: _COVERAGE_EXPERIMENTAL_ROSTER,
+}
+
+
+def staff_roster_for_scenario(scenario):
+    return _SCENARIO_STAFF_ROSTERS.get(scenario, STAFF_ROSTER)
+
+
+def validate_scenario_population(scenario, person_count):
+    if type(person_count) is not int or not MINIMUM_PERSON_COUNT <= person_count <= MAX_SUPPORTED_PERSON_COUNT:
+        raise ValueError(
+            f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_SUPPORTED_PERSON_COUNT}"
+        )
+    if scenario in MANAGEMENT_COVERAGE_SCENARIOS and person_count != MANAGEMENT_COVERAGE_PERSON_COUNT:
+        raise ValueError("management coverage scenarios require exactly 112 people")
+
 
 def validate_staff_roster(roster=STAFF_ROSTER):
     by_code = {member.code: member for member in roster}
@@ -106,11 +139,6 @@ def validate_staff_roster(roster=STAFF_ROSTER):
     for member in roster:
         if STAFF_SCHEDULE_DEFINITIONS[member.schedule_code].job_code != member.job_code:
             raise ValueError(f"staff schedule does not match the job for {member.code}")
-    shift_counts = {shift: sum(STAFF_SCHEDULE_DEFINITIONS[member.schedule_code].shift == shift
-                               for member in roster)
-                    for shift in StaffShiftName}
-    if shift_counts != {StaffShiftName.DAY: 7, StaffShiftName.OVERNIGHT: 4}:
-        raise ValueError("staff roster must cover seven day and four overnight schedules")
     managers = [member for member in roster if member.job_code == StaffJobName.HOTEL_MANAGER]
     if len(managers) != 1 or managers[0].supervisor_code is not None:
         raise ValueError("staff roster must have one unsupervised hotel manager")
@@ -246,9 +274,11 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                            scenario=STORM_HOTEL_SCENARIO, schedule=None,
                            observation_end_seconds=None,
                            staff_room_offer_response_seconds=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS):
-    validate_staff_roster()
-    if not MINIMUM_PERSON_COUNT <= person_count <= MAX_PERSON_COUNT:
-        raise ValueError(f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_PERSON_COUNT}")
+    if not isinstance(scenario, str) or scenario not in SCENARIO_NAMES:
+        raise ValueError("scenario must be one of the supported storm-hotel variants")
+    roster = staff_roster_for_scenario(scenario)
+    validate_staff_roster(roster)
+    validate_scenario_population(scenario, person_count)
     if seed is None:
         seed = secrets.randbits(31)
     if type(seed) is not int or not 0 <= seed < 2**31:
@@ -273,8 +303,6 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
             and (type(observation_end_seconds) is not int or observation_end_seconds <= LIVE_START)):
         raise ValueError("observation_end_seconds must be an integer later than the 18:00 live start")
     restaurant_tables = restaurant_table_definitions(restaurant_table_capacities)
-    if not isinstance(scenario, str) or scenario not in SCENARIO_NAMES:
-        raise ValueError("scenario must be one of the supported storm-hotel variants")
     run = Run.objects.create(scenario=scenario, seed=seed, provider=provider,
                              meal_slot_capacity=meal_slot_capacity,
                              meal_preparation_seconds=meal_preparation_seconds,
@@ -297,7 +325,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
     ).digest(), byteorder="big")
     fake.seed_instance(name_seed)
 
-    guest_count = person_count - STAFF_COUNT
+    guest_count = person_count - len(roster)
     parties = []
     remaining = guest_count
     while remaining:
@@ -449,7 +477,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                              "bootstrap_public_locations": public_locations})
             guest_number += 1
 
-    for member in STAFF_ROSTER:
+    for member in roster:
         name = fake.name_female() if member.gender == "female" else fake.name_male()
         traits = {trait: round(profile_rng.uniform(0.1, 0.95), 3)
                   for trait in ("composure", "risk_tolerance", "patience", "social_preference")}

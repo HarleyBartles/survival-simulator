@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { buildRunCreationRequest, scenarioPopulationForDisplay } from './scenarioSelection.js'
+
+const ordinary = { code: 'storm_hotel', person_count: null }
+const experimental = {
+  code: 'management_coverage_experimental', person_count: 112,
+}
+
+test('coverage population is displayed as fixed without changing the ordinary selection', () => {
+  assert.equal(scenarioPopulationForDisplay(experimental, 12), 112)
+  assert.equal(scenarioPopulationForDisplay(ordinary, 12), 12)
+  assert.equal(scenarioPopulationForDisplay(ordinary, 100), 100)
+})
+
+test('run creation sends the selected scenario and exact fixed coverage population', () => {
+  const request = buildRunCreationRequest({
+    provider: 'scripted',
+    scenarioCode: experimental.code,
+    personCount: 30,
+    scenarioDefinition: experimental,
+    mealSlotCapacity: 4,
+    mealPreparationSeconds: 900,
+    seed: '7315',
+  })
+
+  assert.deepEqual(request, {
+    provider: 'scripted',
+    scenario: 'management_coverage_experimental',
+    person_count: 112,
+    meal_slot_capacity: 4,
+    meal_preparation_seconds: 900,
+    seed: 7315,
+  })
+})
+
+test('ordinary scenario creation keeps its selected population', () => {
+  const request = buildRunCreationRequest({
+    provider: 'scripted',
+    scenarioCode: ordinary.code,
+    personCount: 12,
+    scenarioDefinition: ordinary,
+    mealSlotCapacity: 4,
+    mealPreparationSeconds: 900,
+    seed: '',
+  })
+
+  assert.equal(request.scenario, 'storm_hotel')
+  assert.equal(request.person_count, 12)
+})

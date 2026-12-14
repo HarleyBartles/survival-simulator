@@ -629,7 +629,7 @@ class HotelRunApiTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 400)
-        self.assertIn("between 12 and 100", response.json()["message"])
+        self.assertIn("between 12 and 112", response.json()["message"])
         self.assertEqual(Run.objects.count(), 0)
 
     def test_run_creation_keeps_hotel_variants_explicit_and_defaults_to_ordinary_hotel(self):

@@ -24,7 +24,7 @@ from django.db.models import TextField
 from world.decision import DecisionError, JevProvider
 from world.codex import DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY
 from world.models import Boundary, DecisionRequest, Run, WorldEvent
-from world.scenario import MAX_PERSON_COUNT, MINIMUM_PERSON_COUNT
+from world.scenario import MAX_SUPPORTED_PERSON_COUNT, MINIMUM_PERSON_COUNT
 from world.scenario_contract import (MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      MEAL_SLOT_CAPACITY_VALUES)
 
@@ -290,9 +290,9 @@ class Command(BaseCommand):
         sim_limit = options["max_simulation_seconds"]
         wall_limit = options["wall_seconds"]
         choice_limit = options["max_choice_requests"]
-        if not MINIMUM_PERSON_COUNT <= person_count <= MAX_PERSON_COUNT:
+        if not MINIMUM_PERSON_COUNT <= person_count <= MAX_SUPPORTED_PERSON_COUNT:
             raise CommandError(
-                f"person count must be between {MINIMUM_PERSON_COUNT} and {MAX_PERSON_COUNT}"
+                f"person count must be between {MINIMUM_PERSON_COUNT} and {MAX_SUPPORTED_PERSON_COUNT}"
             )
         if not 0 <= seed < 2**31:
             raise CommandError("seed must be between 0 and 2147483647")

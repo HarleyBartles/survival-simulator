@@ -283,6 +283,7 @@ class DepartmentName(StrEnum):
 
 class StaffJobName(StrEnum):
     HOTEL_MANAGER = "hotel_manager"
+    DEPUTY_MANAGER = "deputy_manager"
     RECEPTIONIST = "receptionist"
     HOUSEKEEPER = "housekeeper"
     SECURITY_OFFICER = "security_officer"
@@ -293,6 +294,8 @@ class StaffJobName(StrEnum):
 class StaffShiftName(StrEnum):
     DAY = "day"
     OVERNIGHT = "overnight"
+    COVERAGE_DAY = "coverage_day"
+    COVERAGE_OVERNIGHT = "coverage_overnight"
 
 
 class StaffDutyStateName(StrEnum):
@@ -303,6 +306,9 @@ class StaffDutyStateName(StrEnum):
 
 class StaffScheduleName(StrEnum):
     DAY_MANAGER = "day_manager"
+    OVERNIGHT_DEPUTY = "overnight_deputy"
+    COVERAGE_LATE_MANAGER = "coverage_late_manager"
+    COVERAGE_LATE_DEPUTY = "coverage_late_deputy"
     DAY_RECEPTIONIST = "day_receptionist"
     DAY_HOUSEKEEPER = "day_housekeeper"
     DAY_SECURITY = "day_security"
@@ -1039,6 +1045,7 @@ CONDITION_DEFINITIONS = {
 }
 STAFF_JOB_DEFINITIONS = {
     StaffJobName.HOTEL_MANAGER: StaffJobDefinition(title="Hotel Manager", department=DepartmentName.MANAGEMENT),
+    StaffJobName.DEPUTY_MANAGER: StaffJobDefinition(title="Deputy Manager", department=DepartmentName.MANAGEMENT),
     StaffJobName.RECEPTIONIST: StaffJobDefinition(title="Receptionist", department=DepartmentName.FRONT_DESK),
     StaffJobName.HOUSEKEEPER: StaffJobDefinition(title="Housekeeper", department=DepartmentName.HOUSEKEEPING),
     StaffJobName.SECURITY_OFFICER: StaffJobDefinition(title="Security Officer", department=DepartmentName.SECURITY),
@@ -1061,11 +1068,33 @@ STAFF_SHIFT_DEFINITIONS = {
                                                    bootstrap_wake_window=(14 * 60 * 60,
                                                                           15 * 60 * 60 + 30 * 60),
                                                    bootstrap_meal_window=(17 * 60 * 60, 18 * 60 * 60)),
+    StaffShiftName.COVERAGE_DAY: StaffShiftDefinition(
+        label="Experimental management day shift",
+        meaning="Experimental assigned coverage from 08:00 to 20:00.",
+        start_seconds=8 * 60 * 60, end_seconds=20 * 60 * 60,
+        bootstrap_hotel_arrival_window=(3 * 60 * 60, 4 * 60 * 60),
+        bootstrap_meal_window=(4 * 60 * 60, 5 * 60 * 60)),
+    StaffShiftName.COVERAGE_OVERNIGHT: StaffShiftDefinition(
+        label="Experimental management overnight shift",
+        meaning="Experimental assigned coverage from 20:00 to 08:00.",
+        start_seconds=20 * 60 * 60, end_seconds=8 * 60 * 60,
+        bootstrap_hotel_arrival_window=(16 * 60 * 60 + 15 * 60, 17 * 60 * 60),
+        bootstrap_wake_window=(14 * 60 * 60, 15 * 60 * 60 + 30 * 60),
+        bootstrap_meal_window=(17 * 60 * 60, 18 * 60 * 60)),
 }
 STAFF_SCHEDULE_DEFINITIONS = {
     StaffScheduleName.DAY_MANAGER: StaffScheduleDefinition(
         shift=StaffShiftName.DAY, job_code=StaffJobName.HOTEL_MANAGER,
         break_start_seconds=13 * 60 * 60, break_end_seconds=14 * 60 * 60),
+    StaffScheduleName.OVERNIGHT_DEPUTY: StaffScheduleDefinition(
+        shift=StaffShiftName.OVERNIGHT, job_code=StaffJobName.DEPUTY_MANAGER,
+        break_start_seconds=1 * 60 * 60, break_end_seconds=2 * 60 * 60),
+    StaffScheduleName.COVERAGE_LATE_MANAGER: StaffScheduleDefinition(
+        shift=StaffShiftName.COVERAGE_DAY, job_code=StaffJobName.HOTEL_MANAGER,
+        break_start_seconds=13 * 60 * 60, break_end_seconds=14 * 60 * 60),
+    StaffScheduleName.COVERAGE_LATE_DEPUTY: StaffScheduleDefinition(
+        shift=StaffShiftName.COVERAGE_OVERNIGHT, job_code=StaffJobName.DEPUTY_MANAGER,
+        break_start_seconds=1 * 60 * 60, break_end_seconds=2 * 60 * 60),
     StaffScheduleName.DAY_RECEPTIONIST: StaffScheduleDefinition(
         shift=StaffShiftName.DAY, job_code=StaffJobName.RECEPTIONIST,
         break_start_seconds=10 * 60 * 60, break_end_seconds=11 * 60 * 60),
