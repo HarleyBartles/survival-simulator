@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          DEFAULT_MEAL_SLOT_CAPACITY, DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
                          INTENTION_DEFINITIONS, ActivityEventName,
+                         ActivityFailureReason,
                          ActivityInterruptionReasonName,
                          ActivityInterruptionContext,
                          ActivityKindName, ActivityStageName, ActivityStatusName, ActivityName,
@@ -5492,6 +5493,48 @@ def advance_run(run):
                         affected.add(participant.code)
                         independently_affected.add(participant.code)
             next_event_sequence += 1
+        meal_close_rows_by_window = {}
+        for event_row in event_rows:
+            if event_row.kind != MealServiceEventName.WINDOW_CLOSED.value:
+                continue
+            window = event_row.payload.get("service_window")
+            meal_close_rows_by_window.setdefault((event_row.simulation_time, window), []).append(event_row)
+        for event_row in event_rows:
+            if (event_row.kind != ActivityEventName.FAILED.value
+                    or event_row.payload.get("reason_code")
+                    != ActivityFailureReason.MEAL_WINDOW_CLOSED.value):
+                continue
+            activity = activities.get(event_row.payload.get("activity_id"))
+            owner = people_by_id.get(activity.person_id) if activity is not None else None
+            if (activity is None or activity.run_id != current_run.pk
+                    or owner is None or owner.run_id != current_run.pk
+                    or owner.code not in event_row.actors or not activity.service_window_code):
+                raise DecisionError(
+                    "meal_close_causal_event_invalid_activity",
+                    "A meal-window failure must identify its persisted activity owner and service window",
+                )
+            close_rows = meal_close_rows_by_window.get(
+                (event_row.simulation_time, activity.service_window_code),
+                [],
+            )
+            if len(close_rows) != 1 or owner.code not in close_rows[0].actors:
+                raise DecisionError(
+                    "meal_close_causal_event_missing",
+                    "A meal-window failure must match exactly one shared close event for its owner",
+                )
+            close_row = close_rows[0]
+            if (close_row.run_id != current_run.pk
+                    or close_row.kind != MealServiceEventName.WINDOW_CLOSED.value
+                    or close_row.simulation_time != event_row.simulation_time
+                    or close_row.payload.get("service_window") != activity.service_window_code
+                    or (event_row.causal_event_sequence is not None
+                        and event_row.causal_event_sequence != close_row.sequence)):
+                raise DecisionError(
+                    "meal_close_causal_event_mismatch",
+                    "A meal-window failure has a conflicting shared close event reference",
+                )
+            event_row.causal_event_sequence = close_row.sequence
+
         WorldEvent.objects.bulk_create(event_rows)
         if notices_by_board:
             reception = locations_by_code.get("reception")
