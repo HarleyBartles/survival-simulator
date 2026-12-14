@@ -29,6 +29,7 @@ SLICE_HEADERS = ("slice id", "stage", "sub-slice", "slice status", "current goal
                  "goal status", "assigned session", "owner card", "evidence",
                  "blocker / clears when", "verified at (utc)")
 SLICE_STATUSES = {"todo", "active", "blocked", "handed off", "merged"}
+SLICE_STATUS_ORDER = ("merged", "handed off", "active", "blocked", "todo")
 GOAL_STATUSES = {"unassigned", "assigned", "active", "blocked", "complete", "idle"}
 
 
@@ -293,16 +294,27 @@ def render_dashboard(view="stages"):
         owner = item["owner card"] or "No owner card recorded"
         assigned_session = item["assigned session"] or "Unassigned"
         goal = item["current goal"] or "No current session goal"
+        stage_label = ("Cross-stage" if item["stage"].casefold() == "cross-stage"
+                       else f"Stage {item['stage']}")
         assignment_label = ("Current session" if item["goal status"] in {"assigned", "active", "blocked"}
                             else "Session at handoff")
+        current_goal_badge = (
+            f'<span class="badge goal-{item["goal status"]}" '
+            f'aria-label="Current goal is {escape(item["goal status"])}">'
+            f'{escape(item["goal status"])} goal</span>'
+            if item["goal status"] in {"active", "blocked"} else ""
+        )
         blocker = (f'<p class="blocker"><strong>Blocker / clears when:</strong> '
                    f'{escape(item["blocker / clears when"])}</p>'
                    if item["blocker / clears when"] else "")
         evidence = item["evidence"] or "No acceptance evidence recorded."
         return (
             f'<article class="slice-card">'
-            f'<div class="slice-top"><code>{escape(item["slice id"])}</code>'
-            f'{badge(item["slice status"])}</div>'
+            f'<div class="slice-top"><div class="slice-identity">'
+            f'<code>{escape(item["slice id"])}</code>'
+            f'<span class="slice-stage">{escape(stage_label)}</span></div>'
+            f'<div class="slice-statuses">{badge(item["slice status"])}'
+            f'{current_goal_badge}</div></div>'
             f'<h4>{escape(item["sub-slice"])}</h4>'
             f'<p class="slice-owner"><strong>Goal:</strong> {escape(goal)} · '
             f'<strong>Goal state:</strong> {badge(item["goal status"])} · '
@@ -329,14 +341,25 @@ def render_dashboard(view="stages"):
 
     stage_cards = []
     for row in roadmap:
-        child_slices = ("".join(slice_card(item) for item in row["slices"])
-                        if row["slices"] else
-                        '<p class="unknown">No sub-slices are recorded for this stage. '
-                        'That is unknown progress, not a completion claim.</p>')
+        child_slices = "".join(slice_card(item) for item in row["slices"])
+        if row["slices"]:
+            counts = {state: sum(item["slice status"] == state for item in row["slices"])
+                      for state in SLICE_STATUS_ORDER}
+            summary = (
+                f'<div class="stage-slice-summary" role="group" '
+                f'aria-label="{escape(row["stage"])} sub-slice status counts">'
+                f'<strong>Sub-slices:</strong> {counts["merged"]} merged/done · '
+                f'{counts["handed off"]} handed off · {counts["active"]} active/in progress · '
+                f'{counts["blocked"]} blocked · {counts["todo"]} todo</div>'
+            )
+        else:
+            summary = ('<p class="unknown stage-slice-summary">No valid sub-slice rows are recorded; '
+                       'progress is unknown.</p>')
         stage_cards.append(
             f'<article class="stage-card" id="stage-{escape(row["stage_id"])}"><div class="stage-head">'
             f'<span class="stage-id">{escape(row["stage"])}</span>{badge(row["status"])}</div>'
             f'<h3>{escape(row["scope"])}</h3>'
+            f'{summary}'
             f'<div class="slice-list">{child_slices}</div>'
             f'<details><summary>Roadmap scope and evidence</summary><p>{escape(row["evidence"])}</p></details>'
             f'</article>'
@@ -466,12 +489,15 @@ def render_dashboard(view="stages"):
     .stage-card, .session-card {{ padding:15px; }}
     .stage-head {{ display:flex; align-items:center; justify-content:space-between; }}
     .stage-id {{ font-weight:700; color:var(--blue); }}
+    .stage-slice-summary {{ margin:8px 0; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:#f0f5f8; color:var(--ink); font-size:12px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }}
     .slice-list {{ display:grid; gap:8px; margin-top:10px; }}
     .slice-card {{ border:1px solid var(--line); border-left:4px solid #9aa8b2; border-radius:8px; padding:10px 12px; min-width:0; }}
     .slice-card:has(.badge.active) {{ border-left-color:var(--blue); }}
     .slice-card:has(.badge.blocked) {{ border-left-color:var(--red); }}
     .slice-card:has(.badge.merged) {{ border-left-color:var(--green); }}
     .slice-top, .session-head {{ display:flex; justify-content:space-between; align-items:center; gap:10px; }}
+    .slice-identity, .slice-statuses {{ display:flex; align-items:center; flex-wrap:wrap; gap:7px; }}
+    .slice-stage {{ color:var(--muted); font-size:11px; }}
     .slice-card p {{ margin:4px 0; font-size:12px; overflow-wrap:anywhere; }}
     .slice-card small, .session-head small {{ display:block; color:var(--muted); font-size:11px; }}
     .slice-owner {{ line-height:1.5; }}
@@ -506,6 +532,8 @@ def render_dashboard(view="stages"):
     .badge.todo,.badge.pending {{ background:#f4f0e5; color:#796018; }}
     .badge.future {{ background:#f0ebf6; color:#685085; }}
     .badge.blocked {{ background:#fae9e8; color:#8a3030; }}
+    .badge.goal-active {{ background:#d9ecf7; color:#124f73; }}
+    .badge.goal-blocked {{ background:#f6dedd; color:#782424; }}
     .badge.handed-off {{ background:#eeeafa; color:#5b4b83; }}
     .badge.merged {{ background:#e4f4ed; color:#176849; }}
     .badge.unknown {{ background:#edf1f4; color:#586773; }}
