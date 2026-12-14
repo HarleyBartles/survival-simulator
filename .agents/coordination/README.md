@@ -16,6 +16,10 @@ All project session-manager and cross-session Codex messages use **GPT-6 Luna wi
 
 The message tool's `model` and `thinking` arguments configure the receiving turn. They are tool settings, not message content. Set `model: "gpt-6-luna"` and `thinking: "medium"` on every call; do not put model or reasoning headers in the visible body. Keep routine updates addressed to the session manager. The manager owns the roadmap queue, dependency order and main integration. Contact another owner directly only to resolve a concrete shared interface, overlapping change or blocking dependency; keep that exchange scoped to the decision needed, then report the resolution to the manager. Do not interrupt another session with FYI updates about merges or unrelated progress; the manager will notify affected owners when a base refresh or action is due.
 
+## Reviews
+
+Each session owner dispatches and owns a fresh read-only subagent review for its own exact JIT or source head. Do not route routine reviews through the session manager for dispatch. The owner freezes the reviewed files, records the exact commit and diff hash, and gives the reviewer the scope, base and relevant plan. Use GPT-6 Luna with `medium` reasoning for the review subagent. The reviewer reports findings against that exact snapshot and does not edit files or use runtime resources. If the head changes, the owner requests a new review. The owner resolves findings and obtains another exact-head review; the manager verifies the review evidence and decides PR queue admission. A manager-run review may add scrutiny, but does not replace the owning session's review.
+
 ```text
 To: <session manager or specific owner for a concrete interface/blocker>
 Purpose: <one sentence>
@@ -27,6 +31,12 @@ Next checkpoint: <measurable result and when to report it>
 
 When using the Codex thread message tool, pass `model: "gpt-6-luna"` and `thinking: "medium"` explicitly as tool arguments; Luna also supports `none`, `low`, `high`, `xhigh` and `max`, but coordination policy requires `medium`. The tool schema may list `minimal` generically, but Luna rejects it. Do not put these settings in the visible message body. If the tool rejects the pair, stop and report the exact error to the user; do not retry with `minimal` or silently fall back to another pair.
 
+## Bounded session goals
+
+Set one goal per achievable handoff, not one long-running goal for an entire roadmap stage. State its success condition and stop condition up front. Success can be a current-main JIT that passed its owner's exact review, or a validated PR with a fresh owner-owned review ready for manager queue admission. The owner reports the exact artifact, base/head, review and validation evidence; the manager owns queue admission and merge. A PR-ready goal is complete at that handoff, even while the PR awaits its merge slot. Include a blocker-handoff closeout as a valid terminal outcome: if a dependency prevents the planned deliverable, record the exact blocker, what event clears it, the last verified checkpoint, artifact and resource state, then complete that handoff goal and idle. Do not mark an unmet implementation deliverable complete; the completed objective in that case is the blocker handoff itself.
+
+Session owners are not permanently assigned to one roadmap stage. The manager uses the four session slots to advance valuable, independent roadmap work in parallel, assigning a free session a bounded goal outside its usual stage when dependencies and file/resource ownership allow. Keep the PR integration queue serialized and avoid overlapping edits to shared seams. When a dependency blocks the next slice, record the exact blocker, the event that clears it, the last verified checkpoint, and resource state on the owner card. If no useful non-overlapping task remains, complete the blocker-handoff outcome described above and leave the session idle; do not poll, sleep-loop, or repeatedly ask the manager. The manager monitors the dependency and sends one resume prompt with new evidence and a new bounded goal when the dependency clears.
+
 ## Checkpoints and closeout
 
 Record meaningful changes, stops, discovered blockers and exact resource custody on the owner card; update `resources.md` when acquiring or releasing a lease. State one measurable next checkpoint and what event ends the resource need. Avoid indefinite “preserve for future reference” claims: retain only evidence required by the active plan, and remove disposable run resources after result review/hand-off at the stated trigger. Keep links to existing evidence and exact run identities rather than copying private data. Do not infer completion from a missing process or an idle session.
@@ -35,7 +45,7 @@ At closeout, record the delivered PR and merge SHA or remaining branch/patch, te
 
 Preserve user-owned runs and artifacts. A new session must establish its own scoped authorization and use the repository's local simulation operations runbook before modifying or cleaning data. When the board and live state disagree, reconcile them before using the shared resource.
 
-If a slice closes while its roadmap stage remains open, the owner sets a new session goal for the next unblocked, bounded slice. Continue through the refreshed and independently reviewed JIT, implementation evidence, exact-head review, PR integration and resource cleanup. A merged slice does not close an unfinished stage.
+A roadmap stage may require several handoffs, but they are separate manager-assigned bounded goals, such as refreshing a JIT, implementing its reviewed scope, or preparing an exact-head reviewed PR. The owner is responsible only for the current goal through its stated handoff; the manager owns PR queue admission and merge. A PR-ready goal closes when the reviewed PR is handed to the manager, even if it waits in the queue. After closeout, the manager assigns the next useful goal based on dependencies and available session capacity. A merged slice does not by itself close an unfinished roadmap stage.
 
 ## Design Q&A while the user is away
 
