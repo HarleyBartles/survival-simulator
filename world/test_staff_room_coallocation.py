@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 from django.db.models import Max
 from django.test import TestCase
 
@@ -6,6 +8,7 @@ from world.models import (
     Activity,
     Boundary,
     DecisionRequest,
+    Location,
     Person,
     Run,
     StaffRoomAllocation,
@@ -397,3 +400,81 @@ class StaffRoomCoallocationPacketTests(TestCase):
         self.assertIsNone(holder_packet.staff_room_coallocation)
         self.assertFalse(any(isinstance(option, StaffRoomCoallocationOption)
                              for option in holder_packet.options))
+
+
+class StaffRoomCoallocationRunCompletionTests(TestCase):
+    @patch("world.services.advance_to_next_boundary")
+    def test_run_completion_closes_undelivered_request_without_holder_packet_or_grant(
+            self, advance_boundary):
+        run = Run.objects.create(
+            seed=202612143, provider="scripted", simulation_time=20 * 3_600,
+            staff_room_count=6,
+        )
+        room = Location.objects.create(
+            run=run, code="staff-bedroom-01", name="Staff bedroom 1", x=0, y=0,
+            designated_staff_bedroom=True, sleeping_capacity=2,
+            access_roles=[Person.Role.STAFF.value],
+        )
+        manager = Person.objects.create(
+            run=run, code="manager", name="Manager", role=Person.Role.STAFF,
+            job_code="hotel_manager", staff_schedule_code="day_manager",
+            age=45, gender="female", location=room,
+        )
+        requester = Person.objects.create(
+            run=run, code="requester", name="Requester", role=Person.Role.STAFF,
+            job_code="security_officer", staff_schedule_code="overnight_security",
+            supervisor=manager,
+            age=35, gender="female", location=room,
+        )
+        holder = Person.objects.create(
+            run=run, code="holder", name="Holder", role=Person.Role.STAFF,
+            job_code="security_officer", staff_schedule_code="overnight_security",
+            supervisor=manager,
+            age=40, gender="male", location=room,
+        )
+        source = WorldEvent.objects.create(
+            run=run, sequence=1, simulation_time=run.simulation_time,
+            kind="reception_response_delivered", actors=[requester.code], location=room,
+        )
+        proposal = StaffRoomCoallocationRequest.objects.create(
+            run=run, code="room-share:undelivered", requester=requester, room=room,
+            requested_at=run.simulation_time, source_event_sequence=source.sequence,
+        )
+        recipient = StaffRoomCoallocationRecipient.objects.create(
+            run=run, request=proposal, holder=holder,
+            allocation_event_sequence=source.sequence,
+        )
+        pending = StaffRoomCoallocationUpdate.objects.create(
+            run=run, request=proposal, owner=requester,
+            audience=StaffRoomCoallocationUpdate.Audience.REQUESTER,
+            status=StaffRoomCoallocationUpdate.Status.PENDING,
+            changed_at=run.simulation_time,
+        )
+        terminal_state = _snapshot(run)
+        terminal_state["no_future_work"] = True
+        advance_boundary.return_value = terminal_state
+
+        result = advance_run(run)
+
+        run.refresh_from_db()
+        proposal.refresh_from_db()
+        recipient.refresh_from_db()
+        pending.refresh_from_db()
+        self.assertTrue(result["no_future_work"])
+        advance_boundary.assert_called_once()
+        self.assertEqual(run.status, Run.Status.COMPLETE)
+        self.assertEqual(proposal.status, StaffRoomCoallocationRequest.Status.NOT_COMPLETED)
+        self.assertEqual(recipient.status, StaffRoomCoallocationRecipient.Status.CANCELLED)
+        self.assertIsNone(recipient.delivered_at)
+        self.assertIsNone(recipient.response_deadline_at)
+        self.assertIsNone(pending.packet_delivered_at)
+        self.assertTrue(StaffRoomCoallocationUpdate.objects.filter(
+            request=proposal, owner=requester,
+            status=StaffRoomCoallocationUpdate.Status.NOT_COMPLETED,
+            packet_delivered_at__isnull=True,
+        ).exists())
+        self.assertFalse(StaffRoomCoallocationUpdate.objects.filter(
+            request=proposal, audience=StaffRoomCoallocationUpdate.Audience.HOLDER,
+        ).exists())
+        self.assertFalse(DecisionRequest.objects.filter(person=holder).exists())
+        self.assertFalse(StaffRoomAllocation.objects.filter(run=run).exists())

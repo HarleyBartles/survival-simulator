@@ -1541,25 +1541,32 @@ def _queue_staff_room_coallocation(run, requester, service_request, completion_e
     rooms = run.locations.select_for_update().filter(
         designated_staff_bedroom=True, sleeping_capacity__gte=2,
     ).order_by("code")
+    candidates = []
     for room in rooms:
         holders = list(run.staff_room_allocations.filter(room=room)
                        .select_related("causal_event", "person").order_by("person__code"))
         if len(holders) != 1 or holders[0].person.role != Person.Role.STAFF:
             continue
-        proposal = StaffRoomCoallocationRequest.objects.create(
-            run=run, code=f"room-share:{service_request.code}", requester=requester, room=room,
-            requested_at=completion_event.simulation_time,
-            source_event_sequence=completion_event.sequence,
-        )
-        StaffRoomCoallocationRecipient.objects.create(
-            run=run, request=proposal, holder=holders[0].person,
-            allocation_event_sequence=holders[0].causal_event.sequence,
-        )
-        _record_staff_room_coallocation_update(
-            proposal, requester, StaffRoomCoallocationUpdate.Audience.REQUESTER,
-            StaffRoomCoallocationUpdate.Status.PENDING, completion_event.simulation_time,
-        )
+        pending_proposals = StaffRoomCoallocationRequest.objects.filter(
+            run=run, room=room, status=StaffRoomCoallocationRequest.Status.PENDING,
+        ).count()
+        candidates.append((pending_proposals, room.code, room, holders[0]))
+    if not candidates:
         return
+    _pending_count, _room_code, room, holder = min(candidates, key=lambda item: (item[0], item[1]))
+    proposal = StaffRoomCoallocationRequest.objects.create(
+        run=run, code=f"room-share:{service_request.code}", requester=requester, room=room,
+        requested_at=completion_event.simulation_time,
+        source_event_sequence=completion_event.sequence,
+    )
+    StaffRoomCoallocationRecipient.objects.create(
+        run=run, request=proposal, holder=holder.person,
+        allocation_event_sequence=holder.causal_event.sequence,
+    )
+    _record_staff_room_coallocation_update(
+        proposal, requester, StaffRoomCoallocationUpdate.Audience.REQUESTER,
+        StaffRoomCoallocationUpdate.Status.PENDING, completion_event.simulation_time,
+    )
 
 
 def _snapshot(run):

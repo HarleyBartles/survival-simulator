@@ -1569,7 +1569,7 @@ class ReceptionServiceJourneyTests(TestCase):
 
         with self.assertRaises(IntegrityError), transaction.atomic():
             StaffRoomAllocation.objects.create(
-                run=run, person=manager, room=room, allocated_at=run.simulation_time,
+                run=run, person=requester, room=room, allocated_at=run.simulation_time,
                 causal_event=allocation.causal_event,
             )
 
@@ -1805,7 +1805,7 @@ class ReceptionPersistenceContractTests(TestCase):
             question_code='road_status', trigger_event=self.trigger, created_at=100,
         )
 
-    def test_exhausted_opt_in_staff_inventory_queues_private_holder_consent(self):
+    def test_same_boundary_accommodation_responses_distribute_private_proposals(self):
         start = 8 * 3_600
         run = Run.objects.create(seed=202612141, simulation_time=start, provider="scripted",
                                  staff_room_count=6)
@@ -1813,88 +1813,109 @@ class ReceptionPersistenceContractTests(TestCase):
             run=run, code="reception", name="Reception", x=0, y=0,
             access_roles=["guest", "staff"],
         )
-        room = Location.objects.create(
-            run=run, code="staff-bedroom-01", name="Staff bedroom 1", x=10, y=0,
-            designated_staff_bedroom=True, sleeping_capacity=2, occupant_capacity=2,
-            access_roles=["staff"], known_to_roles=["staff"], setting="private",
-        )
         manager = Person.objects.create(
             run=run, code="manager", name="Manager", role=Person.Role.STAFF,
             job_code=StaffJobName.HOTEL_MANAGER.value,
             staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
             age=40, gender="female", location=reception,
         )
-        receptionist = Person.objects.create(
-            run=run, code="receptionist", name="Receptionist", role=Person.Role.STAFF,
-            job_code=StaffJobName.RECEPTIONIST.value,
-            staff_schedule_code=StaffScheduleName.DAY_RECEPTIONIST.value,
-            supervisor=manager, age=32, gender="male", location=reception,
-        )
-        requester = Person.objects.create(
-            run=run, code="requester", name="Requester", role=Person.Role.STAFF,
-            job_code=StaffJobName.SECURITY_OFFICER.value,
-            staff_schedule_code=StaffScheduleName.OVERNIGHT_SECURITY.value,
-            supervisor=manager, age=30, gender="nonbinary", location=reception,
-            fatigue=0.8,
-        )
-        holder = Person.objects.create(
-            run=run, code="holder", name="Holder", role=Person.Role.STAFF,
-            job_code=StaffJobName.SECURITY_OFFICER.value,
-            staff_schedule_code=StaffScheduleName.OVERNIGHT_SECURITY.value,
-            supervisor=manager, age=35, gender="female", location=reception,
-        )
-        grant_event = WorldEvent.objects.create(
-            run=run, sequence=1, simulation_time=start, kind="staff_room_accepted",
-            actors=[holder.code], location=reception,
-            payload={"room_code": room.code, "outcome": "allocated"},
-        )
-        StaffRoomAllocation.objects.create(
-            run=run, person=holder, room=room, allocated_at=start, causal_event=grant_event,
-        )
-        trigger = WorldEvent.objects.create(
-            run=run, sequence=2, simulation_time=start,
-            kind="staff_accommodation_policy_provided", actors=[requester.code],
-            payload={"service": "staff_accommodation", "location_code": "reception"},
-        )
-        inquiry = ReceptionInquiryNeed.objects.create(
-            run=run, requester=requester, code="coallocation-inquiry",
-            question_code="staff_accommodation", trigger_event=trigger, created_at=start,
-        )
-        task = StaffTask.objects.create(
-            run=run, code="coallocation-service-task",
-            template_code=StaffWorkName.RECEPTION_SERVICE.value,
-            status=StaffTask.Status.CLAIMED, target=reception, available_at=start,
-            expires_at=start + 900, owner=receptionist, causal_event=trigger,
-        )
-        request = ReceptionServiceRequest.objects.create(
-            run=run, inquiry=inquiry, code="coallocation-service-request", sequence=1,
-            queued_at=start - 30, deadline_at=start + 600,
-            status=ReceptionServiceRequest.Status.IN_SERVICE, service_task=task,
-            service_started_at=start, causal_event=trigger,
-        )
-        Activity.objects.create(
-            run=run, person=receptionist, kind=ActivityKindName.STAFF_WORK.value,
-            activity_code=StaffWorkName.RECEPTION_SERVICE.value, staff_task=task,
-            status=Activity.Status.RUNNING, origin=reception, target=reception, route=[], route_index=0,
-            stage=ActivityStageName.SERVICE.value, created_sequence=1, started_at=start,
-            due_at=start + 30, duration_seconds=30, remaining_seconds=30,
-            open_token=receptionist.code,
-        )
+        receptionists = []
+        for index in range(2):
+            receptionists.append(Person.objects.create(
+                run=run, code=f"receptionist-{index + 1}", name=f"Receptionist {index + 1}",
+                role=Person.Role.STAFF, job_code=StaffJobName.RECEPTIONIST.value,
+                staff_schedule_code=StaffScheduleName.DAY_RECEPTIONIST.value,
+                supervisor=manager, age=32, gender="male", location=reception,
+            ))
+
+        holders = []
+        for index in range(6):
+            room = Location.objects.create(
+                run=run, code=f"staff-bedroom-{index + 1:02d}",
+                name=f"Staff bedroom {index + 1}", x=10 + index, y=0,
+                designated_staff_bedroom=True, sleeping_capacity=2, occupant_capacity=2,
+                access_roles=["staff"], known_to_roles=["staff"], setting="private",
+            )
+            holder = Person.objects.create(
+                run=run, code=f"holder-{index + 1}", name=f"Holder {index + 1}",
+                role=Person.Role.STAFF, job_code=StaffJobName.SECURITY_OFFICER.value,
+                staff_schedule_code=StaffScheduleName.OVERNIGHT_SECURITY.value,
+                supervisor=manager, age=35, gender="female", location=reception,
+            )
+            grant_event = WorldEvent.objects.create(
+                run=run, sequence=index + 1, simulation_time=start,
+                kind="staff_room_accepted", actors=[holder.code], location=reception,
+                payload={"room_code": room.code, "outcome": "allocated"},
+            )
+            StaffRoomAllocation.objects.create(
+                run=run, person=holder, room=room, allocated_at=start,
+                causal_event=grant_event,
+            )
+            holders.append((room, holder))
+
+        requests = []
+        for index, receptionist in enumerate(receptionists):
+            requester = Person.objects.create(
+                run=run, code=f"requester-{index + 1}", name=f"Requester {index + 1}",
+                role=Person.Role.STAFF, job_code=StaffJobName.SECURITY_OFFICER.value,
+                staff_schedule_code=StaffScheduleName.OVERNIGHT_SECURITY.value,
+                supervisor=manager, age=30 + index, gender="nonbinary", location=reception,
+                fatigue=0.8,
+            )
+            trigger = WorldEvent.objects.create(
+                run=run, sequence=7 + index, simulation_time=start,
+                kind="staff_accommodation_policy_provided", actors=[requester.code],
+                payload={"service": "staff_accommodation", "location_code": "reception"},
+            )
+            inquiry = ReceptionInquiryNeed.objects.create(
+                run=run, requester=requester, code=f"coallocation-inquiry-{index + 1}",
+                question_code="staff_accommodation", trigger_event=trigger, created_at=start,
+            )
+            task = StaffTask.objects.create(
+                run=run, code=f"coallocation-service-task-{index + 1}",
+                template_code=StaffWorkName.RECEPTION_SERVICE.value,
+                status=StaffTask.Status.CLAIMED, target=reception, available_at=start,
+                expires_at=start + 900, owner=receptionist, causal_event=trigger,
+            )
+            service_request = ReceptionServiceRequest.objects.create(
+                run=run, inquiry=inquiry, code=f"coallocation-service-request-{index + 1}",
+                sequence=index + 1, queued_at=start - 30, deadline_at=start + 600,
+                status=ReceptionServiceRequest.Status.IN_SERVICE, service_task=task,
+                service_started_at=start, causal_event=trigger,
+            )
+            Activity.objects.create(
+                run=run, person=receptionist, kind=ActivityKindName.STAFF_WORK.value,
+                activity_code=StaffWorkName.RECEPTION_SERVICE.value, staff_task=task,
+                status=Activity.Status.RUNNING, origin=reception, target=reception,
+                route=[], route_index=0, stage=ActivityStageName.SERVICE.value,
+                created_sequence=index + 1, started_at=start, due_at=start + 30,
+                duration_seconds=30, remaining_seconds=30, open_token=receptionist.code,
+            )
+            requests.append((requester, service_request))
 
         advance_run(run)
 
-        request.refresh_from_db()
-        self.assertEqual(request.status, ReceptionServiceRequest.Status.DELIVERED)
-        self.assertEqual(request.response["result"], "no_room_available")
-        self.assertNotIn(holder.code, str(request.response))
-        proposal = StaffRoomCoallocationRequest.objects.get(run=run, requester=requester)
-        self.assertEqual(proposal.status, StaffRoomCoallocationRequest.Status.PENDING)
-        self.assertEqual(proposal.room_id, room.pk)
-        self.assertEqual(proposal.source_event_sequence, request.response_event.sequence)
-        recipient = StaffRoomCoallocationRecipient.objects.get(request=proposal)
-        self.assertEqual(recipient.holder_id, holder.pk)
-        self.assertEqual(recipient.status, StaffRoomCoallocationRecipient.Status.PENDING)
-        self.assertIsNone(recipient.delivered_at)
+        proposals = list(StaffRoomCoallocationRequest.objects.filter(run=run).order_by("code"))
+        self.assertEqual(len(proposals), 2)
+        self.assertEqual(
+            {proposal.requester.code: proposal.room.code for proposal in proposals},
+            {"requester-1": "staff-bedroom-01", "requester-2": "staff-bedroom-02"},
+        )
+        expected_holders = {room.code: holder.pk for room, holder in holders}
+        for requester, service_request in requests:
+            service_request.refresh_from_db()
+            self.assertEqual(service_request.status, ReceptionServiceRequest.Status.DELIVERED)
+            self.assertEqual(service_request.response["result"], "no_room_available")
+            self.assertNotIn("holder", str(service_request.response).lower())
+            proposal = StaffRoomCoallocationRequest.objects.get(requester=requester)
+            self.assertEqual(proposal.source_event_sequence, service_request.response_event.sequence)
+            recipient = StaffRoomCoallocationRecipient.objects.get(request=proposal)
+            self.assertEqual(recipient.holder_id, expected_holders[proposal.room.code])
+            self.assertEqual(recipient.status, StaffRoomCoallocationRecipient.Status.PENDING)
+            self.assertIsNone(recipient.delivered_at)
+        self.assertFalse(StaffRoomAllocation.objects.filter(
+            run=run, person__in=[requester for requester, _request in requests],
+        ).exists())
 
     def test_freezing_delivers_only_the_requesters_open_need_to_their_packet(self):
         self.create_need()
