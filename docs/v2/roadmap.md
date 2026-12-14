@@ -33,7 +33,7 @@ This Stage 2 implementation enforces `Location.occupant_capacity` for personally
 
 This register decomposes active and recently delivered work into visible sub-slices. The stage status above remains the integrated roadmap disposition. A session goal may be complete at handoff while its roadmap sub-slice remains unmerged. Update this table at manager checkpoints; owner cards hold operational detail. Use stable slice IDs, explicit assigned session, immutable evidence SHAs for handoffs/merges, and UTC verification times. A missing row means the stage has not been decomposed here, not that it is complete.
 
-Slice status values are `todo`, `active`, `blocked`, `handed off`, and `merged`. Goal status values are `unassigned`, `active`, `blocked`, `complete`, and `idle`.
+Slice status values are `todo`, `active`, `blocked`, `handed off`, and `merged`. Goal status values are `unassigned`, `assigned`, `active`, `blocked`, `complete`, and `idle`.
 
 | Slice ID | Stage | Sub-slice | Slice status | Current goal | Goal status | Assigned session | Owner card | Evidence | Blocker / clears when | Verified at (UTC) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
