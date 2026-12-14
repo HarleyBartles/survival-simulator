@@ -1,13 +1,13 @@
 # Stage 2 JIT: Staff accommodation request delivery contract
 
 **Roadmap:** Stage 2, staff, rooms and hotel services.
-**Status:** Design and interface gate only, based on `main@fe03abc923f9af8c229d7107935f91aef62135dd`. No runtime, schema, migration, ADR, test, run, database, provider, or shared-document change is authorized by this plan. Any implementation requires a separate refreshed and independently reviewed JIT.
+**Status:** Design and interface gate only, refreshed against `main@108f30ea83ace9b44cb7ce4d0b11c8a0f69b5fa5`. The user has selected a private, attributable staff accommodation relay delivered to each current holder at that holder's next natural decision, without waking them or disclosing hidden occupancy to the requester. Each holder sees the named requester and proposed terms; the requester sees only the aggregate outcome until every current holder approves, then learns the room and sleeping-place details needed to use the grant. This JIT refines the minimum contract; it authorizes no runtime, schema, migration, ADR, test, run, database, or provider change. Any implementation requires a separate refreshed and independently reviewed JIT.
 **Goal:** Define a private, attributable, non-waking way to deliver a staff room-sharing proposal to every current allocation holder without teaching the requester hidden room, holder, or occupancy facts.
 **Governing sources:** [Stage 2 roadmap](../../../docs/v2/roadmap.md), [feature map](../../../docs/v2/feature-map.md), [simulation invariants](../../../docs/v2/simulation-invariants.md), [Stage 2 accommodation design](../../../docs/v2/hotel-accommodation-sleep-and-coverage.md), [ADR-0042](../../../docs/decisions/0042-exclusive-staff-room-allocation-and-sleep.md), [ADR-0044](../../../docs/decisions/0044-voluntary-staff-room-release.md), [ADR-0009](../../../docs/decisions/0009-separate-room-knowledge-and-entry-permission.md), and [ADR-0023](../../../docs/decisions/0023-persist-scoped-room-visit-requests.md).
 
 ## Why this design slice is next
 
-The Stage 2 roadmap's remaining co-allocation, late-sleeper and external-wake work requires an attributable path to a particular staff member. The co-allocation plan PR #167 is merged, but it intentionally preserves exclusive grants because the current source has no such general path. This plan addresses that dependency without changing runtime behavior or touching Stage 3's paused route-baseline run and evidence closeout.
+The Stage 2 roadmap's remaining co-allocation, late-sleeper and external-wake work requires an attributable path to a particular staff member. The co-allocation plan PR #167 is merged, but it intentionally preserves exclusive grants because the current source has no such general path. The user has now selected the high-level relay direction. This plan makes that decision concrete enough for a separately reviewed implementation JIT, without changing runtime behavior or touching Stage 3's active route-baseline run and evidence closeout.
 
 The current source has three similar-looking contracts, none of which is a general staff accommodation request channel:
 
@@ -17,20 +17,17 @@ The current source has three similar-looking contracts, none of which is a gener
 
 `StaffRoomAllocation` has one owner per run and one owner per room. Room assignment is hidden from other staff; role or supervisor relationships do not disclose allocation, presence, sleep or willingness. Current route filtering suppresses an unreachable staff accommodation request before creation; it does not record an attempted trip or an owner-experienced failure.
 
-## Design boundary and recommendation
+## Selected direction and contract boundary
 
-Compare only two possible delivery primitives, then recommend one or explicitly defer:
+The selected mechanism is a new **accommodation-specific private service relay**, not a generic inbox, phone, radio, or witnessed physical encounter. A staff member asks the accommodation service to seek a shared place without selecting or learning a hidden room or holder. The service resolves the eligible current holder set internally and delivers one private, source-linked proposal to each holder at that person's next natural decision boundary. Each holder sees the named requester and proposed sharing terms, without learning the other holders or their responses. Delivery does not wake a sleeper or force an immediate decision. A database lookup, allocation lookup, reporting link, event presence, or decision-packet projection alone is not delivery.
 
-1. **Accommodation-specific private service inbox.** A staff member asks the existing accommodation service to seek a shared place without selecting or learning a hidden room or holder. The service resolves the eligible room/holder set internally and places one private, source-linked proposal in each current holder's decision input at that person's next ordinary decision boundary. It does not wake a sleeper, force an immediate decision, or expose other holders or their replies. It is a new modeled service relay and must be explicitly accepted as such; do not imply a phone, radio, physical visit or generic messaging bus.
-2. **Observed physical request.** A requester or designated staff member travels to a known destination and makes an observable, owner-attributable request. This requires a grounded way to learn the destination and holder, physical route and interaction, sound/attention rules, and a no-automatic-wake policy. No existing staff-room path currently supplies these facts; if selected, defer implementation to a separately reviewed Stage 3/4 interface and return to Stage 2 with its exact contract.
+Only after unanimous approval does the requester learn the room and sleeping-place details needed to use the grant. The requester never receives individual holder responses or holder identities through this request outcome; all holder proposals and responses remain private. Room grants remain exclusive until a separately reviewed implementation supplies and validates this relay. This JIT does not authorize that implementation. Physical contact is outside this selected path and remains a separate Stage 3/4 design only if later evidence makes it necessary.
 
-Recommended default for discussion: keep current grants exclusive and use no delivery primitive until the user accepts an explicit accommodation-specific service relay or a reviewed physical interaction design supplies an observed path. Do not treat database targeting, an allocation lookup, a reporting link, event presence, or a decision-packet projection by itself as an in-world delivery mechanism. Do not build a generic request bus as a shortcut.
-
-If the service inbox is accepted in a later implementation JIT, its minimum contract must include:
+The implementation JIT for this selected service relay must include:
 
 - one immutable proposal source, sender identity and purpose; per-holder private delivery evidence that records what that owner actually received and when;
 - private allow/refuse choices from every current holder; silence, sleep, unavailability, timeout, cancellation and undeliverable are not consent;
-- no holder identity, room identity, allocation, presence, sleep or individual response exposed to the requester before the agreed disclosure point; return only an aggregate outcome;
+- no holder identity or individual response exposed to the requester; return only aggregate request status, and disclose room/sleeping-place details only after unanimous approval;
 - a finite response window grounded in a run setting or later calibration decision, exact-tie behavior at the exclusive observation end, cancellation, late-response rejection and replay semantics;
 - versioned consent tied to each current allocation generation, no pending-slot reservation, stable serialization when requests compete, and atomic revalidation of unanimity and sleeping-place capacity at commit;
 - no automatic wake, interruption or decision call. If a recipient's next natural decision occurs after expiry, the expired request produces no consent and no decision packet.
@@ -40,16 +37,16 @@ Time-sharing, handover, room-service work and charges remain separate. ADR-0044 
 ## Source and ownership procedure
 
 1. Refresh from current `origin/main` and re-read Stage 2 roadmap/design, the feature-map row, ADRs 0042/0044/0009/0023 and the current Stage 3/4 owner cards before finalizing the proposal.
-2. Confirm the three existing paths above against current source: `world/models.py` (`StaffRoomAllocation`, `StaffWorkOffer`, `RoomVisitRequest`/`RoomVisitResponse`, `ReceptionServiceRequest`), `world/services.py` (staff room and request creation, per-person packet construction, room-visit creation/projection, reception task creation), and `world/rules.py` (owner-scoped response options). Do not inspect or query Stage 3's run database or controller.
-3. Ask the Session Manager to coordinate the concrete Stage 3/4 message/observation interface before assigning code ownership. Stage 3 owns personal knowledge and communication; Stage 4 owns physical interaction, sound and attention. Do not edit their active JIT, run evidence, source branch or run resources.
-4. Present the alternatives and recommended default through the manager's design-question process. If the user does not approve either a service relay or an observed physical path, preserve exclusive room grants and record the dependency as still pending. Do not implement.
-5. If a path is accepted, write a new implementation JIT against then-current `main`, identify exact owner knowledge and event semantics, and obtain exact-head independent review before any source edit. No ADR or Stage 2 disposition change is made by this design plan alone.
+2. Confirm the three existing contracts above against current source: `world/models.py` (`StaffRoomAllocation`, `StaffWorkOffer`, `RoomVisitRequest`/`RoomVisitResponse`, `ReceptionServiceRequest`), `world/services.py` (staff room and request creation, per-person packet construction, room-visit creation/projection, reception task creation), and `world/rules.py` (owner-scoped response options). Do not inspect or query Stage 3's run database or controller. The prior co-allocation JIT's open delivery-choice question is superseded by the direction recorded on current main; its requester-knowledge, persistence and implementation gates remain distinct.
+3. Ask the Session Manager to coordinate the concrete Stage 3 communication/owner-knowledge interface before assigning code ownership. Stage 3 owns personal knowledge and communication. Stage 4's physical-interaction, sound and attention work is not required by the selected relay. Do not edit another session's active JIT, run evidence, source branch or run resources.
+4. Treat the user's relay choice as the high-level product decision, not approval of a database-only implementation. Resolve the exact requester knowledge, recipient evidence, lifecycle and replay contracts in the implementation JIT. Keep existing exclusive grants until that implementation is reviewed and merged.
+5. Write a new implementation JIT against then-current `main`, identify exact owner knowledge and event semantics, and obtain exact-head independent review before any source edit. No ADR or Stage 2 implementation disposition change is made by this design plan alone.
 
 ## Exit criteria
 
 - Evidence-backed source trace distinguishes a real delivery path from internal state lookup and from owner-specific option projection.
-- A recommendation states the modeled source, recipient, content, delivery time, private evidence, wake behavior, expiry, cancellation, replay and disclosure boundaries, or explicitly defers delivery because neither candidate is grounded/approved.
-- Stage 3/4 shared interface ownership is routed through the Session Manager; no active run, DB, provider, or source worktree is touched.
+- The selected relay contract states the modeled source, recipient, content, delivery time, private evidence, wake behavior, expiry, cancellation, replay and disclosure boundaries.
+- Stage 3 communication-interface ownership is routed through the Session Manager; no active run, DB, provider, or another session's source worktree is touched.
 - The exact plan is independently reviewed. Any implementation follows only after the review and the stated product/interface gate.
 
 ## Resources and cleanup
