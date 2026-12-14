@@ -41,7 +41,8 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          staff_work_fits_shift, staff_work_fits_shift_and_break)
 from world.knowledge import (CLAIM_POLICIES, ClaimPredicate, ClaimResolution, EvidencePredicate,
                              EvidenceCitation, EvidenceRecord,
-                             KnownEvidence, KnownUnderstanding, UnderstandingStatus)
+                             KnownEvidence, KnownUnderstanding, UnderstandingStatus,
+                             NoticeInterpretationProjection)
 from world.room_use import personal_room_use_allowed
 
 
@@ -977,6 +978,7 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  staff_room_coallocation=None, staff_room_coallocation_outcomes=None,
                  staff_room_coallocation_enabled=False,
                  staff_room_time_sharing_enabled=False, staff_room_time_sharing=None,
+                 notice_interpretations=None,
                  party_meal_proposal=None, party_meal_invitations=None,
                  cancellable_party_meal_plans=None,
                  meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
@@ -1072,5 +1074,9 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
         known_evidence=project_knowledge(person.id, evidence, as_of=simulation_time),
         known_understanding=project_understanding(
             person.id, evidence if current_evidence is None else current_evidence, as_of=simulation_time),
+        notice_interpretations=(
+            NoticeInterpretationProjection.model_validate(notice_interpretations or {})
+            if person.role == "guest" else NoticeInterpretationProjection()
+        ),
         options=options,
     )
