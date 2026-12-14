@@ -59,6 +59,12 @@ A due task created by actual demand for an eligible on-shift cook is a real role
 
 Plentiful tap water is a brief, local action, not a trip or staffed service queue. The shared activity catalog sets a five-simulation-second duration and clears normalized thirst on completion. The updated need is used by the next decision, so no further water option is eligible until thirst naturally rises to its declared threshold. Bootstrap uses the same catalog values. Water availability remains a location offering, separate from any future supply outage or inventory system.
 
+## Reaching ordinary water
+
+The user-directed candidate is to offer travel to a reachable, known water source when thirst makes it relevant, while retaining `drink_water` as a brief local action at the source. Declare sources as scenario offerings and expose only sources the person knows, can access and can reach. Do not make the drink action itself remote. The Stage1 bounded check found all seven thirsty lobby guests selected room-local bedroom water after resting; it established the local action chain, not a preference or routing policy for the lobby.
+
+A fresh Stage5 JIT must decide whether action and destination are one joint option or a typed travel-to-source goal followed by a local drink decision, how arrival is validated, and what happens if access or source availability changes en route. Preserve typed causes, person-specific knowledge, replay and the current threshold semantics. No implementation or water-supply scarcity behavior is approved by this design note.
+
 ## Failure, interruption, restart and replay
 
 All MealRequest, MealPreparation, cook-slot, StaffTask and Activity transitions that result from a boundary commit atomically with the boundary's world state and events. Never hold a database transaction around System One. After interruption or process restart, preserve request order, task ownership, each unfinished preparation's remaining duration and slot, resource chronology and already-saved choices; do not duplicate orders or preparations. Completed orders remain ready if the cook task pauses. An interrupted cook task follows the existing shared task semantics and does not silently become a completed meal. Explicitly test cancellation/rescheduling and stale work when a task, preparation or slot changes.
