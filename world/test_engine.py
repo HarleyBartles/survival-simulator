@@ -1688,6 +1688,42 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertEqual(completion["person_id"], "p1")
         self.assertEqual(completion["activity_code"], "sleep")
 
+    def test_staff_sleep_crosses_shift_start_without_clock_interruption(self):
+        start = 22 * 3_600
+        shift_start = 30 * 3_600
+        duration = 9 * 3_600
+        state = staff_schedule_snapshot(start, [("manager", StaffScheduleName.DAY_MANAGER)])
+        state["people"][0]["location_id"] = "staff-room"
+        state["people"][0]["needs"] = {
+            "hunger": 0.1, "thirst": 0.1, "fatigue": 0.8,
+            "recreation": 0.1, "danger": 0.0,
+        }
+        state["locations"] = [{"id": "staff-room", "activities": ["sleep"],
+                               "capacities": {"sleep": 2}, "sleeping_capacity": 2}]
+        state["activities"] = [{
+            "id": 1, "person_id": "manager", "activity_code": "sleep",
+            "target_location_id": "staff-room", "route": [], "route_index": 0,
+            "stage": "service", "status": "running", "remaining_seconds": duration,
+            "duration_seconds": duration, "created_sequence": 1, "started_at": start,
+        }]
+
+        while state["simulation_time"] < shift_start:
+            state = advance_to_next_boundary(state)
+
+        shift_event = next(event for event in state["events"]
+                           if event["kind"] == StaffScheduleEventName.SHIFT_STARTED.value
+                           and event["person_id"] == "manager")
+        self.assertEqual(shift_event["time"], shift_start)
+        self.assertEqual(state["activities"][0]["status"], "running")
+        self.assertEqual(state["activities"][0]["remaining_seconds"], duration - (shift_start - start))
+        self.assertFalse(any(event["kind"] == "activity_interrupted" for event in state["events"]))
+
+        completed = advance_to_next_boundary(state)
+
+        self.assertEqual(completed["simulation_time"], start + duration)
+        self.assertEqual(completed["activities"][0]["status"], "complete")
+        self.assertFalse(any(event["kind"] == "activity_interrupted" for event in completed["events"]))
+
     def test_rest_has_no_shared_queue_without_a_declared_scarce_resource(self):
         state = shared_resource_snapshot()
         state["people"][0]["needs"]["fatigue"] = 0.8
