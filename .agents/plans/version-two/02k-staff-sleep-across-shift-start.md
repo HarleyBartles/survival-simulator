@@ -1,6 +1,6 @@
 # Stage 2 provisional JIT: Staff-chosen sleep duration with shift context
 
-Status: provisional planning only. The user clarified that shift timing is salient context, not a universal decision rule: people choose their sleep duration. In this calm-hotel slice, an option may cross shift start and must show that consequence. The clock must not remove options, choose a duration, wake or interrupt a sleeper. This draft is not implementation authorization and is not ready for publication.
+Status: provisional planning only. The user clarified that shift timing is salient context, not a universal decision rule: people choose their sleep duration. In this calm-hotel slice, an option may cross shift start and must show that consequence. The clock must not remove options, choose a duration, wake or interrupt a sleeper. This draft remains provisional, grants no implementation authorization, and is ready for review as a draft.
 
 Base: `main@cbc036b8b98c60f4e49806f0c5b10297685c234d`.
 
@@ -48,4 +48,3 @@ Reject or narrow the implementation if current event/task reconstruction cannot 
 ## Validation and resource boundary
 
 This provisional draft authorizes no source changes, ADR/roadmap/feature-map edits, tests, database, API, Run, Docker, provider or inference activity. After exact-plan review and a separate implementation goal, use the standard isolated helper-managed test environment for focused tests and remove that exact project immediately after the test cycle. No live simulation run is needed for this mechanics slice.
-
