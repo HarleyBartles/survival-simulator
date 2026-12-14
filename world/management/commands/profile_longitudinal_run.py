@@ -1,5 +1,6 @@
 """Capture bounded, opt-in longitudinal performance evidence for a disposable run."""
 
+from collections import Counter
 import ctypes
 from ctypes import wintypes
 import hashlib
@@ -16,15 +17,17 @@ from django.apps import apps
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection
-from django.db.models import F, Sum
+from django.db.models import F, Sum, TextField
 from django.db.models.functions import Cast, Length
 from django.test import Client
-from django.db.models import TextField
 
 from world.decision import DecisionError, JevProvider
-from world.codex import DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY
+from world.codex import (DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
+                         STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS)
 from world.models import Boundary, DecisionRequest, Run, WorldEvent
-from world.scenario import MAX_SUPPORTED_PERSON_COUNT, MINIMUM_PERSON_COUNT
+from world.scenario import (MAX_SUPPORTED_PERSON_COUNT, MINIMUM_PERSON_COUNT,
+                            SCENARIO_NAMES, STORM_HOTEL_SCENARIO,
+                            staff_roster_for_scenario, validate_scenario_population)
 from world.scenario_contract import (MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      MEAL_SLOT_CAPACITY_VALUES)
 
@@ -269,27 +272,52 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--person-count", type=int, required=True)
-        parser.add_argument("--provider", choices=("scripted", "jev"), required=True)
-        parser.add_argument("--seed", type=int, required=True)
+        parser.add_argument("--scenario")
+        parser.add_argument("--validate-only", action="store_true")
+        parser.add_argument("--provider", choices=("scripted", "jev"))
+        parser.add_argument("--seed", type=int)
         parser.add_argument("--meal-slot-capacity", type=int, choices=MEAL_SLOT_CAPACITY_VALUES,
                             default=DEFAULT_MEAL_SLOT_CAPACITY)
         parser.add_argument("--meal-preparation-seconds", type=int,
                             choices=MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                             default=DEFAULT_MEAL_PREPARATION_SECONDS)
-        parser.add_argument("--max-simulation-seconds", type=int, required=True)
-        parser.add_argument("--wall-seconds", type=int, required=True)
-        parser.add_argument("--output-dir", type=Path, required=True)
+        parser.add_argument("--max-simulation-seconds", type=int)
+        parser.add_argument("--wall-seconds", type=int)
+        parser.add_argument("--output-dir", type=Path)
         parser.add_argument("--max-choice-requests", type=int, default=JEV_CHOICE_CAP)
         parser.add_argument("--trace-sql", action="store_true",
                             help="Count and time SQL per API call; adds wrapper overhead.")
 
     def handle(self, *args, **options):
         person_count = options["person_count"]
+        requested_scenario = options.get("scenario")
+        if options["validate_only"] and not requested_scenario:
+            raise CommandError("--validate-only requires an explicit --scenario")
+        scenario = (STORM_HOTEL_SCENARIO if requested_scenario is None
+                    else requested_scenario)
+        client = Client(HTTP_HOST="127.0.0.1")
+        selection, scenario_config_metrics = self._resolve_scenario_selection(
+            client, scenario, person_count, trace_sql=options["trace_sql"],
+        )
+        if options["validate_only"]:
+            self.stdout.write(json.dumps(selection, sort_keys=True))
+            return
+
         provider = options["provider"]
         seed = options["seed"]
         sim_limit = options["max_simulation_seconds"]
         wall_limit = options["wall_seconds"]
         choice_limit = options["max_choice_requests"]
+        if provider is None:
+            raise CommandError("profile mode requires --provider")
+        if seed is None:
+            raise CommandError("profile mode requires --seed")
+        if sim_limit is None:
+            raise CommandError("profile mode requires --max-simulation-seconds")
+        if wall_limit is None:
+            raise CommandError("profile mode requires --wall-seconds")
+        if options["output_dir"] is None:
+            raise CommandError("profile mode requires --output-dir")
         if not MINIMUM_PERSON_COUNT <= person_count <= MAX_SUPPORTED_PERSON_COUNT:
             raise CommandError(
                 f"person count must be between {MINIMUM_PERSON_COUNT} and {MAX_SUPPORTED_PERSON_COUNT}"
@@ -328,19 +356,29 @@ class Command(BaseCommand):
         if any(output_dir.iterdir()):
             raise CommandError("output-dir must be empty so existing evidence cannot be overwritten")
 
-        client = Client(HTTP_HOST="127.0.0.1")
         create, create_metrics = self._request(
             client, "post", "/api/runs/",
             data={"provider": provider, "person_count": person_count, "seed": seed,
+                  "scenario": scenario,
                   "meal_slot_capacity": options["meal_slot_capacity"],
                   "meal_preparation_seconds": options["meal_preparation_seconds"]},
             trace_sql=options["trace_sql"],
         )
         if create.status_code != 201:
             raise CommandError(f"run creation failed with HTTP {create.status_code}")
-        run_id = create.json()["id"]
-        run = Run.objects.get(pk=run_id)
-        start_simulation_time = run.simulation_time
+        created_payload = create.json()
+        run_id = created_payload.get("id")
+        if run_id is None:
+            raise CommandError("run creation response omitted the run ID")
+        self._verify_scenario_observation(
+            run_id, created_payload, selection, "run creation response",
+        )
+        start_simulation_time = created_payload.get("simulation_time")
+        if type(start_simulation_time) is not int:
+            raise CommandError(
+                f"run {run_id} was created but its scenario configuration could not be verified; "
+                "no profiling was attempted"
+            )
         data_path = output_dir / f"profile-{run_id}.jsonl"
         summary_path = output_dir / f"summary-{run_id}.json"
         if data_path.exists() or summary_path.exists():
@@ -350,11 +388,23 @@ class Command(BaseCommand):
             client, "get", f"/api/runs/{run_id}/", trace_sql=options["trace_sql"],
         )
         if initial_detail.status_code != 200:
-            raise CommandError("created run could not be read through the API")
+            raise CommandError(
+                f"run {run_id} was created but could not be verified through the API; "
+                "no profiling was attempted"
+            )
         detail = initial_detail.json()
+        persisted_observation = self._verify_scenario_observation(
+            run_id, detail, selection, "initial persisted run detail",
+        )
+        if detail.get("simulation_time") != start_simulation_time:
+            raise CommandError(
+                f"run {run_id} was created but its initial time changed before verification; "
+                "no profiling was attempted"
+            )
+        run = Run.objects.get(pk=run_id)
         last_event_sequence = 0
         rows = []
-        request_calls = [create_metrics, detail_metrics]
+        request_calls = [scenario_config_metrics, create_metrics, detail_metrics]
         choices = 0
         pulse_number = 0
         terminal_reason = "limit_reached"
@@ -558,7 +608,14 @@ class Command(BaseCommand):
 
         metadata = {
             "run_id": run_id, "provider": provider, "seed": seed,
-            "person_count": person_count, "scenario": run.scenario,
+            "person_count": person_count, "scenario": persisted_observation["scenario"],
+            "scenario_selection": {
+                "requested_code": requested_scenario,
+                "selected_code": scenario,
+                "advertised": selection["advertised"],
+                "expected_staff_schedule_counts": selection["expected_staff_schedule_counts"],
+                "persisted": persisted_observation,
+            },
             "meal_slot_capacity": run.meal_slot_capacity,
             "meal_preparation_seconds": run.meal_preparation_seconds,
             "bootstrap_ruleset": run.bootstrap_ruleset, "code_revision": code_revision,
@@ -611,6 +668,168 @@ class Command(BaseCommand):
             f"Profile run {run_id}: {terminal_reason}, sim {detail.get('clock')}, "
             f"{len(rows)} recorded pulses; output {output_dir}"
         ))
+
+    def _resolve_scenario_selection(self, client, scenario, person_count, *, trace_sql=False):
+        response, metrics = self._request(
+            client, "get", "/api/scenario-configuration/", trace_sql=trace_sql,
+        )
+        if response.status_code != 200:
+            raise CommandError(
+                f"scenario configuration could not be read through the API (HTTP {response.status_code})"
+            )
+        try:
+            configuration = response.json()
+        except (TypeError, ValueError):
+            raise CommandError("scenario configuration response is invalid") from None
+        scenario_entries = (configuration.get("scenarios")
+                            if isinstance(configuration, dict) else None)
+        if (not isinstance(scenario_entries, list)
+                or any(not isinstance(item, dict) for item in scenario_entries)):
+            raise CommandError("scenario configuration response is invalid")
+        advertised = next((item for item in scenario_entries
+                           if item.get("code") == scenario), None)
+        if advertised is None or scenario not in SCENARIO_NAMES:
+            raise CommandError(f"scenario {scenario!r} is not supported by this profiler revision")
+        try:
+            validate_scenario_population(scenario, person_count)
+        except ValueError as error:
+            raise CommandError(str(error)) from error
+
+        staff_count = advertised.get("staff_count")
+        fixed_person_count = advertised.get("person_count")
+        advertised_guest_count = advertised.get("guest_count")
+        if type(staff_count) is not int or staff_count < 0:
+            raise CommandError(f"scenario {scenario!r} has invalid advertised staff count")
+        if fixed_person_count is not None and (
+                type(fixed_person_count) is not int or fixed_person_count != person_count):
+            raise CommandError(
+                f"scenario {scenario!r} requires exactly {fixed_person_count} people"
+            )
+        guest_count = (person_count - staff_count if advertised_guest_count is None
+                       else advertised_guest_count)
+        if (type(guest_count) is not int or guest_count < 1
+                or guest_count + staff_count != person_count):
+            raise CommandError(
+                f"scenario {scenario!r} does not advertise a compatible population of {person_count}"
+            )
+
+        expected_schedule_counts = Counter()
+        for member in staff_roster_for_scenario(scenario):
+            shift = STAFF_SCHEDULE_DEFINITIONS[member.schedule_code].shift.value
+            expected_schedule_counts[(member.job_code.value, shift)] += 1
+        if sum(expected_schedule_counts.values()) != staff_count:
+            raise CommandError(
+                f"scenario {scenario!r} advertised staff count does not match its supported roster"
+            )
+        expected_schedule_summary = self._scenario_schedule_summary(scenario)
+        advertised_schedule_summary = advertised.get("schedule")
+        if expected_schedule_summary is None:
+            if advertised_schedule_summary is not None:
+                raise CommandError(
+                    f"scenario {scenario!r} has an unsupported advertised staff schedule"
+                )
+        elif advertised_schedule_summary != expected_schedule_summary:
+            raise CommandError(
+                f"scenario {scenario!r} advertised staff schedule does not match its supported roster"
+            )
+
+        advertised_selection = {
+            "code": scenario,
+            "label": advertised.get("label"),
+            "person_count": fixed_person_count,
+            "guest_count": advertised_guest_count,
+            "staff_count": staff_count,
+            "staff_schedule": advertised.get("schedule"),
+        }
+        expected_schedule = [
+            {"job_code": job_code, "shift_code": shift, "people": count}
+            for (job_code, shift), count in sorted(expected_schedule_counts.items())
+        ]
+        return ({
+            "scenario": scenario,
+            "person_count": person_count,
+            "guest_count": guest_count,
+            "staff_count": staff_count,
+            "advertised": advertised_selection,
+            "expected_staff_schedule_counts": expected_schedule,
+        }, metrics)
+
+    @staticmethod
+    def _scenario_schedule_summary(scenario):
+        schedules_by_job = {}
+        for member in staff_roster_for_scenario(scenario):
+            job_code = member.job_code.value
+            if job_code not in {"hotel_manager", "deputy_manager"}:
+                continue
+            schedule = STAFF_SCHEDULE_DEFINITIONS[member.schedule_code]
+            shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
+            schedules_by_job[job_code] = (shift.start_seconds, shift.end_seconds)
+        if set(schedules_by_job) != {"hotel_manager", "deputy_manager"}:
+            return None
+
+        def clock_time(seconds):
+            return f"{seconds // 3600:02}:{seconds % 3600 // 60:02}"
+
+        manager_start, manager_end = schedules_by_job["hotel_manager"]
+        deputy_start, deputy_end = schedules_by_job["deputy_manager"]
+        return (f"Manager {clock_time(manager_start)}-{clock_time(manager_end)}; "
+                f"deputy {clock_time(deputy_start)}-{clock_time(deputy_end)}")
+
+    @staticmethod
+    def _verify_scenario_observation(run_id, payload, selection, source):
+        if not isinstance(payload, dict):
+            raise CommandError(
+                f"run {run_id} was created but {source} is invalid; no profiling was attempted"
+            )
+        people = payload.get("people")
+        if (payload.get("id") != run_id
+                or payload.get("scenario") != selection["scenario"]
+                or not isinstance(people, list)
+                or any(not isinstance(person, dict) for person in people)):
+            raise CommandError(
+                f"run {run_id} was created but {source} does not match the selected scenario; "
+                "no profiling was attempted"
+            )
+
+        role_counts = Counter(person.get("role") for person in people)
+        if (len(people) != selection["person_count"]
+                or role_counts.get("guest", 0) != selection["guest_count"]
+                or role_counts.get("staff", 0) != selection["staff_count"]):
+            raise CommandError(
+                f"run {run_id} was created but {source} has a different roster; "
+                "no profiling was attempted"
+            )
+
+        schedule_counts = Counter()
+        for person in people:
+            if person.get("role") != "staff":
+                continue
+            profile = person.get("staff_profile") or {}
+            schedule = person.get("staff_schedule") or {}
+            job_code = profile.get("job_code")
+            shift_code = schedule.get("shift_code")
+            if not isinstance(job_code, str) or not isinstance(shift_code, str):
+                raise CommandError(
+                    f"run {run_id} was created but {source} omits a staff schedule; "
+                    "no profiling was attempted"
+                )
+            schedule_counts[(job_code, shift_code)] += 1
+        actual_schedule = [
+            {"job_code": job_code, "shift_code": shift, "people": count}
+            for (job_code, shift), count in sorted(schedule_counts.items())
+        ]
+        if actual_schedule != selection["expected_staff_schedule_counts"]:
+            raise CommandError(
+                f"run {run_id} was created but {source} has a different staff schedule; "
+                "no profiling was attempted"
+            )
+        return {
+            "scenario": payload["scenario"],
+            "person_count": len(people),
+            "guest_count": role_counts.get("guest", 0),
+            "staff_count": role_counts.get("staff", 0),
+            "staff_schedule_counts": actual_schedule,
+        }
 
     @staticmethod
     def _request(client, method, path, *, data=None, trace_sql=False, provider_attempts=None,
