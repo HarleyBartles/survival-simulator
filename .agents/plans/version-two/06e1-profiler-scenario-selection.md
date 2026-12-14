@@ -2,7 +2,7 @@
 
 Status: implementation merged in PR #195 at `b44e85bd5e9da17cd70d70d4963bd1c8e8f35710`. This retained JIT records its tooling contract for Stage 6e; it does not authorize profiler execution or a capacity arm.
 
-Current source audit: `main@8ef4a7d386ebb2dae0468df8536e3436e6134496`.
+Current source audit: `main@a23a314e0e594ed2aac302a20530963cef574625`.
 Parent study: [Stage 6e capacity and staffing balance](06e-capacity-staffing-balance-study.md), refreshed in this branch to the same current main.
 
 ## Goal
@@ -23,7 +23,7 @@ Let `profile_longitudinal_run` select an explicit supported scenario, verify tha
 
 The 06e matrix is still three named packages: the proposed 80 guests/20 staff arm is unsupported; the two existing manager-coverage packages are 100 guests/12 staff/112 total. This JIT must not add a roster, scenario, or claim that 80/20 is supported. The ordinary 80-person scenario remains 69 guests/11 staff, not an 80/20 substitute. The merged profiler can select only scenarios already returned by the current scenario-configuration endpoint.
 
-Stage 2 time-sharing implementation is present on this main. The Stage 2 sleep-duration JIT [02k](02k-staff-sleep-across-shift-start.md) may change staffing availability if its implementation merges; recheck exact main and refresh/review the Stage 6 measurement JIT before any later setup or run if so. Stage 3's owner-scoped notice interpretations and typed `DecisionPacket` projection are included in current source and do not change this profiler contract. Dynamic row/JSON-payload measurements include that behavior; detailed SQL counts/timing require `--trace-sql`. Stage 1 remains active, so the study is blocked from setup/execution. Do not access its Run, API, database, project, provider, or evidence resources. The 80/20 scenario remains unsupported; PR #195 does not add a roster. Neither profiler capability nor validation-only output clears those gates.
+Stage 2 time-sharing and 02k sleep-duration implementation are present on this main. Contract v38 offers eligible staff selectable 6/7/8/9-hour sleep choices with frozen next-shift and scheduled-work-overlap context; a selected sleep may continue across shift start. This can affect actual staffing availability, but it does not change the profiler's static scenario, population, role-count, or schedule validation. `--validate-only` verifies only the advertised scenario configuration and does not validate sleep options, selected sleep, or actual availability. The Stage 6e study must measure any persisted sleep/shift overlap separately from roster validation and report it unavailable if run-owned saved decisions/activity intervals do not support a truthful calculation. This retained profiler-selection JIT does not add such validation or instrumentation. Stage 3's owner-scoped notice interpretations and typed `DecisionPacket` projection are included in current source and do not change this profiler contract. Dynamic row/JSON-payload measurements include that behavior; detailed SQL counts/timing require `--trace-sql`. Stage 1 remains active, so the study is blocked from setup/execution. Do not access its Run, API, database, project, provider, or evidence resources. The 80/20 scenario remains unsupported and blocked pending the user's exact 20-person role, schedule, and supervisor composition; PR #195 does not add a roster. Neither profiler capability nor validation-only output clears those gates.
 
 ## Bounded implementation scope
 
