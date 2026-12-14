@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -427,6 +428,50 @@ def _compose(
     )
 
 
+def _test_database_sql(database_name: str, database_user: str) -> str:
+    """Grant the worktree app user Django's test-schema lifecycle privileges only."""
+    identifier_pattern = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
+    test_name = f"test_{database_name}"
+    if (
+        not identifier_pattern.fullmatch(database_name)
+        or not identifier_pattern.fullmatch(database_user)
+        or len(f"{test_name}_4") > 64
+    ):
+        raise WorktreeEnvironmentError(
+            "The worktree database identity cannot safely derive a test database identity"
+        )
+    # MySQL treats underscores in database-level GRANT targets as wildcards.
+    # Escape them so this account cannot create or drop a sibling worktree DB.
+    grant_names = [test_name, *(f"{test_name}_{worker}" for worker in range(1, 5))]
+    escaped_names = [name.replace("_", r"\_") for name in grant_names]
+    return "\n".join(
+        f"GRANT ALL PRIVILEGES ON `{name}`.* TO '{database_user}'@'%';"
+        for name in escaped_names
+    )
+
+
+def _grant_test_database_privileges(
+    root: Path, manifest: dict[str, object]
+) -> None:
+    """Grant Django CREATE/DROP only on this worktree's exact test schema."""
+    values = _parse_env(_env_path(root))
+    sql = _test_database_sql(values["DB_NAME"], values["DB_USER"])
+    result = _compose(
+        root,
+        manifest,
+        "exec",
+        "-T",
+        "db",
+        "sh",
+        "-c",
+        'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" --protocol=socket --batch --skip-column-names -e "$1"',
+        "sh",
+        sql,
+    )
+    if result.returncode != 0:
+        _raise_compose_error(result, "worktree test database permissions")
+
+
 def _raise_compose_error(
     result: subprocess.CompletedProcess[str], operation: str
 ) -> None:
@@ -741,6 +786,7 @@ def setup_worktree(root: Path) -> None:
             raise WorktreeEnvironmentError(
                 "Could not apply migrations to this isolated worktree database"
             )
+        _grant_test_database_privileges(root, manifest)
     except WorktreeEnvironmentError as error:
         if cleanup_incomplete_setup:
             try:

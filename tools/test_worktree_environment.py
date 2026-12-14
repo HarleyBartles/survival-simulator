@@ -257,6 +257,32 @@ def test_command_bus_dispatches_bootstrap_and_worktree_python_arguments(
     assert args[1] == ["manage.py", "test", "world"]
 
 
+def test_test_database_sql_grants_only_the_derived_test_schema() -> None:
+    sql = lifecycle._test_database_sql(
+        "survival_simulator_wt_1234567890", "sim_wt_1234567890"
+    )
+
+    assert sql == (
+        "GRANT ALL PRIVILEGES ON `test\\_survival\\_simulator\\_wt\\_1234567890`.* TO 'sim_wt_1234567890'@'%';\n"
+        "GRANT ALL PRIVILEGES ON `test\\_survival\\_simulator\\_wt\\_1234567890\\_1`.* TO 'sim_wt_1234567890'@'%';\n"
+        "GRANT ALL PRIVILEGES ON `test\\_survival\\_simulator\\_wt\\_1234567890\\_2`.* TO 'sim_wt_1234567890'@'%';\n"
+        "GRANT ALL PRIVILEGES ON `test\\_survival\\_simulator\\_wt\\_1234567890\\_3`.* TO 'sim_wt_1234567890'@'%';\n"
+        "GRANT ALL PRIVILEGES ON `test\\_survival\\_simulator\\_wt\\_1234567890\\_4`.* TO 'sim_wt_1234567890'@'%';"
+    )
+    assert "CREATE DATABASE" not in sql
+    assert "DROP DATABASE" not in sql
+    assert len(sql.splitlines()) == 5
+
+
+@pytest.mark.parametrize(
+    ("database_name", "database_user"),
+    [("other-db", "sim_user"), ("db" * 40, "sim_user"), ("safe_db", "bad'user")],
+)
+def test_test_database_sql_rejects_untrusted_identifiers(database_name: str, database_user: str) -> None:
+    with pytest.raises(lifecycle.WorktreeEnvironmentError, match="database identity"):
+        lifecycle._test_database_sql(database_name, database_user)
+
+
 def test_bootstrap_installs_dependencies_before_environment_setup(
     worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -341,7 +367,7 @@ def test_compose_and_migrations_ignore_conflicting_ambient_database_settings(
     lifecycle.setup_worktree(root)
     generated = lifecycle._parse_env(root / ".env")
 
-    assert len(child_environments) == 5
+    assert len(child_environments) == 6
     for child in child_environments:
         for key in (
             "DB_NAME",
@@ -355,6 +381,41 @@ def test_compose_and_migrations_ignore_conflicting_ambient_database_settings(
         assert child["COMPOSE_PROJECT_NAME"] == generated["COMPOSE_PROJECT_NAME"]
         assert child["MYSQL_INNODB_USE_NATIVE_AIO"] == "OFF"
         assert "DJANGO_SETTINGS_MODULE" not in child
+
+
+def test_setup_grants_test_schema_privileges_after_migrating_app_database(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _identity = worktree
+    python = lifecycle._venv_python(root)
+    python.parent.mkdir(parents=True)
+    python.touch()
+    operations: list[tuple[str, str]] = []
+
+    def compose(_root: Path, _manifest: dict[str, object], *args: str) -> CompletedProcess[str]:
+        if args[:3] == ("exec", "-T", "db"):
+            operations.append(("grant", args[-1]))
+        else:
+            operations.append(("compose", args[0]))
+        return CompletedProcess(args, 0, "", "")
+
+    def run(args, _cwd, timeout=None, env=None):
+        operations.append(("migrate", ""))
+        return CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(lifecycle, "_compose", compose)
+    monkeypatch.setattr(lifecycle, "_wait_for_database", lambda *_: None)
+    monkeypatch.setattr(lifecycle, "_run", run)
+
+    lifecycle.setup_worktree(root)
+
+    grant_index = next(index for index, item in enumerate(operations) if item[0] == "grant")
+    migrate_index = next(index for index, item in enumerate(operations) if item[0] == "migrate")
+    sql = operations[grant_index][1]
+    assert migrate_index < grant_index
+    assert sql.startswith("GRANT ALL PRIVILEGES ON `test\\_")
+    assert "CREATE DATABASE" not in sql
+    assert "DROP DATABASE" not in sql
 
 
 def test_failed_first_setup_removes_only_its_incomplete_project_and_volume(
