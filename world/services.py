@@ -76,6 +76,7 @@ from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, Evidence
 from world.map_layout import marker_grid_for
 from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, DecisionRequest, Evidence,
                           MealCookSlot, MealPreparation, MealRequest,
+                          NoticeExposureCandidate,
                           PartyMealInvitation, PartyMealPlan,
                           ReceptionInquiryNeed, ReceptionServiceRequest,
                           StaffRoomAllocation, StaffRoomCoallocationRecipient,
@@ -4487,6 +4488,47 @@ def _ensure_front_reception_service_task(run, reception):
     return set(eligible_codes)
 
 
+def _guest_board_notices_before_advance(run):
+    watermark = run.events.aggregate(value=Max("sequence"))["value"] or 0
+    latest_guest_notice = run.events.filter(
+        kind=NoticeEventName.POSTED.value,
+        sequence__lte=watermark,
+        payload__board_id=NOTICE_BOARD_ID,
+        payload__audience="guests",
+    ).order_by("-sequence").first()
+    return watermark, ({NOTICE_BOARD_ID: latest_guest_notice}
+                       if latest_guest_notice is not None else {})
+
+
+def _record_notice_exposure_candidates(run, notice_watermark, notices_by_board,
+                                       arrival_events, people_by_code, board_locations):
+    for arrival in sorted(arrival_events, key=lambda event: (event.sequence, event.id)):
+        if (arrival.run_id != run.id or arrival.kind != "person_arrived"
+                or arrival.location_id is None):
+            continue
+        for person_code in sorted(set(arrival.actors)):
+            recipient = people_by_code.get(person_code)
+            if (recipient is None or recipient.run_id != run.id
+                    or recipient.role != Person.Role.GUEST):
+                continue
+            for board_id, board_location in board_locations.items():
+                notice = notices_by_board.get(board_id)
+                if (notice is None or notice.run_id != run.id
+                        or notice.sequence > notice_watermark
+                        or notice.kind != NoticeEventName.POSTED.value
+                        or notice.payload.get("board_id") != board_id
+                        or notice.payload.get("audience") != "guests"
+                        or arrival.location_id != board_location.id
+                        or notice.sequence >= arrival.sequence):
+                    continue
+                NoticeExposureCandidate.objects.get_or_create(
+                    run=run, recipient=recipient, board_id=board_id,
+                    posted_notice_event=notice,
+                    defaults={"arrival_event": arrival,
+                              "candidate_at": arrival.simulation_time},
+                )
+
+
 def advance_run(run):
     run.refresh_from_db()
     _require_current_ruleset(run)
@@ -4496,6 +4538,7 @@ def advance_run(run):
     if boundary and boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
         raise DecisionError("decision_pending", "Resolve the frozen decision boundary before advancing")
     source_revision = run.revision
+    notice_watermark, notices_by_board = _guest_board_notices_before_advance(run)
     engine_snapshot = _snapshot(run)
     source_activity_arrivals = {
         item["id"]: item.get("resource_requested_at") for item in engine_snapshot["activities"]
@@ -4797,6 +4840,18 @@ def advance_run(run):
                         independently_affected.add(participant.code)
             next_event_sequence += 1
         WorldEvent.objects.bulk_create(event_rows)
+        if notices_by_board:
+            reception = locations_by_code.get("reception")
+            arrival_sequences = [row.sequence for row in event_rows
+                                 if row.kind == "person_arrived"
+                                 and row.location_id == getattr(reception, "id", None)]
+            arrivals = current_run.events.filter(
+                sequence__in=arrival_sequences,
+            ).order_by("sequence") if arrival_sequences else []
+            _record_notice_exposure_candidates(
+                current_run, notice_watermark, notices_by_board, arrivals,
+                people_by_code, {NOTICE_BOARD_ID: reception} if reception is not None else {},
+            )
         for item in result["events"]:
             if item["kind"] != "staff_room_coallocation_expired":
                 continue
