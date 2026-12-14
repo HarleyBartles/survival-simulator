@@ -1,6 +1,6 @@
 # Stage 5b: Travel to a known water source
 
-Status: plan-only conditional candidate. This document does not authorize implementation. The action-flow decision below and the Stage 2/Stage 3 dependencies must clear first.
+Status: plan-only conditional candidate. This document does not authorize implementation. The open design decisions below and the Stage 2/Stage 3 dependencies must clear first.
 
 ## Goal and boundaries
 
@@ -25,7 +25,7 @@ This slice does not add water scarcity, inventory, outages, room service, automa
 2. **Owner knowledge:** require evidence belonging to the decision owner that establishes both the source location and its water offering. Use the Stage 3 knowledge representation if it supports this meaning and provenance. If it does not, block implementation on a narrow contract decision; do not substitute `known_location_codes` or role visibility.
 3. **Eligibility:** keep the existing thirst offer threshold and interruptions policy. Offer travel only when the owner is thirsty enough, knows the source, can reach it over the current graph, has access to the destination for their role and activity context, and no existing activity/party/staff rule makes the action ineligible. No path, knowledge, source offering or access means no option.
 4. **Typed option and persisted intent:** the frozen option must identify a stable source location and a typed travel-to-water intent/action. Keep target identity and reason in the frozen packet and causal decision. At apply time, verify that the source still exists, is offered, is owner-known and accessible, and that a route still exists; persist the selected route and normal activity transition atomically. A stale choice refreshes/reoffers through the established boundary flow rather than teleporting.
-5. **Arrival and effect:** record ordinary route-segment arrivals. Do not reduce thirst before arrival. Apply the current water effect only at the source through a local `drink_water` service lasting its existing five seconds. If source availability/access has changed before service, fail or interrupt with an explicit typed outcome and source-linked cause; do not silently choose another source or apply the drink effect.
+5. **Arrival and effect:** record ordinary route-segment arrivals. Do not reduce thirst before arrival. Apply the current water effect only at the source through a local `drink_water` service lasting its existing five seconds. The outcome when access or source availability changes after departure is an open design gate below; neither flow may silently choose another source or apply the drink effect.
 6. **Interruption and replay:** preserve actual location and route progress when interrupted. Restart/reconstruction must continue the persisted route/stage without replaying a prior arrival or drink effect. Decision application and activity/event creation remain atomic; repeated apply must not create duplicate travel or service.
 7. **Reconsideration:** if travel is interrupted, reaches a source that cannot serve, or the person arrives under a two-step design, offer only currently eligible choices at a normal decision boundary. Do not wake other people or infer their knowledge.
 
@@ -39,6 +39,17 @@ The design source leaves one material choice open. Do not resolve it in this pla
 | Separate goal and action | One selected typed option means “go to this source”; arrival opens a fresh decision where local `drink_water` is selected separately. | Travel cannot itself reduce thirst; arrival causes a new owner decision boundary; the local drink is offered only if still eligible and the owner chooses it. |
 
 The owner/user must select the flow before source implementation. The rest of the contract above applies to either flow.
+
+### Product decision required: source or access changes after departure
+
+The current design asks how to handle access or source availability changing en route, but does not prescribe an outcome. This is a second independent gate; do not hide it under implementation detail. No dynamic water-supply model is approved, but the transition must remain defined if a scenario/configuration change or existing access rule invalidates the selected destination before the service starts.
+
+| Candidate outcome | Meaning | What the test must prove |
+| --- | --- | --- |
+| Fail the selected activity | Stop travel or service at the first safe event boundary where the source/access is invalid; persist one typed failure and its cause, retain the person's actual location, and offer fresh choices at the normal boundary. | The failure event and final location match where invalidation occurred; there is no arrival into a forbidden location, silent destination substitution, or thirst effect. |
+| Interrupt and reconsider | Persist an interruption outcome at the invalidation point, retain the actual route/location state, and open a fresh owner decision to continue only if again eligible or choose another action/source. | The interruption cause and route progress are replayable; no automatic reroute, duplicate arrival, or thirst effect occurs; the next option set is rebuilt from current owner knowledge/access. |
+
+The owner/user must choose one outcome or provide another explicit rule before implementation. The stale frozen-choice case before departure remains handled by existing stale-boundary revalidation; this gate concerns invalidation after the selected activity has started. If a future mechanism cannot change source offering/access during a run, the implementation JIT should state that invariant and this gate may be closed by proving that such invalidation is impossible in scope, rather than adding unused failure machinery.
 
 ## Falsifiable acceptance tests for the implementation JIT
 
@@ -60,6 +71,7 @@ Tests below are acceptance requirements, not tests to add in this plan-only PR. 
 - **No route or denied access:** no route, or a role/access denial, independently suppresses the option. Remove either guard in separate mutations; its corresponding test must fail.
 - **No remote local action:** with the person away from the source, `drink_water` is never offered with a target. Remove the `local_only` check; the existing local-only negative test and the new route test must fail.
 - **Stale selection:** remove or deny the source after freezing the packet but before apply. Application must not start a trip to an invalid destination or apply thirst relief; it follows stale-boundary handling.
+- **Mid-trip invalidation:** invalidate route access or the source after activity start. The selected product outcome must be persisted at the correct boundary, preserve actual location/route progress, and produce no thirst effect. The owner must decide failure versus interruption/reconsideration, or the later JIT must prove the invalidation mechanism is out of scope.
 - **Interrupted trip:** interrupt after one route leg. No drink event/effect occurs and the person remains at the actual segment location. Remove the service-after-arrival guard; the test must fail.
 - **Replay/idempotency:** duplicate application or reconstruct at an arrival/service boundary. No second route, arrival, or thirst effect is created. Remove the idempotency/atomicity guard; the test must fail.
 
@@ -69,7 +81,7 @@ This is the design sequence for a later implementation JIT; it is not permission
 
 1. Wait for Stage 2's active time-sharing implementation to merge, then refresh source and contracts. It owns overlapping option, decision-application and activity paths.
 2. Re-read the merged Stage 3 owner-specific knowledge/communication contract. Confirm it can represent source-linked knowledge that a particular location offers water. If it cannot, prepare a narrowly scoped contract decision before this feature; do not add an ad hoc predicate in the travel slice.
-3. Obtain the owner/user's joint-versus-separate-flow decision. These are independent gates; all three must clear before implementation.
+3. Obtain the owner/user's joint-versus-separate-flow decision and source/access-invalidation outcome, or prove in the fresh JIT that mid-trip invalidation is impossible within scope. These are independent gates; all must clear before implementation.
 4. Write a fresh source-pinned JIT covering the accepted flow and exact changed code/data contracts. Likely later implementation surfaces are `world/knowledge.py`, `world/codex.py`, `world/rules.py`, `world/services.py`, `world/engine.py`, scenario configuration and focused rule/service/engine tests. Add model/migration changes only if the merged Stage 3 contract requires persisted source evidence not already available.
 5. Prove the new behavior with mutation-sensitive option, apply, activity, interruption and replay tests. Verify existing local water semantics are unchanged. Run representative deterministic and real-provider behavior only if the reviewed later JIT establishes that evidence need.
 
