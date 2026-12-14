@@ -45,7 +45,7 @@ At closeout, record the delivered PR and merge SHA or remaining branch/patch, te
 
 Preserve user-owned runs and artifacts. A new session must establish its own scoped authorization and use the repository's local simulation operations runbook before modifying or cleaning data. When the board and live state disagree, reconcile them before using the shared resource.
 
-If a slice closes while its roadmap stage remains open, the owner reports the closeout and waits idle. The manager assigns the next bounded goal after checking dependencies and the current roadmap. Continue through the refreshed and independently reviewed JIT, implementation evidence, exact-head review, PR integration and resource cleanup. A merged slice does not close an unfinished stage.
+A roadmap stage may require several handoffs, but they are separate manager-assigned bounded goals, such as refreshing a JIT, implementing its reviewed scope, or preparing an exact-head reviewed PR. The owner is responsible only for the current goal through its stated handoff; the manager owns PR queue admission and merge. A PR-ready goal closes when the reviewed PR is handed to the manager, even if it waits in the queue. After closeout, the manager assigns the next useful goal based on dependencies and available session capacity. A merged slice does not by itself close an unfinished roadmap stage.
 
 ## Design Q&A while the user is away
 
