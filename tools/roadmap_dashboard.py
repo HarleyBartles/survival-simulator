@@ -1,10 +1,11 @@
-"""Serve a small live dashboard derived from the v2 roadmap and plan checkboxes.
+"""Serve a roadmap dashboard from main plus the shared coordination board.
 
 Run from the repository root:
     python tools/roadmap_dashboard.py --serve
 
-The dashboard rescans the tracked Markdown sources for every page request. It
-does not keep an independent progress ledger or infer completion from logs.
+The dashboard rescans the tracked Markdown sources for every page request. The
+roadmap's work-slice register is the canonical sub-slice status; owner cards
+provide operational detail, not a second progress ledger.
 """
 
 from datetime import datetime
@@ -16,47 +17,23 @@ import os
 import re
 import subprocess
 import sys
+from urllib.parse import parse_qs, urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN_DIRECTORY = ROOT / ".agents" / "plans" / "version-two"
 ROADMAP = ROOT / "docs" / "v2" / "roadmap.md"
 COORDINATION = Path(os.environ.get("SURVIVAL_COORDINATION_ROOT", "Z:/_agent-scratch/survival-simulator/roadmap-coordination"))
-CHECKBOX = re.compile(r"(?m)^\s*-\s+\[([ xX])\]")
 TABLE_ROW = re.compile(r"^\|\s*(.*?)\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|$")
+SLICE_HEADERS = ("slice id", "stage", "sub-slice", "slice status", "current goal",
+                 "goal status", "assigned session", "owner card", "evidence",
+                 "blocker / clears when", "verified at (utc)")
+SLICE_STATUSES = {"todo", "active", "blocked", "handed off", "merged"}
+GOAL_STATUSES = {"unassigned", "assigned", "active", "blocked", "complete", "idle"}
 
 
-def task_counts(markdown):
-    states = CHECKBOX.findall(markdown)
-    return sum(state.lower() == "x" for state in states), len(states)
-
-
-def plan_records():
-    plans = []
-    for path in sorted(PLAN_DIRECTORY.glob("*.md")):
-        markdown = path.read_text(encoding="utf-8")
-        title_match = re.search(r"(?m)^#\s+(.+?)\s*$", markdown)
-        title = title_match.group(1) if title_match else path.stem
-        checked, total = task_counts(markdown)
-        if total and checked == total:
-            status = "complete"
-        elif checked:
-            status = "in progress"
-        else:
-            status = "todo"
-        plans.append({
-            "file": path.name,
-            "stage": path.stem.split("-", 1)[0].lstrip("0") or "0",
-            "title": title,
-            "checked": checked,
-            "total": total,
-            "status": status,
-        })
-    return plans
-
-
-def roadmap_records(markdown, plans):
-    """Use explicit roadmap status; old plan filenames are not stage identities."""
+def roadmap_records(markdown):
+    """Read explicit stage scope and status from the current-sequence table."""
     rows = []
     in_table = False
     for line in markdown.splitlines():
@@ -78,12 +55,103 @@ def roadmap_records(markdown, plans):
         status = next((value for value in ("active", "paused", "pending", "complete", "future")
                        if status_text.startswith(value)), "pending")
         rows.append({"stage": stage, "stage_id": stage_match.group(1), "scope": scope,
-                     "evidence": evidence, "status": status, "active_plan": None})
+                     "evidence": evidence, "status": status, "slices": []})
     return rows
 
 
+def work_slice_records(markdown, valid_stage_ids):
+    """Read the canonical sub-slice register; never infer progress from filenames."""
+    rows = []
+    errors = []
+    raw_rows = []
+    id_lines = {}
+    in_register = False
+    for line_number, line in enumerate(markdown.splitlines(), start=1):
+        if line.startswith("## "):
+            if in_register:
+                break
+            in_register = line.strip().lower() == "## work slice register"
+            continue
+        if not in_register or not line.strip().startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        lowered = tuple(cell.lower() for cell in cells)
+        if lowered == SLICE_HEADERS or all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
+            continue
+        slice_id = cells[0] if cells else ""
+        if slice_id:
+            id_lines.setdefault(slice_id.casefold(), {"id": slice_id, "lines": []})["lines"].append(line_number)
+        raw_rows.append((line_number, line, cells, slice_id.casefold()))
+        if len(cells) != len(SLICE_HEADERS):
+            errors.append({"line": line_number, "reason": f"expected {len(SLICE_HEADERS)} cells, found {len(cells)}",
+                           "raw": line})
+
+    duplicate_ids = {key for key, entry in id_lines.items() if len(entry["lines"]) > 1}
+    if duplicate_ids:
+        duplicates = "; ".join(
+            f"{id_lines[key]['id']} (lines {', '.join(str(line) for line in id_lines[key]['lines'])})"
+            for key in sorted(duplicate_ids)
+        )
+        errors.append({"line": "multiple", "reason": "duplicate slice IDs: " + duplicates,
+                       "raw": "Every row with a duplicate ID is excluded from dashboard counts and normal views."})
+
+    for line_number, line, cells, slice_id in raw_rows:
+        if slice_id in duplicate_ids or len(cells) != len(SLICE_HEADERS):
+            continue
+        row = dict(zip(SLICE_HEADERS, cells))
+        row["line number"] = line_number
+        missing = [key for key in ("slice id", "stage", "sub-slice", "slice status", "goal status")
+                   if not row[key]]
+        if missing:
+            errors.append({"line": line_number, "reason": f"missing required fields: {', '.join(missing)}",
+                           "raw": line})
+            continue
+        row["slice status"] = row["slice status"].lower()
+        row["goal status"] = row["goal status"].lower()
+        invalid = []
+        if row["slice status"] not in SLICE_STATUSES:
+            invalid.append(f"invalid slice status: {row['slice status']}")
+        if row["goal status"] not in GOAL_STATUSES:
+            invalid.append(f"invalid goal status: {row['goal status']}")
+        if row["stage"].casefold() != "cross-stage" and row["stage"] not in valid_stage_ids:
+            invalid.append(f"unknown stage: {row['stage']}")
+        if invalid:
+            errors.append({"line": line_number, "reason": "; ".join(invalid), "raw": line})
+            continue
+        rows.append(row)
+    return rows, errors
+
+
+def current_resource_snapshot(directory):
+    """Use the latest explicitly marked snapshot, not the first historical one."""
+    try:
+        lines = (directory / "resources.md").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return "Resource ledger unavailable. Verify ownership before acting."
+    starts = [index for index, line in enumerate(lines)
+              if line.startswith("## Current resource snapshot")]
+    if not starts:
+        return "Current resource snapshot missing. Verify ownership before acting."
+    start = starts[-1]
+    end = next((index for index in range(start + 1, len(lines))
+                if lines[index].startswith("## ")), len(lines))
+    return "\n".join(lines[start:end])
+
+
 def canonical_roadmap():
-    """Read the locally fetched main reference, independent of checkout branch."""
+    """Read fetched main, or the working tree when explicitly previewing a change."""
+    if os.environ.get("SURVIVAL_DASHBOARD_ROADMAP_SOURCE", "main").lower() == "checkout":
+        try:
+            revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT,
+                                      check=True, capture_output=True, text=True).stdout.strip()
+            status = subprocess.run(["git", "status", "--porcelain", "--", str(ROADMAP)], cwd=ROOT,
+                                    check=True, capture_output=True, text=True).stdout.strip()
+            working_tree = " with uncommitted roadmap changes" if status else ""
+            return ROADMAP.read_text(encoding="utf-8"), (
+                f"Local checkout preview at {revision}{working_tree}; not merged"
+            )
+        except (OSError, subprocess.CalledProcessError, UnicodeError) as error:
+            return None, f"Local checkout preview unavailable: {error}"
     try:
         revision = subprocess.run(["git", "rev-parse", "refs/remotes/origin/main"], cwd=ROOT,
                                   check=True, capture_output=True, text=True).stdout.strip()
@@ -101,22 +169,31 @@ def session_cards(directory):
         return None
     roster = directory / "current-sessions.txt"
     try:
-        current = {line.strip() for line in roster.read_text(encoding="utf-8").splitlines()
-                   if line.strip() and not line.lstrip().startswith("#")}
+        current = {}
+        for line in roster.read_text(encoding="utf-8").splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            cells = [cell.strip() for cell in line.split("|", 1)]
+            if len(cells) == 2 and cells[0] and cells[1]:
+                current[cells[1]] = cells[0]
+            else:
+                current[cells[0]] = "Session ID unavailable"
     except (OSError, UnicodeError):
-        current = set()
+        return None
+    if not current:
+        return []
     cards = []
     for path in sorted(sessions.glob("*.md")):
-        if current and path.name not in current:
+        if path.name not in current:
             continue
         try:
             body = path.read_text(encoding="utf-8")
             modified = datetime.fromtimestamp(path.stat().st_mtime).astimezone()
         except (OSError, UnicodeError):
-            cards.append({"name": path.stem, "modified": "unknown", "path": str(path),
+            cards.append({"session": current[path.name], "name": path.stem, "modified": "unknown", "path": str(path),
                           "body": "Unable to read this session card; verify with its owner."})
             continue
-        cards.append({"name": path.stem, "modified": modified.strftime("%Y-%m-%d %H:%M:%S %Z"),
+        cards.append({"session": current[path.name], "name": path.stem, "modified": modified.strftime("%Y-%m-%d %H:%M:%S %Z"),
                       "path": str(path), "body": body})
     return cards
 
@@ -182,87 +259,238 @@ def progress_bar(done, total, label):
             f'<span style="width:{value}%"></span></div>')
 
 
-def render_dashboard():
+def render_dashboard(view="stages"):
+    if view not in {"stages", "sessions"}:
+        view = "stages"
     roadmap_text, roadmap_source = canonical_roadmap()
     if roadmap_text is None:
         roadmap_text = ""
-    roadmap = roadmap_records(roadmap_text, [])
+    roadmap = roadmap_records(roadmap_text)
+    valid_stage_ids = {row["stage_id"] for row in roadmap}
+    slices, register_errors = work_slice_records(roadmap_text, valid_stage_ids)
+    for item in slices:
+        stage_id = re.search(r"\d+", item["stage"])
+        if stage_id:
+            target = next((row for row in roadmap if row["stage_id"] == stage_id.group()), None)
+            if target:
+                target["slices"].append(item)
+    cross_stage_slices = [item for item in slices
+                          if not re.search(r"\d+", item["stage"])]
     sessions = session_cards(COORDINATION)
     questions = design_question_table(design_questions(COORDINATION))
-    try:
-        resource_lines = (COORDINATION / "resources.md").read_text(encoding="utf-8").splitlines()
-        marker = "## Current resource snapshot"
-        if marker in resource_lines:
-            start = resource_lines.index(marker)
-            tail = next((index for index in range(start + 1, len(resource_lines))
-                         if resource_lines[index].startswith("## ")), len(resource_lines))
-            resources = "\n".join(resource_lines[start:tail])
-        else:
-            resources = "Current resource snapshot missing. Verify ownership before acting."
-    except (OSError, UnicodeError):
-        resources = "Resource ledger unavailable. Verify ownership before using a shared resource."
+    resources = current_resource_snapshot(COORDINATION)
     generated = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+    source_match = re.search(r"\b[0-9a-f]{40}\b", roadmap_source)
+    source_sha = source_match.group() if source_match else "unknown"
     stage_counts = {
         state: sum(row["status"] == state for row in roadmap)
         for state in ("complete", "active", "paused", "pending", "future")
     }
+    slice_counts = {state: sum(item["slice status"] == state for item in slices)
+                    for state in ("todo", "active", "blocked", "handed off", "merged")}
 
-    stage_cards = []
-    for row in roadmap:
-        active_note = (f'<small>Active plan: {escape(row["active_plan"])}</small>'
-                       if row["active_plan"] else "")
-        stage_cards.append(
-            f'<article class="stage-card"><div class="stage-head">'
-            f'<span class="stage-id">{escape(row["stage"])}</span>{badge(row["status"])}</div>'
-            f'<h3>{escape(row["scope"])}</h3>{active_note}'
-            f'<details><summary>Completion evidence</summary><p>{escape(row["evidence"])}</p></details>'
+    def slice_card(item):
+        owner = item["owner card"] or "No owner card recorded"
+        assigned_session = item["assigned session"] or "Unassigned"
+        goal = item["current goal"] or "No current session goal"
+        assignment_label = ("Current session" if item["goal status"] in {"assigned", "active", "blocked"}
+                            else "Session at handoff")
+        blocker = (f'<p class="blocker"><strong>Blocker / clears when:</strong> '
+                   f'{escape(item["blocker / clears when"])}</p>'
+                   if item["blocker / clears when"] else "")
+        evidence = item["evidence"] or "No acceptance evidence recorded."
+        return (
+            f'<article class="slice-card">'
+            f'<div class="slice-top"><code>{escape(item["slice id"])}</code>'
+            f'{badge(item["slice status"])}</div>'
+            f'<h4>{escape(item["sub-slice"])}</h4>'
+            f'<p class="slice-owner"><strong>Goal:</strong> {escape(goal)} · '
+            f'<strong>Goal state:</strong> {badge(item["goal status"])} · '
+            f'<strong>{assignment_label}:</strong> {escape(assigned_session)} · '
+            f'<strong>Owner card:</strong> {escape(owner)}</p>'
+            f'<p class="slice-evidence"><strong>Evidence:</strong> {escape(evidence)}</p>'
+            f'{blocker}<small>Last verified: {escape(item["verified at (utc)"] or "not recorded")}</small>'
             f'</article>'
         )
 
-    source_match = re.search(r"\b[0-9a-f]{40}\b", roadmap_source)
+    register_error_html = ""
+    if register_errors:
+        error_items = "".join(
+            f'<li><strong>Line {escape(str(error["line"]))}:</strong> {escape(error["reason"])}'
+            f'<pre>{escape(error["raw"])}</pre></li>'
+            for error in register_errors
+        )
+        register_error_html = (
+            '<aside class="register-errors" role="alert">'
+            '<h2>Work-slice register needs correction</h2>'
+            f'<p>{len(register_errors)} malformed or ambiguous row(s) are shown here and excluded from counts and normal views.</p>'
+            f'<ul>{error_items}</ul></aside>'
+        )
+
+    stage_cards = []
+    for row in roadmap:
+        child_slices = ("".join(slice_card(item) for item in row["slices"])
+                        if row["slices"] else
+                        '<p class="unknown">No sub-slices are recorded for this stage. '
+                        'That is unknown progress, not a completion claim.</p>')
+        stage_cards.append(
+            f'<article class="stage-card" id="stage-{escape(row["stage_id"])}"><div class="stage-head">'
+            f'<span class="stage-id">{escape(row["stage"])}</span>{badge(row["status"])}</div>'
+            f'<h3>{escape(row["scope"])}</h3>'
+            f'<div class="slice-list">{child_slices}</div>'
+            f'<details><summary>Roadmap scope and evidence</summary><p>{escape(row["evidence"])}</p></details>'
+            f'</article>'
+        )
+
     roadmap_link = (f'<a href="https://github.com/HarleyBartles/survival-simulator/blob/{source_match.group()}/docs/v2/roadmap.md">Open full roadmap, future work and history</a>'
-                    if source_match else "Full roadmap unavailable")
-    session_html = ("<p>Shared coordination board unavailable. Set SURVIVAL_COORDINATION_ROOT to its path.</p>"
-                    if sessions is None else "".join(
-                        f'<details><summary>{escape(c["name"])} (file updated {escape(c["modified"])})</summary>'
-                        f'<p>{escape(c["path"])}</p><pre style="white-space:pre-wrap">{escape(c["body"])}</pre></details>'
-                        for c in sessions))
+                    if source_match and roadmap_source.startswith("Fetched origin/main") else
+                    '<span class="note">This local preview is not merged; the integrated dashboard links to fetched origin/main.</span>')
+    if sessions is None:
+        session_html = '<p class="unknown">Active session roster unavailable. No owner mapping is inferred.</p>'
+    else:
+        session_html = ""
+        by_session = {card["session"]: card for card in sessions}
+        groups = {card["session"]: [] for card in sessions}
+        manager_goals = []
+        unassigned_goals = []
+        unrostered_goals = {}
+        owner_card_mismatches = {}
+        for item in slices:
+            if item["goal status"] == "unassigned":
+                unassigned_goals.append(item)
+                continue
+            if item["goal status"] not in {"assigned", "active", "blocked"}:
+                continue
+            session_name = item["assigned session"] or ""
+            if session_name == "Session Manager":
+                manager_goals.append(item)
+            elif not session_name:
+                unassigned_goals.append(item)
+            elif session_name in groups:
+                current_card = Path(by_session[session_name]["path"]).name.casefold()
+                declared_card = Path(item["owner card"].replace("\\", "/")).name.casefold()
+                if declared_card and declared_card == current_card:
+                    groups[session_name].append(item)
+                else:
+                    owner_card_mismatches.setdefault(session_name, []).append((item, current_card))
+            else:
+                unrostered_goals.setdefault(session_name, []).append(item)
+        for session_name in sorted(groups):
+            assigned = groups[session_name]
+            card = by_session.get(session_name)
+            if card is None:
+                session_html += (
+                    f'<article class="session-card"><h3>{escape(session_name)}</h3>'
+                    '<p class="unknown">Assigned session or owner card is not in the active roster.</p>'
+                    f'<div class="slice-list">{"".join(slice_card(item) for item in assigned)}</div></article>'
+                )
+                continue
+            owner_card = card["path"].split("\\")[-1].split("/")[-1]
+            assigned_cards = "".join(slice_card(item) for item in assigned)
+            if not assigned:
+                assigned_cards = '<p class="unknown">No roadmap slice is assigned to this session in the current register. Verify its live thread before assigning work.</p>'
+            session_html += (
+                f'<article class="session-card"><div class="session-head"><h3>{escape(session_name)}</h3>'
+                f'<small>Owner card {escape(owner_card)} · edited {escape(card["modified"])}. Edit time is not live activity.</small></div>'
+                f'<div class="slice-list">{assigned_cards}</div>'
+                f'<details><summary>Owner checkpoint and operational detail</summary>'
+                f'<p>{escape(card["path"])}</p><pre>{escape(card["body"])}</pre></details></article>'
+            )
+        if manager_goals:
+            session_html += (
+                '<article class="session-card"><div class="session-head">'
+                '<h3>Session Manager</h3><small>Current manager-owned goals</small></div>'
+                f'<div class="slice-list">{"".join(slice_card(item) for item in manager_goals)}</div>'
+                '</article>'
+            )
+        if unassigned_goals:
+            session_html += (
+                '<article class="session-card"><div class="session-head">'
+                '<h3>Unassigned work</h3><small>Current assigned, active or blocked goals without an owner</small></div>'
+                f'<div class="slice-list">{"".join(slice_card(item) for item in unassigned_goals)}</div>'
+                '</article>'
+            )
+        for session_name, assigned in sorted(unrostered_goals.items()):
+            session_html += (
+                f'<article class="session-card"><h3>{escape(session_name)}</h3>'
+                '<p class="unknown">Assigned, active or blocked work is not in the current roster; verify the owner mapping.</p>'
+                f'<div class="slice-list">{"".join(slice_card(item) for item in assigned)}</div></article>'
+            )
+        for session_name, mismatches in sorted(owner_card_mismatches.items()):
+            mismatch_cards = "".join(
+                f'<div class="mismatch-note">Not attached to {escape(session_name)}\'s current owner card. '
+                f'Declared card: {escape(item["owner card"] or "not recorded")}; roster card: {escape(current_card)}.</div>'
+                f'{slice_card(item)}'
+                for item, current_card in mismatches
+            )
+            session_html += (
+                '<article class="session-card"><div class="session-head">'
+                '<h3>Owner-card mismatches</h3><small>Active goals are withheld from the session card until the roadmap and roster agree.</small></div>'
+                f'<div class="slice-list">{mismatch_cards}</div></article>'
+            )
+        if not session_html:
+            session_html = '<p class="unknown">No assigned, active or blocked goals are recorded for the rostered sessions.</p>'
+    cross_stage_html = ("".join(slice_card(item) for item in cross_stage_slices)
+                        if cross_stage_slices else
+                        '<p class="unknown">No cross-stage work slices are recorded.</p>')
 
     return f'''<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="refresh" content="20">
+  <meta http-equiv="refresh" content="30">
   <title>Survival Simulator v2 roadmap</title>
   <style>
     :root {{ color-scheme: light; --ink:#18242d; --muted:#63717d; --line:#dce3e8;
-      --surface:#fff; --canvas:#f4f7f8; --blue:#2475a5; --green:#22856a; }}
+      --surface:#fff; --canvas:#f4f7f8; --blue:#2475a5; --green:#22856a; --amber:#886b16; --red:#a33838; }}
     * {{ box-sizing:border-box; }}
     body {{ margin:0; background:var(--canvas); color:var(--ink); font:15px/1.5 system-ui,sans-serif; }}
-    main {{ width:min(1120px,calc(100% - 32px)); margin:32px auto 64px; }}
-    header {{ display:flex; justify-content:space-between; align-items:end; gap:20px; margin-bottom:22px; }}
+    main {{ width:min(1320px,calc(100% - 32px)); margin:28px auto 64px; }}
+    header {{ display:flex; justify-content:space-between; align-items:end; gap:20px; margin-bottom:18px; }}
     h1 {{ margin:0; font-size:clamp(26px,4vw,38px); letter-spacing:-.03em; }}
     h2 {{ margin:0 0 14px; font-size:20px; }}
     h3 {{ font-size:15px; margin:10px 0; }}
+    h4 {{ font-size:14px; margin:8px 0 4px; }}
     p {{ color:var(--muted); }}
     .freshness {{ color:var(--muted); text-align:right; font-size:13px; }}
-    .cards {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; margin-bottom:26px; }}
-    .metric, .panel, .stage-card {{ background:var(--surface); border:1px solid var(--line); border-radius:12px; }}
-    .metric {{ padding:16px; }}
-    .metric strong {{ display:block; font-size:28px; line-height:1.15; }}
-    .metric span {{ color:var(--muted); font-size:13px; }}
-    .panel {{ padding:20px; margin:18px 0; }}
+    .panel, .stage-card, .session-card {{ background:var(--surface); border:1px solid var(--line); border-radius:12px; }}
+    .panel {{ padding:20px; margin:16px 0; }}
+    .hero {{ padding:14px 18px; margin:0 0 14px; background:#eaf2f7; border:1px solid #d3e2eb; border-radius:12px; }}
+    .hero p {{ margin:3px 0; font-size:13px; }}
+    .summary {{ display:flex; gap:8px; flex-wrap:wrap; margin:0 0 14px; }}
+    .summary span {{ background:var(--surface); border:1px solid var(--line); border-radius:8px; padding:7px 10px; font-size:12px; }}
     .panel-head {{ display:flex; justify-content:space-between; align-items:baseline; gap:12px; }}
     .panel-head p {{ margin:0; font-size:13px; }}
     .stage-grid {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }}
-    .stage-card {{ padding:15px; }}
+    .stage-card, .session-card {{ padding:15px; }}
     .stage-head {{ display:flex; align-items:center; justify-content:space-between; }}
     .stage-id {{ font-weight:700; color:var(--blue); }}
-    .stage-card small, td small {{ display:block; color:var(--muted); font-size:12px; }}
+    .slice-list {{ display:grid; gap:8px; margin-top:10px; }}
+    .slice-card {{ border:1px solid var(--line); border-left:4px solid #9aa8b2; border-radius:8px; padding:10px 12px; min-width:0; }}
+    .slice-card:has(.badge.active) {{ border-left-color:var(--blue); }}
+    .slice-card:has(.badge.blocked) {{ border-left-color:var(--red); }}
+    .slice-card:has(.badge.merged) {{ border-left-color:var(--green); }}
+    .slice-top, .session-head {{ display:flex; justify-content:space-between; align-items:center; gap:10px; }}
+    .slice-card p {{ margin:4px 0; font-size:12px; overflow-wrap:anywhere; }}
+    .slice-card small, .session-head small {{ display:block; color:var(--muted); font-size:11px; }}
+    .slice-owner {{ line-height:1.5; }}
+    .slice-evidence {{ color:var(--ink); }}
+    .blocker {{ color:var(--red); }}
+    .unknown {{ border:1px dashed var(--line); padding:10px; border-radius:8px; font-size:13px; }}
+    .mismatch-note {{ background:#fff4e5; border:1px solid #dcae5a; border-radius:8px; padding:8px 10px; font-size:12px; }}
+    .register-errors {{ background:#fff4e5; border:1px solid #dcae5a; border-radius:10px; padding:14px 18px; margin:14px 0; }}
+    .register-errors h2 {{ margin:0 0 8px; }}
+    .register-errors li {{ margin:8px 0; }}
+    .session-grid {{ display:grid; grid-template-columns:1fr; gap:12px; }}
+    .view-tabs {{ display:flex; gap:8px; margin:0 0 14px; }}
+    .view-tabs a {{ border:1px solid var(--line); background:var(--surface); border-radius:8px; padding:9px 14px; color:var(--ink); font:inherit; text-decoration:none; }}
+    .view-tabs a[aria-current="page"] {{ background:#174c6b; border-color:#174c6b; color:white; }}
+    .view-tabs a:focus-visible {{ outline:3px solid #edb849; outline-offset:2px; }}
     details {{ border-top:1px solid var(--line); margin-top:12px; padding-top:8px; }}
     summary {{ color:var(--muted); cursor:pointer; font-size:12px; }}
     details p {{ font-size:13px; margin:8px 0 0; }}
+    pre {{ white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.45 ui-monospace,monospace; color:#43515b; }}
     table {{ width:100%; border-collapse:collapse; }}
     th,td {{ border-bottom:1px solid var(--line); padding:10px 8px; text-align:left; vertical-align:middle; }}
     th {{ color:var(--muted); font-size:12px; font-weight:600; }}
@@ -277,31 +505,53 @@ def render_dashboard():
     .badge.in-progress,.badge.active {{ background:#e5f2fa; color:#175f89; }}
     .badge.todo,.badge.pending {{ background:#f4f0e5; color:#796018; }}
     .badge.future {{ background:#f0ebf6; color:#685085; }}
+    .badge.blocked {{ background:#fae9e8; color:#8a3030; }}
+    .badge.handed-off {{ background:#eeeafa; color:#5b4b83; }}
+    .badge.merged {{ background:#e4f4ed; color:#176849; }}
+    .badge.unknown {{ background:#edf1f4; color:#586773; }}
     .note {{ font-size:12px; color:var(--muted); margin:12px 0 0; }}
     @media(max-width:760px) {{
       header {{ align-items:start; flex-direction:column; }}
       .freshness {{ text-align:left; }}
-      .cards {{ grid-template-columns:repeat(2,minmax(0,1fr)); }}
       .stage-grid {{ grid-template-columns:1fr; }}
-      .panel {{ padding:14px; overflow-x:auto; }}
-      table {{ min-width:650px; }}
+      .panel {{ padding:14px; }}
+      .panel-head {{ align-items:start; flex-direction:column; }}
+      th,td {{ padding:8px 5px; }}
+      table {{ font-size:12px; }}
+      .slice-top, .session-head {{ align-items:flex-start; flex-direction:column; }}
     }}
   </style>
 </head>
 <body>
 <main>
   <header>
-    <div><p>Survival Simulator</p><h1>Calm-hotel roadmap</h1></div>
-    <div class="freshness">Source scan: {escape(generated)}<br>Roadmap: {escape(roadmap_source)}<br>Dashboard checkout: {escape(str(ROOT))}<br>Refreshes every 20 seconds</div>
+    <div><p>Survival Simulator · manager board</p><h1>Roadmap progress</h1></div>
+    <div class="freshness">Dashboard refreshed {escape(generated)}<br>Roadmap source: {escape(source_sha[:12] + " · " if source_match else "")}{escape(roadmap_source)}<br>Checkout: {escape(str(ROOT))}<br>Page refreshes every 30 seconds</div>
   </header>
-  <section class="panel">
-    <div class="panel-head"><h2>Roadmap stages</h2>
-      <p>{stage_counts['complete']} complete · {stage_counts['active']} active ·
-         {stage_counts['paused']} paused · {stage_counts['pending']} pending · {stage_counts['future']} future</p></div>
-    <div class="stage-grid">{''.join(stage_cards)}</div><p>{roadmap_link}</p>
+  <section class="hero">
+    <p><strong>Stage status:</strong> {stage_counts['complete']} complete · {stage_counts['active']} active · {stage_counts['paused']} paused · {stage_counts['pending']} pending · {stage_counts['future']} future</p>
+    <p><strong>Tracked sub-slices:</strong> {slice_counts['merged']} merged · {slice_counts['handed off']} handed off · {slice_counts['active']} active · {slice_counts['blocked']} blocked · {slice_counts['todo']} todo</p>
   </section>
-  <section class="panel"><div class="panel-head"><h2>Q&amp;A</h2><p>Unanswered design questions. After ten minutes without a reply, the recommendation is the working default until you change it.</p></div>{questions}</section>
-  <section class="panel"><div class="panel-head"><h2>Session handoffs</h2><p>Shared board: {escape(str(COORDINATION))}. File times show edits, not verified live status; read the owner card and verify before acting.</p></div>{session_html}<details><summary>Recent shared resource ledger</summary><pre style="white-space:pre-wrap">{escape(resources)}</pre></details></section>
+  <nav class="view-tabs" aria-label="Roadmap dashboard view">
+    <a id="tab-stages" href="/?view=stages" {'aria-current="page"' if view == "stages" else ""}>Stages</a>
+    <a id="tab-sessions" href="/?view=sessions" {'aria-current="page"' if view == "sessions" else ""}>Sessions</a>
+  </nav>
+  {register_error_html}
+  <section id="panel-stages" class="panel" aria-labelledby="tab-stages" {'hidden' if view != "stages" else ""}>
+    <div class="panel-head"><h2>Stages and sub-slices</h2><p>Slice status is recorded in the merged roadmap. A completed session handoff does not mean the roadmap slice is merged.</p></div>
+    <p class="note">Evidence and verification times are recorded owner claims unless explicitly marked as live-verified. Check the linked source before acting.</p>
+    <div class="stage-grid">{''.join(stage_cards)}</div>
+    <article class="stage-card"><div class="stage-head"><span class="stage-id">Cross-stage</span><span>Shared tooling</span></div><div class="slice-list">{cross_stage_html}</div></article>
+    <p>{roadmap_link}</p>
+  </section>
+  <section id="panel-sessions" class="panel" aria-labelledby="tab-sessions" {'hidden' if view != "sessions" else ""}>
+    <div class="panel-head"><h2>Session assignments</h2><p>Only assigned, active or blocked goals are grouped under current sessions. Historical handoffs remain in the stage view.</p></div>
+    <p class="note">Evidence and verification times are recorded owner claims unless explicitly marked as live-verified. Check the linked source before acting; card edit time is not live activity.</p>
+    <div class="session-grid">{session_html}</div>
+    <p class="note">Shared coordination board: {escape(str(COORDINATION))}</p>
+  </section>
+  <section class="panel"><div class="panel-head"><h2>Open design questions</h2><p>The recommendation becomes a revisable working default after the response window.</p></div>{questions}</section>
+  <section class="panel"><div class="panel-head"><h2>Current resource snapshot</h2><p>Owner-reported custody and exact cleanup triggers. Verify before acting.</p></div><pre>{escape(resources)}</pre></section>
 </main>
 </body>
 </html>'''
@@ -309,10 +559,12 @@ def render_dashboard():
 
 class DashboardHandler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path not in ("/", "/index.html"):
+        request = urlsplit(self.path)
+        if request.path not in ("/", "/index.html"):
             self.send_error(404)
             return
-        content = render_dashboard().encode("utf-8")
+        view = parse_qs(request.query).get("view", ["stages"])[0]
+        content = render_dashboard(view).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
