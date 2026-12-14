@@ -31,6 +31,12 @@ Next checkpoint: <measurable result and when to report it>
 
 When using the Codex thread message tool, pass `model: "gpt-6-luna"` and `thinking: "medium"` explicitly as tool arguments; Luna also supports `none`, `low`, `high`, `xhigh` and `max`, but coordination policy requires `medium`. The tool schema may list `minimal` generically, but Luna rejects it. Do not put these settings in the visible message body. If the tool rejects the pair, stop and report the exact error to the user; do not retry with `minimal` or silently fall back to another pair.
 
+## Bounded session goals
+
+Set one goal per achievable handoff, not one long-running goal for an entire roadmap stage. A goal can end with a current-main JIT that passed its owner's exact review, or a validated PR with a fresh owner-owned review ready for manager queue admission. The owner reports the exact artifact, base/head, review and validation evidence; the manager owns queue admission and merge. A PR-ready goal is complete at that handoff, even while the PR awaits its merge slot.
+
+When a dependency blocks the next slice, record the exact blocker, the event that clears it, the last verified checkpoint, and resource state on the owner card. If no useful non-overlapping task remains, end the turn and leave the session idle; do not poll, sleep-loop, or repeatedly ask the manager. The manager monitors the dependency and sends one resume prompt with the new evidence and base when it clears. If a useful independent task exists, the manager assigns it as a separate bounded goal. Temporary dependency waits are not a reason to mark an unfinished goal complete or to use a blocked/paused goal status as a substitute for parking.
+
 ## Checkpoints and closeout
 
 Record meaningful changes, stops, discovered blockers and exact resource custody on the owner card; update `resources.md` when acquiring or releasing a lease. State one measurable next checkpoint and what event ends the resource need. Avoid indefinite “preserve for future reference” claims: retain only evidence required by the active plan, and remove disposable run resources after result review/hand-off at the stated trigger. Keep links to existing evidence and exact run identities rather than copying private data. Do not infer completion from a missing process or an idle session.
