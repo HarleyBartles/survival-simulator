@@ -73,6 +73,7 @@ from world.provider_catalog import (DECISION_CLAIM_LEASE_SECONDS, DecisionProvid
 from world.engine import advance_to_next_boundary
 from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, EvidenceKind,
                              EvidencePredicate, EvidenceRecord, EvidenceSubjectKind,
+                             NoticeInterpretationBelief, NoticeInterpretationProjection,
                              RoomVisitExperienceOutcome)
 from world.map_layout import marker_grid_for
 from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, DecisionRequest, Evidence,
@@ -487,6 +488,146 @@ def _current_evidence_for_people(run, people, as_of):
         owner_code = person_codes[item.owner_id]
         known[owner_code].append(_evidence_record(owner_code, item))
     return known
+
+
+def _notice_interpretations_for_people(run, people, as_of):
+    """Project each guest's newest valid, source-linked notice interpretations."""
+    person_by_id = {person.pk: person for person in people}
+    projected = {person.code: [] for person in people}
+    older = {person.code: False for person in people}
+    if not person_by_id:
+        return {}
+
+    guest_ids = {person.pk for person in people if person.role == Person.Role.GUEST}
+    active_ids = set(guest_ids)
+    cursors = {}
+    while active_ids:
+        candidate_filter = Q()
+        for owner_id in sorted(active_ids):
+            cursor = cursors.get(owner_id)
+            owner_filter = Q(owner_id=owner_id)
+            if cursor is not None:
+                event_sequence, evidence_id = cursor
+                if event_sequence is None:
+                    owner_filter &= Q(event__sequence__isnull=True, id__lt=evidence_id)
+                else:
+                    owner_filter &= (Q(event__sequence__lt=event_sequence)
+                                     | Q(event__sequence=event_sequence, id__lt=evidence_id)
+                                     | Q(event__sequence__isnull=True))
+            candidate_filter |= owner_filter
+
+        page = list(Evidence.objects.filter(
+            candidate_filter, run=run, owner_id__in=active_ids,
+            predicate=EvidencePredicate.NOTICE_INTERPRETATION.value,
+            learned_at__lte=as_of,
+        ).annotate(owner_rank=Window(
+            expression=RowNumber(), partition_by=[F("owner_id")],
+            order_by=[F("event__sequence").desc(nulls_last=True), F("id").desc()],
+        )).filter(owner_rank__lte=30).select_related("owner", "event", "event__location")
+            .order_by("owner_id", F("event__sequence").desc(nulls_last=True), "-id"))
+        if not page:
+            break
+
+        candidate_post_sequences = set()
+        for evidence in page:
+            read_event = evidence.event
+            if read_event is None:
+                continue
+            sequence = read_event.payload.get("notice_event_sequence")
+            if type(sequence) is int and sequence > 0:
+                candidate_post_sequences.add(sequence)
+        posted_by_sequence = {
+            event.sequence: event
+            for event in WorldEvent.objects.filter(run=run, sequence__in=candidate_post_sequences)
+        }
+
+        rows_by_owner = {}
+        for evidence in page:
+            rows_by_owner.setdefault(evidence.owner_id, []).append(evidence)
+            cursors[evidence.owner_id] = (
+                evidence.event.sequence if evidence.event_id else None, evidence.pk,
+            )
+            person = person_by_id[evidence.owner_id]
+            belief = _validated_notice_interpretation(
+                run=run, person=person, evidence=evidence,
+                posted_by_sequence=posted_by_sequence, as_of=as_of,
+            )
+            if belief is None:
+                continue
+            owner_rows = projected[person.code]
+            if len(owner_rows) < 30:
+                owner_rows.append((evidence.pk, belief))
+            else:
+                older[person.code] = True
+                active_ids.discard(person.pk)
+
+        for owner_id in tuple(active_ids):
+            if len(rows_by_owner.get(owner_id, ())) < 30:
+                active_ids.discard(owner_id)
+
+    result = {}
+    for person in people:
+        beliefs = sorted(projected[person.code],
+                         key=lambda item: (item[1].read_event_sequence, item[0]), reverse=True)
+        result[person.code] = NoticeInterpretationProjection(
+            beliefs=[item[1] for item in beliefs],
+            has_older_interpretations=older[person.code],
+        )
+    return result
+
+
+def _validated_notice_interpretation(*, run, person, evidence, posted_by_sequence, as_of):
+    """Return a belief only when the complete same-owner notice/read chain validates."""
+    read_event = evidence.event
+    value = evidence.value
+    if (person.role != Person.Role.GUEST or evidence.run_id != run.pk or evidence.owner_id != person.pk
+            or evidence.subject_kind != EvidenceSubjectKind.EVENT.value
+            or evidence.kind != EvidenceKind.OBSERVED.value
+            or evidence.source != "notice_read_interpretation"
+            or evidence.learned_at > as_of or evidence.effective_at > as_of
+            or not isinstance(value, dict) or read_event is None
+            or read_event.run_id != run.pk or read_event.kind != NoticeEventName.READ.value
+            or read_event.simulation_time > as_of
+            or evidence.learned_at != read_event.simulation_time
+            or evidence.effective_at != read_event.simulation_time):
+        return None
+
+    payload = read_event.payload
+    sequence = payload.get("notice_event_sequence")
+    interpretation = payload.get("interpretation")
+    if (payload.get("board_id") != NOTICE_BOARD_ID or payload.get("reader_code") != person.code
+            or person.code not in read_event.actors or read_event.location is None
+            or read_event.location.code != "reception" or payload.get("failure") is not None
+            or type(sequence) is not int or sequence < 1
+            or evidence.subject_code != f"notice:{sequence}"
+            or not isinstance(payload.get("text"), str) or not payload["text"].strip()
+            or not isinstance(interpretation, dict) or not isinstance(value.get("best_understanding"), str)
+            or not value["best_understanding"].strip() or type(value.get("uncertainty")) not in (int, float)
+            or not 0 <= value["uncertainty"] <= 1
+            or value.get("text") != payload.get("text")
+            or value.get("best_understanding") != interpretation.get("best_understanding")
+            or value.get("uncertainty") != interpretation.get("uncertainty")
+            or not isinstance(interpretation.get("best_understanding"), str)
+            or not interpretation["best_understanding"].strip()
+            or type(interpretation.get("uncertainty")) not in (int, float)
+            or not 0 <= interpretation["uncertainty"] <= 1):
+        return None
+
+    posted = posted_by_sequence.get(sequence)
+    if (posted is None or posted.run_id != run.pk or posted.kind != NoticeEventName.POSTED.value
+            or posted.sequence >= read_event.sequence
+            or posted.payload.get("board_id") != NOTICE_BOARD_ID
+            or posted.payload.get("audience") != "guests"
+            or posted.payload.get("text") != payload.get("text")):
+        return None
+    return NoticeInterpretationBelief(
+        notice_event_sequence=posted.sequence,
+        read_event_sequence=read_event.sequence,
+        best_understanding=value["best_understanding"],
+        uncertainty=value["uncertainty"],
+        learned_at=evidence.learned_at,
+        effective_at=evidence.effective_at,
+    )
 
 
 def _evidence_record(owner_code, item):
@@ -1564,6 +1705,9 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
     understanding_evidence_by_person = _current_evidence_for_people(
         run, [item[0] for item in candidate_contexts], run.simulation_time,
     )
+    notice_interpretations_by_person = _notice_interpretations_for_people(
+        run, [item[0] for item in candidate_contexts], run.simulation_time,
+    )
     candidates = [(person, build_packet(
         request_id, run.simulation_time, state,
         [_location_state(location) for location in visible_locations], knowledge_by_person[person.code],
@@ -1587,6 +1731,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         staff_room_coallocation_enabled=bool(run.staff_room_count),
         staff_room_time_sharing_enabled=run.staff_room_time_sharing_enabled,
         staff_room_time_sharing=time_sharing_by_owner.get(person.pk, []),
+        notice_interpretations=notice_interpretations_by_person[person.code].model_dump(mode="json"),
         notice_read_reason=notice_read_reason,
         run_seed=run.seed,
         meal_slot_capacity=run.meal_slot_capacity,
@@ -5977,7 +6122,7 @@ def advance_run(run):
                 Evidence.objects.create(
                     run=current_run, owner=reader, subject_kind=EvidenceSubjectKind.EVENT.value,
                     subject_code=(f"notice:{notice_event.sequence}" if notice_event else "empty-board"),
-                    predicate="notice_interpretation",
+                    predicate=EvidencePredicate.NOTICE_INTERPRETATION.value,
                     value={"text": read["text"], **interpretation},
                     kind=EvidenceKind.OBSERVED.value, source="notice_read_interpretation",
                     learned_at=item["time"], effective_at=item["time"], event=read_event,

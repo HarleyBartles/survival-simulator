@@ -4,7 +4,7 @@ from enum import StrEnum
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
 
 class EvidenceKind(StrEnum):
@@ -32,6 +32,7 @@ class EvidencePredicate(StrEnum):
     PARTY_MEAL_PLAN_CANCELLATION = "party_meal_plan_cancellation"
     STAFF_ACCOMMODATION_POLICY = "staff_accommodation_policy"
     STAFF_ACCOMMODATION_OUTCOME = "staff_accommodation_outcome"
+    NOTICE_INTERPRETATION = "notice_interpretation"
 
 
 class ActivityExperienceOutcome(StrEnum):
@@ -120,6 +121,20 @@ class KnownUnderstanding(KnowledgeModel):
     status: UnderstandingStatus
     value: StrictStr | None = None
     evidence: list[EvidenceCitation] = Field(min_length=1, max_length=30)
+
+
+class NoticeInterpretationBelief(KnowledgeModel):
+    notice_event_sequence: StrictInt = Field(ge=1)
+    read_event_sequence: StrictInt = Field(ge=1)
+    best_understanding: StrictStr = Field(min_length=1)
+    uncertainty: StrictInt | StrictFloat = Field(ge=0, le=1)
+    learned_at: StrictInt = Field(ge=0)
+    effective_at: StrictInt = Field(ge=0)
+
+
+class NoticeInterpretationProjection(KnowledgeModel):
+    beliefs: list[NoticeInterpretationBelief] = Field(default_factory=list, max_length=30)
+    has_older_interpretations: StrictBool = False
 
 
 class EvidenceRecord(KnownEvidence):

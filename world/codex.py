@@ -6,7 +6,8 @@ from typing import Annotated, Literal
 from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator,
                       model_validator)
 
-from world.knowledge import EvidencePredicate, KnownEvidence, KnownUnderstanding
+from world.knowledge import (EvidencePredicate, KnownEvidence, KnownUnderstanding,
+                             NoticeInterpretationProjection)
 from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      MEAL_SLOT_CAPACITY_VALUES, MEAL_WINDOWS, SECONDS_PER_DAY)
 
@@ -820,6 +821,7 @@ CODEX = {
     "activity_outcome_value": "A JSON object with activity_code, outcome (completed, failed, or interrupted), and target_location_code; reason_code is included only when the source event identifies a reason the owner experienced. A meal-seat patience expiry also includes the elapsed wait in wait_duration_seconds and the originating service_window_code.",
     "sleep": "A guest activity in the guest's assigned bedroom that lasts a seeded 6-9 simulated hours, restores fatigue at 0.072 per hour, and is not interrupted by ordinary need thresholds.",
     "staff_accommodation_outcome": "This staff member's own reception offer response and resulting room availability or exclusive run-long bedroom allocation.",
+    "notice_interpretation": "This guest's own source-linked understanding of a posted notice after an explicit read; it records an uncertain interpretation, not verified notice truth.",
     "meal_seat_patience_expired": "This person's bounded wait for a meal seat ended before a seat opened. The wait did not create a meal order or satisfy hunger; its duration and service window come from the source event.",
     "room_visit_request": "A time-bounded housekeeping request to enter a named guest room for a stated purpose; it is delivered only to its requester and each actual occupant and does not imply permission or establish occupancy.",
     "room_visit_response": "This person's private allow, refuse, or ignore choice for a delivered room-entry request; silence or an unanswered timeout is not a response and reveals no other occupant's choice.",
@@ -1850,6 +1852,7 @@ class DecisionPacket(TypedModel):
     setting_definitions: dict[SettingName, SettingDefinition] = Field(default_factory=dict)
     known_evidence: list[KnownEvidence] = Field(max_length=30)
     known_understanding: list[KnownUnderstanding] = Field(default_factory=list, max_length=30)
+    notice_interpretations: NoticeInterpretationProjection = Field(default_factory=NoticeInterpretationProjection)
     staff_work_definitions: dict[StaffWorkName, StaffWorkDefinition] = Field(default_factory=dict)
     room_visit_requests: list[RoomVisitPrompt] = Field(default_factory=list, max_length=255)
     room_visit_access: list[RoomVisitAccessPrompt] = Field(default_factory=list, max_length=255)

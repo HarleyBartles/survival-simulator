@@ -243,6 +243,16 @@ class DecisionProviderTests(SimpleTestCase):
 
         self.assertEqual(typed.contract_version, PREVIOUS_CONTRACT_VERSION)
 
+    def test_saved_packet_without_notice_projection_defaults_to_empty(self):
+        raw = task_packet().model_dump(mode="json")
+        raw.pop("notice_interpretations")
+        raw["contract_version"] = MIN_SUPPORTED_CONTRACT_VERSION
+
+        typed = DecisionPacket.model_validate(raw)
+
+        self.assertEqual(typed.notice_interpretations.beliefs, [])
+        self.assertFalse(typed.notice_interpretations.has_older_interpretations)
+
     def test_meal_wait_criteria_explain_patience_scale_and_bounded_wait_policy(self):
         typed = meal_seat_wait_packet()
 

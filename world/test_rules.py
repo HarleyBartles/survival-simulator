@@ -348,6 +348,29 @@ class EvidencePredicateVocabularyTests(SimpleTestCase):
                 self.assertTrue(CODEX[predicate.value].strip())
 
 
+class NoticeInterpretationOptionIsolationTests(SimpleTestCase):
+    def test_notice_projection_reaches_packet_without_changing_eligible_options(self):
+        person = guest()
+        locations = hotel_locations()
+        empty_packet = freeze_packet(
+            "same-request", 64_800, person, locations, [],
+            reachable_location_codes={item["id"] for item in locations},
+            notice_interpretations={"beliefs": [], "has_older_interpretations": False},
+        )
+        populated_packet = freeze_packet(
+            "same-request", 64_800, person, locations, [],
+            reachable_location_codes={item["id"] for item in locations},
+            notice_interpretations={"beliefs": [{
+                "notice_event_sequence": 11, "read_event_sequence": 12,
+                "best_understanding": "Breakfast is unavailable.", "uncertainty": 0.2,
+                "learned_at": 64_700, "effective_at": 64_700,
+            }], "has_older_interpretations": False},
+        )
+
+        self.assertEqual(len(populated_packet.notice_interpretations.beliefs), 1)
+        self.assertEqual(populated_packet.options, empty_packet.options)
+
+
 class PersonalUnderstandingTests(SimpleTestCase):
     def test_same_status_from_multiple_sources_is_one_consistent_claim(self):
         claims = project_understanding("guest-1", [
