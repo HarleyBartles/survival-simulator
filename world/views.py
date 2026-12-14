@@ -111,12 +111,16 @@ def scenario_configuration(request):
              "label": "Management coverage - control", "default": False,
              "person_count": 112, "guest_count": 100, "staff_count": 12,
              "staff_room_count_options": [0, 6],
+             "staff_room_time_sharing_supported": True,
+             "default_staff_room_time_sharing_enabled": False,
              "experimental": False,
              "schedule": "Manager 06:00-18:00; deputy 18:00-06:00"},
             {"code": MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO,
              "label": "Management coverage - experimental shifts", "default": False,
              "person_count": 112, "guest_count": 100, "staff_count": 12,
              "staff_room_count_options": [0, 6],
+             "staff_room_time_sharing_supported": True,
+             "default_staff_room_time_sharing_enabled": False,
              "experimental": True,
              "schedule": "Manager 08:00-20:00; deputy 20:00-08:00"},
         ],
@@ -126,6 +130,7 @@ def scenario_configuration(request):
         "default_meal_preparation_seconds": DEFAULT_MEAL_PREPARATION_SECONDS,
         "default_staff_room_offer_response_seconds": DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
         "default_staff_room_count": 0,
+        "default_staff_room_time_sharing_enabled": False,
         "default_restaurant_table_capacities": DEFAULT_RESTAURANT_TABLE_CAPACITIES,
     })
 
@@ -143,6 +148,7 @@ def run_list(request):
                                        "observation_end_seconds": item.observation_end_seconds,
                                        "staff_room_offer_response_seconds": item.staff_room_offer_response_seconds,
                                        "staff_room_count": item.staff_room_count,
+                                       "staff_room_time_sharing_enabled": item.staff_room_time_sharing_enabled,
                                        "restaurant_table_capacities": list(item.restaurant_tables.order_by(
                                            "code").values_list("seat_capacity", flat=True))}
                               for item in Run.objects.order_by("-id")[:50]]})
@@ -162,6 +168,7 @@ def run_list(request):
         table_definitions = restaurant_table_definitions(restaurant_table_capacities)
         restaurant_table_capacities = [table.seat_capacity for table in table_definitions]
         seed = body.get("seed")
+        staff_room_time_sharing_enabled = body.get("staff_room_time_sharing_enabled", False)
         if not isinstance(provider, str) or provider not in {code.value for code in DECISION_PROVIDER_CATALOG}:
             raise DecisionError("invalid_provider", "Provider must be selected from the decision provider catalog")
         if not isinstance(scenario, str) or scenario not in SCENARIO_NAMES:
@@ -172,6 +179,13 @@ def run_list(request):
                 or (seed is not None and type(seed) is not int)):
             raise ValueError("person count, meal settings, offer response duration and any supplied seed "
                              "must be integers")
+        if type(staff_room_time_sharing_enabled) is not bool:
+            raise ValueError("staff_room_time_sharing_enabled must be a boolean")
+        if staff_room_time_sharing_enabled and (
+                scenario not in {MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
+                                 MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO}
+                or body.get("staff_room_count", 0) != 6):
+            raise ValueError("staff room time-sharing requires a six-room management coverage scenario")
         if not MINIMUM_PERSON_COUNT <= person_count <= MAX_SUPPORTED_PERSON_COUNT:
             raise ValueError(
                 f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_SUPPORTED_PERSON_COUNT}"
@@ -188,7 +202,8 @@ def run_list(request):
                          schedule=body.get("schedule"),
                          observation_end_seconds=body.get("observation_end_seconds"),
                          staff_room_offer_response_seconds=staff_room_offer_response_seconds,
-                         staff_room_count=body.get("staff_room_count", 0))
+                         staff_room_count=body.get("staff_room_count", 0),
+                         staff_room_time_sharing_enabled=staff_room_time_sharing_enabled)
         return JsonResponse(serialize_run(run), status=201)
     except (DecisionError, ValueError, DatabaseError) as error:
         return _error(error)

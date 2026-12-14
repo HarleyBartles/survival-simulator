@@ -6,6 +6,7 @@ import { buildRunCreationRequest, scenarioPopulationForDisplay } from './scenari
 const ordinary = { code: 'storm_hotel', person_count: null }
 const experimental = {
   code: 'management_coverage_experimental', person_count: 112,
+  staff_room_count_options: [0, 6], staff_room_time_sharing_supported: true,
 }
 
 test('coverage population is displayed as fixed without changing the ordinary selection', () => {
@@ -48,4 +49,17 @@ test('ordinary scenario creation keeps its selected population', () => {
 
   assert.equal(request.scenario, 'storm_hotel')
   assert.equal(request.person_count, 12)
+})
+
+test('time sharing is an explicit default-off coverage-run setting', () => {
+  const base = {
+    provider: 'scripted', scenarioCode: experimental.code, personCount: 112,
+    scenarioDefinition: experimental, mealSlotCapacity: 4,
+    mealPreparationSeconds: 900, staffRoomCount: 6, seed: '',
+  }
+  assert.equal(buildRunCreationRequest(base).staff_room_time_sharing_enabled, false)
+  assert.equal(buildRunCreationRequest({ ...base, staffRoomTimeSharingEnabled: true })
+    .staff_room_time_sharing_enabled, true)
+  assert.equal(buildRunCreationRequest({ ...base, staffRoomCount: 0, staffRoomTimeSharingEnabled: true })
+    .staff_room_time_sharing_enabled, undefined)
 })

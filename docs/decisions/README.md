@@ -52,8 +52,9 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0042](0042-exclusive-staff-room-allocation-and-sleep.md) | Allocate exclusive staff rooms through informed reception requests and allow off-duty sleep | Accepted; amended by 0045; amends 0035 and 0036; records passive finite offer expiry |
 | [0043](0043-per-run-schedules-and-observation-windows.md) | Persist per-run schedules and observation windows | Accepted; amends 0003 |
 | [0044](0044-voluntary-staff-room-release.md) | Let staff voluntarily release an exclusive room they no longer need | Accepted; amends 0042 |
-| [0045](0045-consent-based-staff-room-coallocation.md) | Add consent-based co-allocation of staff sleeping rooms | Accepted; amends 0042 |
+| [0045](0045-consent-based-staff-room-coallocation.md) | Add consent-based co-allocation of staff sleeping rooms | Accepted; amended by 0047; amends 0042 |
 | [0046](0046-owner-scoped-board-candidate-opportunities.md) | Persist owner-scoped board candidate opportunities separately from evidence | Accepted |
+| [0047](0047-temporary-staff-room-time-sharing.md) | Transfer temporary staff sleeping-place grants by explicit handover | Accepted; amends 0045 |
 
 ## Writing and changing decisions
 

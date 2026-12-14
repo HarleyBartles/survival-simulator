@@ -11,9 +11,9 @@ from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIO
                                      MEAL_SLOT_CAPACITY_VALUES, MEAL_WINDOWS, SECONDS_PER_DAY)
 
 
-PREVIOUS_CONTRACT_VERSION = 35
-MIN_SUPPORTED_CONTRACT_VERSION = 35
-CONTRACT_VERSION = 36
+PREVIOUS_CONTRACT_VERSION = 36
+MIN_SUPPORTED_CONTRACT_VERSION = 36
+CONTRACT_VERSION = 37
 CONTRACT_ID = "hotel-person-decision"
 
 DEFAULT_MEAL_SLOT_CAPACITY = 4
@@ -180,6 +180,7 @@ class NoticeEventName(StrEnum):
 class ReceptionQuestionName(StrEnum):
     ROAD_STATUS = "road_status"
     STAFF_ACCOMMODATION = "staff_accommodation"
+    STAFF_ROOM_TIME_SHARING = "staff_room_time_sharing"
 
 
 class StaffRoomOfferActionName(StrEnum):
@@ -223,6 +224,7 @@ class StaffAccommodationEventName(StrEnum):
     ROOM_UNAVAILABLE = "staff_room_offer_unavailable"
     ROOM_EXPIRED = "staff_room_offer_expired"
     ROOM_RELEASED = "staff_room_released"
+    ROOM_TRANSFERRED = "staff_room_allocation_transferred"
 
 
 class StaffWorkCreationModeName(StrEnum):
@@ -1719,6 +1721,22 @@ class StaffRoomCoallocationOutcome(TypedModel):
     sleeping_entitlements: StrictInt | None = Field(default=None, ge=1)
 
 
+class StaffRoomTimeSharingContext(TypedModel):
+    request_id: StrictStr
+    owner_id: StrictStr
+    phase: Literal["holder_consent", "requester_consent", "holder_handover",
+                   "holder_waiting", "requester_waiting", "requester_handover",
+                   "successor_release"]
+    interval_start_at: StrictInt = Field(ge=0)
+    interval_end_at: StrictInt = Field(gt=0)
+    response_deadline_at: StrictInt | None = Field(default=None, gt=0)
+    generation: StrictInt = Field(ge=0, strict=True)
+    allocation_event_sequence: StrictInt = Field(gt=0, strict=True)
+    requester_name: StrictStr | None = None
+    room_code: StrictStr | None = None
+    sleeping_place_ordinal: StrictInt | None = Field(default=None, gt=0)
+
+
 class StaffRoomOfferOption(TypedModel):
     id: str
     kind: Literal["staff_room_offer"]
@@ -1747,6 +1765,32 @@ class StaffRoomCoallocationOption(TypedModel):
     action: Literal["accept", "decline"]
     reason: str
     label: str
+    estimated_duration_seconds: Literal[0] = 0
+
+
+class StaffRoomTimeSharingOption(TypedModel):
+    id: StrictStr
+    kind: Literal["staff_room_time_sharing"]
+    request_id: StrictStr
+    action: Literal["holder_accept", "holder_decline", "requester_accept", "requester_decline",
+                    "cancel", "handover", "release"]
+    sleeping_place_generation: StrictInt = Field(ge=0, strict=True)
+    allocation_event_sequence: StrictInt = Field(gt=0, strict=True)
+    reason: StrictStr
+    label: StrictStr
+    estimated_duration_seconds: Literal[0] = 0
+
+
+class StaffRoomTimeSharingRequestOption(TypedModel):
+    id: StrictStr
+    kind: Literal["staff_room_time_sharing_request"]
+    target_location_id: Literal["reception"] = "reception"
+    target_location_name: StrictStr
+    interval_start_at: StrictInt = Field(ge=0)
+    interval_end_at: StrictInt = Field(gt=0)
+    interrupts_activity: "ActivityInterruptionContext | None" = None
+    reason: StrictStr
+    label: StrictStr
     estimated_duration_seconds: Literal[0] = 0
 
 
@@ -1792,6 +1836,7 @@ class DecisionPacket(TypedModel):
     staff_room_offer: StaffRoomOfferContext | None = None
     staff_room_coallocation: StaffRoomCoallocationContext | None = None
     staff_room_coallocation_outcomes: list[StaffRoomCoallocationOutcome] = Field(default_factory=list)
+    staff_room_time_sharing: list[StaffRoomTimeSharingContext] = Field(default_factory=list)
     direct_reports: list[StaffDirectReportContext] = Field(default_factory=list, max_length=20)
     pressure_definitions: dict[PressureName, PressureDefinition]
     pressure_deferral_policy: PressureDeferralPolicy
@@ -1814,7 +1859,8 @@ class DecisionPacket(TypedModel):
                   PartyMealProposalOption | PartyMealResponseOption | PartyMealCancellationOption |
                   ReceptionInquiryOption | ReceptionServiceWaitOption | StaffRoomOfferOption |
                   StaffRoomReleaseOption | StaffRoomCoallocationOption |
-                  StaffAccommodationRequestOption] = Field(
+                  StaffAccommodationRequestOption | StaffRoomTimeSharingOption |
+                  StaffRoomTimeSharingRequestOption] = Field(
         min_length=1, max_length=255,
     )
 
@@ -1920,6 +1966,18 @@ class DecisionPacket(TypedModel):
                     raise ValueError("staff accommodation request must match this person's fatigue, duty, room, "
                                      "policy knowledge and current activity")
                 continue
+            if isinstance(option, StaffRoomTimeSharingRequestOption):
+                if (self.person.role != "staff" or self.person.staff_profile is None
+                        or self.person.staff_profile.duty_state != StaffDutyStateName.OFF_SHIFT
+                        or self.person.personal_room_code is not None
+                        or self.person.needs.get(PressureName.FATIGUE.value, 0)
+                        < self.pressure_definitions[PressureName.FATIGUE].offers_at
+                        or option.interval_start_at != self.simulation_time
+                        or option.interval_end_at != next_staff_shift_start(
+                            self.person.staff_profile.schedule_code, self.simulation_time)
+                        or option.interrupts_activity != expected_interruption):
+                    raise ValueError("time-sharing request must match this person's off-duty interval and eligibility")
+                continue
             if isinstance(option, StaffRoomOfferOption):
                 context = self.staff_room_offer
                 if (self.person.role != "staff" or context is None
@@ -1946,6 +2004,12 @@ class DecisionPacket(TypedModel):
                         or context.owner_id != self.person.id
                         or option.request_id != context.request_id):
                     raise ValueError("co-allocation response must match this holder's proposal")
+                continue
+            if isinstance(option, StaffRoomTimeSharingOption):
+                if (self.person.role != "staff" or not any(
+                        context.owner_id == self.person.id and context.request_id == option.request_id
+                        for context in self.staff_room_time_sharing)):
+                    raise ValueError("time-sharing action must match this person's private relay")
                 continue
             if isinstance(option, StaffWorkOption):
                 definition = self.staff_work_definitions.get(option.task_code)

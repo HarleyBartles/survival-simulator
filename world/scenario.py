@@ -23,7 +23,7 @@ from world.codex import (ActivityName, DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT
                          STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS, StaffWorkStatusName,
                          StaffWorkTargetScopeName, staff_duty_context)
 from world.models import (Connection, Evidence, Location, MealCookSlot, Person, RestaurantTable,
-                          Run, StaffTask, WorldEvent)
+                          Run, StaffRoomSleepingPlace, StaffTask, WorldEvent)
 from world.meal_capacity import (normalize_meal_preparation_seconds,
                                  normalize_meal_slot_capacity, seeded_cooking_skill)
 from world.map_layout import doorway_between, grid_capacity
@@ -273,7 +273,8 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                            restaurant_table_capacities=DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                            scenario=STORM_HOTEL_SCENARIO, schedule=None,
                            observation_end_seconds=None, staff_room_count=0,
-                           staff_room_offer_response_seconds=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS):
+                           staff_room_offer_response_seconds=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
+                           staff_room_time_sharing_enabled=False):
     if not isinstance(scenario, str) or scenario not in SCENARIO_NAMES:
         raise ValueError("scenario must be one of the supported storm-hotel variants")
     roster = staff_roster_for_scenario(scenario)
@@ -283,6 +284,11 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
         raise ValueError("staff_room_count must be 0 or 6")
     if staff_room_count and scenario not in MANAGEMENT_COVERAGE_SCENARIOS:
         raise ValueError("staff_room_count=6 requires a management coverage scenario")
+    if type(staff_room_time_sharing_enabled) is not bool:
+        raise ValueError("staff_room_time_sharing_enabled must be a boolean")
+    if staff_room_time_sharing_enabled and (
+            staff_room_count != 6 or scenario not in MANAGEMENT_COVERAGE_SCENARIOS):
+        raise ValueError("staff room time-sharing requires a six-room management coverage scenario")
     if seed is None:
         seed = secrets.randbits(31)
     if type(seed) is not int or not 0 <= seed < 2**31:
@@ -313,6 +319,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                              schedule=resolved_schedule.model_dump(mode="json"),
                              observation_end_seconds=observation_end_seconds,
                              staff_room_count=staff_room_count,
+                             staff_room_time_sharing_enabled=staff_room_time_sharing_enabled,
                              staff_room_offer_response_seconds=staff_room_offer_response_seconds,
                              simulation_time=START_TIME,
                              bootstrap_ruleset=BOOTSTRAP_RULESET_ID)
@@ -482,6 +489,13 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                 access_roles=["staff"], known_to_roles=["staff"], setting="private",
             )
             edges.append((code, corridor, 30))
+
+    if staff_room_time_sharing_enabled:
+        StaffRoomSleepingPlace.objects.bulk_create([
+            StaffRoomSleepingPlace(run=run, room=room, ordinal=ordinal)
+            for room in Location.objects.filter(run=run, designated_staff_bedroom=True).order_by("code")
+            for ordinal in range(1, (room.sleeping_capacity or 0) + 1)
+        ])
 
     if any(location.occupant_capacity > grid_capacity(location.map_geometry)
            for location in locations.values()):

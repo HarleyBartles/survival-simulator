@@ -10,6 +10,7 @@ export function buildRunCreationRequest({
   mealSlotCapacity,
   mealPreparationSeconds,
   staffRoomCount = 0,
+  staffRoomTimeSharingEnabled = false,
   seed,
 }) {
   const request = {
@@ -21,6 +22,9 @@ export function buildRunCreationRequest({
   }
   if (scenarioDefinition?.staff_room_count_options?.includes(staffRoomCount) && staffRoomCount > 0) {
     request.staff_room_count = staffRoomCount
+  }
+  if (scenarioDefinition?.staff_room_time_sharing_supported && staffRoomCount === 6) {
+    request.staff_room_time_sharing_enabled = staffRoomTimeSharingEnabled === true
   }
   if (seed !== '') request.seed = Number(seed)
   return request
