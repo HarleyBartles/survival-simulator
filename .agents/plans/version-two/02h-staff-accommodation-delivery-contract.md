@@ -1,7 +1,7 @@
 # Stage 2 JIT: Staff accommodation request delivery contract
 
 **Roadmap:** Stage 2, staff, rooms and hotel services.
-**Status:** Design and interface gate only, based on `main@a8617bfbf6845c45ce3a8d5e49502bc857f5c8b6`. No runtime, schema, migration, ADR, test, run, database, provider, or shared-document change is authorized by this plan. Any implementation requires a separate refreshed and independently reviewed JIT.
+**Status:** Design and interface gate only, based on `main@fe03abc923f9af8c229d7107935f91aef62135dd`. No runtime, schema, migration, ADR, test, run, database, provider, or shared-document change is authorized by this plan. Any implementation requires a separate refreshed and independently reviewed JIT.
 **Goal:** Define a private, attributable, non-waking way to deliver a staff room-sharing proposal to every current allocation holder without teaching the requester hidden room, holder, or occupancy facts.
 **Governing sources:** [Stage 2 roadmap](../../../docs/v2/roadmap.md), [feature map](../../../docs/v2/feature-map.md), [simulation invariants](../../../docs/v2/simulation-invariants.md), [Stage 2 accommodation design](../../../docs/v2/hotel-accommodation-sleep-and-coverage.md), [ADR-0042](../../../docs/decisions/0042-exclusive-staff-room-allocation-and-sleep.md), [ADR-0044](../../../docs/decisions/0044-voluntary-staff-room-release.md), [ADR-0009](../../../docs/decisions/0009-separate-room-knowledge-and-entry-permission.md), and [ADR-0023](../../../docs/decisions/0023-persist-scoped-room-visit-requests.md).
 
