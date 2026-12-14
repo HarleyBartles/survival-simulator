@@ -55,21 +55,20 @@ The standard single-checkout setup below is unchanged. The generic Marketplace w
 
 ### Linked worktrees
 
-From a newly created linked worktree, the repo-owned setup can also be run directly:
+From a newly created linked worktree, run one command to install dependencies and prepare its private environment and database:
 
 ```powershell
-python tools/run.py install-deps --apply
-python tools/run.py worktree-setup --apply
+python tools/run.py worktree-bootstrap --apply
 ```
 
-Setup generates a fresh Django secret and database passwords, leaves all hosted-provider keys blank, chooses loopback ports for MySQL, Django and Vite, starts only that worktree's Compose database, and applies migrations. Read the generated `.env` for `DJANGO_PORT` and `VITE_PORT`; Django can be started with:
+Setup generates a fresh Django secret and database passwords, leaves all hosted-provider keys blank, chooses loopback ports for MySQL, Django and Vite, starts only that worktree's Compose database, and applies migrations. `worktree-python` uses the registered worktree's Python 3.12 environment and generated `.env`; use it for Django commands:
 
 ```powershell
 $djangoPort = (Select-String '^DJANGO_PORT=' .env).Line.Split('=')[1]
-.\.venv\Scripts\python.exe manage.py runserver "127.0.0.1:$djangoPort"
+python tools/run.py worktree-python -- manage.py runserver "127.0.0.1:$djangoPort"
 ```
 
-Then run `npm run dev` from `frontend/`; Vite reads the repository `.env` for its port and API proxy. To inspect and then remove only the verified Compose resources for this registered worktree:
+Then run `npm run dev` from `frontend/`; Vite reads the repository `.env` for its port and API proxy. Use `worktree-python -- manage.py test ...` for Django tests. To inspect and then remove only the verified Compose resources for this registered worktree:
 
 ```powershell
 python tools/run.py worktree-remove --check --worktree-root (Get-Location).Path

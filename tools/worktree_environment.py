@@ -637,6 +637,67 @@ def install_dependencies(root: Path) -> None:
     print("Installed dependencies in this worktree's .venv and frontend/node_modules")
 
 
+def bootstrap_worktree(root: Path) -> None:
+    """Provision dependencies and the isolated local environment in the safe order."""
+    install_dependencies(root)
+    setup_worktree(root)
+
+
+def run_worktree_python(root: Path, arguments: list[str]) -> int:
+    """Run Django/Python commands with this registered worktree's venv and .env."""
+    if not arguments:
+        raise WorktreeEnvironmentError("Provide a Python command, such as manage.py runserver")
+    manifest = _load_verified_environment(root)
+    if manifest is None or manifest.get("setup_state") != "ready":
+        raise WorktreeEnvironmentError(
+            "This worktree is not ready; run `python tools/run.py worktree-bootstrap --apply` first"
+        )
+    python = _venv_python(root)
+    if not python.is_file():
+        raise WorktreeEnvironmentError(
+            "The worktree Python environment is missing; run `python tools/run.py worktree-bootstrap --apply` first"
+        )
+    command = arguments
+    if arguments[0].lower() in {"python", "python.exe", "py", "py.exe"}:
+        command = arguments[1:]
+    if not command:
+        command = ["--version"]
+    child_environment = _worktree_python_environment(root)
+    result = subprocess.run(
+        [str(python), *command],
+        cwd=root,
+        env=child_environment,
+        check=False,
+    )
+    return result.returncode
+
+
+def _worktree_python_environment(root: Path) -> dict[str, str]:
+    """Pass generated worktree settings and only OS variables needed to run Python."""
+    operating_system_keys = {
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "COMSPEC",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "HOME",
+        "APPDATA",
+        "LOCALAPPDATA",
+    }
+    child = {
+        key: value
+        for key, value in os.environ.items()
+        if key.upper() in operating_system_keys
+    }
+    child.update(_parse_env(_env_path(root)))
+    return child
+
+
 def setup_worktree(root: Path) -> None:
     identity = _identity(root)
     manifest = _load_verified_environment(root)

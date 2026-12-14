@@ -238,6 +238,80 @@ def test_command_bus_dispatches_worktree_cleanup_mode(
     ]
 
 
+def test_command_bus_dispatches_bootstrap_and_worktree_python_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools import run
+
+    bootstrap = Mock()
+    python = Mock(return_value=7)
+    monkeypatch.setattr(run, "bootstrap_worktree", bootstrap)
+    monkeypatch.setattr(run, "run_worktree_python", python)
+    root = Path(run.__file__).resolve().parents[1]
+
+    assert run.main(["worktree-bootstrap", "--apply"]) == 0
+    assert run.main(["worktree-python", "--", "manage.py", "test", "world"]) == 7
+    bootstrap.assert_called_once_with(root)
+    args = python.call_args.args
+    assert args[0] == root
+    assert args[1] == ["manage.py", "test", "world"]
+
+
+def test_bootstrap_installs_dependencies_before_environment_setup(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _identity = worktree
+    calls: list[str] = []
+    monkeypatch.setattr(lifecycle, "install_dependencies", lambda _root: calls.append("deps"))
+    monkeypatch.setattr(lifecycle, "setup_worktree", lambda _root: calls.append("setup"))
+
+    lifecycle.bootstrap_worktree(root)
+    assert calls == ["deps", "setup"]
+
+
+def test_worktree_python_uses_verified_venv_and_generated_environment(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, identity = worktree
+    manifest = lifecycle._new_environment(root, identity)
+    manifest["setup_state"] = "ready"
+    lifecycle._write_manifest(root, manifest)
+    python = lifecycle._venv_python(root)
+    python.parent.mkdir(parents=True)
+    python.touch()
+    monkeypatch.setattr(lifecycle, "_registered_worktree_paths", lambda _: {root.resolve()})
+    monkeypatch.setenv("DJANGO_SECRET_KEY", "wrong-ambient-secret")
+    monkeypatch.setenv("OPENAI_API_KEY", "unrelated-ambient-provider-secret")
+    observed: dict[str, object] = {}
+
+    def run(args, **kwargs):
+        observed["args"] = args
+        observed.update(kwargs)
+        return CompletedProcess(args, 0)
+
+    monkeypatch.setattr(lifecycle.subprocess, "run", run)
+    assert lifecycle.run_worktree_python(root, ["manage.py", "check"]) == 0
+    assert observed["args"] == [str(python), "manage.py", "check"]
+    assert observed["cwd"] == root
+    assert observed["env"]["DJANGO_SECRET_KEY"] == lifecycle._parse_env(root / ".env")["DJANGO_SECRET_KEY"]
+    assert observed["env"].get("OPENAI_API_KEY") is None
+    assert observed["env"]["PATH"] == os.environ["PATH"]
+
+
+def test_worktree_python_refuses_unprepared_environment(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, identity = worktree
+    lifecycle._new_environment(root, identity)
+    manifest = json.loads((root / ".worktree-local.json").read_text(encoding="utf-8"))
+    assert manifest["setup_state"] == "starting"
+    monkeypatch.setattr(lifecycle, "_registered_worktree_paths", lambda _: {root.resolve()})
+    monkeypatch.setattr(lifecycle.subprocess, "run", Mock(side_effect=AssertionError("must refuse before spawning")))
+
+    with pytest.raises(lifecycle.WorktreeEnvironmentError, match="not ready"):
+        lifecycle.run_worktree_python(root, ["manage.py", "check"])
+
+
 def test_compose_and_migrations_ignore_conflicting_ambient_database_settings(
     worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
