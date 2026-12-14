@@ -2,6 +2,10 @@
 
 The live board is `Z:/_agent-scratch/survival-simulator/roadmap-coordination/`. It is an operational workspace, not a second roadmap. The tracked [roadmap](../../docs/v2/roadmap.md) owns scope and dependencies; the board owns current session and resource custody. Update the board when ownership changes, not for every routine action. Keep credentials and private packet contents out of it.
 
+The dashboard's `current-sessions.txt` roster uses `Session N | owner-card.md` entries. Keep the card filename exact and remove closed or superseded cards. Legacy filename-only entries remain readable but render with an unknown session label. The roadmap work-slice register is canonical for sub-slice assignment and goal handoff state; owner cards provide operational detail.
+
+For an unmerged local preview only, set `SURVIVAL_DASHBOARD_ROADMAP_SOURCE=checkout`; the page labels that source as a local, unmerged preview. The default remains the locally fetched `origin/main` roadmap.
+
 ## Start or join work
 
 1. Read the current roadmap, `resources.md` and relevant files under `sessions/`. Check actual branch, PR and runtime state because a board entry may be stale.
@@ -18,14 +22,13 @@ Attribute model activity separately in plans and reports: scripted choice decisi
 
 All project session-manager and cross-session Codex messages use **GPT-6 Luna with `medium` reasoning**. This is the only approved model/reasoning pair for coordination messages. Do not send `minimal` with GPT-6 Luna: the runtime rejects it as unsupported and the failed request can leave a session in `systemError`. Do not substitute another model or reasoning value for these messages. Set both fields explicitly on every message call; do not rely on inherited settings.
 
-The message tool's `model` and `thinking` arguments configure the receiving turn. They are tool settings, not message content. Set `model: "gpt-6-luna"` and `thinking: "medium"` on every call; do not put model or reasoning headers in the visible body. Keep routine updates addressed to the session manager. The manager owns the roadmap queue, dependency order and main integration. Contact another owner directly only to resolve a concrete shared interface, overlapping change or blocking dependency; keep that exchange scoped to the decision needed, then report the resolution to the manager. Do not interrupt another session with FYI updates about merges or unrelated progress; the manager will notify affected owners when a base refresh or action is due.
+The message tool's `model` and `thinking` arguments configure the receiving turn. They are tool settings, not message content. Set `model: "gpt-6-luna"` and `thinking: "medium"` on every call; do not put model or reasoning headers in the visible body. The tool's `threadId` routes the message; do not add a visible `To:` line. The manager owns the roadmap queue, dependency order and main integration. Contact another owner directly only to resolve a concrete shared interface, overlapping change or blocking dependency; keep that exchange scoped to the decision needed, then report the resolution to the manager. Do not interrupt another session with FYI updates about merges or unrelated progress; the manager will notify affected owners when a base refresh or action is due.
 
 ## Reviews
 
 Each session owner dispatches and owns a fresh read-only subagent review for its own exact JIT or source head. Do not route routine reviews through the session manager for dispatch. The owner freezes the reviewed files, records the exact commit and diff hash, and gives the reviewer the scope, base and relevant plan. Use GPT-6 Luna with `medium` reasoning for the review subagent. The reviewer reports findings against that exact snapshot and does not edit files or use runtime resources. If the head changes, the owner requests a new review. The owner resolves findings and obtains another exact-head review; the manager verifies the review evidence and decides PR queue admission. A manager-run review may add scrutiny, but does not replace the owning session's review.
 
 ```text
-To: <session manager or specific owner for a concrete interface/blocker>
 Purpose: <one sentence>
 Current state: <branch/worktree/PR or evidence checkpoint>
 Request or decision: <one clear action, question, or information>
