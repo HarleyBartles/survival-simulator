@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { advancePlayback, freezeEventWindow, movePlaybackCursor } from './eventPlayback.js'
 import { floorOptions, floorView } from './floorUtils.js'
+import { buildRunCreationRequest, scenarioPopulationForDisplay } from './scenarioSelection.js'
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -518,6 +519,7 @@ export default function App() {
   const [scenarioConfiguration, setScenarioConfiguration] = useState(null)
   const [providerOverride, setProviderOverride] = useState(null)
   const [personCount, setPersonCount] = useState(12)
+  const [scenarioCode, setScenarioCode] = useState('storm_hotel')
   const [mealSlotCapacity, setMealSlotCapacity] = useState(4)
   const [mealPreparationSeconds, setMealPreparationSeconds] = useState(900)
   const [seed, setSeed] = useState('')
@@ -576,6 +578,7 @@ export default function App() {
       .then((value) => {
         if (!active) return
         setScenarioConfiguration(value)
+        setScenarioCode(value.scenarios?.find((item) => item.default)?.code || 'storm_hotel')
         setMealSlotCapacity(value.default_meal_slot_capacity)
         setMealPreparationSeconds(value.default_meal_preparation_seconds)
       })
@@ -633,10 +636,10 @@ export default function App() {
   const createRun = async () => {
     setBusy(true); setError(''); setPlaying(false)
     try {
-      const request = { provider, person_count: personCount,
-        meal_slot_capacity: mealSlotCapacity,
-        meal_preparation_seconds: mealPreparationSeconds }
-      if (seed !== '') request.seed = Number(seed)
+      const request = buildRunCreationRequest({
+        provider, scenarioCode, personCount, scenarioDefinition: selectedScenarioDefinition,
+        mealSlotCapacity, mealPreparationSeconds, seed,
+      })
       const value = await api('/api/runs/', { method: 'POST', body: JSON.stringify(request) })
       setRun(value); setFloor(floorWithMostPeople(value)); setSelectedId(null); setPersonDetail(null)
       historyRunId.current = value.id
@@ -645,6 +648,10 @@ export default function App() {
       await refreshRuns()
     } catch (reason) { setError(reason.message) }
     finally { setBusy(false) }
+  }
+
+  const selectScenario = (code) => {
+    setScenarioCode(code)
   }
 
   const resolve = async () => {
@@ -803,6 +810,10 @@ export default function App() {
   const provider = providerOverride || providerCatalog?.default_provider || ''
   const providerDefinitions = providerCatalog?.providers || []
   const selectedProviderDefinition = providerDefinitions.find((item) => item.code === provider)
+  const selectedScenarioDefinition = scenarioConfiguration?.scenarios?.find(
+    (item) => item.code === scenarioCode,
+  )
+  const displayedPersonCount = scenarioPopulationForDisplay(selectedScenarioDefinition, personCount)
   const runProviderDefinition = providerDefinitions.find((item) => item.code === run?.provider)
   const providerBlocked = selectedProviderDefinition
     && !['ready', 'not_loaded'].includes(selectedProviderDefinition.status)
@@ -836,10 +847,26 @@ export default function App() {
                 : `${selectedProviderDefinition.action} · hosted fallback ${selectedProviderDefinition.fallback_ready ? 'ready' : 'unavailable'}`}
           </small>}
         </label>
-        <label className="count-wrap"><span>PEOPLE</span>
-          <select value={personCount} onChange={(event) => setPersonCount(Number(event.target.value))}>
-            <option value={12}>12</option><option value={30}>30</option><option value={100}>100</option>
+        <label className="select-wrap"><span>SCENARIO</span>
+          <select value={scenarioCode} onChange={(event) => selectScenario(event.target.value)}
+            disabled={!scenarioConfiguration}>
+            {(scenarioConfiguration?.scenarios || []).map((item) =>
+              <option value={item.code} key={item.code}>{item.label}</option>)}
           </select>
+          {selectedScenarioDefinition?.person_count && <small>
+            {selectedScenarioDefinition.guest_count} guests + {selectedScenarioDefinition.staff_count} staff
+            {' '}· {selectedScenarioDefinition.schedule}
+            {selectedScenarioDefinition.experimental ? ' · experimental' : ''}
+          </small>}
+        </label>
+        <label className="count-wrap"><span>PEOPLE</span>
+          <select value={displayedPersonCount}
+            onChange={(event) => setPersonCount(Number(event.target.value))}
+            disabled={Boolean(selectedScenarioDefinition?.person_count)}>
+            <option value={12}>12</option><option value={30}>30</option>
+            <option value={100}>100</option><option value={112}>112</option>
+          </select>
+          <small>{scenarioConfiguration?.population_guidance}</small>
         </label>
         <label className="count-wrap"><span>COOK SLOTS</span>
           <select value={mealSlotCapacity} onChange={(event) => setMealSlotCapacity(Number(event.target.value))}
