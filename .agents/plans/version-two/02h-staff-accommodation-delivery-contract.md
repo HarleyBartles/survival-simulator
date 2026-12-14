@@ -32,6 +32,10 @@ The implementation JIT for this selected service relay must include:
 - versioned consent tied to each current allocation generation, no pending-slot reservation, stable serialization when requests compete, and atomic revalidation of unanimity and sleeping-place capacity at commit;
 - no automatic wake, interruption or decision call. If a recipient's next natural decision occurs after expiry, the expired request produces no consent and no decision packet.
 
+## First controlled occupancy variant
+
+For the first opt-in co-allocation experiment, retain the existing 100-guest/12-staff roster used by the manager/deputy variants and configure six staff rooms, with at most two staff allocations per room. This allows up to six shared pairs. Make staff-room inventory/availability a per-Run configuration selected at run creation and immutable thereafter, so runs can compare ratios without mid-run mutation. Default the opt-in co-allocation variant to six staff rooms for twelve staff; leave the ordinary scenario's current default and behavior unchanged. This is a controlled experiment, not a permanent hotel population or room ratio. Carry comparisons of other guest/staff/room ratios to Stage 6. This decision does not reserve space for pending proposals or authorize implementation; room capacity, atomic approval and allocation-generation checks remain as specified above and require a separate reviewed implementation JIT.
+
 Time-sharing, handover, room-service work and charges remain separate. ADR-0044 continues to permit only a rested, awake owner to release their own grant. Consent must not grant entry to another person's property or private state.
 
 ## Source and ownership procedure
