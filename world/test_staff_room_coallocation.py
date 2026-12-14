@@ -397,4 +397,3 @@ class StaffRoomCoallocationPacketTests(TestCase):
         self.assertIsNone(holder_packet.staff_room_coallocation)
         self.assertFalse(any(isinstance(option, StaffRoomCoallocationOption)
                              for option in holder_packet.options))
-
