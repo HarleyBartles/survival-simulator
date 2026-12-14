@@ -2,7 +2,7 @@
 
 Status: design/implementation JIT only. This adds tooling capability to the Stage 6e study; it does not authorize profiler execution or a capacity arm.
 
-Base: `main@cbc036b8b98c60f4e49806f0c5b10297685c234d`.
+Base: `main@b735a45281fb64919ae06acc2027a678b283e852`.
 Parent study: [Stage 6e capacity and staffing balance](06e-capacity-staffing-balance-study.md), refreshed in this branch to this exact base.
 
 ## Goal
@@ -22,7 +22,7 @@ Let `profile_longitudinal_run` select an explicit supported scenario, verify tha
 
 The 06e matrix is still three named packages: the proposed 80 guests/20 staff arm is unsupported; the two existing manager-coverage packages are 100 guests/12 staff/112 total. This JIT must not add a roster, scenario, or claim that 80/20 is supported. The ordinary 80-person scenario remains 69 guests/11 staff, not an 80/20 substitute. The separate tool change can select only scenarios already returned by the current scenario-configuration endpoint.
 
-Stage 2 time-sharing implementation is present on this main. The Stage 6e measurement study remains blocked: Stage 1 Run2 is still an incomplete, preserved dinner-study arm at sim73854/rev1199, and Stage 1 remains active. Do not access its Run, API, database, project, provider, or evidence resources, and do not run any capacity arm from this JIT. Even after this profiler capability is merged, 06e still requires Stage 1 closure and a separately supported/reviewed 80/20 scenario before the full matrix can run.
+Stage 2 time-sharing implementation is present on this main. The Stage 2 staff-chosen sleep-duration JIT [02k](02k-staff-sleep-across-shift-start.md) was added by PR #193, but it is plan-only; no sleep-choice source behavior changed on this base. This profiler-selection tooling must not imply that the proposed shift-aware duration options are implemented. Its source implementation is in draft PR #195 on this base and has passed exact-head review, but is not merged to main. The Stage 6e measurement study remains blocked: Stage 1 Run2 is still an incomplete, preserved dinner-study arm at sim73854/rev1199, and Stage 1 remains active. Do not access its Run, API, database, project, provider, or evidence resources, and do not run any capacity arm from this JIT. Even after this profiler capability is merged, 06e still requires Stage 1 closure and a separately supported/reviewed 80/20 scenario before the full matrix can run.
 
 ## Bounded implementation scope
 
