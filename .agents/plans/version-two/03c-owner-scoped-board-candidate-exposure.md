@@ -1,12 +1,12 @@
 # Stage 3 JIT: Owner-scoped notice-board candidate exposure
 
-> **For agentic workers:** Use `executing-plans` for the tightly ordered implementation after the exact plan review and manager interface gate.
+> **For agentic workers:** Use `executing-plans` for this tightly ordered implementation; its exact plan and source-order gates have passed.
 
 **Goal:** Record, once per guest and the latest eligible reception-board guest notice at advance start, a source-linked candidate opportunity when a later persisted arrival places that guest at the board location, without making the guest aware of the notice or creating a decision.
 
-**Status:** Refreshed against `origin/main@5781f5b41cf350562a11069597d71870ccb09793`. Stage 2 PR #178 merged its consent-relay lifecycle and private holder packet context at `cc216fa81caa7bf46e676ce9898e1427911f195b`; PR #179 then changed Stage 2 documentation and roadmap status only. The Stage 2 packet fields are present, and this Stage 3 candidate is separate from personal knowledge, attention, observation, reading and decision wakeup. After fresh exact-plan review, send the manager the precise overlap map against Stage 2's current 02j and wait for its implementation-order assignment before source edits. This is a plan-only refresh; it authorizes no live run, API server, or provider activity.
+**Status:** Source implementation and focused validation are complete on the Stage3 branch from `main@5781f5b41cf350562a11069597d71870ccb09793`. The exact plan review passed, the Stage 2 02j overlap map was sent, and the manager assigned Stage3 implementation before Stage2's packet seam work; Stage2 must refresh/re-review 02j after this slice merges. The first exact-head source review found a missing ADR/index entry and stale gate wording. ADR-0046 and this status refresh are now included; fresh exact-head review, PR admission and merge remain pending. This is not a completion claim for attention, observation, reading, belief or notice effects.
 
-**Architecture:** At each `advance_run` start, select only the latest eligible guest-audience post already persisted for each board, matching the current board-reading path. Pair that post with later same-run guest arrivals at the reception board location. Persist an idempotent, owner-attributed candidate record linking both source events. Candidate exposure is an engine opportunity record, not personal Evidence: attention, observation, reading, interpretation and decision remain separate future facts.
+**Architecture:** At each `advance_run` start, capture the sequence watermark and select the latest eligible guest-audience post already persisted for the configured reception board, matching the current board-reading path. Pair that post with later same-run guest arrivals at the reception board location. Persist an idempotent, owner-attributed candidate record linking both source events. Candidate exposure is an engine opportunity record under [ADR-0046](../../../docs/decisions/0046-owner-scoped-board-candidate-opportunities.md), not personal Evidence: attention, observation, reading, interpretation and decision remain separate future facts.
 
 **Tech Stack:** Django ORM, MySQL, existing `WorldEvent` and `Evidence` provenance, current typed notice catalog and engine boundary transaction.
 
@@ -65,7 +65,7 @@ Relevant source seams on base `5781f5b41cf350562a11069597d71870ccb09793`:
 6. Keep the existing explicit board-reading option and its `guest_notice_read`/`notice_interpretation` path unchanged. A candidate does not mark a post as read or suppress an explicit read.
 7. Keep the candidate record and any diagnostic projection out of other people's knowledge. Operator-level run event views may remain omniscient; do not represent the candidate as a personal observation event or put private interpretation in a shared event payload.
 
-The proposed durable representation is a dedicated `NoticeExposureCandidate` row with run, recipient, board, posted-notice event, qualifying-arrival event and candidate simulation time, plus a unique constraint on `(run, recipient, board, posted_notice_event)`. Validate that all foreign keys belong to the same run, the notice event is `guest_notice_posted` for the configured board and guest audience, the arrival event is `person_arrived` at that board location, and the notice sequence is lower than the arrival sequence. If exact-base review finds an existing persisted representation that satisfies these semantics, reuse it instead of adding another table.
+The durable representation is a dedicated `NoticeExposureCandidate` row with run, recipient, board, posted-notice event, qualifying-arrival event and candidate simulation time, plus a unique constraint on `(run, recipient, board, posted_notice_event)`. This direction is recorded in accepted [ADR-0046](../../../docs/decisions/0046-owner-scoped-board-candidate-opportunities.md). Validate that all foreign keys belong to the same run, the notice event is `guest_notice_posted` for the configured board and guest audience, the arrival event is `person_arrived` at that board location, and the notice sequence is lower than the arrival sequence. Exact-base review confirmed no existing persisted representation satisfies these semantics.
 
 ## Files and ownership
 
@@ -74,6 +74,7 @@ The proposed durable representation is a dedicated `NoticeExposureCandidate` row
 - `world/models.py` and a new migration after the latest migration on refreshed main, if the dedicated candidate row remains the reviewed representation.
 - `world/services.py` in the existing `advance_run` transaction, after boundary events are persisted and before decision freezing.
 - Focused service and API/history tests as required to prove candidate provenance, no packet leakage and no decision wakeup.
+- `docs/decisions/0046-owner-scoped-board-candidate-opportunities.md` and its index row in `docs/decisions/README.md` because the separate durable candidate representation constrains future knowledge and replay behavior.
 - `docs/v2/codex-and-personal-knowledge-design.md`, `docs/v2/roadmap.md` (only the Stage 3 row), and the relevant personal-knowledge/observation row in `docs/v2/feature-map.md` in the same substantive implementation PR.
 - No changes to `world/knowledge.py`, `world/rules.py`, decision prompts, notice generation, frontend or run-creation UI unless review discovers a necessary contract change; send any shared-interface change to the manager first.
 
@@ -113,11 +114,11 @@ The proposed durable representation is a dedicated `NoticeExposureCandidate` row
 
 ## Review and stop gates
 
-- This JIT's current status snapshot is `main@5781f5b41cf350562a11069597d71870ccb09793`; Stage 2 PR #178 is merged. Obtain fresh exact review of this refreshed plan, then send the Stage 2 02j overlap map to the manager and wait for its implementation-order assignment before source edits.
-- Obtain fresh independent exact-head plan review before source edits.
+- This JIT was refreshed and exact-reviewed against `main@5781f5b41cf350562a11069597d71870ccb09793`; Stage 2 PRs #178 and #179 are merged. The Stage 2 02j overlap map was sent to the manager, who assigned Stage3 first. Stage2 must refresh and re-review 02j against the eventual 03c merge before editing shared model/migration/service seams.
+- The plan-review gate and source-order gate have passed. This implementation PR still requires a fresh independent exact-head review and required checks before admission and the manager's merge slot.
 - The manager's current ownership ruling assigns Stage 3 notice selection/exposure and knowledge semantics, Stage 2 consent-relay state/context, and keeps Stage 4 out unless bed identity or spatial-access behavior is added. This candidate introduces none of that Stage 4 behavior. No attention or observation behavior is authorized by this JIT.
 - If the system cannot distinguish candidate opportunity from an actual witnessed/attended event at the chosen representation, stop and return to design. Never use a global arrival event as personal knowledge.
-- Keep this JIT separate from Stage 2's private holder relay implementation. The merged Stage 2 context remains unchanged. Candidate persistence shares `advance_run`'s transaction but does not change `freeze_decisions`, packet assembly or decision eligibility. Obtain a fresh exact review, provide the Stage 2 02j overlap map to the manager and wait for its source-order assignment before implementation.
+- Keep this JIT separate from Stage 2's private holder relay implementation. The merged Stage 2 context remains unchanged. Candidate persistence shares `advance_run`'s transaction but does not change `freeze_decisions`, packet assembly or decision eligibility. The current source-order assignment is complete; route any future change that enters the Stage2 relay or packet seam back through the manager before editing.
 
 ## Review focus
 

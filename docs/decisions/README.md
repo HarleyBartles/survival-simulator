@@ -53,6 +53,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0043](0043-per-run-schedules-and-observation-windows.md) | Persist per-run schedules and observation windows | Accepted; amends 0003 |
 | [0044](0044-voluntary-staff-room-release.md) | Let staff voluntarily release an exclusive room they no longer need | Accepted; amends 0042 |
 | [0045](0045-consent-based-staff-room-coallocation.md) | Add consent-based co-allocation of staff sleeping rooms | Accepted; amends 0042 |
+| [0046](0046-owner-scoped-board-candidate-opportunities.md) | Persist owner-scoped board candidate opportunities separately from evidence | Accepted |
 
 ## Writing and changing decisions
 
