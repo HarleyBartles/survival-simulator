@@ -1002,6 +1002,32 @@ class WorldEvent(models.Model):
         indexes = [models.Index(fields=["run", "simulation_time", "sequence"])]
 
 
+class NoticeExposureCandidate(models.Model):
+    """A durable candidate opportunity, not evidence that its owner noticed a post."""
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="notice_exposure_candidates")
+    recipient = models.ForeignKey(Person, on_delete=models.CASCADE,
+                                  related_name="notice_exposure_candidates")
+    board_id = models.CharField(max_length=80)
+    posted_notice_event = models.ForeignKey(
+        WorldEvent, on_delete=models.PROTECT, related_name="notice_exposure_candidates_posted",
+    )
+    arrival_event = models.ForeignKey(
+        WorldEvent, on_delete=models.PROTECT, related_name="notice_exposure_candidates_arrived",
+    )
+    candidate_at = models.PositiveBigIntegerField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=["run", "recipient", "board_id", "posted_notice_event"],
+            name="notice_candidate_once_uq",
+        )]
+        indexes = [models.Index(
+            fields=["run", "recipient", "candidate_at"],
+            name="notice_candidate_owner_time",
+        )]
+
+
 class PartyMealPlan(models.Model):
     class Status(models.TextChoices):
         PENDING = PartyMealPlanStatusName.PENDING.value, "Pending"

@@ -12,6 +12,12 @@ Give the engine, Jev, the viewer and contributors a shared, precise vocabulary f
 
 The unforced 100-person `storm_hotel` baseline at pinned source `4c4043b` settled one full simulated day and recorded 89 distinct guests arriving at `corridor-f0` as an intermediate location. The run-scoped event-kind query matched zero notice events. This establishes route feasibility for one seed only. It does not establish that any person was exposed to, attended to, read or understood a board notice; arrival must not be projected into personal knowledge. The [Stage 3 roadmap](roadmap.md#current-sequence) records the result and the next separate JIT is owner-scoped board exposure with no induced decision wakeup.
 
+### Stage 3 owner-scoped board candidate opportunity
+
+The current candidate-opportunity slice records one durable, owner-attributed candidate for a guest when a guest-audience notice for the reception board was already persisted at the start of an advance and that guest later has a persisted arrival at reception in the same run. The row links the exact notice-post and arrival events; a database uniqueness constraint makes repeated processing idempotent and retains the first qualifying arrival. A same-advance post cannot qualify for an arrival in that advance. [ADR-0046](../decisions/0046-owner-scoped-board-candidate-opportunities.md) records why candidate opportunities use a separate persistence model.
+
+This row means only that an existing notice and a later guest arrival coincide at the board's location. It does not establish line of sight, attention, observation, reading, interpretation, belief or personal knowledge. Candidate records are not added to `Evidence`, decision packets, history projections or decision-wakeup inputs. Explicit notice reading remains a separate owner-scoped action. A later attention/observation slice must define its own evidence before making any claim that a person noticed the content.
+
 ## Vocabulary and contract
 
 The codex is the authoritative catalog of stable concept identifiers, definitions and relationships. A definition declares its scope, type, examples, distinctions, scale and units where relevant, and rules or policy references. Human-readable names and packet wording are tied to those concepts and reviewed as behavior-affecting changes. Pydantic models validate the initial pressure, activity, setting, trait and condition catalogs; they do not prove meaning or visibility. Avoid redundant copies of definitions as independent authorities.
