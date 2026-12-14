@@ -20,6 +20,7 @@ from world.services import (_apply_boundary, _reception_desk_appears_unavailable
                             _snapshot, advance_run, continue_run, freeze_decisions, resolve_decisions)
 from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence, Location, Person,
                           ReceptionInquiryNeed, ReceptionServiceRequest, Run, StaffRoomAllocation,
+                          StaffRoomCoallocationRecipient, StaffRoomCoallocationRequest,
                           StaffRoomOffer, StaffTask, WorldEvent)
 from world.scenario import (INJECTED_RECEPTION_INQUIRY_SCENARIO,
                             create_storm_hotel_run)
@@ -660,6 +661,7 @@ class ReceptionServiceJourneyTests(TestCase):
         request_option = next(option for option in decision.packet["options"]
                               if option.get("kind") == "staff_accommodation_request")
         self.assertNotIn("room_code", request_option)
+        self.assertNotIn("each current holder", request_option["reason"])
         decision.answer = {"option_id": request_option["id"], "provider": "scripted",
                            "model": "staff-accommodation-test"}
         decision.status = DecisionRequest.Status.ANSWERED
@@ -1802,6 +1804,97 @@ class ReceptionPersistenceContractTests(TestCase):
             run=self.run, requester=self.guest, code='road-question-1',
             question_code='road_status', trigger_event=self.trigger, created_at=100,
         )
+
+    def test_exhausted_opt_in_staff_inventory_queues_private_holder_consent(self):
+        start = 8 * 3_600
+        run = Run.objects.create(seed=202612141, simulation_time=start, provider="scripted",
+                                 staff_room_count=6)
+        reception = Location.objects.create(
+            run=run, code="reception", name="Reception", x=0, y=0,
+            access_roles=["guest", "staff"],
+        )
+        room = Location.objects.create(
+            run=run, code="staff-bedroom-01", name="Staff bedroom 1", x=10, y=0,
+            designated_staff_bedroom=True, sleeping_capacity=2, occupant_capacity=2,
+            access_roles=["staff"], known_to_roles=["staff"], setting="private",
+        )
+        manager = Person.objects.create(
+            run=run, code="manager", name="Manager", role=Person.Role.STAFF,
+            job_code=StaffJobName.HOTEL_MANAGER.value,
+            staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
+            age=40, gender="female", location=reception,
+        )
+        receptionist = Person.objects.create(
+            run=run, code="receptionist", name="Receptionist", role=Person.Role.STAFF,
+            job_code=StaffJobName.RECEPTIONIST.value,
+            staff_schedule_code=StaffScheduleName.DAY_RECEPTIONIST.value,
+            supervisor=manager, age=32, gender="male", location=reception,
+        )
+        requester = Person.objects.create(
+            run=run, code="requester", name="Requester", role=Person.Role.STAFF,
+            job_code=StaffJobName.SECURITY_OFFICER.value,
+            staff_schedule_code=StaffScheduleName.OVERNIGHT_SECURITY.value,
+            supervisor=manager, age=30, gender="nonbinary", location=reception,
+            fatigue=0.8,
+        )
+        holder = Person.objects.create(
+            run=run, code="holder", name="Holder", role=Person.Role.STAFF,
+            job_code=StaffJobName.SECURITY_OFFICER.value,
+            staff_schedule_code=StaffScheduleName.OVERNIGHT_SECURITY.value,
+            supervisor=manager, age=35, gender="female", location=reception,
+        )
+        grant_event = WorldEvent.objects.create(
+            run=run, sequence=1, simulation_time=start, kind="staff_room_accepted",
+            actors=[holder.code], location=reception,
+            payload={"room_code": room.code, "outcome": "allocated"},
+        )
+        StaffRoomAllocation.objects.create(
+            run=run, person=holder, room=room, allocated_at=start, causal_event=grant_event,
+        )
+        trigger = WorldEvent.objects.create(
+            run=run, sequence=2, simulation_time=start,
+            kind="staff_accommodation_policy_provided", actors=[requester.code],
+            payload={"service": "staff_accommodation", "location_code": "reception"},
+        )
+        inquiry = ReceptionInquiryNeed.objects.create(
+            run=run, requester=requester, code="coallocation-inquiry",
+            question_code="staff_accommodation", trigger_event=trigger, created_at=start,
+        )
+        task = StaffTask.objects.create(
+            run=run, code="coallocation-service-task",
+            template_code=StaffWorkName.RECEPTION_SERVICE.value,
+            status=StaffTask.Status.CLAIMED, target=reception, available_at=start,
+            expires_at=start + 900, owner=receptionist, causal_event=trigger,
+        )
+        request = ReceptionServiceRequest.objects.create(
+            run=run, inquiry=inquiry, code="coallocation-service-request", sequence=1,
+            queued_at=start - 30, deadline_at=start + 600,
+            status=ReceptionServiceRequest.Status.IN_SERVICE, service_task=task,
+            service_started_at=start, causal_event=trigger,
+        )
+        Activity.objects.create(
+            run=run, person=receptionist, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.RECEPTION_SERVICE.value, staff_task=task,
+            status=Activity.Status.RUNNING, origin=reception, target=reception, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=1, started_at=start,
+            due_at=start + 30, duration_seconds=30, remaining_seconds=30,
+            open_token=receptionist.code,
+        )
+
+        advance_run(run)
+
+        request.refresh_from_db()
+        self.assertEqual(request.status, ReceptionServiceRequest.Status.DELIVERED)
+        self.assertEqual(request.response["result"], "no_room_available")
+        self.assertNotIn(holder.code, str(request.response))
+        proposal = StaffRoomCoallocationRequest.objects.get(run=run, requester=requester)
+        self.assertEqual(proposal.status, StaffRoomCoallocationRequest.Status.PENDING)
+        self.assertEqual(proposal.room_id, room.pk)
+        self.assertEqual(proposal.source_event_sequence, request.response_event.sequence)
+        recipient = StaffRoomCoallocationRecipient.objects.get(request=proposal)
+        self.assertEqual(recipient.holder_id, holder.pk)
+        self.assertEqual(recipient.status, StaffRoomCoallocationRecipient.Status.PENDING)
+        self.assertIsNone(recipient.delivered_at)
 
     def test_freezing_delivers_only_the_requesters_open_need_to_their_packet(self):
         self.create_need()

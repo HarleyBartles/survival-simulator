@@ -1069,6 +1069,13 @@ def advance_to_next_boundary(snapshot):
              or (process_current_deadlines and offer["expires_at"] == now))
     ]
     earliest_room_offer = min(room_offer_deadlines, default=float("inf"))
+    coallocation_deadlines = [
+        item["response_deadline_at"] for item in state.get("staff_room_coallocation_recipients", [])
+        if item["status"] == "delivered"
+        and (item["response_deadline_at"] > now
+             or (process_current_deadlines and item["response_deadline_at"] == now))
+    ]
+    earliest_coallocation = min(coallocation_deadlines, default=float("inf"))
     visit_deadlines = [(request["deadline_at"], request) for request in room_visits
                        if request["status"] == "pending" and request["deadline_at"] >= now]
     earliest_visit_time = min((item[0] for item in visit_deadlines), default=float("inf"))
@@ -1077,7 +1084,8 @@ def advance_to_next_boundary(snapshot):
                            ]
     earliest_reception_deadline = min(reception_deadlines, default=float("inf"))
     next_time = min(physical_next_time, earliest_threshold, earliest_deferral,
-                    earliest_task_time, earliest_category_offer, earliest_room_offer, earliest_visit_time,
+                    earliest_task_time, earliest_category_offer, earliest_room_offer,
+                    earliest_coallocation, earliest_visit_time,
                     earliest_reception_deadline)
     staff_transitions = _staff_schedule_transitions(
         state["people"], now, staff_break_windows, include_current=process_current_deadlines,
@@ -1217,6 +1225,15 @@ def advance_to_next_boundary(snapshot):
                 "causal_decision_id": offer.get("causal_decision_id"),
             })
     if not capped_at_observation_end:
+        for recipient in state.get("staff_room_coallocation_recipients", []):
+            if (recipient["status"] == "delivered"
+                    and recipient["response_deadline_at"] == next_time):
+                recipient["status"] = "expired"
+                state["events"].append({
+                    "kind": "staff_room_coallocation_expired", "time": next_time,
+                    "recipient_id": recipient["id"], "request_id": recipient["request_id"],
+                    "holder_id": recipient["holder_id"], "_skip_persist": True,
+                })
         for offer in sorted(state.get("staff_room_offers", []), key=lambda item: item["id"]):
             if offer["status"] == "pending" and offer["expires_at"] == next_time:
                 offer["status"] = "expired"

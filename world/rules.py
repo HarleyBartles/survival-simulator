@@ -18,6 +18,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          ReceptionServiceWaitContext, ReceptionServiceWaitOption,
                          StaffRoomOfferContext, StaffRoomOfferOption, StaffRoomOfferActionName,
                          StaffRoomReleaseOption,
+                         StaffRoomCoallocationOption,
                          StaffAccommodationRequestOption, next_staff_shift_start,
                          ReceptionServiceWaitActionName,
                          PartyMealActionName, PartyMealInvitationStatusName,
@@ -140,6 +141,8 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                   meal_windows=None, staff_break_windows=None,
                   current_activity=None, meal_seat_wait=None, notice_read_reason=None,
                   reception_inquiry_need=None, reception_service_wait=None, staff_room_offer=None,
+                  staff_room_coallocation_enabled=False,
+                  staff_room_coallocation=None, staff_room_coallocation_outcomes=None,
                   staff_accommodation_policy_known=False,
                   run_seed=0,
                   party_meal_proposal=None, party_meal_invitations=None,
@@ -148,7 +151,8 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                             RoomVisitResponseOption | RoomVisitAccessOption | MealSeatWaitOption |
                             NoticeReadOption | ReceptionInquiryOption | PartyMealProposalOption |
                             PartyMealResponseOption | PartyMealCancellationOption |
-                            StaffRoomOfferOption | StaffAccommodationRequestOption]:
+                            StaffRoomOfferOption | StaffRoomCoallocationOption |
+                            StaffAccommodationRequestOption]:
     """Match pressures to catalogued activities in accessible, reachable spaces."""
     options = []
     interruption = (ActivityInterruptionContext.model_validate(current_activity)
@@ -175,8 +179,14 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             kind="staff_accommodation_request", target_location_name=reception["name"],
             interrupts_activity=interruption,
             reason=("You are off shift, your fatigue meets the sleep threshold, you have no personal room, "
-                    "you know reception arranges staff accommodation, and you can reach the desk."),
-            label="Ask reception about staff accommodation", estimated_duration_seconds=0,
+                    "you know reception arranges staff accommodation, and you can reach the desk. "
+                    + ("If no private designated room is available, reception may ask each current holder "
+                       "privately; sharing requires unanimous consent, lasts for the run, and each holder can "
+                       "release only their own grant."
+                       if staff_room_coallocation_enabled else "")),
+            label=("Ask reception about a private staff room or possible shared place"
+                   if staff_room_coallocation_enabled else "Ask reception about staff accommodation"),
+            estimated_duration_seconds=0,
         ))
     offer_context = (StaffRoomOfferContext.model_validate(staff_room_offer)
                      if staff_room_offer is not None else None)
@@ -196,6 +206,24 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                 room_code=offer_context.room_code,
                 reason="You may decline this room and keep your current accommodation.",
                 label="Decline the offered staff room", estimated_duration_seconds=0,
+            ),
+        ))
+    if staff_room_coallocation is not None and staff_room_coallocation.get("owner_id") == person.id:
+        options.extend((
+            StaffRoomCoallocationOption(
+                id=f"room-share:{staff_room_coallocation['request_id']}:accept",
+                kind="staff_room_coallocation", request_id=staff_room_coallocation["request_id"],
+                action="accept", reason=(f"{staff_room_coallocation['requester_name']} asks to join your own "
+                                         "allocated staff bedroom. Your grant lasts for the run, and you may "
+                                         "release only your own."),
+                label="Accept the shared staff room",
+            ),
+            StaffRoomCoallocationOption(
+                id=f"room-share:{staff_room_coallocation['request_id']}:decline",
+                kind="staff_room_coallocation", request_id=staff_room_coallocation["request_id"],
+                action="decline", reason=("You may decline without changing your allocation; your response "
+                                           "stays private from the requester."),
+                label="Decline the shared staff room",
             ),
         ))
     if (person.role == "staff" and person.staff_profile is not None
@@ -850,6 +878,8 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  room_visit_access=None,
                  current_activity=None, meal_seat_wait=None, notice_read_reason=None,
                  reception_inquiry_need=None, reception_service_wait=None, staff_room_offer=None, run_seed=0,
+                 staff_room_coallocation=None, staff_room_coallocation_outcomes=None,
+                 staff_room_coallocation_enabled=False,
                  party_meal_proposal=None, party_meal_invitations=None,
                  cancellable_party_meal_plans=None,
                  meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
@@ -862,9 +892,12 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                             room_visit_requests=room_visit_requests,
                             room_visit_access=room_visit_access, current_activity=current_activity,
                             meal_seat_wait=meal_seat_wait, notice_read_reason=notice_read_reason,
-                            reception_inquiry_need=reception_inquiry_need,
+        reception_inquiry_need=reception_inquiry_need,
                             reception_service_wait=reception_service_wait,
                             staff_room_offer=staff_room_offer,
+                            staff_room_coallocation=staff_room_coallocation,
+                            staff_room_coallocation_outcomes=staff_room_coallocation_outcomes,
+                            staff_room_coallocation_enabled=staff_room_coallocation_enabled,
                              meal_windows=meal_windows,
                              staff_break_windows=staff_break_windows,
                             staff_accommodation_policy_known=any(
@@ -904,6 +937,8 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
         staff_room_offer=(StaffRoomOfferContext.model_validate(staff_room_offer)
                           if any(isinstance(option, StaffRoomOfferOption) for option in options)
                           else None),
+        staff_room_coallocation=staff_room_coallocation,
+        staff_room_coallocation_outcomes=staff_room_coallocation_outcomes or [],
         party_meal_invitations=party_meal_invitations or [],
         pressure_definitions=PRESSURE_DEFINITIONS,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,

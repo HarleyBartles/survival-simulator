@@ -1704,6 +1704,21 @@ class StaffRoomOfferContext(TypedModel):
     expires_at: StrictInt = Field(gt=0)
 
 
+class StaffRoomCoallocationContext(TypedModel):
+    request_id: StrictStr
+    owner_id: StrictStr
+    requester_name: StrictStr
+    room_code: StrictStr
+    response_deadline_at: StrictInt = Field(gt=0)
+
+
+class StaffRoomCoallocationOutcome(TypedModel):
+    request_id: StrictStr
+    status: Literal["pending", "approved", "not_approved", "not_completed", "cancelled"]
+    room_code: StrictStr | None = None
+    sleeping_entitlements: StrictInt | None = Field(default=None, ge=1)
+
+
 class StaffRoomOfferOption(TypedModel):
     id: str
     kind: Literal["staff_room_offer"]
@@ -1720,6 +1735,16 @@ class StaffRoomReleaseOption(TypedModel):
     kind: Literal["staff_room_release"]
     room_code: StrictStr
     allocation_event_sequence: StrictInt = Field(gt=0, strict=True)
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[0] = 0
+
+
+class StaffRoomCoallocationOption(TypedModel):
+    id: str
+    kind: Literal["staff_room_coallocation"]
+    request_id: StrictStr
+    action: Literal["accept", "decline"]
     reason: str
     label: str
     estimated_duration_seconds: Literal[0] = 0
@@ -1765,6 +1790,8 @@ class DecisionPacket(TypedModel):
     reception_inquiry_need: ReceptionInquiryNeedContext | None = None
     reception_service_wait: ReceptionServiceWaitContext | None = None
     staff_room_offer: StaffRoomOfferContext | None = None
+    staff_room_coallocation: StaffRoomCoallocationContext | None = None
+    staff_room_coallocation_outcomes: list[StaffRoomCoallocationOutcome] = Field(default_factory=list)
     direct_reports: list[StaffDirectReportContext] = Field(default_factory=list, max_length=20)
     pressure_definitions: dict[PressureName, PressureDefinition]
     pressure_deferral_policy: PressureDeferralPolicy
@@ -1786,7 +1813,7 @@ class DecisionPacket(TypedModel):
                   StaffWorkOption | StaffTaskOfferOption | RoomVisitResponseOption | RoomVisitAccessOption |
                   PartyMealProposalOption | PartyMealResponseOption | PartyMealCancellationOption |
                   ReceptionInquiryOption | ReceptionServiceWaitOption | StaffRoomOfferOption |
-                  StaffRoomReleaseOption |
+                  StaffRoomReleaseOption | StaffRoomCoallocationOption |
                   StaffAccommodationRequestOption] = Field(
         min_length=1, max_length=255,
     )
@@ -1912,6 +1939,13 @@ class DecisionPacket(TypedModel):
                             and option.allocation_event_sequence
                             != self.person.personal_room_allocation_event_sequence)):
                     raise ValueError("staff room release must match this awake owner's active grant")
+                continue
+            if isinstance(option, StaffRoomCoallocationOption):
+                context = self.staff_room_coallocation
+                if (self.person.role != "staff" or context is None
+                        or context.owner_id != self.person.id
+                        or option.request_id != context.request_id):
+                    raise ValueError("co-allocation response must match this holder's proposal")
                 continue
             if isinstance(option, StaffWorkOption):
                 definition = self.staff_work_definitions.get(option.task_code)

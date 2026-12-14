@@ -6,6 +6,23 @@ import hashlib
 import random
 
 
+STAFF_ROOM_COUNT_VALUES = (0, 6)
+
+
+def make_staff_room_inventory(*, guest_floor_count: int, staff_room_count: int) -> list[tuple[int, int, str]]:
+    """Return the opt-in staff-bedroom slots on a separate appended floor."""
+    if type(guest_floor_count) is not int or guest_floor_count <= 0:
+        raise ValueError("guest_floor_count must be a positive integer")
+    if type(staff_room_count) is not int or staff_room_count not in STAFF_ROOM_COUNT_VALUES:
+        raise ValueError("staff_room_count must be 0 or 6")
+    if staff_room_count == 0:
+        return []
+    return [
+        (guest_floor_count + 1, position, f"staff-bedroom-{position:02}")
+        for position in range(1, staff_room_count + 1)
+    ]
+
+
 def make_room_inventory(
     *, party_codes: list[str], rooms_per_floor: int, seed: int
 ) -> list[tuple[int, int, str | None]]:

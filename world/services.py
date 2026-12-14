@@ -48,6 +48,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          ReceptionInquiryOption, ReceptionServiceEventName,
                          StaffAccommodationRequestOption, StaffRoomOfferOption,
                          StaffRoomReleaseOption,
+                         StaffRoomCoallocationOption,
                          StaffRoomOfferActionName, StaffRoomOfferContext, StaffAccommodationEventName,
                          PartyMealActionName, PartyMealInvitationStatusName,
                          PartyMealPlanStatusName, PartyMealProposalOption,
@@ -77,7 +78,9 @@ from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, D
                           MealCookSlot, MealPreparation, MealRequest,
                           PartyMealInvitation, PartyMealPlan,
                           ReceptionInquiryNeed, ReceptionServiceRequest,
-                          StaffRoomAllocation, StaffRoomOffer,
+                          StaffRoomAllocation, StaffRoomCoallocationRecipient,
+                          StaffRoomCoallocationRequest, StaffRoomCoallocationUpdate,
+                          StaffRoomOffer,
                           Location, Person, RestaurantTable, RestaurantTableClaim,
                           RoomVisitRequest, RoomVisitResponse,
                           Run, StaffTask, StaffTaskResponse, StaffWorkOffer,
@@ -716,14 +719,16 @@ def create_run(*, person_count=12, seed=None, provider=None,
                meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
                restaurant_table_capacities=DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                scenario=STORM_HOTEL_SCENARIO, schedule=None, observation_end_seconds=None,
-               staff_room_offer_response_seconds=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS):
+               staff_room_offer_response_seconds=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
+               staff_room_count=0):
     run = create_storm_hotel_run(person_count=person_count, seed=seed, provider=provider,
                                  meal_slot_capacity=meal_slot_capacity,
                                  meal_preparation_seconds=meal_preparation_seconds,
                                  restaurant_table_capacities=restaurant_table_capacities,
                                   scenario=scenario, schedule=schedule,
                                   observation_end_seconds=observation_end_seconds,
-                                  staff_room_offer_response_seconds=staff_room_offer_response_seconds)
+                                  staff_room_offer_response_seconds=staff_room_offer_response_seconds,
+                                  staff_room_count=staff_room_count)
     if observation_end_seconds is not None:
         _record_observation_window_started(run, LIVE_START, observation_end_seconds)
     freeze_decisions(run)
@@ -1004,6 +1009,36 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
             "offer_id": offer.code, "owner_id": offer.owner.code,
             "room_code": offer.room.code, "expires_at": offer.expires_at,
         })
+    coallocation_by_holder = {}
+    for recipient in StaffRoomCoallocationRecipient.objects.filter(
+            run=run, status=StaffRoomCoallocationRecipient.Status.PENDING,
+            request__status=StaffRoomCoallocationRequest.Status.PENDING,
+            holder__in=boundary_people,
+    ).select_related("request__run", "request__requester", "request__room").order_by(
+            "request__requested_at", "id"):
+        if not _coallocation_requester_is_eligible(recipient.request):
+            _finish_staff_room_coallocation(
+                recipient.request, StaffRoomCoallocationRequest.Status.NOT_COMPLETED,
+                run.simulation_time,
+            )
+            continue
+        if not _coallocation_holders_match(recipient.request):
+            _finish_staff_room_coallocation(
+                recipient.request, StaffRoomCoallocationRequest.Status.CANCELLED,
+                run.simulation_time, stale=True,
+            )
+            continue
+        coallocation_by_holder.setdefault(recipient.holder_id, []).append(recipient)
+    outcomes_by_person = {}
+    outcome_update_ids = {}
+    for update in StaffRoomCoallocationUpdate.objects.filter(
+            run=run, owner__in=boundary_people, packet_delivered_at__isnull=True,
+    ).select_related("request", "room").order_by("request_id", "owner_id", "changed_at", "id"):
+        owner_updates = outcomes_by_person.setdefault(update.owner_id, {})
+        previous = owner_updates.get(update.request_id)
+        if previous is None or (update.changed_at, update.pk) > (previous.changed_at, previous.pk):
+            owner_updates[update.request_id] = update
+        outcome_update_ids.setdefault((update.owner_id, update.request_id), []).append(update.pk)
     candidate_contexts = []
     tasks = list(run.staff_tasks.filter(status__in=(StaffTask.Status.AVAILABLE, StaffTask.Status.PAUSED,
                                                     StaffTask.Status.OFFERED))
@@ -1110,6 +1145,24 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         reception_inquiry_need = reception_needs_by_person.get(person.pk)
         reception_service_wait = reception_waits_by_person.get(person.pk)
         staff_room_offer = staff_room_offers_by_person.get(person.pk)
+        relay_rows = coallocation_by_holder.get(person.pk, [])
+        relay_context = None
+        if relay_rows:
+            recipient = relay_rows[0]
+            relay_context = {
+                "request_id": recipient.request.code,
+                "owner_id": person.code,
+                "requester_name": recipient.request.requester.name,
+                "room_code": recipient.request.room.code,
+                "response_deadline_at": run.simulation_time + run.staff_room_offer_response_seconds,
+            }
+        relay_outcomes = []
+        for update in outcomes_by_person.get(person.pk, {}).values():
+            outcome = {"request_id": update.request.code, "status": update.status}
+            if update.room_id is not None:
+                outcome.update(room_code=update.room.code,
+                               sleeping_entitlements=update.sleeping_entitlements)
+            relay_outcomes.append(outcome)
         if active_activity is not None:
             if (person.code not in allow_open_activity_person_codes
                     or active_activity.staff_task_id is not None
@@ -1265,6 +1318,9 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                                 reception_inquiry_need=reception_inquiry_need,
                                 reception_service_wait=reception_service_wait,
                                 staff_room_offer=staff_room_offer,
+                                staff_room_coallocation=relay_context,
+                                staff_room_coallocation_outcomes=relay_outcomes,
+                                staff_room_coallocation_enabled=bool(run.staff_room_count),
                                 staff_accommodation_policy_known=(
                                     person.role == Person.Role.STAFF and Evidence.objects.filter(
                                         run=run, owner=person, subject_kind=EvidenceSubjectKind.WORLD.value,
@@ -1292,7 +1348,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                                    party_meal_proposal, person_party_invites,
                                    person_cancellable_plans,
                                    current_activity, meal_seat_wait, reception_inquiry_need,
-                                   reception_service_wait, staff_room_offer, notice_read_reason, request_id))
+                                   reception_service_wait, staff_room_offer, relay_context,
+                                   relay_outcomes, notice_read_reason, request_id))
     if not candidate_contexts:
         return None
 
@@ -1320,6 +1377,9 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         reception_inquiry_need=reception_inquiry_need,
         reception_service_wait=reception_service_wait,
         staff_room_offer=staff_room_offer,
+        staff_room_coallocation=relay_context,
+        staff_room_coallocation_outcomes=relay_outcomes,
+        staff_room_coallocation_enabled=bool(run.staff_room_count),
         notice_read_reason=notice_read_reason,
         run_seed=run.seed,
         meal_slot_capacity=run.meal_slot_capacity,
@@ -1329,7 +1389,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
     )) for person, state, visible_locations, reachable_codes, person_tasks, direct_reports,
            person_room_visits, person_room_access, party_meal_proposal,
            person_party_invites, person_cancellable_plans, current_activity, meal_seat_wait,
-           reception_inquiry_need, reception_service_wait, staff_room_offer, notice_read_reason,
+           reception_inquiry_need, reception_service_wait, staff_room_offer, relay_context,
+           relay_outcomes, notice_read_reason,
            request_id in candidate_contexts]
 
     candidate_person_ids = [person.pk for person, _ in candidates]
@@ -1370,7 +1431,135 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
             reasons=[option.reason for option in packet.options],
             causal_event_sequences=causal_sequences,
         )
+        if packet.staff_room_coallocation is not None:
+            recipient = StaffRoomCoallocationRecipient.objects.select_for_update().select_related(
+                "request",
+            ).get(run=run, request__code=packet.staff_room_coallocation.request_id,
+                  holder=person, status=StaffRoomCoallocationRecipient.Status.PENDING,
+                  request__status=StaffRoomCoallocationRequest.Status.PENDING)
+            if not _coallocation_holders_match(recipient.request):
+                raise DecisionError("stale_staff_room_coallocation_delivery",
+                                    "The captured holder allocation changed before proposal delivery")
+            recipient.status = StaffRoomCoallocationRecipient.Status.DELIVERED
+            recipient.delivered_at = run.simulation_time
+            recipient.response_deadline_at = (run.simulation_time
+                                              + run.staff_room_offer_response_seconds)
+            recipient.save(update_fields=["status", "delivered_at", "response_deadline_at"])
+        for outcome in packet.staff_room_coallocation_outcomes:
+            StaffRoomCoallocationUpdate.objects.filter(
+                owner=person, request__code=outcome.request_id,
+                packet_delivered_at__isnull=True,
+            ).update(packet_delivered_at=run.simulation_time)
     return boundary
+
+
+def _coallocation_holders_match(request):
+    if (request.room.run_id != request.run_id
+            or request.requester.run_id != request.run_id):
+        return False
+    captured_rows = list(request.recipients.values_list(
+        "holder__code", "allocation_event_sequence", "run_id", "holder__run_id",
+    ))
+    if any(recipient_run_id != request.run_id or holder_run_id != request.run_id
+           for _code, _sequence, recipient_run_id, holder_run_id in captured_rows):
+        return False
+    captured = sorted((code, sequence) for code, sequence, _run_id, _holder_run_id in captured_rows)
+    current_rows = list(StaffRoomAllocation.objects.filter(
+        run=request.run, room=request.room,
+    ).values_list("person__code", "causal_event__sequence", "causal_event__run_id", "person__run_id"))
+    if any(event_run_id != request.run_id or person_run_id != request.run_id
+           for _code, _sequence, event_run_id, person_run_id in current_rows):
+        return False
+    current = sorted((code, sequence) for code, sequence, _event_run_id, _person_run_id in current_rows)
+    return bool(captured) and captured == current
+
+
+def _coallocation_requester_is_eligible(request):
+    return (
+        request.requester.role == Person.Role.STAFF
+        and request.requester.run_id == request.run_id
+        and request.run.staff_room_count == 6
+        and not StaffRoomAllocation.objects.filter(
+            run=request.run, person=request.requester,
+        ).exists()
+    )
+
+
+def _record_staff_room_coallocation_update(request, owner, audience, status, changed_at,
+                                           room=None):
+    defaults = {
+        "changed_at": changed_at,
+        "room": room if audience == StaffRoomCoallocationUpdate.Audience.REQUESTER
+        and status == StaffRoomCoallocationUpdate.Status.APPROVED else None,
+        "sleeping_entitlements": 1 if audience == StaffRoomCoallocationUpdate.Audience.REQUESTER
+        and status == StaffRoomCoallocationUpdate.Status.APPROVED else None,
+    }
+    return StaffRoomCoallocationUpdate.objects.get_or_create(
+        run=request.run, request=request, owner=owner, audience=audience, status=status,
+        defaults=defaults,
+    )[0]
+
+
+def _finish_staff_room_coallocation(request, status, changed_at, room=None, stale=False):
+    request = StaffRoomCoallocationRequest.objects.select_for_update().select_related(
+        "requester", "room",
+    ).get(pk=request.pk)
+    if request.status != StaffRoomCoallocationRequest.Status.PENDING:
+        return False
+    recipients = list(request.recipients.select_for_update().select_related("holder").order_by("id"))
+    delivered_holders = [item.holder for item in recipients if item.delivered_at is not None]
+    for recipient in recipients:
+        if recipient.status not in (StaffRoomCoallocationRecipient.Status.PENDING,
+                                    StaffRoomCoallocationRecipient.Status.DELIVERED):
+            continue
+        recipient.status = (StaffRoomCoallocationRecipient.Status.STALE if stale
+                            else StaffRoomCoallocationRecipient.Status.CANCELLED)
+        recipient.save(update_fields=["status"])
+    request.status = status
+    request.resolved_at = changed_at
+    request.save(update_fields=["status", "resolved_at"])
+    _record_staff_room_coallocation_update(
+        request, request.requester, StaffRoomCoallocationUpdate.Audience.REQUESTER,
+        status, changed_at, room=room,
+    )
+    for holder in delivered_holders:
+        _record_staff_room_coallocation_update(
+            request, holder, StaffRoomCoallocationUpdate.Audience.HOLDER,
+            status, changed_at,
+        )
+    return True
+
+
+def _queue_staff_room_coallocation(run, requester, service_request, completion_event):
+    if (not run.staff_room_count or requester.role != Person.Role.STAFF
+            or run.staff_room_allocations.filter(person=requester).exists()
+            or run.staff_room_coallocation_requests.filter(
+                requester=requester, status=StaffRoomCoallocationRequest.Status.PENDING,
+            ).exists()):
+        return
+
+    rooms = run.locations.select_for_update().filter(
+        designated_staff_bedroom=True, sleeping_capacity__gte=2,
+    ).order_by("code")
+    for room in rooms:
+        holders = list(run.staff_room_allocations.filter(room=room)
+                       .select_related("causal_event", "person").order_by("person__code"))
+        if len(holders) != 1 or holders[0].person.role != Person.Role.STAFF:
+            continue
+        proposal = StaffRoomCoallocationRequest.objects.create(
+            run=run, code=f"room-share:{service_request.code}", requester=requester, room=room,
+            requested_at=completion_event.simulation_time,
+            source_event_sequence=completion_event.sequence,
+        )
+        StaffRoomCoallocationRecipient.objects.create(
+            run=run, request=proposal, holder=holders[0].person,
+            allocation_event_sequence=holders[0].causal_event.sequence,
+        )
+        _record_staff_room_coallocation_update(
+            proposal, requester, StaffRoomCoallocationUpdate.Audience.REQUESTER,
+            StaffRoomCoallocationUpdate.Status.PENDING, completion_event.simulation_time,
+        )
+        return
 
 
 def _snapshot(run):
@@ -1595,6 +1784,17 @@ def _snapshot(run):
         ).order_by("expires_at", "code").values_list(
             "code", "status", "expires_at", "causal_event__sequence",
         )],
+        "staff_room_coallocation_recipients": [{
+            "id": item.pk, "request_id": item.request.code, "status": item.status,
+            "holder_id": item.holder.code, "room_code": item.request.room.code,
+            "allocation_event_sequence": item.allocation_event_sequence,
+            "delivered_at": item.delivered_at, "response_deadline_at": item.response_deadline_at,
+            "requester_id": item.request.requester.code,
+        } for item in StaffRoomCoallocationRecipient.objects.filter(
+            run=run, request__status=StaffRoomCoallocationRequest.Status.PENDING,
+            status__in=[StaffRoomCoallocationRecipient.Status.PENDING,
+                        StaffRoomCoallocationRecipient.Status.DELIVERED],
+        ).select_related("request__room", "request__requester", "holder").order_by("id")],
         "room_visit_requests": [{
             "id": item.code,
             "status": item.status,
@@ -2319,6 +2519,7 @@ def _apply_boundary(boundary_id):
             previous_intention = person.intention or None
             option_payload = {"option_id": selected.id, "label": selected.label,
                               "prior_intention": previous_intention}
+            pending_coallocation_approval = None
             if not isinstance(selected, MealSeatWaitOption):
                 option_payload["reason"] = selected.reason
             if isinstance(selected, StaffTaskOfferOption):
@@ -2872,6 +3073,7 @@ def _apply_boundary(boundary_id):
                     ).values_list("room__code", flat=True).first()
                     room = Location.objects.select_for_update().filter(
                         pk=offer.room_id, run=run, party_code="", sleeping_capacity__isnull=False,
+                        designated_staff_bedroom=bool(run.staff_room_count),
                     ).exclude(occupants__run=run).first()
                     already_allocated = StaffRoomAllocation.objects.filter(
                         run=run, room_id=offer.room_id,
@@ -2922,6 +3124,74 @@ def _apply_boundary(boundary_id):
                 option_payload.update({"offer_id": offer.code,
                                        "staff_room_action": selected.action.value,
                                        "outcome": outcome})
+            elif isinstance(selected, StaffRoomCoallocationOption):
+                recipient = StaffRoomCoallocationRecipient.objects.select_for_update().select_related(
+                    "request__requester", "request__room", "holder",
+                ).filter(run=run, request__code=selected.request_id, holder=person).first()
+                if (recipient is None
+                        or recipient.status != StaffRoomCoallocationRecipient.Status.DELIVERED
+                        or recipient.request.status != StaffRoomCoallocationRequest.Status.PENDING
+                        or recipient.delivered_at is None
+                        or recipient.response_deadline_at is None
+                        or recipient.response_deadline_at <= run.simulation_time):
+                    raise DecisionError("stale_staff_room_coallocation_response",
+                                        "This private room proposal is no longer awaiting your response")
+                proposal = StaffRoomCoallocationRequest.objects.select_for_update().select_related(
+                    "requester", "room",
+                ).get(pk=recipient.request_id)
+                # Keep the standard applied-decision event for causality, but do not write
+                # the private response, request ID, or selected action into its payload.
+                option_payload = {
+                    "option_id": "private-staff-room-response",
+                    "label": "Private accommodation response",
+                    "reason": "Your response was recorded privately.",
+                }
+                if not _coallocation_holders_match(proposal):
+                    _finish_staff_room_coallocation(
+                        proposal, StaffRoomCoallocationRequest.Status.CANCELLED,
+                        run.simulation_time, stale=True,
+                    )
+                elif not _coallocation_requester_is_eligible(proposal):
+                    _finish_staff_room_coallocation(
+                        proposal, StaffRoomCoallocationRequest.Status.NOT_COMPLETED,
+                        run.simulation_time,
+                    )
+                elif selected.action == "decline":
+                    recipient.status = StaffRoomCoallocationRecipient.Status.DECLINED
+                    recipient.responded_at = run.simulation_time
+                    recipient.save(update_fields=["status", "responded_at"])
+                    _finish_staff_room_coallocation(
+                        proposal, StaffRoomCoallocationRequest.Status.NOT_APPROVED,
+                        run.simulation_time,
+                    )
+                else:
+                    recipient.status = StaffRoomCoallocationRecipient.Status.ACCEPTED
+                    recipient.responded_at = run.simulation_time
+                    recipient.save(update_fields=["status", "responded_at"])
+                    all_recipients = list(proposal.recipients.select_for_update().order_by("id"))
+                    if all(item.status == StaffRoomCoallocationRecipient.Status.ACCEPTED
+                           for item in all_recipients):
+                        requester_eligible = _coallocation_requester_is_eligible(proposal)
+                        room = Location.objects.select_for_update().filter(
+                            pk=proposal.room_id, run=run, designated_staff_bedroom=True,
+                            sleeping_capacity__gte=1,
+                        ).first()
+                        active_grants = (StaffRoomAllocation.objects.select_for_update().filter(
+                            run=run, room=proposal.room,
+                        ).count() if room is not None else 0)
+                        room_limit = min(2, room.sleeping_capacity) if room is not None else 0
+                        if not requester_eligible or room is None or active_grants >= room_limit:
+                            _finish_staff_room_coallocation(
+                                proposal, StaffRoomCoallocationRequest.Status.NOT_COMPLETED,
+                                run.simulation_time,
+                            )
+                        elif not _coallocation_holders_match(proposal):
+                            _finish_staff_room_coallocation(
+                                proposal, StaffRoomCoallocationRequest.Status.CANCELLED,
+                                run.simulation_time, stale=True,
+                            )
+                        else:
+                            pending_coallocation_approval = (proposal, room)
             elif isinstance(selected, StaffRoomReleaseOption):
                 owner = Person.objects.select_for_update().select_related("location").get(
                     pk=person.pk, run=run,
@@ -3873,12 +4143,22 @@ def _apply_boundary(boundary_id):
                 option_payload.update({"intention": person.intention,
                                        "activity_code": selected.activity_code})
             if event_kind == DecisionEventName.APPLIED.value:
-                WorldEvent.objects.create(
+                applied_event = WorldEvent.objects.create(
                     run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
                     kind=DecisionEventName.APPLIED.value, actors=[person.code], location=person.location,
                     causal_decision=request, payload=option_payload,
                 )
                 next_event_sequence += 1
+                if pending_coallocation_approval is not None:
+                    proposal, room = pending_coallocation_approval
+                    StaffRoomAllocation.objects.create(
+                        run=run, person=proposal.requester, room=room,
+                        allocated_at=run.simulation_time, causal_event=applied_event,
+                    )
+                    _finish_staff_room_coallocation(
+                        proposal, StaffRoomCoallocationRequest.Status.APPROVED,
+                        run.simulation_time, room=room,
+                    )
             elif event_kind == StaffWorkEventName.CLAIM_CONFLICT.value:
                 retry_person_codes.add(person.code)
             request.status = DecisionRequest.Status.APPLIED
@@ -4267,6 +4547,13 @@ def advance_run(run):
                 status__in=(Boundary.Status.APPLIED, Boundary.Status.STALE),
             ).exists()
             if not pending_boundary:
+                for proposal in StaffRoomCoallocationRequest.objects.select_for_update().filter(
+                        run=current_run, status=StaffRoomCoallocationRequest.Status.PENDING,
+                ).order_by("id"):
+                    _finish_staff_room_coallocation(
+                        proposal, StaffRoomCoallocationRequest.Status.NOT_COMPLETED,
+                        current_run.simulation_time,
+                    )
                 current_run.status = Run.Status.COMPLETE
                 updates = ["status"]
                 if current_run.observation_boundary_pending_at == current_run.simulation_time:
@@ -4503,6 +4790,25 @@ def advance_run(run):
                         independently_affected.add(participant.code)
             next_event_sequence += 1
         WorldEvent.objects.bulk_create(event_rows)
+        for item in result["events"]:
+            if item["kind"] != "staff_room_coallocation_expired":
+                continue
+            recipient = StaffRoomCoallocationRecipient.objects.select_for_update().select_related(
+                "request",
+            ).filter(
+                run=current_run, pk=item["recipient_id"], request__code=item["request_id"],
+                status=StaffRoomCoallocationRecipient.Status.DELIVERED,
+                response_deadline_at=item["time"],
+            ).first()
+            if recipient is None or item["time"] != current_run.simulation_time:
+                raise DecisionError("stale_staff_room_coallocation_expiry",
+                                    "The delivered holder proposal is no longer pending at its deadline")
+            recipient.status = StaffRoomCoallocationRecipient.Status.EXPIRED
+            recipient.save(update_fields=["status"])
+            _finish_staff_room_coallocation(
+                recipient.request, StaffRoomCoallocationRequest.Status.NOT_APPROVED,
+                item["time"],
+            )
         for item in result["events"]:
             if item["kind"] != StaffAccommodationEventName.ROOM_EXPIRED.value:
                 continue
@@ -4917,6 +5223,7 @@ def advance_run(run):
             if request.inquiry.question_code == ReceptionQuestionName.STAFF_ACCOMMODATION.value:
                 offered_room = Location.objects.select_for_update().filter(
                     run=current_run, sleeping_capacity__isnull=False, party_code="",
+                    designated_staff_bedroom=bool(current_run.staff_room_count),
                 ).exclude(staff_allocations__run=current_run).exclude(occupants__run=current_run)
                 offered_room = offered_room.order_by("code").first()
                 response = ({"result": "room_offered", "offer_id": f"room-offer:{request.code}",
@@ -4963,6 +5270,11 @@ def advance_run(run):
                          "response": response,
                          "source_evidence_id": source_evidence.pk if source_evidence else None},
             )
+            if (request.inquiry.question_code == ReceptionQuestionName.STAFF_ACCOMMODATION.value
+                    and offered_room is None):
+                _queue_staff_room_coallocation(
+                    current_run, requester, request, response_event,
+                )
             if offered_room is not None:
                 StaffRoomOffer.objects.create(
                     run=current_run, code=response["offer_id"], request=request,
@@ -5587,6 +5899,11 @@ def serialize_run(run):
         "schedule": run_schedule.model_dump(mode="json"),
         "observation_end_seconds": run.observation_end_seconds,
         "staff_room_offer_response_seconds": run.staff_room_offer_response_seconds,
+        "staff_room_count": run.staff_room_count,
+        "staff_rooms_per_staff": (
+            run.staff_room_count / sum(person.role == Person.Role.STAFF for person in people)
+            if run.staff_room_count else 0
+        ),
         "observation_window_ended": (run.observation_end_seconds is not None
                                       and run.simulation_time >= run.observation_end_seconds),
         "day": run.simulation_time // SECONDS_PER_DAY + 1,

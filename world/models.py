@@ -46,6 +46,7 @@ class Run(models.Model):
     staff_room_offer_response_seconds = models.PositiveBigIntegerField(
         default=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
     )
+    staff_room_count = models.PositiveSmallIntegerField(default=0)
     meal_slot_capacity = models.PositiveSmallIntegerField(
         choices=[(value, str(value)) for value in MEAL_SLOT_CAPACITY_VALUES],
         default=DEFAULT_MEAL_SLOT_CAPACITY,
@@ -77,6 +78,8 @@ class Run(models.Model):
                                    name="run_reception_wait_range_order"),
             models.CheckConstraint(condition=Q(staff_room_offer_response_seconds__gt=0),
                                    name="run_staff_room_offer_response_positive"),
+            models.CheckConstraint(condition=Q(staff_room_count__in=[0, 6]),
+                                   name="run_staff_room_count_supported"),
         ]
 
 
@@ -97,6 +100,7 @@ class Location(models.Model):
     map_geometry = models.JSONField(default=dict)
     occupant_capacity = models.PositiveSmallIntegerField(default=1)
     sleeping_capacity = models.PositiveSmallIntegerField(null=True, blank=True)
+    designated_staff_bedroom = models.BooleanField(default=False)
 
     class Meta:
         constraints = [
@@ -157,7 +161,6 @@ class StaffRoomAllocation(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["run", "person"], name="unique_run_staff_room_owner"),
-            models.UniqueConstraint(fields=["run", "room"], name="unique_run_staff_room_location"),
         ]
 
 
@@ -194,6 +197,120 @@ class StaffRoomOffer(models.Model):
             ),
             models.CheckConstraint(condition=Q(expires_at__gt=F("offered_at")),
                                    name="staff_room_offer_expiry_after_offer"),
+        ]
+
+
+class StaffRoomCoallocationRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        APPROVED = "approved", "Approved"
+        NOT_APPROVED = "not_approved", "Not approved"
+        NOT_COMPLETED = "not_completed", "Not completed"
+        CANCELLED = "cancelled", "Cancelled"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="staff_room_coallocation_requests")
+    code = models.CharField(max_length=160)
+    requester = models.ForeignKey("Person", on_delete=models.PROTECT,
+                                  related_name="staff_room_coallocation_requests")
+    room = models.ForeignKey(Location, on_delete=models.PROTECT,
+                             related_name="staff_room_coallocation_requests")
+    requested_at = models.PositiveBigIntegerField()
+    source_event_sequence = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    resolved_at = models.PositiveBigIntegerField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "code"], name="unique_run_staff_coallocation_code"),
+            models.CheckConstraint(
+                condition=(Q(status="pending", resolved_at__isnull=True)
+                           | Q(status__in=["approved", "not_approved", "not_completed", "cancelled"],
+                               resolved_at__isnull=False)),
+                name="staff_coallocation_resolution_matches_status",
+            ),
+        ]
+
+
+class StaffRoomCoallocationRecipient(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending delivery"
+        DELIVERED = "delivered", "Delivered"
+        ACCEPTED = "accepted", "Accepted"
+        DECLINED = "declined", "Declined"
+        EXPIRED = "expired", "Expired"
+        CANCELLED = "cancelled", "Cancelled"
+        STALE = "stale", "Stale"
+
+    request = models.ForeignKey(StaffRoomCoallocationRequest, on_delete=models.CASCADE,
+                                related_name="recipients")
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="staff_room_coallocation_recipients")
+    holder = models.ForeignKey("Person", on_delete=models.PROTECT,
+                               related_name="staff_room_coallocation_proposals")
+    allocation_event_sequence = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    delivered_at = models.PositiveBigIntegerField(null=True, blank=True)
+    response_deadline_at = models.PositiveBigIntegerField(null=True, blank=True)
+    responded_at = models.PositiveBigIntegerField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["request", "holder"], name="unique_coallocation_request_holder"),
+            models.CheckConstraint(
+                condition=(Q(status="pending", delivered_at__isnull=True,
+                             response_deadline_at__isnull=True, responded_at__isnull=True)
+                           | Q(status="delivered", delivered_at__isnull=False,
+                               response_deadline_at__gt=F("delivered_at"), responded_at__isnull=True)
+                           | Q(status__in=["accepted", "declined"], delivered_at__isnull=False,
+                               response_deadline_at__gt=F("delivered_at"),
+                               responded_at__isnull=False, responded_at__gte=F("delivered_at"),
+                               responded_at__lt=F("response_deadline_at"))
+                           | Q(status__in=["expired", "cancelled", "stale"],
+                               responded_at__isnull=True)),
+                name="coallocation_recipient_delivery_status_valid",
+            ),
+        ]
+
+
+class StaffRoomCoallocationUpdate(models.Model):
+    """A private owner-scoped status projection awaiting a natural decision packet."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        APPROVED = "approved", "Approved"
+        NOT_APPROVED = "not_approved", "Not approved"
+        NOT_COMPLETED = "not_completed", "Not completed"
+        CANCELLED = "cancelled", "Cancelled"
+
+    class Audience(models.TextChoices):
+        REQUESTER = "requester", "Requester"
+        HOLDER = "holder", "Holder"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="staff_room_coallocation_updates")
+    request = models.ForeignKey(StaffRoomCoallocationRequest, on_delete=models.CASCADE,
+                                related_name="updates")
+    owner = models.ForeignKey("Person", on_delete=models.PROTECT,
+                              related_name="staff_room_coallocation_updates")
+    audience = models.CharField(max_length=12, choices=Audience.choices)
+    status = models.CharField(max_length=16, choices=Status.choices)
+    changed_at = models.PositiveBigIntegerField()
+    packet_delivered_at = models.PositiveBigIntegerField(null=True, blank=True)
+    room = models.ForeignKey(Location, on_delete=models.PROTECT, null=True, blank=True,
+                             related_name="staff_room_coallocation_updates")
+    sleeping_entitlements = models.PositiveSmallIntegerField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["request", "owner", "audience", "status"],
+                                    name="unique_coallocation_update_state_owner"),
+            models.CheckConstraint(
+                condition=(Q(status="approved", audience="requester",
+                             room__isnull=False, sleeping_entitlements=1)
+                           | Q(status="approved", audience="holder",
+                               room__isnull=True, sleeping_entitlements__isnull=True)
+                           | Q(status__in=["pending", "not_approved", "not_completed", "cancelled"],
+                               room__isnull=True, sleeping_entitlements__isnull=True)),
+                name="coallocation_update_disclosure_matches_status",
+            ),
         ]
 
 

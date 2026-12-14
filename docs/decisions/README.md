@@ -49,9 +49,10 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0039](0039-explicit-party-meal-invitations.md) | Coordinate party meals through explicit invitations | Accepted; amends 0029, 0031 and 0034 |
 | [0040](0040-category-level-housekeeping-work.md) | Offer housekeeping work by category | Accepted; amends 0010 |
 | [0041](0041-party-table-joining.md) | Temporarily join restaurant two-tops for an accepted party | Accepted; amends 0039 |
-| [0042](0042-exclusive-staff-room-allocation-and-sleep.md) | Allocate exclusive staff rooms through informed reception requests and allow off-duty sleep | Accepted; amends 0035 and 0036; records passive finite offer expiry |
+| [0042](0042-exclusive-staff-room-allocation-and-sleep.md) | Allocate exclusive staff rooms through informed reception requests and allow off-duty sleep | Accepted; amended by 0045; amends 0035 and 0036; records passive finite offer expiry |
 | [0043](0043-per-run-schedules-and-observation-windows.md) | Persist per-run schedules and observation windows | Accepted; amends 0003 |
 | [0044](0044-voluntary-staff-room-release.md) | Let staff voluntarily release an exclusive room they no longer need | Accepted; amends 0042 |
+| [0045](0045-consent-based-staff-room-coallocation.md) | Add consent-based co-allocation of staff sleeping rooms | Accepted; amends 0042 |
 
 ## Writing and changing decisions
 

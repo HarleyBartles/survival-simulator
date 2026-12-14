@@ -110,11 +110,13 @@ def scenario_configuration(request):
             {"code": MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
              "label": "Management coverage - control", "default": False,
              "person_count": 112, "guest_count": 100, "staff_count": 12,
+             "staff_room_count_options": [0, 6],
              "experimental": False,
              "schedule": "Manager 06:00-18:00; deputy 18:00-06:00"},
             {"code": MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO,
              "label": "Management coverage - experimental shifts", "default": False,
              "person_count": 112, "guest_count": 100, "staff_count": 12,
+             "staff_room_count_options": [0, 6],
              "experimental": True,
              "schedule": "Manager 08:00-20:00; deputy 20:00-08:00"},
         ],
@@ -123,6 +125,7 @@ def scenario_configuration(request):
         "default_meal_slot_capacity": DEFAULT_MEAL_SLOT_CAPACITY,
         "default_meal_preparation_seconds": DEFAULT_MEAL_PREPARATION_SECONDS,
         "default_staff_room_offer_response_seconds": DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
+        "default_staff_room_count": 0,
         "default_restaurant_table_capacities": DEFAULT_RESTAURANT_TABLE_CAPACITIES,
     })
 
@@ -139,6 +142,7 @@ def run_list(request):
                                        "schedule": item.schedule,
                                        "observation_end_seconds": item.observation_end_seconds,
                                        "staff_room_offer_response_seconds": item.staff_room_offer_response_seconds,
+                                       "staff_room_count": item.staff_room_count,
                                        "restaurant_table_capacities": list(item.restaurant_tables.order_by(
                                            "code").values_list("seat_capacity", flat=True))}
                               for item in Run.objects.order_by("-id")[:50]]})
@@ -183,7 +187,8 @@ def run_list(request):
                          restaurant_table_capacities=restaurant_table_capacities,
                          schedule=body.get("schedule"),
                          observation_end_seconds=body.get("observation_end_seconds"),
-                         staff_room_offer_response_seconds=staff_room_offer_response_seconds)
+                         staff_room_offer_response_seconds=staff_room_offer_response_seconds,
+                         staff_room_count=body.get("staff_room_count", 0))
         return JsonResponse(serialize_run(run), status=201)
     except (DecisionError, ValueError, DatabaseError) as error:
         return _error(error)

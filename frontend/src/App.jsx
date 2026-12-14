@@ -520,6 +520,7 @@ export default function App() {
   const [providerOverride, setProviderOverride] = useState(null)
   const [personCount, setPersonCount] = useState(12)
   const [scenarioCode, setScenarioCode] = useState('storm_hotel')
+  const [staffRoomCount, setStaffRoomCount] = useState(0)
   const [mealSlotCapacity, setMealSlotCapacity] = useState(4)
   const [mealPreparationSeconds, setMealPreparationSeconds] = useState(900)
   const [seed, setSeed] = useState('')
@@ -638,7 +639,7 @@ export default function App() {
     try {
       const request = buildRunCreationRequest({
         provider, scenarioCode, personCount, scenarioDefinition: selectedScenarioDefinition,
-        mealSlotCapacity, mealPreparationSeconds, seed,
+        mealSlotCapacity, mealPreparationSeconds, staffRoomCount, seed,
       })
       const value = await api('/api/runs/', { method: 'POST', body: JSON.stringify(request) })
       setRun(value); setFloor(floorWithMostPeople(value)); setSelectedId(null); setPersonDetail(null)
@@ -652,6 +653,7 @@ export default function App() {
 
   const selectScenario = (code) => {
     setScenarioCode(code)
+    setStaffRoomCount(0)
   }
 
   const resolve = async () => {
@@ -868,6 +870,13 @@ export default function App() {
           </select>
           <small>{scenarioConfiguration?.population_guidance}</small>
         </label>
+        {selectedScenarioDefinition?.staff_room_count_options?.length > 1 &&
+          <label className="count-wrap"><span>STAFF BEDROOMS</span>
+            <select value={staffRoomCount} onChange={(event) => setStaffRoomCount(Number(event.target.value))}>
+              {selectedScenarioDefinition.staff_room_count_options.map((count) =>
+                <option value={count} key={count}>{count === 0 ? 'Standard allocation' : count}</option>)}
+            </select>
+          </label>}
         <label className="count-wrap"><span>COOK SLOTS</span>
           <select value={mealSlotCapacity} onChange={(event) => setMealSlotCapacity(Number(event.target.value))}
             disabled={!scenarioConfiguration}>

@@ -1,6 +1,6 @@
 # ADR-0042: Allocate exclusive staff rooms through informed reception requests and allow off-duty sleep
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0045](0045-consent-based-staff-room-coallocation.md)
 - Date: 2026-12-13
 - Supersedes: None
 - Amends: [ADR-0035](0035-personal-use-of-assigned-bedrooms.md), [ADR-0036](0036-seeded-live-guest-sleep.md)
