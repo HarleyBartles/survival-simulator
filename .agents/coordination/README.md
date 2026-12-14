@@ -16,6 +16,10 @@ All project session-manager and cross-session Codex messages use **GPT-6 Luna wi
 
 The message tool's `model` and `thinking` arguments configure the receiving turn. They are tool settings, not message content. Set `model: "gpt-6-luna"` and `thinking: "medium"` on every call; do not put model or reasoning headers in the visible body. Keep routine updates addressed to the session manager. The manager owns the roadmap queue, dependency order and main integration. Contact another owner directly only to resolve a concrete shared interface, overlapping change or blocking dependency; keep that exchange scoped to the decision needed, then report the resolution to the manager. Do not interrupt another session with FYI updates about merges or unrelated progress; the manager will notify affected owners when a base refresh or action is due.
 
+## Reviews
+
+Each session owner dispatches and owns a fresh read-only subagent review for its own exact JIT or source head. Do not route routine reviews through the session manager for dispatch. The owner freezes the reviewed files, records the exact commit and diff hash, and gives the reviewer the scope, base and relevant plan. Use GPT-6 Luna with `medium` reasoning for the review subagent. The reviewer reports findings against that exact snapshot and does not edit files or use runtime resources. If the head changes, the owner requests a new review. The owner resolves findings and obtains another exact-head review; the manager verifies the review evidence and decides PR queue admission. A manager-run review may add scrutiny, but does not replace the owning session's review.
+
 ```text
 To: <session manager or specific owner for a concrete interface/blocker>
 Purpose: <one sentence>
