@@ -1567,9 +1567,14 @@ class ReceptionServiceJourneyTests(TestCase):
             value__activity_code="sleep",
         ).exists())
 
+        second_room = Location.objects.create(
+            run=run, code="staff-bedroom-2", name="Second staff bedroom", x=30, y=0,
+            activities=["sleep"], capacities={"sleep": 1}, access_roles=["staff"],
+            party_code="", setting="private", occupant_capacity=1, sleeping_capacity=1,
+        )
         with self.assertRaises(IntegrityError), transaction.atomic():
             StaffRoomAllocation.objects.create(
-                run=run, person=requester, room=room, allocated_at=run.simulation_time,
+                run=run, person=requester, room=second_room, allocated_at=run.simulation_time,
                 causal_event=allocation.causal_event,
             )
 
