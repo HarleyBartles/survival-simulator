@@ -264,14 +264,11 @@ def test_test_database_sql_grants_only_the_derived_test_schema() -> None:
 
     assert sql == (
         "GRANT ALL PRIVILEGES ON `test\\_survival\\_simulator\\_wt\\_1234567890`.* TO 'sim_wt_1234567890'@'%';\n"
-        "GRANT ALL PRIVILEGES ON `test\\_survival\\_simulator\\_wt\\_1234567890\\_1`.* TO 'sim_wt_1234567890'@'%';\n"
-        "GRANT ALL PRIVILEGES ON `test\\_survival\\_simulator\\_wt\\_1234567890\\_2`.* TO 'sim_wt_1234567890'@'%';\n"
-        "GRANT ALL PRIVILEGES ON `test\\_survival\\_simulator\\_wt\\_1234567890\\_3`.* TO 'sim_wt_1234567890'@'%';\n"
-        "GRANT ALL PRIVILEGES ON `test\\_survival\\_simulator\\_wt\\_1234567890\\_4`.* TO 'sim_wt_1234567890'@'%';"
+        "GRANT ALL PRIVILEGES ON `test\\_survival\\_simulator\\_wt\\_1234567890\\_%`.* TO 'sim_wt_1234567890'@'%';"
     )
     assert "CREATE DATABASE" not in sql
     assert "DROP DATABASE" not in sql
-    assert len(sql.splitlines()) == 5
+    assert len(sql.splitlines()) == 2
 
 
 @pytest.mark.parametrize(

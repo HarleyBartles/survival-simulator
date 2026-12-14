@@ -435,18 +435,18 @@ def _test_database_sql(database_name: str, database_user: str) -> str:
     if (
         not identifier_pattern.fullmatch(database_name)
         or not identifier_pattern.fullmatch(database_user)
-        or len(f"{test_name}_4") > 64
+        or len(f"{test_name}_1") > 64
     ):
         raise WorktreeEnvironmentError(
             "The worktree database identity cannot safely derive a test database identity"
         )
     # MySQL treats underscores in database-level GRANT targets as wildcards.
     # Escape them so this account cannot create or drop a sibling worktree DB.
-    grant_names = [test_name, *(f"{test_name}_{worker}" for worker in range(1, 5))]
-    escaped_names = [name.replace("_", r"\_") for name in grant_names]
+    escaped_base = test_name.replace("_", r"\_")
+    grant_names = [escaped_base, f"{escaped_base}\\_%"]
     return "\n".join(
         f"GRANT ALL PRIVILEGES ON `{name}`.* TO '{database_user}'@'%';"
-        for name in escaped_names
+        for name in grant_names
     )
 
 
