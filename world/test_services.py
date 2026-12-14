@@ -62,6 +62,96 @@ class MealServicePersistenceTests(TestCase):
             duration_seconds=600, remaining_seconds=600, causal_decision=self.decision,
         )
 
+    def test_meal_window_close_links_each_waiter_failure_to_shared_close(self):
+        run = create_storm_hotel_run(
+            person_count=20, seed=202612141, provider="scripted",
+            restaurant_table_capacities=[1],
+        )
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code")[:3])
+        waiter_a, waiter_b, admitted = guests
+        restaurant = run.locations.get(code="restaurant")
+        closing = run.schedule["meal_windows"][MealWindowName.DINNER.value]["end_seconds"]
+        now = closing - 1
+        run.simulation_time = now
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["simulation_time", "status"])
+        Person.objects.filter(pk__in=[person.pk for person in guests]).update(location=restaurant)
+
+        waiters = (waiter_a, waiter_b)
+        waiter_activities = {}
+        for index, person in enumerate(waiters):
+            waiter_activities[person.pk] = Activity.objects.create(
+                run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+                activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
+                origin=restaurant, target=restaurant, route=[], route_index=0,
+                stage=ActivityStageName.SERVICE.value, created_sequence=900 + index,
+                started_at=now, due_at=closing + 600, duration_seconds=600,
+                remaining_seconds=600, service_window_code=MealWindowName.DINNER.value,
+                wait_reason=ActivityWaitReasonName.SEATING.value,
+                resource_requested_at=now, open_token=person.code,
+            )
+
+        table = RestaurantTable.objects.filter(run=run).order_by("code").first()
+        self.assertIsNotNone(table)
+        table_claim = RestaurantTableClaim.objects.create(
+            run=run, table=table, cohort_code="causal-close-admitted-order",
+            active_table_code=table.code, claimed_at=now - 600,
+        )
+        admitted_activity = Activity.objects.create(
+            run=run, person=admitted, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.RUNNING,
+            origin=restaurant, target=restaurant, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=902,
+            started_at=now - 600, due_at=closing + 600, duration_seconds=1_200,
+            remaining_seconds=601, service_window_code=MealWindowName.DINNER.value,
+            wait_reason=ActivityWaitReasonName.MEAL_PREPARATION.value,
+            open_token=admitted.code,
+        )
+        order_event = WorldEvent.objects.create(
+            run=run, sequence=run.events.aggregate(value=Max("sequence"))["value"] + 1,
+            simulation_time=now - 600, kind=MealServiceEventName.ORDER_PLACED.value,
+            actors=[admitted.code], location=restaurant,
+            payload={"activity_id": str(admitted_activity.pk)},
+        )
+        MealRequest.objects.create(
+            run=run, person=admitted, activity=admitted_activity, service_location=restaurant,
+            service_window=MealWindowName.DINNER.value, requested_at=now - 600, sequence=1,
+            status=MealRequestStatusName.READY.value, ready_at=closing - 300,
+            causal_event=order_event, table_claim=table_claim,
+        )
+
+        advance_run(run)
+
+        run.refresh_from_db()
+        close_events = list(WorldEvent.objects.filter(
+            run=run, kind=MealServiceEventName.WINDOW_CLOSED.value,
+            simulation_time=closing, payload__service_window=MealWindowName.DINNER.value,
+        ))
+        self.assertEqual(len(close_events), 1)
+        close_event = close_events[0]
+        self.assertEqual(close_event.actors, sorted(person.code for person in waiters))
+        failures = list(WorldEvent.objects.filter(
+            run=run, kind=ActivityEventName.FAILED.value,
+            simulation_time=closing, payload__reason_code=ActivityFailureReason.MEAL_WINDOW_CLOSED.value,
+        ))
+        self.assertEqual(len(failures), 2)
+        failures_by_owner = {event.actors[0]: event for event in failures}
+        self.assertEqual(set(failures_by_owner), {person.code for person in waiters})
+        for person in waiters:
+            failure = failures_by_owner[person.code]
+            self.assertEqual(failure.causal_event_sequence, close_event.sequence)
+            self.assertEqual(str(failure.payload["activity_id"]), str(waiter_activities[person.pk].pk))
+            evidence = Evidence.objects.get(
+                run=run, owner=person, event=failure,
+                predicate=EvidencePredicate.ACTIVITY_OUTCOME.value,
+            )
+            self.assertEqual(evidence.event_id, failure.pk)
+
+        self.assertFalse(WorldEvent.objects.filter(
+            run=run, kind=ActivityEventName.FAILED.value,
+            payload__activity_id=str(admitted_activity.pk),
+        ).exists())
+
     def test_completed_table_can_be_reclaimed_by_waiter_in_same_persisted_boundary(self):
         run = create_run(person_count=14, seed=202612131, provider="scripted",
                          restaurant_table_capacities=[2])
