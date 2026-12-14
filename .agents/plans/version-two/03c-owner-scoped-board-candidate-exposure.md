@@ -4,7 +4,7 @@
 
 **Goal:** Record, once per guest and the latest eligible reception-board guest notice at advance start, a source-linked candidate opportunity when a later persisted arrival places that guest at the board location, without making the guest aware of the notice or creating a decision.
 
-**Status:** Draft JIT based on current main `b14dfa6609357308d0c5b25ecb3e3f74258178ad`; exact review pending. It authorizes no source changes, tests, runtime, database, API, run or provider activity.
+**Status:** Draft JIT based on current main `b14dfa6609357308d0c5b25ecb3e3f74258178ad`. The Session Manager assigned Stage 3 ownership of notice selection/exposure and the general decision-context boundary, with Stage 2 owning its consent-relay lifecycle and minimal typed relay context. Stage 3 source work in this plan is queued until Stage 2's packet-construction implementation merges and this JIT is refreshed against that main. This JIT authorizes no source changes, tests, runtime, database, API, run or provider activity.
 
 **Architecture:** At each `advance_run` start, select only the latest eligible guest-audience post already persisted for each board, matching the current board-reading path. Pair that post with later same-run guest arrivals at the reception board location. Persist an idempotent, owner-attributed candidate record linking both source events. Candidate exposure is an engine opportunity record, not personal Evidence: attention, observation, reading, interpretation and decision remain separate future facts.
 
@@ -23,6 +23,12 @@
 - Candidate detection is limited to guest-audience notices already persisted at the start of the advance and later persisted guest arrivals at the existing reception board location.
 - No full-run claim, notice-effect claim, calibration claim or population-frequency claim is made by this slice.
 - No Stage 2 private room-relay, Stage 1 schedule, Stage 4 attention or Stage 7 UI behavior is changed.
+
+## Cross-stage ownership and sequencing
+
+The Session Manager's 2026-12-14 decision assigns Stage 3 the existing notice-selection/exposure and general decision-context boundary. This JIT records only a guest's candidate opportunity from a guest notice already present at advance start and a later reception arrival. It does not implement attention, observation, personal Evidence, reading, interpretation, belief or decision wakeups; those remain separate reviewed work.
+
+Stage 2 owns consent-relay state, delivery, responses and aggregate outcomes. Its reviewed 02i implementation adds a minimal typed relay context during packet construction in `freeze_decisions` / `build_packet`. That work shares the packet-construction seam with this JIT's candidate capture. To avoid conflicting edits, do not begin this JIT's source implementation until Stage 2's implementation merges. Then refresh this JIT from `origin/main`, recheck the exact shared hunk and migration graph, and obtain a fresh exact-plan review if the base or implementation contract changed. No Stage 2 relay fields, Stage 2 lifecycle rows, or Stage 4 attention behavior are part of the Stage 3 candidate representation.
 
 ## Review Focus
 
@@ -109,9 +115,9 @@ The proposed durable representation is a dedicated `NoticeExposureCandidate` row
 
 - This file is a proposed JIT based on current `main@b14dfa6609357308d0c5b25ecb3e3f74258178ad`; it is not a source-change authorization.
 - Obtain fresh independent exact-head plan review before source edits.
-- Obtain the manager's explicit Stage 3/Stage 4 ownership decision for the candidate-to-attention handoff before implementing any attention or observation behavior.
+- The manager has assigned Stage 3 candidate notice exposure and kept Stage 4 attention/observation separate. No attention or observation behavior is authorized by this JIT.
 - If the system cannot distinguish candidate opportunity from an actual witnessed/attended event at the chosen representation, stop and return to design. Never use a global arrival event as personal knowledge.
-- Keep this JIT separate from Stage 2's private holder relay implementation. The 02i review is an interface handoff, not ownership of Stage 2 files or service changes.
+- Keep this JIT separate from Stage 2's private holder relay implementation. Stage 3 source work waits for the Stage 2 packet-construction implementation to merge; after that merge, refresh this JIT and re-review any changed base/interface before editing shared functions.
 
 ## Review focus
 
