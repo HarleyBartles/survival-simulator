@@ -12,7 +12,7 @@ This is a JIT for a later implementation and evidence slice, not approval to imp
 
 ## Current source and design baseline
 
-Refreshed against `main@ed429d4f28d31a68be778be5c29865d3662eac4b`. Since the prior `7866963b` snapshot, PR #191 added the stage-first roadmap dashboard and reconciled the Stage 3 03d disposition; it changed no simulation runtime. PR #194 remains the merged Stage 3 notice projection at `6cb9da65`, which does not deliver meal schedules. The roadmap's Stage 5 comparison still treats 60/30/15 minutes as candidate leads, varied separately from patience and cue strength; this JIT preserves the user's decision-time rule.
+Refreshed against `main@d908d335334991f8dc948825d8515819d31a21ef`. Since the prior `7866963b` snapshot, PR #191 added the stage-first roadmap dashboard and reconciled the Stage 3 03d disposition; PR #198 then closed only the dashboard delivery work-slice row, citing PR #191's merge. These were documentation/dashboard changes and changed no simulation runtime. PR #194 remains the merged Stage 3 notice projection at `6cb9da65`, which does not deliver meal schedules. The roadmap's Stage 5 comparison still treats 60/30/15 minutes as candidate leads, varied separately from patience and cue strength; this JIT preserves the user's decision-time rule.
 
 - `docs/v2/meal-service-design.md` (schedule-aware waiting section and durable meal-order lifecycle) and `docs/v2/roadmap.md` Stage 5 specify guest schedule knowledge as a scenario assumption, a voluntary choice, no pre-opening order/seat/portion, and a separate post-opening seat queue.
 - `docs/decisions/0043-per-run-schedules-and-observation-windows.md` makes the resolved meal schedule run-owned and stable for the run.
