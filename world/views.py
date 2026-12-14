@@ -26,7 +26,10 @@ from world.scenario_contract import (MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      MEAL_SLOT_CAPACITY_VALUES)
 from world.services import (advance_run, clock_label, continue_run, create_run, resolve_decisions,
                             serialize_person, serialize_run)
-from world.scenario import MAX_PERSON_COUNT, MINIMUM_PERSON_COUNT, SCENARIO_NAMES, STORM_HOTEL_SCENARIO
+from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
+                            MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO,
+                            MAX_SUPPORTED_PERSON_COUNT, MINIMUM_PERSON_COUNT, SCENARIO_NAMES,
+                            STORM_HOTEL_SCENARIO, validate_scenario_population)
 
 
 def _body(request):
@@ -96,6 +99,25 @@ def decision_providers(request):
 @require_http_methods(["GET"])
 def scenario_configuration(request):
     return JsonResponse({
+        "population_guidance": (
+            "person_count is total people. 112 is the current technical support ceiling for the "
+            "opt-in coverage comparison, not a product population maximum."
+        ),
+        "scenarios": [
+            {"code": STORM_HOTEL_SCENARIO, "label": "Storm hotel", "default": True,
+             "person_count": None, "guest_count": None, "staff_count": 11,
+             "experimental": False},
+            {"code": MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
+             "label": "Management coverage - control", "default": False,
+             "person_count": 112, "guest_count": 100, "staff_count": 12,
+             "experimental": False,
+             "schedule": "Manager 06:00-18:00; deputy 18:00-06:00"},
+            {"code": MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO,
+             "label": "Management coverage - experimental shifts", "default": False,
+             "person_count": 112, "guest_count": 100, "staff_count": 12,
+             "experimental": True,
+             "schedule": "Manager 08:00-20:00; deputy 20:00-08:00"},
+        ],
         "meal_slot_capacity_values": MEAL_SLOT_CAPACITY_VALUES,
         "meal_preparation_duration_seconds": MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
         "default_meal_slot_capacity": DEFAULT_MEAL_SLOT_CAPACITY,
@@ -146,8 +168,11 @@ def run_list(request):
                 or (seed is not None and type(seed) is not int)):
             raise ValueError("person count, meal settings, offer response duration and any supplied seed "
                              "must be integers")
-        if not MINIMUM_PERSON_COUNT <= person_count <= MAX_PERSON_COUNT:
-            raise ValueError(f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_PERSON_COUNT}")
+        if not MINIMUM_PERSON_COUNT <= person_count <= MAX_SUPPORTED_PERSON_COUNT:
+            raise ValueError(
+                f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_SUPPORTED_PERSON_COUNT}"
+            )
+        validate_scenario_population(scenario, person_count)
         if staff_room_offer_response_seconds <= 0:
             raise ValueError("staff_room_offer_response_seconds must be a positive integer")
         if seed is not None and not 0 <= seed < 2**31:

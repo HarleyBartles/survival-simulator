@@ -1015,6 +1015,9 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
                     payload={"schedule_code": profile["schedule_code"],
                              "shift_end": transition_time})
                 profile["_bootstrap_shift_end_key"] = shift_end_key
+                handoff = shift_end_events.get(profile["code"])
+                if handoff is not None and not handoff.triggered:
+                    handoff.succeed(shift_end_key)
             for profile in sorted(starting, key=lambda item: item["code"]):
                 post_ready_key = profile.get("_bootstrap_post_ready_key")
                 if post_ready_key is None:
@@ -1078,6 +1081,11 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
                 profile, shift_in_progress_key, shift.end_seconds,
                 "local_hydration_during_carried_in_overnight_shift")
             shift_end_key = profile.get("_bootstrap_shift_end_key")
+            if shift_end_key is None:
+                handoff = shift_end_events.get(code)
+                if handoff is not None:
+                    shift_end_key = yield handoff
+                    profile["_bootstrap_shift_end_key"] = shift_end_key
             if shift_end_key is None:
                 raise RuntimeError(f"{code} did not reach the scheduled overnight shift handoff")
             if not (yield from move_to(profile, "lobby", shift_end_key)):
@@ -1246,6 +1254,11 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
     env = simpy.Environment(initial_time=BOOTSTRAP_START)
     meal_orders = simpy.Store(env)
     storm_event = env.event()
+    shift_end_events = {
+        profile["code"]: env.event()
+        for profile in people.values()
+        if profile["role"] == "staff"
+    }
     env.process(storm_process())
     env.process(staff_shift_transition_process())
     for profile in sorted(people.values(), key=lambda item: item["code"]):
