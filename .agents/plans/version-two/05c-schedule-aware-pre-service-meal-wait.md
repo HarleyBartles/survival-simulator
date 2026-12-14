@@ -12,7 +12,7 @@ This is a JIT for a later implementation and evidence slice, not approval to imp
 
 ## Current source and design baseline
 
-Refreshed against `main@6cb9da653e82504227cb91a3e1c3c55a845a5fa3`. Since the prior `b735a452` snapshot, PR #194 merged an additive owner-scoped notice-interpretation projection and related knowledge handling. It does not deliver meal schedules or change Stage 1 meal-service behavior.
+Refreshed against `main@7af0045e28e5ddcbec72ea2198734cdbab62cdee`. Since the prior `6cb9da65` snapshot, PR #192 merged a Stage 1 cook-start boundary characterization JIT; it changes no simulation source. The Stage 3 notice projection remains in the source baseline and does not deliver meal schedules or change Stage 1 meal-service behavior.
 
 - `docs/v2/meal-service-design.md` (schedule-aware waiting section and durable meal-order lifecycle) and `docs/v2/roadmap.md` Stage 5 specify guest schedule knowledge as a scenario assumption, a voluntary choice, no pre-opening order/seat/portion, and a separate post-opening seat queue.
 - `docs/decisions/0043-per-run-schedules-and-observation-windows.md` makes the resolved meal schedule run-owned and stable for the run.
@@ -45,7 +45,7 @@ Refreshed against `main@6cb9da653e82504227cb91a3e1c3c55a845a5fa3`. Since the pri
 ## Implementation sequence and dependency gate
 
 1. Re-read current `main`, Stage 1 service/seat/order integration, Stage 3 knowledge/packet integration, and this JIT before source work. Do not use or inspect preserved Stage 1 Run2 or any other session's DB/API.
-2. Wait until Stage 1's active dinner/service slice has a merged, reviewed service contract and its owner reports the slice closed. At this refresh, main still says actual same-dinner shared-party evidence is pending; PR #192, the next-boundary meal-assignment JIT, is OPEN and DRAFT. Neither closes this gate. The clearing event is the exact Stage 1 merge SHA plus a refreshed source audit confirming its seat/order/close/release path and owner closeout.
+2. Wait until Stage 1's active dinner/service slice has a merged, reviewed service contract and its owner reports the slice closed. At this refresh, main still says actual same-dinner shared-party evidence is pending. PR #192 merged the cook-start boundary characterization JIT at `7af0045e28e5ddcbec72ea2198734cdbab62cdee`; its source implementation is separately assigned and has not established the next-boundary behavior. Neither that plan merge nor the pending study closes this gate. The clearing event is the exact Stage 1 merge SHA plus a refreshed source audit confirming its seat/order/close/release path and owner closeout.
 3. PR #194 has merged at `6cb9da653e82504227cb91a3e1c3c55a845a5fa3`; before implementation, obtain Stage 3 owner confirmation of the current packet seam and refresh the audit against the exact merged interface. The merged projection does not implement meal-schedule delivery. Keep Stage 5's schedule-known scenario assumption distinct from source-linked personal belief; do not implement schedule delivery in this slice.
 4. Obtain a fresh exact-main JIT review after both dependency events, resolve any interface overlap, then implement in a new short-lived branch. Do not edit Stage 1/3 branches or modify their roadmap rows.
 
