@@ -2,7 +2,7 @@
 
 **Status:** Refreshed plan-only JIT. No source, test, runtime, provider, API, run, or database work is authorized by this document.
 
-**Exact base audited:** `main@7866963b2971f301569463144aba76debde14f38` (same commit as this isolated branch at refresh). Stage 2 PR #187 is merged at `2306509189c5926a042dbfba6351a0af6e4cbf5f`; Stage 3 PR #194 is merged at `6cb9da653e82504227cb91a3e1c3c55a845a5fa3`. This JIT refresh makes no shared roadmap, feature-map, ADR, or source changes.
+**Exact base audited:** `main@ed429d4f28d31a68be778be5c29865d3662eac4b`. Runtime writer audit was verified at `7866963b2971f301569463144aba76debde14f38`; PR #191 from that source base changed coordination/roadmap documentation only and does not alter the writer interfaces. Stage 2 PR #187 is merged at `2306509189c5926a042dbfba6351a0af6e4cbf5f`; Stage 3 PR #194 is merged at `6cb9da653e82504227cb91a3e1c3c55a845a5fa3`. This JIT refresh makes no shared roadmap, feature-map, ADR, or source changes.
 
 **Goal:** Define a bounded, source-linked as-of projection for one person's discrete location and durable activity during the live interval. Return unknown when persisted transitions cannot establish the answer. This is a history projection, not event sourcing or a reconstruction from mutable rows.
 
@@ -62,4 +62,4 @@ Acceptance is truthful partial coverage or explicit unknown, never guessed compl
 
 ## Handoff
 
-Exact base is `7866963b2971f301569463144aba76debde14f38`. This plan is a conditional implementation contract only. Current source evidence supports event-list/history inspection and specific validated transitions, not a full as-of person-state view. Proceed to source only after separate manager assignment, exact-main refresh, fresh JIT review, writer-path audit, and confirmation that Stage1 has not changed those interfaces. If complete activity coverage cannot be included in one bounded slice, stop before presenting a complete historical state API.
+Exact base is `ed429d4f28d31a68be778be5c29865d3662eac4b`; the code audit is from `7866963b2971f301569463144aba76debde14f38`, with only the manager-reported documentation-only PR #191 between them. This plan is a conditional implementation contract only. Current source evidence supports event-list/history inspection and specific validated transitions, not a full as-of person-state view. Proceed to source only after separate manager assignment, exact-main refresh, fresh JIT review, writer-path audit, and confirmation that Stage1 has not changed those interfaces. If complete activity coverage cannot be included in one bounded slice, stop before presenting a complete historical state API.
