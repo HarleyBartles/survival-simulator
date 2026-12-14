@@ -12,7 +12,20 @@ The live board is `Z:/_agent-scratch/survival-simulator/roadmap-coordination/`. 
 
 ## Communication
 
-Send routine progress, blockers, PR readiness, merge requests and resource closeout to the session manager, not to every other active session. The manager owns the roadmap queue, dependency order and main integration. Contact another owner directly only to resolve a concrete shared interface, overlapping change or blocking dependency; keep that exchange scoped to the decision needed, then report the resolution to the manager. Do not interrupt another session with FYI updates about merges or unrelated progress; the manager will notify affected owners when a base refresh or action is due.
+All project session-manager and cross-session Codex messages use **GPT-6 Luna with `medium` reasoning**. This is the only approved model/reasoning pair for coordination messages. Do not send `minimal` with GPT-6 Luna: the runtime rejects it as unsupported and the failed request can leave a session in `systemError`. Do not substitute another model or reasoning value for these messages. Set both fields explicitly on every message call; do not rely on inherited settings.
+
+The message tool's `model` and `thinking` arguments configure the receiving turn. They are tool settings, not message content. Set `model: "gpt-6-luna"` and `thinking: "medium"` on every call; do not put model or reasoning headers in the visible body. Keep routine updates addressed to the session manager. The manager owns the roadmap queue, dependency order and main integration. Contact another owner directly only to resolve a concrete shared interface, overlapping change or blocking dependency; keep that exchange scoped to the decision needed, then report the resolution to the manager. Do not interrupt another session with FYI updates about merges or unrelated progress; the manager will notify affected owners when a base refresh or action is due.
+
+```text
+To: <session manager or specific owner for a concrete interface/blocker>
+Purpose: <one sentence>
+Current state: <branch/worktree/PR or evidence checkpoint>
+Request or decision: <one clear action, question, or information>
+Boundary: <scope, dependency, resource, or no-action gate>
+Next checkpoint: <measurable result and when to report it>
+```
+
+When using the Codex thread message tool, pass `model: "gpt-6-luna"` and `thinking: "medium"` explicitly as tool arguments; Luna also supports `none`, `low`, `high`, `xhigh` and `max`, but coordination policy requires `medium`. The tool schema may list `minimal` generically, but Luna rejects it. Do not put these settings in the visible message body. If the tool rejects the pair, stop and report the exact error to the user; do not retry with `minimal` or silently fall back to another pair.
 
 ## Checkpoints and closeout
 
