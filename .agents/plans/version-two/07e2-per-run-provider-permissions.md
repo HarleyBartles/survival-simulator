@@ -1,0 +1,72 @@
+# Stage 7: per-Run provider permissions
+
+**Status:** Design/JIT preparation only. No runtime, UI, schema, model or run changes are authorized by this plan. Implementation is sequenced after the currently held Stage 7 profile and SQL-diagnostic work reaches closeout and receives a fresh manager slot.
+
+**Base:** `main@bb9bd9ce73e12a465fb070401810b8ef69a3410e`. Runtime source at `main@e78550125c7d2cdc6046098b02346ff9bee670e5` is unchanged by the intervening contributor-tooling and documentation commits, including PR #172 worktree/test tooling and PR #173 safe-projection JITs plus roadmap/feature-map references. PR #174 changes only coordination-message documentation; PR #175 refreshes only the Stage 3 candidate-exposure JIT. Neither changes simulation runtime behavior. The five-capability and interpreted-claim contract passed exact-head review at `e9f1a03b` against `main@b14dfa66`; that review is historical and must be refreshed before this design is used to gate implementation. This is preparation only and does not block Stage 1 or authorize profile/SQL work. After measured Stage 7 profile/SQL closeout, implementation still requires a newly written source-specific JIT, current-main refresh, exact review and manager sequencing.
+
+## Goal
+
+Let a user select, when creating a Run, which supported provider capabilities may be used for that Run. All supported capabilities default to enabled. A provider may only be invoked for a task it supports; permissions must not turn into a generic provider-routing bus. When every capability is enabled, current behavior and provider order remain unchanged.
+
+This is a per-Run permission snapshot, not a global server/provider setting. A Run's permission snapshot is immutable after creation, serialized for inspection and used during replay/diagnostics. Current provider readiness remains a separate, time-varying fact.
+
+## Current behavior and evidence boundary
+
+- `Run.provider` currently selects the decision-choice mode (`scripted`, `system_one` or `jev`). `provider_for()` maps these modes to deterministic Scripted, System One with Jev fallback, or direct Jev respectively.
+- System One currently tries local D1 first, with its bounded attempts/deadline and hosted Jev fallback. Explicit `jev` runs call hosted Jev directly. `scripted` runs choose options deterministically.
+- Notice generation and notice interpretation are separate language tasks. `_prepare_completed_notice_generation()` and `_prepare_completed_notice_interpretations()` call `world.communication.generate_notice()` / `interpret_notice()` during advance, independent of `Run.provider`. Those helpers try local Qwen and then configured hosted fallback.
+- There is no per-Run provider-permission snapshot today. Run creation accepts only the decision mode. Environment/provider readiness and the language-task fallback chain therefore determine which configured endpoints can be contacted.
+- Decision attempts are linked to the frozen request through `DecisionRequest.provider_evidence`. Language evidence is inconsistent: successful notice posting persists text/claims but drops generation attempts; a notice-read event persists the interpretation payload, which currently includes prompt and attempt details. The provider-permissions implementation must replace this with safe task-linked attempt metadata and must not persist prompts, reader context, raw response bodies, raw errors or credentials.
+- The Stage 7 profile JIT now instruments language attempts separately. Keep its instrumentation and acceptance independent from the permission mechanism; `provider=scripted` means scripted decision choices, not automatically provider-free language tasks.
+
+## Proposed Run contract
+
+Keep the existing `Run.provider` decision mode. Add a typed, normalized `provider_permissions` snapshot to Run creation and serialization. Initial capabilities:
+
+1. `system_one_decisions`: permits local D1 attempts for decision-choice work.
+2. `jev_decisions`: permits direct Jev choice work and Jev fallback when the selected decision mode allows it.
+3. `qwen_notice_generation`: permits local Qwen notice-writing.
+4. `qwen_notice_interpretation`: permits local Qwen notice interpretation.
+5. `hosted_language_fallback`: permits configured hosted Qwen fallback for either task when that task's Qwen capability is enabled. This is a separate external-data-egress choice, not a substitute for permitting the task itself.
+
+Omitting `provider_permissions` on Run creation normalizes to all `true`. Partial objects normalize omitted supported keys to `true`; reject non-boolean values and unknown keys. Store the full normalized snapshot, not the sparse request. Existing Runs migrate to all-enabled permissions so their behavior does not silently change. Do not add a Run update path for permissions.
+
+All five capabilities default to `true`, including omitted fields in partial requests and migrations for existing Runs. This preserves current behavior while allowing generation and interpretation to be independently disabled and hosted fallback to be denied separately. The hosted Jev decision permission remains distinct from hosted Qwen language fallback.
+
+Expose the normalized settings in run detail/list and the create-run UI. In `frontend/src/App.jsx`, the existing new-run provider selector is sourced from `/api/decision-providers/`; the request body is built in `frontend/src/scenarioSelection.js`. Add clear task-specific controls next to that existing selector. Display the immutable selected permissions when inspecting a created Run. Do not imply that a readiness indicator is a permission or that a permission guarantees provider availability.
+
+## Routing rules to decide and implement
+
+- With all permissions enabled, preserve the exact existing path: System One mode uses D1 then Jev under current limits/deadline; Jev mode calls Jev directly; Scripted mode uses deterministic choices; eligible language tasks use local Qwen then configured hosted Qwen fallback.
+- With `system_one_decisions=true` and `jev_decisions=false`, a System One decision can try D1 but must not call hosted Jev after D1 failure. Preserve the existing typed failure and evidence.
+- With `system_one_decisions=false` and `jev_decisions=true`, do not contact D1; Jev is permitted as the sole decision provider for a System One decision. Record D1 as skipped by permission, not attempted or failed.
+- Validate at Run creation that every non-scripted decision mode has at least one permitted provider: System One requires D1 or Jev, direct Jev requires Jev, and Scripted requires neither. Reject invalid snapshots before creating a Run. If corrupted/imported state nevertheless reaches a decision with no eligible provider, return typed `no_eligible_provider`, apply no option or boundary, retain the frozen request, and leave the Run in an inspectable blocked/paused state. Permissions cannot be repaired in place; recovery is to create a new valid Run. This is an exceptional integrity path, not the ordinary user flow.
+- `provider=jev` with `jev_decisions=false` is rejected at Run creation. `provider=scripted` always uses Scripted for choices and never calls D1/Jev for choices, regardless of those permissions. Qwen notice-generation and notice-interpretation tasks are separate: each may run on a scripted-choice Run only when its own capability is enabled. Local Qwen is attempted first; hosted fallback occurs only if `hosted_language_fallback` is also enabled. Disabled tasks are never fabricated as successful.
+- With `qwen_notice_generation=false`, record typed `provider_not_permitted` task evidence and leave the manager-owned task paused; publish no synthetic notice. If local Qwen is permitted but hosted fallback is not, a local failure leaves the task paused with a `not_attempted_permission` route entry, not a hosted attempt. Because permissions are immutable, there is no automatic retry; inspect/close this Run or create a new Run with a different snapshot.
+- With `qwen_notice_interpretation=false`, the physical read may complete but creates no interpretation belief. Record typed unavailable status without implying neutral understanding or a failed physical read. If local Qwen is permitted but hosted fallback is not, local failure yields unavailable interpretation and no belief; do not retry hosted. These outcomes are inspectable and never trigger automatic retries.
+- Distinguish `not permitted`, `not ready/unavailable`, `attempted and failed`, and `answered`. Permission filtering occurs before transport creation, and must not alter provider readiness or global credentials.
+
+## Attempt attribution and privacy
+
+- Keep decision attempt evidence attached to each `DecisionRequest` and identify which Run permission snapshot governed it.
+- Record language task type, provider category/model identifier, attempt order, outcome, elapsed time and safe usage counts on the corresponding notice-generation or notice-read event. Distinguish a `client.post` transport invocation from a synthetic routing/non-send entry; do not claim that a failed connection was received by the remote provider. Persist no prompt, reader facts, raw text response, arbitrary exception string, API key, authorization header or unrestricted model value. Normalize provider/model values to strict allowlists with `unknown` fallback.
+- Persist generated notice text only through its existing public notice event. Do not persist `best_understanding` free text as a reader belief because it can echo private facts included in the prompt. Treat source-linked claim identifiers as candidate propositions, not proof the notice wording communicated them. The interpreter may emit a private, reader-scoped `interpreted_notice_claim` only for a candidate whose meaning is actually expressed by the notice text: `supports` when wording asserts it, `disputes` only when wording explicitly contradicts it, and `uncertain` only when the wording explicitly hedges that same proposition. Omit claims absent from or ambiguous in the wording; never infer them from the hidden source report or reader context. Persist only the candidate claim identifier, typed stance and `interpretation_confidence` in `[0,1]`. This score means the model's confidence in its text-to-claim/stance interpretation; it is not calibrated probability and not the person's subjective belief strength. The interpreted entry is evidence of this reader's understanding of one notice, not source truth or a verified belief to broadcast. Unknown claim IDs, unsupported claims, extra free-text output or unresolvable wording create no record for that claim. If no claim is safely interpretable, record a typed `no_interpretable_claim` result and create no interpreted claim. Tests must cover expressed, explicitly contradicted, hedged, omitted and ambiguous claims, plus unknown IDs, and put unique sentinels in reader context/model output to prove neither leaks into serialized event or person-history data while valid claim IDs and stance do.
+- Remove the current prompt/raw-attempt leakage from persisted `NoticeGenerationError` and notice-interpretation payloads as part of this slice; test the serialized event/history boundary, not only helper payloads.
+- Keep provider permission and provider attempt records distinct: a disallowed provider has no transport attempt. Any “skipped due to permission” explanation is typed routing evidence, not an attempt.
+
+## JIT implementation and validation gates
+
+1. After Stage 7 profile/SQL diagnostic closeout, refresh from current main, inspect this design against the then-current run-create, provider and communication paths, and write the exact implementation JIT. Do not begin implementation based only on this preparation document.
+2. Add strict typed permission validation, immutable Run persistence/migration, API create/detail/list serialization and UI creation/inspection. Default old and omitted configurations to all enabled.
+3. Apply permission gates at both decision-provider selection and language-task invocation. Keep a typed no-eligible-provider outcome and current engine ownership, retry and causal semantics.
+4. Replace unsafe language prompt/attempt persistence with safe typed, source-linked task evidence. Preserve existing domain text and interpretation only where needed.
+5. Use mocked transports only for initial code validation. Negative tests must prove forbidden providers are never called. Test all-enabled routing, D1-only and Jev-only System One modes, invalid decision snapshots rejected before Run creation, defensive `no_eligible_provider` handling for corrupt persisted state, scripted choices with independent generation/interpretation capabilities, local Qwen success, local failure with permitted fallback, hosted fallback denied, writer pause and read-without-belief behavior, Run immutability, serialized privacy and replay without duplicate calls. Demonstrate at least one provider-gate negative test failing when deliberately bypassed, then restore the code.
+6. Obtain a fresh independent exact-head review and required checks. Before any real-provider run, prepare a separate reviewed study JIT and recheck endpoint/model/credential readiness. Ordinary session requests may load the configured model on demand, with at most one unresolved provider request per session; concurrent sessions can use the shared model. No load-owner grant or global request lock is needed. Coordinate a pause only for maintenance or concrete overload/memory/timeout/eviction evidence. Do not load/unload models, change Ollama settings or send prompts during this design-only phase.
+
+## Acceptance
+
+- New Runs expose a strict immutable permission snapshot and all-enabled defaults; existing Runs retain current behavior.
+- Provider order and permissions are distinct, visible and attributable. No transport is called for a disallowed provider; no silently substituted provider or engine choice hides an empty eligible set.
+- Scripted choices, Qwen generation, Qwen interpretation and hosted Qwen fallback are separately permissioned capabilities. Disabled tasks are not represented as successful.
+- Provider attempts are recorded with source/task attribution and safe normalized metadata. Prompts, reader-specific context and credentials are absent from persisted event detail/history.
+- Mocked tests prove both permitted routing and forbidden non-call behavior. Real-model use is neither required nor authorized by this design-only plan.
