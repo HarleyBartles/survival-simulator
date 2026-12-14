@@ -1,6 +1,6 @@
 # Repository contributor entrypoint
 
-For local app startup, run selection, schema changes or disposable-run cleanup, read the [local simulation operations skill](.agents/skills/local-simulation-operations/SKILL.md) and its linked [schema and run lifecycle](.agents/runbooks/local-simulation-schema-and-runs.md). Apply migrations before using the UI; the API must report `schema: current`. Clear incompatible local runs only through the named command and only when authorized.
+For local app startup, Django tests, run selection, schema changes or disposable-run cleanup, read the [local simulation operations skill](.agents/skills/local-simulation-operations/SKILL.md) and its linked [schema and run lifecycle](.agents/runbooks/local-simulation-schema-and-runs.md). Apply migrations before using the UI; the API must report `schema: current`. Clear incompatible local runs only through the named command and only when authorized.
 
 Before changing simulation behavior, option generation, state, time, persistence, replay or model evaluation:
 
