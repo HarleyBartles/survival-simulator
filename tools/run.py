@@ -8,8 +8,10 @@ from pathlib import Path
 
 from worktree_environment import (
     WorktreeEnvironmentError,
+    bootstrap_worktree,
     install_dependencies,
     remove_worktree_resources,
+    run_worktree_python,
     setup_worktree,
 )
 
@@ -28,6 +30,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     setup.add_argument("--apply", action="store_true", required=True)
 
+    bootstrap = commands.add_parser(
+        "worktree-bootstrap", help="install dependencies and prepare this worktree"
+    )
+    bootstrap.add_argument("--apply", action="store_true", required=True)
+
+    python = commands.add_parser(
+        "worktree-python", help="run Python commands with this worktree's environment"
+    )
+    python.add_argument("arguments", nargs=argparse.REMAINDER)
+
     remove = commands.add_parser(
         "worktree-remove", help="inspect or remove this worktree's isolated database"
     )
@@ -43,6 +55,13 @@ def main(argv: list[str] | None = None) -> int:
             install_dependencies(root)
         elif args.command == "worktree-setup":
             setup_worktree(root)
+        elif args.command == "worktree-bootstrap":
+            bootstrap_worktree(root)
+        elif args.command == "worktree-python":
+            arguments = args.arguments
+            if arguments and arguments[0] == "--":
+                arguments = arguments[1:]
+            return run_worktree_python(root, arguments)
         else:
             remove_worktree_resources(root, args.worktree_root, args.apply)
     except WorktreeEnvironmentError as error:
