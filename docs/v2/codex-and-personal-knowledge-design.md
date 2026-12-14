@@ -8,6 +8,10 @@ See the [first-version audit](first-version-audit.md), [feature map](feature-map
 
 Give the engine, Jev, the viewer and contributors a shared, precise vocabulary for people, situations, knowledge, activities and choices. Build each person's decision view from what that person can perceive, has experienced or has been told. Retain enough evidence to explain and reconstruct that view. Jev chooses between typed options; the engine establishes possible actions and resolves their consequences.
 
+### Stage 3 route-feasibility evidence
+
+The unforced 100-person `storm_hotel` baseline at pinned source `4c4043b` settled one full simulated day and recorded 89 distinct guests arriving at `corridor-f0` as an intermediate location. The run-scoped event-kind query matched zero notice events. This establishes route feasibility for one seed only. It does not establish that any person was exposed to, attended to, read or understood a board notice; arrival must not be projected into personal knowledge. The [Stage 3 roadmap](roadmap.md#current-sequence) records the result and the next separate JIT is owner-scoped board exposure with no induced decision wakeup.
+
 ## Vocabulary and contract
 
 The codex is the authoritative catalog of stable concept identifiers, definitions and relationships. A definition declares its scope, type, examples, distinctions, scale and units where relevant, and rules or policy references. Human-readable names and packet wording are tied to those concepts and reviewed as behavior-affecting changes. Pydantic models validate the initial pressure, activity, setting, trait and condition catalogs; they do not prove meaning or visibility. Avoid redundant copies of definitions as independent authorities.
