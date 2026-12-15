@@ -256,8 +256,10 @@ def design_question_table(rows):
         "<tr>" + "".join(f"<td>{escape(cell)}</td>" for cell in row) + "</tr>"
         for row in rows
     )
-    return ("<table><thead><tr><th>Details</th><th>Question</th><th>Consequence</th>"
-            f"<th>Recommendation</th></tr></thead><tbody>{table_rows}</tbody></table>")
+    table = ("<table><thead><tr><th>Details</th><th>Question</th><th>Consequence</th>"
+             f"<th>Recommendation</th></tr></thead><tbody>{table_rows}</tbody></table>")
+    return ('<div class="question-table" role="region" aria-label="Open design questions table" '
+            f'tabindex="0">{table}</div>')
 
 
 def percentage(done, total):
@@ -599,6 +601,9 @@ def render_dashboard(view="stages"):
     .session-empty {{ margin:0; color:var(--muted); font-size:14px; }}
     .session-summary {{ margin:0 0 14px; color:var(--muted); font-size:13px; }}
     .session-warning {{ margin:0 0 14px; color:var(--red); font-size:13px; }}
+    .question-table {{ max-width:100%; overflow-x:auto; }}
+    .question-table:focus-visible {{ outline:3px solid #edb849; outline-offset:2px; }}
+    .question-table table {{ min-width:680px; }}
     .view-tabs {{ display:flex; gap:8px; margin:0 0 14px; }}
     .view-tabs a {{ border:1px solid var(--line); background:var(--surface); border-radius:8px; padding:9px 14px; color:var(--ink); font:inherit; text-decoration:none; }}
     .view-tabs a[aria-current="page"] {{ background:#174c6b; border-color:#174c6b; color:white; }}
@@ -669,7 +674,7 @@ def render_dashboard(view="stages"):
     {session_warnings}
     <div class="session-grid">{session_html}</div>
   </section>
-  {'<section class="panel"><div class="panel-head"><h2>Open design questions</h2><p>The recommendation becomes a revisable working default after the response window.</p></div>' + questions + '</section>' if view == "stages" else ''}
+  {'<section class="panel" aria-labelledby="open-design-questions"><div class="panel-head"><h2 id="open-design-questions">Open design questions</h2><p>The recommendation becomes a revisable working default after the response window.</p></div>' + questions + '</section>' if view in ("stages", "sessions") else ''}
   {'<section class="panel"><div class="panel-head"><h2>Current resource snapshot</h2><p>Owner-reported custody and exact cleanup triggers. Verify before acting.</p></div><pre>' + escape(resources) + '</pre></section>' if view == "stages" else ''}
 </main>
 </body>
