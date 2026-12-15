@@ -354,6 +354,48 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(self.client.get(reverse("run-detail", args=[run.pk])).json()
                          ["staff_room_count"], 2)
 
+    def test_ratio_run_rejects_invalid_staff_room_counts_without_persisting(self):
+        for staff_room_count in (True, -1, 32768):
+            with self.subTest(staff_room_count=staff_room_count):
+                response = self.client.post(
+                    reverse("run-list"),
+                    data=json.dumps({
+                        "provider": "scripted", "seed": 20261217,
+                        "scenario": "ratio_staffed_hotel",
+                        "staff_room_count": staff_room_count,
+                        "staff_roster": [person.model_dump(mode="json")
+                                         for person in roster_fixture()],
+                    }),
+                    content_type="application/json",
+                )
+
+                self.assertEqual(response.status_code, 400, response.json())
+                self.assertEqual(Run.objects.count(), 0)
+
+    def test_ratio_run_with_zero_or_six_staff_rooms_never_advertises_coallocation(self):
+        for staff_room_count in (0, 6):
+            with self.subTest(staff_room_count=staff_room_count):
+                response = self.client.post(
+                    reverse("run-list"),
+                    data=json.dumps({
+                        "provider": "scripted", "seed": 20261218 + staff_room_count,
+                        "scenario": "ratio_staffed_hotel",
+                        "staff_room_count": staff_room_count,
+                        "staff_roster": [person.model_dump(mode="json")
+                                         for person in roster_fixture()],
+                    }),
+                    content_type="application/json",
+                )
+
+                self.assertEqual(response.status_code, 201, response.json())
+                run = Run.objects.get(pk=response.json()["id"])
+                self.assertEqual(run.staff_room_count, staff_room_count)
+                self.assertFalse(any(
+                    option["kind"] == "staff_room_coallocation"
+                    for decision in response.json()["pending_decisions"]
+                    for option in decision["packet"]["options"]
+                ))
+
     def test_ratio_run_rejects_person_count_that_could_disagree_with_roster(self):
         response = self.client.post(
             reverse("run-list"),

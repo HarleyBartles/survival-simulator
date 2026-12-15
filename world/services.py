@@ -1465,6 +1465,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                      allow_open_activity_person_codes=(), meal_seat_observations=None):
     run = Run.objects.select_for_update().get(pk=run.pk)
     _require_current_ruleset(run)
+    coallocation_enabled = (run.scenario in MANAGEMENT_COVERAGE_SCENARIOS
+                            and bool(run.staff_room_count))
     run_schedule = run_schedule_for(run)
     meal_windows = run_schedule.meal_windows
     staff_break_windows = run_schedule.staff_breaks
@@ -1710,7 +1712,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         reception_inquiry_need = reception_needs_by_person.get(person.pk)
         reception_service_wait = reception_waits_by_person.get(person.pk)
         staff_room_offer = staff_room_offers_by_person.get(person.pk)
-        relay_rows = coallocation_by_holder.get(person.pk, [])
+        relay_rows = coallocation_by_holder.get(person.pk, []) if coallocation_enabled else []
         relay_context = None
         if relay_rows:
             recipient = relay_rows[0]
@@ -1722,7 +1724,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                 "response_deadline_at": run.simulation_time + run.staff_room_offer_response_seconds,
             }
         relay_outcomes = []
-        for update in outcomes_by_person.get(person.pk, {}).values():
+        for update in (outcomes_by_person.get(person.pk, {}).values()
+                       if coallocation_enabled else ()):
             outcome = {"request_id": update.request.code, "status": update.status}
             if update.room_id is not None:
                 outcome.update(room_code=update.room.code,
@@ -1885,8 +1888,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                                 staff_room_offer=staff_room_offer,
                                 staff_room_coallocation=relay_context,
                                 staff_room_coallocation_outcomes=relay_outcomes,
-                                staff_room_coallocation_enabled=(run.scenario in MANAGEMENT_COVERAGE_SCENARIOS
-                                                                 and bool(run.staff_room_count)),
+                                staff_room_coallocation_enabled=coallocation_enabled,
                                 staff_room_time_sharing_enabled=run.staff_room_time_sharing_enabled,
                                 staff_room_time_sharing=time_sharing_by_owner.get(person.pk, []),
                                 staff_accommodation_policy_known=(
@@ -1962,8 +1964,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         staff_room_offer=staff_room_offer,
         staff_room_coallocation=relay_context,
         staff_room_coallocation_outcomes=relay_outcomes,
-        staff_room_coallocation_enabled=(run.scenario in MANAGEMENT_COVERAGE_SCENARIOS
-                                         and bool(run.staff_room_count)),
+        staff_room_coallocation_enabled=coallocation_enabled,
         staff_room_time_sharing_enabled=run.staff_room_time_sharing_enabled,
         staff_room_time_sharing=time_sharing_by_owner.get(person.pk, []),
         notice_interpretations=notice_interpretations_by_person[person.code].model_dump(mode="json"),
