@@ -2661,7 +2661,10 @@ class StaffWorkOpportunityTests(TestCase):
             worker.known_location_codes = sorted(set(worker.known_location_codes) | {room.code for room in rooms})
             worker.save(update_fields=["known_location_codes"])
         tasks = [StaffTask.objects.create(
-            run=run, code=f"room-cleaning:shared-{index}",
+            # Deliberately reverse task-code order against target order so the
+            # stable target-first selector is observably different from either
+            # task-code or insertion-order selection.
+            run=run, code=f"room-cleaning:shared-{len(rooms) - index + 1}",
             template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
             status=StaffTask.Status.AVAILABLE, target=room,
             available_at=run.simulation_time, expires_at=run.simulation_time + 3_600,
@@ -2704,17 +2707,21 @@ class StaffWorkOpportunityTests(TestCase):
             self.assertEqual(len(claim_events), 1)
             self.assertEqual(claim_events[0].actors, [worker.code])
 
-        task_owner_ids = list(run.staff_tasks.filter(pk__in=[task.pk for task in tasks])
-                              .order_by("code").values_list("owner_id", flat=True))
+        task_owners_by_code = dict(run.staff_tasks.filter(pk__in=[task.pk for task in tasks])
+                                   .values_list("code", "owner_id"))
+        expected_owners_by_code = {
+            task.code: worker.pk
+            for worker, task in zip((first_worker, second_worker), expected_tasks)
+        }
         activity_count = Activity.objects.filter(staff_task__in=tasks).count()
         accepted_event_count = run.events.filter(kind=StaffWorkEventName.ACCEPTED.value).count()
-        self.assertEqual(task_owner_ids, [first_worker.pk, second_worker.pk])
+        self.assertEqual(task_owners_by_code, expected_owners_by_code)
         self.assertEqual(activity_count, 2)
         self.assertEqual(accepted_event_count, 2)
         with self.assertRaisesRegex(DecisionError, "already applied"):
             _apply_boundary(boundary.pk)
-        self.assertEqual(list(run.staff_tasks.filter(pk__in=[task.pk for task in tasks])
-                             .order_by("code").values_list("owner_id", flat=True)), task_owner_ids)
+        self.assertEqual(dict(run.staff_tasks.filter(pk__in=[task.pk for task in tasks])
+                             .values_list("code", "owner_id")), task_owners_by_code)
         self.assertEqual(Activity.objects.filter(staff_task__in=tasks).count(), activity_count)
         self.assertEqual(run.events.filter(kind=StaffWorkEventName.ACCEPTED.value).count(),
                          accepted_event_count)
