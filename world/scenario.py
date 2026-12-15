@@ -791,7 +791,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
         eligible_people = [person for person in people_by_code.values()
                            if person.job_code in {job.value for job in definition.eligible_jobs}]
         eligible_people.sort(key=lambda person: person.code)
-        if not eligible_people:
+        if not eligible_people and not ratio_scenario:
             raise ValueError(f"Staff work {template_code.value!r} has no eligible staff in this scenario")
         if definition.target_scope == StaffWorkTargetScopeName.FIXED_LOCATION:
             target_codes = [definition.location_code]

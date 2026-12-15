@@ -15,11 +15,11 @@ from world.codex import (ActivityEventName, ActivityKindName, ActivityName, Acti
                          CONTRACT_ID, CONTRACT_VERSION,
                          ActivityWaitReasonName, MealRequestStatusName, MealServiceEventName, MealWindowName,
                          NoticeEventName, RoomVisitEventName, ScenarioEventName,
-                         StaffWorkEventName, StaffWorkName, NoticeIntentName)
+                         StaffJobName, StaffWorkEventName, StaffWorkName, NoticeIntentName)
 from world.communication import (NoticeGenerationAttempt, NoticeGenerationError,
                                  NoticeGenerationResult, NoticeInterpretationResult)
 from world.engine import advance_to_next_boundary
-from world.map_layout import SELECTED_MARKER_RADIUS, grid_capacity, marker_grid_for
+from world.map_layout import SELECTED_MARKER_RADIUS, doorway_between, grid_capacity, marker_grid_for
 from world.models import (Activity, AdvanceProviderWork, Boundary, DecisionRequest, Evidence, Location,
                           MealRequest, Person,
                           ReceptionInquiryNeed, ReceptionServiceRequest,
@@ -306,12 +306,50 @@ class HotelRunApiTests(TestCase):
             self.assertEqual(room["access_roles"], ["staff"])
             self.assertEqual(room["known_to_roles"], ["staff"])
             self.assertEqual(room["sleeping_capacity"], 2)
-        edge_pairs = {(edge["origin"], edge["destination"]) for edge in persisted["connections"]}
+        guest_bedrooms = [room for room in bedrooms if not room["designated_staff_bedroom"]]
+        for room in guest_bedrooms:
+            self.assertEqual(room["occupant_capacity"], 6)
+            self.assertEqual(room["sleeping_capacity"], 3)
+        locations_by_code = {location["id"]: location for location in persisted["locations"]}
+        adjacency = {}
+        for edge in persisted["connections"]:
+            adjacency.setdefault(edge["origin"], set()).add(edge["destination"])
+            self.assertEqual(
+                edge["door"],
+                doorway_between(
+                    locations_by_code[edge["origin"]]["map_geometry"],
+                    locations_by_code[edge["destination"]]["map_geometry"],
+                ),
+            )
+
+        def can_reach(start, target):
+            pending = [start]
+            visited = set()
+            while pending:
+                current = pending.pop()
+                if current == target:
+                    return True
+                if current in visited:
+                    continue
+                visited.add(current)
+                pending.extend(adjacency.get(current, set()) - visited)
+            return False
+
         for room in bedrooms:
-            self.assertIn((room["id"], f"corridor-f{room['floor']}"), edge_pairs)
+            self.assertGreaterEqual(grid_capacity(room["map_geometry"]), room["occupant_capacity"])
+            corridor = f"corridor-f{room['floor']}"
+            self.assertIn(corridor, adjacency.get(room["id"], set()))
+            self.assertIn(room["id"], adjacency.get(corridor, set()))
+            self.assertTrue(can_reach(room["id"], "stairs-f0"))
+            self.assertTrue(can_reach("stairs-f0", room["id"]))
         for floor in range(1, payload["bedroom_floor_count"] + 1):
-            self.assertIn((f"stairs-f{floor}", f"corridor-f{floor}"), edge_pairs)
-            self.assertIn((f"stairs-f{floor - 1}", f"stairs-f{floor}"), edge_pairs)
+            corridor = f"corridor-f{floor}"
+            stairs = f"stairs-f{floor}"
+            lower_stairs = f"stairs-f{floor - 1}"
+            self.assertIn(corridor, adjacency.get(stairs, set()))
+            self.assertIn(stairs, adjacency.get(corridor, set()))
+            self.assertIn(stairs, adjacency.get(lower_stairs, set()))
+            self.assertIn(lower_stairs, adjacency.get(stairs, set()))
         self.assertFalse(any(
             option["kind"] == "staff_room_coallocation"
             for decision in payload["pending_decisions"]
@@ -335,6 +373,37 @@ class HotelRunApiTests(TestCase):
             [(person["id"], person["party_code"]) for person in repeated_people
              if person["role"] == "guest"],
         )
+
+    def test_ratio_run_creation_remains_supported_when_a_family_has_a_coverage_gap(self):
+        roster = [member for member in roster_fixture()
+                  if member.job_code != StaffJobName.HOUSEKEEPER]
+        body = {
+            "provider": "scripted", "seed": 20261220,
+            "scenario": "ratio_staffed_hotel",
+            "staff_roster": [member.model_dump(mode="json") for member in roster],
+        }
+
+        preflight = self.client.post(
+            reverse("staff-roster-validate"),
+            data=json.dumps({"staff_roster": body["staff_roster"]}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(preflight.status_code, 200, preflight.json())
+        self.assertTrue(preflight.json()["structural_valid"])
+        self.assertFalse(preflight.json()["family_post_coverage_complete"])
+        self.assertTrue(preflight.json()["ratio_run_creation_supported"])
+
+        response = self.client.post(
+            reverse("run-list"), data=json.dumps(body), content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.json())
+        run = Run.objects.get(pk=response.json()["id"])
+        self.assertEqual(run.people.filter(role=Person.Role.STAFF).count(), len(roster))
+        cleaning_tasks = run.staff_tasks.filter(template_code=StaffWorkName.GUEST_ROOM_CLEANING.value)
+        self.assertTrue(cleaning_tasks.exists())
+        self.assertFalse(cleaning_tasks.filter(owner__isnull=False).exists())
 
     def test_ratio_run_preserves_explicit_staff_room_override(self):
         response = self.client.post(
