@@ -13,7 +13,9 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
                          PRESSURE_DEFINITIONS, SETTING_DEFINITIONS,
                          PRESSURE_DEFERRAL_POLICY,
-                         TRAIT_DEFINITIONS, serialize_catalog)
+                         StaffFamilyName, STAFF_JOB_DEFINITIONS,
+                         STAFF_JOB_FAMILY, STAFF_SCHEDULE_DEFINITIONS,
+                         STAFF_SHIFT_DEFINITIONS, TRAIT_DEFINITIONS, serialize_catalog)
 from world.decision import DecisionError
 from world.models import Run
 from world.middleware import pending_migrations
@@ -30,6 +32,8 @@ from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                             MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO,
                             MAX_SUPPORTED_PERSON_COUNT, MINIMUM_PERSON_COUNT, SCENARIO_NAMES,
                             STORM_HOTEL_SCENARIO, validate_scenario_population)
+from world.roster_validation import StaffRosterValidationRequest, analyze_staff_roster
+from world.run_schedule import resolve_run_schedule
 
 
 def _body(request):
@@ -73,7 +77,38 @@ def codex(request):
                          "intentions": serialize_catalog(INTENTION_DEFINITIONS),
                          "activities": serialize_catalog(ACTIVITY_DEFINITIONS),
                          "meal_service_windows": serialize_catalog(MEAL_SERVICE_WINDOWS),
+                         "staff_families": [family.value for family in StaffFamilyName],
+                         "staff_job_families": {
+                             job.value: family.value for job, family in STAFF_JOB_FAMILY.items()},
+                         "staff_jobs": serialize_catalog(STAFF_JOB_DEFINITIONS),
+                         "staff_shifts": serialize_catalog(STAFF_SHIFT_DEFINITIONS),
+                         "staff_schedules": serialize_catalog(STAFF_SCHEDULE_DEFINITIONS),
                          "settings": serialize_catalog(SETTING_DEFINITIONS)})
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def validate_staff_roster(request):
+    """Validate roster shape and coverage without creating or loading a Run."""
+    try:
+        body = _body(request)
+        parsed = StaffRosterValidationRequest.model_validate(body)
+        schedule = resolve_run_schedule(parsed.schedule)
+        analysis = analyze_staff_roster(parsed.staff_roster, schedule)
+    except (TypeError, ValueError, ValidationError) as error:
+        return JsonResponse({"error": "invalid_request", "message": str(error)}, status=400)
+
+    payload = analysis.model_dump(mode="json")
+    payload.update({
+        "structural_valid": not analysis.structural_errors,
+        "family_post_coverage_complete": not analysis.family_gaps,
+        "cook_meal_coverage_complete": not analysis.cook_window_gaps,
+        "coverage_scope": (
+            "scheduled presence only; does not establish duty completion, service throughput, "
+            "or operational viability"
+        ),
+    })
+    return JsonResponse(payload)
 
 
 @require_http_methods(["GET"])
