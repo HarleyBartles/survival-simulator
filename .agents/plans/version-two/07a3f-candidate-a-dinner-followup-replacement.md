@@ -1,8 +1,9 @@
 # JIT: Replacement Candidate A dinner follow-up
 
 - Status: proposed, plan-only. This document does not authorize run setup or execution. A separate reviewed execution assignment is required after this JIT merges.
-- Exact plan base: `main@35b491d2c9386265308f7743e749dad510ccbbc6`; tree `908c9e7e068fff1ade9adcd5d4c5a0ce135bc36a`.
+- Exact plan base: `main@e1723a82f4c859309b184ad6ef3ea402dcedc0df`; tree `1aa9220a4173afb93b7aa956193f9f1be21a16fb`.
 - Runtime source pin for the proposed run: the same exact commit and tree above. Refresh and re-review if simulation, scenario, provider-catalog, schema, or relevant schedule source changes before execution. Record any documentation-only later main commit separately from the runtime source pin.
+- Base refresh audit: since the prior plan base `35b491d2`, main added the Stage 3 notice-read observation JIT (PR #200), refreshed the Stage 4C housekeeping JIT, and added one test to `world/test_services.py` (PR #219). The only changed file under `world/` is that test file; no production runtime source, schedule, provider profile, Stage 1 behavior, or dinner contract changed. The Stage 3 plan and Stage 4 test/JIT do not alter this run's task mix, provider path, or observation criteria.
 - Roadmap: Stage 1, restaurant seating and meal service.
 - Related contracts: [Stage 1 roadmap](../../../docs/v2/roadmap.md), [prior Candidate A JIT](07a3f-candidate-a-dinner-followup.md), [cook-start characterization JIT](07a3e-cook-task-next-boundary.md), [dinner close causal-link JIT](07a3g-dinner-close-causal-link.md), [simulation invariants](../../../docs/v2/simulation-invariants.md), [schedule ADR](../../../docs/decisions/0043-per-run-schedules-and-observation-windows.md), [local simulation operations](../../skills/local-simulation-operations/SKILL.md), and [coordination guide](../../coordination/README.md).
 
