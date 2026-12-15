@@ -2640,6 +2640,92 @@ class StaffWorkOpportunityTests(TestCase):
                                            payload__outcome="no_eligible_work").count(), 1)
         self.assertFalse(task.activities.exists())
 
+    def test_same_boundary_category_claim_revalidates_shared_frozen_candidates(self):
+        run = create_storm_hotel_run(person_count=20, seed=202612136, provider="scripted")
+        run.simulation_time = 13 * 3_600
+        run.save(update_fields=["simulation_time"])
+        first_worker = run.people.get(code="staff-housekeeping")
+        manager = first_worker.supervisor
+        second_worker = Person.objects.create(
+            run=run, code="staff-housekeeping-2", name="Second Housekeeper",
+            role=Person.Role.STAFF, job_code=first_worker.job_code,
+            staff_schedule_code=first_worker.staff_schedule_code, supervisor=manager,
+            age=first_worker.age, gender=first_worker.gender, conditions=first_worker.conditions,
+            location=first_worker.location, hunger=first_worker.hunger, thirst=first_worker.thirst,
+            fatigue=first_worker.fatigue, recreation=first_worker.recreation,
+            perceived_danger=first_worker.perceived_danger, traits=first_worker.traits,
+        )
+        rooms = list(run.locations.filter(code__startswith="room-").order_by("code")[:2])
+        self.assertEqual(len(rooms), 2)
+        for worker in (first_worker, second_worker):
+            worker.known_location_codes = sorted(set(worker.known_location_codes) | {room.code for room in rooms})
+            worker.save(update_fields=["known_location_codes"])
+        tasks = [StaffTask.objects.create(
+            # Both task-code and insertion order are deliberately opposite
+            # target order, so only target-first selection produces the expected
+            # first assignment.
+            run=run, code=f"room-cleaning:shared-{index}",
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=StaffTask.Status.AVAILABLE, target=room,
+            available_at=run.simulation_time, expires_at=run.simulation_time + 3_600,
+        ) for index, room in enumerate(reversed(rooms), start=1)]
+        expected_tasks = sorted(tasks, key=lambda task: (task.target.code, task.code))
+
+        boundary = freeze_decisions(run, person_codes=[first_worker.code, second_worker.code])
+        requests = [boundary.decisions.get(person=worker) for worker in (first_worker, second_worker)]
+        frozen_candidate_sets = []
+        for request in requests:
+            packet = DecisionPacket.model_validate(request.packet)
+            category = next(option for option in packet.options
+                            if isinstance(option, StaffWorkOption)
+                            and option.task_code == StaffWorkName.GUEST_ROOM_CLEANING
+                            and option.action == StaffWorkActionName.ACCEPT
+                            and option.task_id is None)
+            frozen_candidate_sets.append(category.candidate_task_ids)
+            request.answer = {"option_id": category.id}
+            request.status = DecisionRequest.Status.ANSWERED
+            request.save(update_fields=["answer", "status"])
+
+        self.assertEqual(frozen_candidate_sets[0], frozen_candidate_sets[1])
+        self.assertEqual(frozen_candidate_sets[0], sorted(task.code for task in tasks))
+
+        _apply_boundary(boundary.pk)
+
+        for worker, request, expected_task in zip(
+                (first_worker, second_worker), requests, expected_tasks):
+            expected_task.refresh_from_db()
+            self.assertEqual(expected_task.owner_id, worker.pk)
+            self.assertEqual(expected_task.status, StaffTask.Status.CLAIMED)
+            self.assertEqual(expected_task.causal_decision_id, request.pk)
+            activities = list(expected_task.activities.all())
+            self.assertEqual(len(activities), 1)
+            self.assertEqual(activities[0].person_id, worker.pk)
+            self.assertEqual(activities[0].causal_decision_id, request.pk)
+            claim_events = list(run.events.filter(
+                kind=StaffWorkEventName.ACCEPTED.value, causal_decision=request,
+            ))
+            self.assertEqual(len(claim_events), 1)
+            self.assertEqual(claim_events[0].actors, [worker.code])
+
+        task_owners_by_code = dict(run.staff_tasks.filter(pk__in=[task.pk for task in tasks])
+                                   .values_list("code", "owner_id"))
+        expected_owners_by_code = {
+            task.code: worker.pk
+            for worker, task in zip((first_worker, second_worker), expected_tasks)
+        }
+        activity_count = Activity.objects.filter(staff_task__in=tasks).count()
+        accepted_event_count = run.events.filter(kind=StaffWorkEventName.ACCEPTED.value).count()
+        self.assertEqual(task_owners_by_code, expected_owners_by_code)
+        self.assertEqual(activity_count, 2)
+        self.assertEqual(accepted_event_count, 2)
+        with self.assertRaisesRegex(DecisionError, "already applied"):
+            _apply_boundary(boundary.pk)
+        self.assertEqual(dict(run.staff_tasks.filter(pk__in=[task.pk for task in tasks])
+                             .values_list("code", "owner_id")), task_owners_by_code)
+        self.assertEqual(Activity.objects.filter(staff_task__in=tasks).count(), activity_count)
+        self.assertEqual(run.events.filter(kind=StaffWorkEventName.ACCEPTED.value).count(),
+                         accepted_event_count)
+
     def _expired_room_visit(self, *, guest_remains_in_room, partial_response=False):
         run = create_storm_hotel_run(person_count=20, seed=20261239, provider="scripted")
         housekeeper = run.people.get(job_code="housekeeper")
