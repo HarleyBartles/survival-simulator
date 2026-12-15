@@ -924,6 +924,7 @@ CODEX = {
     "outcome": "The recorded result of resolving an activity or event.",
     "observation": "A fact a person directly perceived; being nearby is not proof they noticed it.",
     "report": "A sourced claim received from another person; it is not direct observation.",
+    "notice_observation": "A person-specific record that they physically noticed a posted notice; it does not mean they read, understood, or believed the message.",
     "staff_profile": "A staff member's own catalogued job and department plus their one direct supervisor; it grants no access, trust, hidden knowledge, task acceptance, or information about other workers' live state.",
     "staff_schedule": "This person's own canonical shift assignment, current duty state and remaining scheduled shift time; it exposes no coworker's roster or current state.",
     "staff_duty_state": "Off shift means the scheduled shift is not active; on shift means work time is active; break available means the person's scheduled voluntary break window is open. A break is never forced.",
@@ -2324,7 +2325,7 @@ class DecisionPacket(TypedModel):
                             or option.offer_expires_at is None
                             or option.offer_expires_at <= self.simulation_time):
                         raise ValueError("offer responses are only valid for this person's pending offer")
-                    if (self.contract_version >= 33
+                    if (self.contract_version >= CONTRACT_VERSION
                             and option.action == StaffTaskOfferActionName.ACCEPT):
                         duty_state = self.person.staff_profile.duty_state
                         expected_commitment = (
