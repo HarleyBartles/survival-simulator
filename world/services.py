@@ -51,23 +51,27 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          StaffRoomReleaseOption,
                          StaffRoomCoallocationOption,
                          StaffRoomTimeSharingOption, StaffRoomTimeSharingRequestOption,
-                         StaffRoomOfferActionName, StaffRoomOfferContext, StaffAccommodationEventName,
+                         StaffRoomOfferActionName, StaffAccommodationEventName,
                          PartyMealActionName, PartyMealInvitationStatusName,
-                         PartyMealPlanStatusName, PartyMealProposalOption,
+                         PartyMealProposalOption,
                          PartyMealResponseOption, PartyMealCancellationOption,
                          PartyMealEventName,
                          ReceptionQuestionName,
-                         ReceptionServiceWaitActionName, ReceptionServiceWaitContext,
+                         ReceptionServiceWaitActionName,
                          ReceptionServiceWaitOption, ReceptionWaitPolicy,
                          reception_wait_seconds,
                          NoticeIntentName, NoticeReadReasonName, NOTICE_BOARD_ID,
-                         NOTICE_READING_SECONDS, NoticeReadOption, PressureName,
-                         STAFF_SHIFT_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS,
+                         NOTICE_READING_SECONDS, NoticeReadOption, NoticeDistributionOption,
+                         NoticeDistributionMode, NoticeBoardId, NoticeAudience,
+                         StaffNoticeCheckOption,
+                         NOTICE_BOARD_DEFINITIONS, PressureName,
+                         STAFF_SHIFT_DEFINITIONS,
                          PRESSURE_DEFINITIONS,
                          staff_duty_context, staff_work_fits_shift,
                          staff_work_fits_shift_and_break, next_staff_shift_start)
 from world.decision import DecisionError, provider_for
-from world.communication import NoticeGenerationError, generate_notice, interpret_notice
+from world.communication import (NoticeGenerationError, generate_notice,
+                                 generate_notice_distribution, interpret_notice)
 from world.provider_catalog import (DECISION_CLAIM_LEASE_SECONDS, DecisionProviderCode,
                                     DecisionProviderEvidence, ProviderAttempt,
                                     ProviderAttemptOutcome, ProviderUsage, ProviderWinner)
@@ -75,11 +79,12 @@ from world.engine import advance_to_next_boundary
 from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, EvidenceKind,
                              EvidencePredicate, EvidenceRecord, EvidenceSubjectKind,
                              NoticeInterpretationBelief, NoticeInterpretationProjection,
+                             NoticeObservation, NoticeObservationProjection,
                              RoomVisitExperienceOutcome)
 from world.map_layout import marker_grid_for
 from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, DecisionRequest, Evidence,
                           MealCookSlot, MealPreparation, MealRequest,
-                          NoticeExposureCandidate,
+                          NoticeExposureCandidate, NoticeBoardPost,
                           PartyMealInvitation, PartyMealPlan,
                           ReceptionInquiryNeed, ReceptionServiceRequest,
                           StaffRoomAllocation, StaffRoomCoallocationRecipient,
@@ -541,6 +546,14 @@ def _notice_interpretations_for_people(run, people, as_of):
             event.sequence: event
             for event in WorldEvent.objects.filter(run=run, sequence__in=candidate_post_sequences)
         }
+        typed_posts_by_sequence = {
+            post.posted_event.sequence: post
+            for post in NoticeBoardPost.objects.filter(
+                run=run, posted_event__sequence__in=candidate_post_sequences,
+                board_id=NoticeBoardId.RECEPTION.value,
+                audience=NoticeAudience.PUBLIC.value,
+            ).select_related("posted_event")
+        }
 
         rows_by_owner = {}
         for evidence in page:
@@ -551,7 +564,8 @@ def _notice_interpretations_for_people(run, people, as_of):
             person = person_by_id[evidence.owner_id]
             belief = _validated_notice_interpretation(
                 run=run, person=person, evidence=evidence,
-                posted_by_sequence=posted_by_sequence, as_of=as_of,
+                posted_by_sequence=posted_by_sequence,
+                typed_posts_by_sequence=typed_posts_by_sequence, as_of=as_of,
             )
             if belief is None:
                 continue
@@ -577,7 +591,8 @@ def _notice_interpretations_for_people(run, people, as_of):
     return result
 
 
-def _validated_notice_interpretation(*, run, person, evidence, posted_by_sequence, as_of):
+def _validated_notice_interpretation(*, run, person, evidence, posted_by_sequence,
+                                     typed_posts_by_sequence, as_of):
     """Return a belief only when the complete same-owner notice/read chain validates."""
     read_event = evidence.event
     value = evidence.value
@@ -595,31 +610,39 @@ def _validated_notice_interpretation(*, run, person, evidence, posted_by_sequenc
 
     payload = read_event.payload
     sequence = payload.get("notice_event_sequence")
-    interpretation = payload.get("interpretation")
+    interpretation = {"best_understanding": value.get("best_understanding"),
+                      "uncertainty": value.get("uncertainty")}
+    posted = posted_by_sequence.get(sequence)
+    typed_post = typed_posts_by_sequence.get(sequence)
+    text = value.get("text")
     if (payload.get("board_id") != NOTICE_BOARD_ID or payload.get("reader_code") != person.code
             or person.code not in read_event.actors or read_event.location is None
-            or read_event.location.code != "reception" or payload.get("failure") is not None
+            or read_event.location.code != "reception"
+            or any(key in payload for key in ("text", "interpretation", "failure"))
             or type(sequence) is not int or sequence < 1
             or evidence.subject_code != f"notice:{sequence}"
-            or not isinstance(payload.get("text"), str) or not payload["text"].strip()
+            or not isinstance(text, str) or not text.strip()
             or not isinstance(interpretation, dict) or not isinstance(value.get("best_understanding"), str)
             or not value["best_understanding"].strip() or type(value.get("uncertainty")) not in (int, float)
             or not 0 <= value["uncertainty"] <= 1
-            or value.get("text") != payload.get("text")
-            or value.get("best_understanding") != interpretation.get("best_understanding")
-            or value.get("uncertainty") != interpretation.get("uncertainty")
             or not isinstance(interpretation.get("best_understanding"), str)
             or not interpretation["best_understanding"].strip()
             or type(interpretation.get("uncertainty")) not in (int, float)
             or not 0 <= interpretation["uncertainty"] <= 1):
         return None
 
-    posted = posted_by_sequence.get(sequence)
-    if (posted is None or posted.run_id != run.pk or posted.kind != NoticeEventName.POSTED.value
-            or posted.sequence >= read_event.sequence
-            or posted.payload.get("board_id") != NOTICE_BOARD_ID
-            or posted.payload.get("audience") != "guests"
-            or posted.payload.get("text") != payload.get("text")):
+    legacy_post_is_valid = (posted is not None and posted.run_id == run.pk
+                            and posted.kind == NoticeEventName.POSTED.value
+                            and posted.payload.get("board_id") == NOTICE_BOARD_ID
+                            and posted.payload.get("audience") == "guests"
+                            and posted.payload.get("text") == text)
+    typed_post_is_valid = (typed_post is not None and posted is not None
+                           and posted.run_id == run.pk
+                           and posted.kind == NoticeEventName.BOARD_POSTED.value
+                           and typed_post.posted_event_id == posted.pk
+                           and typed_post.text == text)
+    if (posted is None or posted.sequence >= read_event.sequence
+            or not (legacy_post_is_valid or typed_post_is_valid)):
         return None
     return NoticeInterpretationBelief(
         notice_event_sequence=posted.sequence,
@@ -629,6 +652,165 @@ def _validated_notice_interpretation(*, run, person, evidence, posted_by_sequenc
         learned_at=evidence.learned_at,
         effective_at=evidence.effective_at,
     )
+
+
+def _notice_observations_for_people(run, people, as_of):
+    """Project bounded owner-only notice text after a persisted physical trigger."""
+    person_by_id = {person.pk: person for person in people}
+    known_board_ids = {item.value for item in NoticeBoardId}
+    projected = {person.code: [] for person in people}
+    older = {person.code: False for person in people}
+    active_ids = set(person_by_id)
+    cursors = {}
+    while active_ids:
+        candidate_filter = Q()
+        for owner_id in sorted(active_ids):
+            cursor = cursors.get(owner_id)
+            owner_filter = Q(owner_id=owner_id)
+            if cursor is not None:
+                event_sequence, evidence_id = cursor
+                if event_sequence is None:
+                    owner_filter &= Q(event__sequence__isnull=True, id__lt=evidence_id)
+                else:
+                    owner_filter &= (Q(event__sequence__lt=event_sequence)
+                                     | Q(event__sequence=event_sequence, id__lt=evidence_id)
+                                     | Q(event__sequence__isnull=True))
+            candidate_filter |= owner_filter
+        page = list(Evidence.objects.filter(
+            candidate_filter, run=run, owner_id__in=active_ids,
+            predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            learned_at__lte=as_of,
+        ).annotate(owner_rank=Window(
+            expression=RowNumber(), partition_by=[F("owner_id")],
+            order_by=[F("event__sequence").desc(nulls_last=True), F("id").desc()],
+        )).filter(owner_rank__lte=30).select_related("owner", "event", "event__location")
+            .order_by("owner_id", F("event__sequence").desc(nulls_last=True), "-id"))
+        if not page:
+            break
+        post_ids = set()
+        trigger_sequences = set()
+        rows_by_owner = {}
+        for evidence in page:
+            rows_by_owner.setdefault(evidence.owner_id, []).append(evidence)
+            cursors[evidence.owner_id] = (
+                evidence.event.sequence if evidence.event_id else None, evidence.pk,
+            )
+            event = evidence.event
+            if event is not None:
+                if type(event.payload.get("post_id")) is int:
+                    post_ids.add(event.payload["post_id"])
+                if type(event.payload.get("trigger_event_sequence")) is int:
+                    trigger_sequences.add(event.payload["trigger_event_sequence"])
+        posts = {post.pk: post for post in NoticeBoardPost.objects.filter(
+            run=run, pk__in=post_ids,
+        ).select_related("posted_event", "source_report_event")}
+        triggers = {event.sequence: event for event in WorldEvent.objects.filter(
+            run=run, sequence__in=trigger_sequences,
+        ).select_related("location")}
+        for evidence in page:
+            owner = person_by_id[evidence.owner_id]
+            event = evidence.event
+            value = evidence.value if isinstance(evidence.value, dict) else {}
+            payload = event.payload if event is not None else {}
+            post = posts.get(payload.get("post_id"))
+            trigger_sequence = payload.get("trigger_event_sequence")
+            trigger = triggers.get(trigger_sequence)
+            trigger_kind = payload.get("trigger_kind")
+            try:
+                subject_post_id = int(evidence.subject_code)
+            except (TypeError, ValueError):
+                continue
+            valid_trigger = False
+            trigger_key = None
+            if trigger is not None and type(trigger_sequence) is int and post is not None:
+                if (trigger_kind == "restaurant_passage_attempt"
+                        and trigger.kind == NoticeEventName.PASSAGE_ATTEMPTED.value
+                        and {trigger.payload.get("from_location_code"),
+                             trigger.payload.get("to_location_code")} == {"corridor-f0", "restaurant"}
+                        and isinstance(trigger.payload.get("attempt_key"), str)
+                        and trigger.payload["attempt_key"]):
+                    valid_trigger = True
+                    trigger_key = trigger.payload["attempt_key"]
+                elif (trigger_kind == "reception_presence"
+                      and ((trigger.kind == "person_arrived" and trigger.location is not None
+                            and trigger.location.code == "reception")
+                           or (trigger.kind == NoticeEventName.BOARD_POSTED.value
+                               and trigger.location is not None and trigger.location.code == "reception"))):
+                    valid_trigger = True
+                    trigger_key = (f"activity:{trigger.payload.get('activity_id')}"
+                                   if trigger.kind == "person_arrived" else f"post:{post.pk}")
+                elif (trigger_kind == "staff-room_presence"
+                      and owner.role == Person.Role.STAFF
+                      and ((trigger.kind == "person_arrived" and trigger.location is not None
+                            and trigger.location.code == "staff-room")
+                           or (trigger.kind == NoticeEventName.BOARD_POSTED.value
+                               and trigger.location is not None and trigger.location.code == "staff-room"))):
+                    valid_trigger = True
+                    trigger_key = (f"activity:{trigger.payload.get('activity_id')}"
+                                   if trigger.kind == "person_arrived" else f"post:{post.pk}")
+                elif (trigger_kind == "explicit_guest_read"
+                      and owner.role == Person.Role.GUEST
+                      and trigger.kind == NoticeEventName.READ.value
+                      and trigger.payload.get("reader_code") == owner.code
+                      and trigger.payload.get("board_id") == NOTICE_BOARD_ID
+                      and post is not None
+                      and trigger.payload.get("notice_event_sequence") == post.posted_event.sequence
+                      and post.board_id == NoticeBoardId.RECEPTION.value
+                      and post.audience == NoticeAudience.PUBLIC.value):
+                    valid_trigger = True
+                    trigger_key = f"activity:{trigger.payload.get('activity_id')}"
+            if (evidence.owner_id != owner.pk or evidence.run_id != run.pk
+                    or evidence.kind != EvidenceKind.OBSERVED.value
+                    or evidence.source != "noticeboard_physical_observation"
+                    or evidence.subject_kind != EvidenceSubjectKind.EVENT.value
+                    or event is None or trigger is None or type(trigger_sequence) is not int
+                    or event.run_id != run.pk
+                    or event.kind != NoticeEventName.OBSERVED.value or owner.code not in event.actors
+                    or event.simulation_time > as_of or evidence.effective_at > as_of
+                    or post is None or post.run_id != run.pk
+                    or post.board_id not in known_board_ids
+                    or post.audience != NOTICE_BOARD_DEFINITIONS[NoticeBoardId(post.board_id)]["audience"].value
+                    or post.pk != subject_post_id
+                    or payload.get("board_id") != post.board_id
+                    or payload.get("posted_event_sequence") != post.posted_event.sequence
+                    or post.posted_event.sequence > trigger_sequence
+                    or payload.get("trigger_event_sequence") != event.causal_event_sequence
+                    or payload.get("semantic_operation_key") !=
+                    f"notice-observation:{owner.pk}:{post.pk}:{trigger_kind}:{trigger_key}"
+                    or payload.get("trigger_key") != trigger_key
+                    or trigger_key is None
+                    or not valid_trigger
+                    or (trigger.kind != NoticeEventName.BOARD_POSTED.value
+                        and owner.code not in trigger.actors)
+                    or (post.audience == NoticeAudience.STAFF.value and owner.role != Person.Role.STAFF)
+                    or value.get("board_id") != post.board_id
+                    or value.get("audience") != post.audience
+                    or value.get("posted_event_sequence") != post.posted_event.sequence
+                    or value.get("trigger_event_sequence") != trigger_sequence):
+                continue
+            item = NoticeObservation(
+                board_id=post.board_id, audience=post.audience, text=post.text,
+                observation_kind=trigger_kind,
+                posted_event_sequence=post.posted_event.sequence,
+                observed_event_sequence=event.sequence,
+                trigger_event_sequence=trigger.sequence,
+                observed_at=event.simulation_time,
+            )
+            owner_rows = projected[owner.code]
+            if len(owner_rows) < 30:
+                owner_rows.append((event.sequence, evidence.pk, item))
+            else:
+                older[owner.code] = True
+                active_ids.discard(owner.pk)
+        for owner_id in tuple(active_ids):
+            if len(rows_by_owner.get(owner_id, ())) < 30:
+                active_ids.discard(owner_id)
+    return {
+        person.code: NoticeObservationProjection(
+            items=[row[2] for row in sorted(projected[person.code], reverse=True)],
+            has_older_observations=older[person.code],
+        ) for person in people
+    }
 
 
 def _evidence_record(owner_code, item):
@@ -951,6 +1133,31 @@ def _scenario_event_schedule(run):
     return scheduled, active_outage_at
 
 
+def _latest_reception_notice_event(run):
+    return run.events.filter(
+        Q(kind=NoticeEventName.POSTED.value,
+          payload__board_id=NOTICE_BOARD_ID, payload__audience="guests")
+        | Q(kind=NoticeEventName.BOARD_POSTED.value,
+            payload__board_id=NoticeBoardId.RECEPTION.value,
+            payload__audience=NoticeAudience.PUBLIC.value)
+    ).order_by("-sequence").first()
+
+
+def _reception_notice_event(run, sequence):
+    if type(sequence) is not int or sequence <= 0:
+        return None
+    event = run.events.filter(sequence=sequence).first()
+    if event is None:
+        return None
+    is_legacy_post = (event.kind == NoticeEventName.POSTED.value
+                      and event.payload.get("board_id") == NOTICE_BOARD_ID
+                      and event.payload.get("audience") == "guests")
+    is_typed_post = (event.kind == NoticeEventName.BOARD_POSTED.value
+                     and event.payload.get("board_id") == NoticeBoardId.RECEPTION.value
+                     and event.payload.get("audience") == NoticeAudience.PUBLIC.value)
+    return event if is_legacy_post or is_typed_post else None
+
+
 def _guest_notice_read_reason(run, person, latest_notice):
     if run.scenario != INJECTED_BREAKFAST_REPORT_SCENARIO or person.role != Person.Role.GUEST:
         return None
@@ -1262,10 +1469,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
     if current and current.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
         return current
 
-    latest_guest_notice = next((event for event in run.events.filter(
-        kind=NoticeEventName.POSTED.value).order_by("-sequence")
-        if event.payload.get("board_id") == NOTICE_BOARD_ID
-        and event.payload.get("audience") == "guests"), None)
+    latest_guest_notice = _latest_reception_notice_event(run)
     locations = list(run.locations.order_by("id"))
     graph = _adjacency(run)
     open_activities_by_person = {
@@ -1279,6 +1483,17 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
     if person_codes is not None:
         people_query = people_query.filter(code__in=person_codes)
     boundary_people = list(people_query)
+    latest_staff_notice_post = NoticeBoardPost.objects.filter(
+        run=run, board_id=NoticeBoardId.STAFFROOM.value,
+    ).select_related("posted_event").order_by("-posted_event__sequence").first()
+    staff_notice_observed_owner_ids = set()
+    if latest_staff_notice_post is not None:
+        staff_notice_observed_owner_ids = set(Evidence.objects.filter(
+            run=run, owner__in=boundary_people,
+            predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_kind=EvidenceSubjectKind.EVENT.value,
+            subject_code=str(latest_staff_notice_post.pk),
+        ).values_list("owner_id", flat=True))
     party_evidence_by_owner = {}
     for record in Evidence.objects.filter(
             run=run, owner__in=boundary_people,
@@ -1405,11 +1620,13 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
             "status": offer.status, "offered_by_person_id": offer.offered_by.code,
             "offered_to_person_id": offer.offered_to.code, "expires_at": offer.expires_at,
         })
-    notice_report_owner_ids = set(Evidence.objects.filter(
+    notice_report_sequences_by_owner = {}
+    for owner_id, event_sequence in Evidence.objects.filter(
         run=run, subject_kind="world", subject_code="restaurant",
         predicate="restaurant_meal_service_report",
         event__kind=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
-    ).values_list("owner_id", flat=True))
+    ).order_by("owner_id", "-event__sequence").values_list("owner_id", "event__sequence"):
+        notice_report_sequences_by_owner.setdefault(owner_id, event_sequence)
     meal_demand_by_task = {}
     for task in tasks:
         if (task.template_code != StaffWorkName.KITCHEN_PREPARATION.value
@@ -1571,7 +1788,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                     and offer_cooldowns.get((person.code, task.template_code), 0) > run.simulation_time):
                 continue
             if (task.template_code == StaffWorkName.GUEST_NOTICE_POSTING.value
-                    and person.pk not in notice_report_owner_ids):
+                    and person.pk not in notice_report_sequences_by_owner):
                 continue
             if task.status == StaffTask.Status.AVAILABLE:
                 if (task.pk, person.pk) in open_responses:
@@ -1675,7 +1892,16 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                                         predicate=EvidencePredicate.STAFF_ACCOMMODATION_POLICY.value,
                                         learned_at__lte=run.simulation_time,
                                     ).exists()),
-                                notice_read_reason=notice_read_reason, run_seed=run.seed,
+                                notice_read_reason=notice_read_reason,
+                                notice_distribution_report_sequence=(
+                                    notice_report_sequences_by_owner.get(person.pk)),
+                                notice_read_posted_event_sequence=(
+                                    latest_guest_notice.sequence if latest_guest_notice is not None else None),
+                                staff_notice_check_available=(
+                                    latest_staff_notice_post is not None
+                                    and person.role == Person.Role.STAFF
+                                    and person.pk not in staff_notice_observed_owner_ids),
+                                run_seed=run.seed,
                                 party_meal_proposal=party_meal_proposal,
                                 party_meal_invitations=person_party_invites,
                                 cancellable_party_meal_plans=person_cancellable_plans)
@@ -1709,6 +1935,9 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
     notice_interpretations_by_person = _notice_interpretations_for_people(
         run, [item[0] for item in candidate_contexts], run.simulation_time,
     )
+    notice_observations_by_person = _notice_observations_for_people(
+        run, [item[0] for item in candidate_contexts], run.simulation_time,
+    )
     candidates = [(person, build_packet(
         request_id, run.simulation_time, state,
         [_location_state(location) for location in visible_locations], knowledge_by_person[person.code],
@@ -1733,7 +1962,15 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         staff_room_time_sharing_enabled=run.staff_room_time_sharing_enabled,
         staff_room_time_sharing=time_sharing_by_owner.get(person.pk, []),
         notice_interpretations=notice_interpretations_by_person[person.code].model_dump(mode="json"),
+        notice_observations=notice_observations_by_person[person.code].model_dump(mode="json"),
         notice_read_reason=notice_read_reason,
+        notice_distribution_report_sequence=notice_report_sequences_by_owner.get(person.pk),
+        notice_read_posted_event_sequence=(
+            latest_guest_notice.sequence if latest_guest_notice is not None else None),
+        staff_notice_check_available=(
+            latest_staff_notice_post is not None
+            and person.role == Person.Role.STAFF
+            and person.pk not in staff_notice_observed_owner_ids),
         run_seed=run.seed,
         meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
@@ -3980,17 +4217,52 @@ def _apply_boundary(boundary_id):
                 next_event_sequence += 1
                 option_payload.update({"request_id": request_record.code,
                                        "reception_service_action": selected.action.value})
+            elif isinstance(selected, NoticeDistributionOption):
+                source_report = WorldEvent.objects.select_for_update().filter(
+                    run=run, sequence=selected.source_report_event_sequence,
+                    kind=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
+                ).first()
+                source_evidence = Evidence.objects.filter(
+                    run=run, owner=person, event=source_report,
+                    subject_kind=EvidenceSubjectKind.WORLD.value,
+                    subject_code="restaurant", predicate="restaurant_meal_service_report",
+                ).first() if source_report is not None else None
+                if (person.role != Person.Role.STAFF
+                        or person.job_code != StaffJobName.HOTEL_MANAGER.value
+                        or source_report is None or person.code not in source_report.actors
+                        or source_report.payload.get("recipient_code") != person.code
+                        or source_evidence is None
+                        or source_evidence.value != source_report.payload.get("claims")):
+                    raise DecisionError("stale_notice_distribution",
+                                        "The manager's source report is no longer valid")
+                for assignment in selected.board_assignments:
+                    if assignment.board_id not in NOTICE_BOARD_DEFINITIONS:
+                        raise DecisionError("invalid_notice_board", "The selected notice board is not configured")
+                    claim_names = NOTICE_CLAIM_BUNDLES[assignment.claim_bundle_id]
+                    if not all(source_evidence.value.get(claim.value) is True for claim in claim_names):
+                        raise DecisionError("unsupported_notice_claim",
+                                            "The selected notice claims exceed the manager's report")
+                option_payload["notice_distribution"] = {
+                    "source_report_event_sequence": source_report.sequence,
+                    "mode": selected.mode.value,
+                    "board_assignments": [
+                        {"board_id": item.board_id.value,
+                         "claim_bundle_id": item.claim_bundle_id.value,
+                         "claim_ids": [claim.value for claim in NOTICE_CLAIM_BUNDLES[item.claim_bundle_id]]}
+                        for item in selected.board_assignments
+                    ],
+                }
             elif isinstance(selected, NoticeReadOption):
                 board = Location.objects.filter(run=run, code="reception").first()
-                latest_notice = run.events.filter(
-                    kind=NoticeEventName.POSTED.value,
-                    payload__board_id=selected.board_id,
-                ).order_by("-sequence").first()
+                selected_notice = _reception_notice_event(run, selected.posted_event_sequence)
                 route = route_between(graph, person.location.code, "reception")
-                current_reason = _guest_notice_read_reason(run, person, latest_notice)
+                current_reason = _guest_notice_read_reason(
+                    run, person, _latest_reception_notice_event(run),
+                )
                 if (person.role != Person.Role.GUEST or board is None or route is None
                         or "reception" not in person.known_location_codes
                         or selected.reason_code.value != current_reason
+                        or selected_notice is None
                         or selected.target_location_id != board.code):
                     raise DecisionError("stale_notice_read", "The board-reading opportunity has changed")
                 if selected.interrupts_activity is not None:
@@ -4012,7 +4284,52 @@ def _apply_boundary(boundary_id):
                 created += 1
                 option_payload.update({"board_id": selected.board_id,
                                        "activity_id": str(activity.pk),
+                                       "posted_event_sequence": selected.posted_event_sequence,
                                        "reason_code": selected.reason_code.value})
+            elif isinstance(selected, StaffNoticeCheckOption):
+                target = Location.objects.filter(run=run, code="staff-room").first()
+                latest_staff_post = NoticeBoardPost.objects.filter(
+                    run=run, board_id=NoticeBoardId.STAFFROOM.value,
+                ).select_related("posted_event").order_by("-posted_event__sequence").first()
+                already_observed = (latest_staff_post is not None and Evidence.objects.filter(
+                    run=run, owner=person, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+                    subject_kind=EvidenceSubjectKind.EVENT.value,
+                    subject_code=str(latest_staff_post.pk),
+                ).exists())
+                active_sleep = Activity.objects.filter(
+                    run=run, person=person, status__in=OPEN_ACTIVITY_STATUSES,
+                    activity_code=ActivityName.SLEEP.value,
+                ).exists()
+                open_activity = Activity.objects.filter(
+                    run=run, person=person, status__in=OPEN_ACTIVITY_STATUSES,
+                ).first()
+                route = (route_between(graph, person.location.code, target.code)
+                         if target is not None else None)
+                if (person.role != Person.Role.STAFF or target is None or route is None
+                        or latest_staff_post is None or already_observed
+                        or active_sleep or selected.target_location_id != target.code
+                        or ((open_activity is not None) != (selected.interrupts_activity is not None))):
+                    raise DecisionError("stale_staff_notice_check",
+                                        "The staff noticeboard check is no longer eligible")
+                if selected.interrupts_activity is not None:
+                    _interrupt_for_decision(run=run, person=person, request=request,
+                                            context=selected.interrupts_activity,
+                                            sequence=next_event_sequence)
+                    next_event_sequence += 1
+                remaining = route[0]["seconds"] if route else 1
+                activity = Activity.objects.create(
+                    run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+                    activity_code=ActivityName.CHECK_NOTICE.value, status=Activity.Status.RUNNING,
+                    origin=person.location, target=target, route=route, route_index=0,
+                    stage=ActivityStageName.TRAVEL.value if route else ActivityStageName.SERVICE.value,
+                    created_sequence=next_activity_sequence, started_at=run.simulation_time,
+                    due_at=run.simulation_time + remaining, duration_seconds=1,
+                    remaining_seconds=remaining, open_token=person.code, causal_decision=request,
+                )
+                next_activity_sequence += 1
+                created += 1
+                option_payload.update({"activity_id": str(activity.pk),
+                                       "board_id": NoticeBoardId.STAFFROOM.value})
             elif isinstance(selected, StaffTaskOfferOption):
                 task = StaffTask.objects.select_for_update().select_related(
                     "target", "owner", "offered_by", "offered_to", "causal_event",
@@ -4961,6 +5278,282 @@ def resolve_decisions(run):
     return {"applied": True, "waiting_for_provider": False, "activities_started": started}
 
 
+def _pending_notice_distribution_requests(run):
+    pending = []
+    requests = DecisionRequest.objects.filter(
+        boundary__run=run, status=DecisionRequest.Status.APPLIED,
+    ).select_related("person", "boundary").order_by("boundary__sequence", "id")
+    for request in requests:
+        packet = DecisionPacket.model_validate(request.packet)
+        selected = next((option for option in packet.options
+                         if option.id == (request.answer or {}).get("option_id")), None)
+        if not isinstance(selected, NoticeDistributionOption):
+            continue
+        if selected.mode == NoticeDistributionMode.NONE:
+            continue
+        expected = {item.board_id.value: item for item in selected.board_assignments}
+        existing = list(NoticeBoardPost.objects.filter(
+            run=run, decision_request=request,
+        ).select_related("source_report_event", "posted_event").order_by("board_id"))
+        if existing:
+            if ({item.board_id for item in existing} != set(expected)
+                    or any(item.source_report_event.sequence != selected.source_report_event_sequence
+                           or item.mode != selected.mode.value
+                           or item.claim_bundle_id != expected[item.board_id].claim_bundle_id.value
+                           or item.claim_ids != [claim.value for claim in
+                                                 NOTICE_CLAIM_BUNDLES[expected[item.board_id].claim_bundle_id]]
+                           for item in existing)):
+                raise DecisionError("notice_post_conflict",
+                                    "A prior notice distribution is incomplete or conflicts with its frozen choice")
+            continue
+        applied_event = WorldEvent.objects.filter(
+            run=run, causal_decision=request, kind=DecisionEventName.APPLIED.value,
+        ).order_by("sequence").first()
+        saved = (applied_event.payload.get("notice_distribution") if applied_event else None)
+        expected_payload = {
+            "source_report_event_sequence": selected.source_report_event_sequence,
+            "mode": selected.mode.value,
+            "board_assignments": [
+                {"board_id": item.board_id.value,
+                 "claim_bundle_id": item.claim_bundle_id.value,
+                 "claim_ids": [claim.value for claim in NOTICE_CLAIM_BUNDLES[item.claim_bundle_id]]}
+                for item in selected.board_assignments
+            ],
+        }
+        if (request.person.job_code != StaffJobName.HOTEL_MANAGER.value
+                or saved != expected_payload):
+            raise DecisionError("notice_distribution_conflict",
+                                "The applied manager distribution does not match its frozen option")
+        source = WorldEvent.objects.filter(
+            run=run, sequence=selected.source_report_event_sequence,
+            kind=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
+        ).first()
+        report_evidence = Evidence.objects.filter(
+            run=run, owner=request.person, event=source,
+            subject_kind=EvidenceSubjectKind.WORLD.value, subject_code="restaurant",
+            predicate="restaurant_meal_service_report",
+        ).first() if source else None
+        if (source is None or request.person.code not in source.actors or report_evidence is None
+                or report_evidence.value != source.payload.get("claims")):
+            raise DecisionError("notice_source_evidence_missing",
+                                "The accepted notice distribution lost its exact report source")
+        pending.append((request, selected, source))
+    return pending
+
+
+def _current_typed_notice_posts(run, watermark):
+    latest = {}
+    for post in NoticeBoardPost.objects.filter(
+        run=run, posted_event__sequence__lte=watermark,
+    ).select_related("posted_event").order_by("board_id", "-posted_event__sequence"):
+        latest.setdefault(post.board_id, post)
+    return latest
+
+
+def _record_notice_observation(run, owner, post, trigger_event, trigger_kind, trigger_key):
+    try:
+        board = NoticeBoardId(post.board_id)
+    except ValueError:
+        return None
+    expected_audience = NOTICE_BOARD_DEFINITIONS[board]["audience"].value
+    if (post.run_id != run.pk or post.audience != expected_audience
+            or post.posted_event.run_id != run.pk
+            or post.posted_event.kind != NoticeEventName.BOARD_POSTED.value
+            or (post.posted_event.sequence > trigger_event.sequence
+                or (post.posted_event.sequence == trigger_event.sequence
+                    and trigger_kind not in ("reception_presence", "staff-room_presence")))
+            or (expected_audience == NoticeAudience.STAFF.value and owner.role != Person.Role.STAFF)
+            or owner.run_id != run.pk):
+        return None
+    semantic_key = (f"notice-observation:{owner.pk}:{post.pk}:{trigger_kind}:{trigger_key}")
+    if WorldEvent.objects.filter(run=run, kind=NoticeEventName.OBSERVED.value,
+                                 payload__semantic_operation_key=semantic_key).exists():
+        return None
+    sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
+    event = WorldEvent.objects.create(
+        run=run, sequence=sequence, simulation_time=trigger_event.simulation_time,
+        kind=NoticeEventName.OBSERVED.value, actors=[owner.code],
+        location=trigger_event.location, causal_event_sequence=trigger_event.sequence,
+        causal_decision=trigger_event.causal_decision,
+        payload={
+            "semantic_operation_key": semantic_key,
+            "trigger_key": trigger_key,
+            "post_id": post.pk,
+            "board_id": board.value,
+            "posted_event_sequence": post.posted_event.sequence,
+            "trigger_event_sequence": trigger_event.sequence,
+            "trigger_kind": trigger_kind,
+        },
+    )
+    Evidence.objects.create(
+        run=run, owner=owner, event=event,
+        subject_kind=EvidenceSubjectKind.EVENT.value, subject_code=str(post.pk),
+        predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+        value={"board_id": board.value, "audience": expected_audience,
+               "observation_kind": trigger_kind,
+               "posted_event_sequence": post.posted_event.sequence,
+               "trigger_event_sequence": trigger_event.sequence},
+        kind=EvidenceKind.OBSERVED.value, source="noticeboard_physical_observation",
+        learned_at=trigger_event.simulation_time, effective_at=trigger_event.simulation_time,
+    )
+    return event
+
+
+def _record_typed_notice_observations(run, result, engine_event_rows, old_posts, new_posts):
+    for item in result.get("events", []):
+        if item.get("kind") == NoticeEventName.PASSAGE_ATTEMPTED.value:
+            attempt = next((row for row in engine_event_rows
+                            if row.kind == NoticeEventName.PASSAGE_ATTEMPTED.value
+                            and row.payload.get("attempt_key") == item.get("attempt_key")), None)
+            post = old_posts.get(NoticeBoardId.RESTAURANT_ENTRANCE.value)
+            owner = Person.objects.filter(run=run, code=item.get("person_id")).select_related("location").first()
+            if attempt is not None and owner is not None and post is not None:
+                _record_notice_observation(run, owner, post, attempt,
+                                           "restaurant_passage_attempt", item["attempt_key"])
+        elif item.get("kind") == "person_arrived":
+            board_id = (NoticeBoardId.RECEPTION.value if item.get("location_id") == "reception" else
+                        NoticeBoardId.STAFFROOM.value if item.get("location_id") == "staff-room" else None)
+            if board_id is None:
+                continue
+            trigger = next((row for row in engine_event_rows
+                            if row.kind == "person_arrived"
+                            and row.actors == [item.get("person_id")]
+                            and str(row.payload.get("activity_id")) == str(item.get("activity_id"))
+                            and row.location_id == (Location.objects.filter(run=run,
+                                                        code=item["location_id"]).values_list("id", flat=True).first())
+                            and row.simulation_time == item.get("time")), None)
+            if trigger is None:
+                continue
+            post = NoticeBoardPost.objects.filter(
+                run=run, board_id=board_id, posted_event__sequence__lt=trigger.sequence,
+            ).select_related("posted_event").order_by("-posted_event__sequence").first()
+            owner = Person.objects.filter(run=run, code=item.get("person_id")).select_related(
+                "location",
+            ).first()
+            if post is not None and owner is not None:
+                activity_id = item.get("activity_id")
+                if activity_id is None:
+                    continue
+                _record_notice_observation(run, owner, post, trigger,
+                                           f"{item['location_id']}_presence",
+                                           f"activity:{activity_id}")
+    for post in new_posts:
+        board = NoticeBoardId(post.board_id)
+        definition = NOTICE_BOARD_DEFINITIONS[board]
+        location_code = definition.get("location_code")
+        if location_code is None:
+            continue
+        location = Location.objects.filter(run=run, code=location_code).first()
+        if location is None:
+            continue
+        occupants = Person.objects.filter(run=run, location=location).select_related("location").order_by("code")
+        for owner in occupants:
+            if post.audience == NoticeAudience.STAFF.value and owner.role != Person.Role.STAFF:
+                continue
+            _record_notice_observation(run, owner, post, post.posted_event,
+                                       f"{location_code}_presence", f"post:{post.pk}")
+
+
+def _prepare_manager_notice_distributions(run):
+    prepared = []
+    for request, option, source in _pending_notice_distribution_requests(run):
+        assignments = [
+            (item.board_id.value,
+             [claim.value for claim in NOTICE_CLAIM_BUNDLES[item.claim_bundle_id]])
+            for item in option.board_assignments
+        ]
+        compositions = generate_notice_distribution(
+            option.mode.value, assignments,
+            board_audiences={board_id.value: definition["audience"].value
+                             for board_id, definition in NOTICE_BOARD_DEFINITIONS.items()},
+        )
+        prepared.append({
+            "request_id": request.pk,
+            "source_report_event_sequence": source.sequence,
+            "simulation_time": run.simulation_time,
+            "mode": option.mode.value,
+            "assignments": [
+                {"board_id": assignment.board_id.value,
+                 "claim_bundle_id": assignment.claim_bundle_id.value,
+                 "claim_ids": [claim.value for claim in NOTICE_CLAIM_BUNDLES[assignment.claim_bundle_id]],
+                 "text": compositions[assignment.board_id.value].text,
+                 "phrase_ids": list(compositions[assignment.board_id.value].phrase_ids)}
+                for assignment in option.board_assignments
+            ],
+        })
+    return prepared
+
+
+def _persist_manager_notice_distributions(run, distributions, locations_by_code):
+    created_posts = []
+    for distribution in distributions:
+        request = DecisionRequest.objects.select_for_update().select_related(
+            "person", "boundary",
+        ).get(pk=distribution["request_id"], boundary__run=run,
+              status=DecisionRequest.Status.APPLIED)
+        packet = DecisionPacket.model_validate(request.packet)
+        option = next((item for item in packet.options
+                       if item.id == (request.answer or {}).get("option_id")), None)
+        if not isinstance(option, NoticeDistributionOption):
+            raise DecisionError("notice_distribution_conflict", "Prepared request no longer selects distribution")
+        source = WorldEvent.objects.select_for_update().filter(
+            run=run, sequence=distribution["source_report_event_sequence"],
+            kind=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
+        ).first()
+        if (source is None or source.sequence != option.source_report_event_sequence
+                or request.person.code not in source.actors):
+            raise DecisionError("notice_source_evidence_missing", "The frozen report source changed before posting")
+        expected_boards = {item.board_id.value for item in option.board_assignments}
+        existing = list(NoticeBoardPost.objects.select_for_update().filter(
+            run=run, decision_request=request,
+        ).order_by("board_id"))
+        if existing:
+            expected_by_board = {item.board_id.value: item for item in option.board_assignments}
+            if ({item.board_id for item in existing} != expected_boards
+                    or any(item.source_report_event_id != source.pk
+                           or item.mode != option.mode.value
+                           or item.claim_bundle_id != expected_by_board[item.board_id].claim_bundle_id.value
+                           or item.claim_ids != [claim.value for claim in
+                                                 NOTICE_CLAIM_BUNDLES[
+                                                     expected_by_board[item.board_id].claim_bundle_id]]
+                           for item in existing)):
+                raise DecisionError("notice_post_conflict", "A duplicate or partial manager distribution exists")
+            continue
+        if {item["board_id"] for item in distribution["assignments"]} != expected_boards:
+            raise DecisionError("notice_distribution_conflict", "Generated board set differs from frozen choice")
+        for assignment in distribution["assignments"]:
+            board_id = NoticeBoardId(assignment["board_id"])
+            board = NOTICE_BOARD_DEFINITIONS[board_id]
+            board_location = (locations_by_code.get(board.get("location_code"))
+                              if board.get("location_code") else None)
+            sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
+            post_event = WorldEvent.objects.create(
+                run=run, sequence=sequence, simulation_time=distribution["simulation_time"],
+                kind=NoticeEventName.BOARD_POSTED.value, actors=[], location=board_location,
+                causal_event_sequence=source.sequence, causal_decision=request,
+                payload={
+                    "semantic_operation_key": f"notice-post:{request.pk}:{board_id.value}",
+                    "decision_request_id": request.pk,
+                    "source_report_event_sequence": source.sequence,
+                    "board_id": board_id.value,
+                    "audience": board["audience"].value,
+                    "mode": distribution["mode"],
+                    "claim_bundle_id": assignment["claim_bundle_id"],
+                    "claim_ids": assignment["claim_ids"],
+                },
+            )
+            created_posts.append(NoticeBoardPost.objects.create(
+                run=run, decision_request=request, source_report_event=source,
+                posted_event=post_event, board_id=board_id.value,
+                audience=board["audience"].value, mode=distribution["mode"],
+                claim_bundle_id=assignment["claim_bundle_id"],
+                claim_ids=assignment["claim_ids"], text=assignment["text"],
+                phrase_ids=assignment["phrase_ids"],
+                published_at=distribution["simulation_time"],
+            ))
+    return created_posts
+
+
 def _prepare_completed_notice_generation(run, result):
     """Generate text outside the persistence transaction and attach it to this engine step."""
     for event in list(result.get("events", [])):
@@ -5028,6 +5621,7 @@ def _prepare_completed_notice_generation(run, result):
             })
         else:
             event["notice_result"] = generated.as_payload()
+    result["_manager_notice_distributions"] = _prepare_manager_notice_distributions(run)
 
 
 def _prepare_completed_notice_interpretations(run, result):
@@ -5049,12 +5643,19 @@ def _prepare_completed_notice_interpretations(run, result):
                          if option.id == (request.answer or {}).get("option_id")), None)
         if not isinstance(selected, NoticeReadOption):
             continue
-        notice = run.events.filter(kind=NoticeEventName.POSTED.value,
-                                   payload__board_id=NOTICE_BOARD_ID).order_by("-sequence").first()
-        if notice is None:
+        notice = _reception_notice_event(run, selected.posted_event_sequence)
+        typed_post = (NoticeBoardPost.objects.select_related("posted_event").filter(
+            run=run, posted_event__sequence=selected.posted_event_sequence,
+            board_id=NoticeBoardId.RECEPTION.value, audience=NoticeAudience.PUBLIC.value,
+        ).first() if notice is not None and notice.kind == NoticeEventName.BOARD_POSTED.value else None)
+        notice_text = (typed_post.text if typed_post is not None else
+                       notice.payload.get("text") if notice is not None
+                       and notice.kind == NoticeEventName.POSTED.value else None)
+        if notice is None or notice_text is None:
             event["notice_read_result"] = {"reader_code": activity.person.code,
-                                           "notice_event_sequence": None, "text": "",
-                                           "interpretation": None, "failure": None}
+                                           "notice_event_sequence": selected.posted_event_sequence,
+                                           "text": None, "interpretation": None,
+                                           "failure": {"code": "notice_source_missing"}}
             continue
         relevant = Evidence.objects.filter(
             run=run, owner=activity.person,
@@ -5071,18 +5672,20 @@ def _prepare_completed_notice_interpretations(run, result):
         ):
             reader_context.append("You tried to obtain a meal and service was unavailable.")
         try:
-            interpretation = interpret_notice(notice.payload["text"], reader_context)
+            interpretation = interpret_notice(notice_text, reader_context)
             value = {"reader_code": activity.person.code,
-                     "notice_event_sequence": notice.sequence, "text": notice.payload["text"],
+                     "notice_event_sequence": notice.sequence, "text": notice_text,
                      "interpretation": interpretation.as_payload(), "failure": None}
         except NoticeGenerationError as error:
             value = {"reader_code": activity.person.code,
-                     "notice_event_sequence": notice.sequence, "text": notice.payload["text"],
+                     "notice_event_sequence": notice.sequence, "text": notice_text,
                      "interpretation": None, "failure": error.as_payload()}
         event["notice_read_result"] = value
 
 
 def _advance_has_notice_provider_work(run, result):
+    if _pending_notice_distribution_requests(run):
+        return True
     for item in result.get("events", []):
         if (item.get("kind") == StaffWorkEventName.COMPLETED.value
                 and item.get("task_code") == StaffWorkName.GUEST_NOTICE_POSTING.value):
@@ -5221,6 +5824,7 @@ def advance_run(run):
         raise DecisionError("decision_pending", "Resolve the frozen decision boundary before advancing")
     source_revision = run.revision
     notice_watermark, notices_by_board = _guest_board_notices_before_advance(run)
+    typed_notice_posts_before = _current_typed_notice_posts(run, notice_watermark)
     engine_snapshot = _snapshot(run)
     source_activity_arrivals = {
         item["id"]: item.get("resource_requested_at") for item in engine_snapshot["activities"]
@@ -5275,9 +5879,20 @@ def advance_run(run):
             current_run = Run.objects.select_for_update().get(pk=run.pk)
             if current_run.revision != source_revision:
                 raise DecisionError("stale_state", "The run changed while SimPy was advancing")
+            locations_by_code = {location.code: location for location in current_run.locations.all()}
+            created_notice_posts = _persist_manager_notice_distributions(
+                current_run, result.get("_manager_notice_distributions", []), locations_by_code,
+            )
+            _record_typed_notice_observations(
+                current_run, result, [], typed_notice_posts_before, created_notice_posts,
+            )
             pending_boundary = Boundary.objects.filter(run=current_run).exclude(
                 status__in=(Boundary.Status.APPLIED, Boundary.Status.STALE),
             ).exists()
+            updates = []
+            if created_notice_posts:
+                current_run.revision += 1
+                updates.append("revision")
             if not pending_boundary:
                 for proposal in StaffRoomCoallocationRequest.objects.select_for_update().filter(
                         run=current_run, status=StaffRoomCoallocationRequest.Status.PENDING,
@@ -5296,10 +5911,11 @@ def advance_run(run):
                         current_run.simulation_time,
                     )
                 current_run.status = Run.Status.COMPLETE
-                updates = ["status"]
+                updates.append("status")
                 if current_run.observation_boundary_pending_at == current_run.simulation_time:
                     current_run.observation_boundary_pending_at = None
                     updates.append("observation_boundary_pending_at")
+            if updates:
                 current_run.save(update_fields=updates)
         return {"simulation_time": run.simulation_time, "event_count": 0, "no_future_work": True}
     with transaction.atomic():
@@ -5573,6 +6189,12 @@ def advance_run(run):
             event_row.causal_event_sequence = close_row.sequence
 
         WorldEvent.objects.bulk_create(event_rows)
+        created_notice_posts = _persist_manager_notice_distributions(
+            current_run, result.get("_manager_notice_distributions", []), locations_by_code,
+        )
+        _record_typed_notice_observations(
+            current_run, result, event_rows, typed_notice_posts_before, created_notice_posts,
+        )
         if notices_by_board:
             reception = locations_by_code.get("reception")
             arrival_sequences = [row.sequence for row in event_rows
@@ -5877,7 +6499,7 @@ def advance_run(run):
                 causal_event=arrival_event,
             )
             next_reception_sequence += 1
-            queue_event = WorldEvent.objects.create(
+            WorldEvent.objects.create(
                 run=current_run,
                 sequence=(current_run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
                 simulation_time=item["time"],
@@ -6194,9 +6816,17 @@ def advance_run(run):
                 causal_decision=completion.causal_decision,
                 payload={"board_id": NOTICE_BOARD_ID, "reader_code": reader.code,
                          "notice_event_sequence": read["notice_event_sequence"],
-                         "text": read["text"], "interpretation": read["interpretation"],
-                         "failure": read["failure"]},
+                         "activity_id": str(item["activity_id"])},
             )
+            read_post = NoticeBoardPost.objects.select_related("posted_event").filter(
+                run=current_run, posted_event__sequence=read["notice_event_sequence"],
+                board_id=NoticeBoardId.RECEPTION.value, audience=NoticeAudience.PUBLIC.value,
+            ).first()
+            if read_post is not None:
+                _record_notice_observation(
+                    current_run, reader, read_post, read_event, "explicit_guest_read",
+                    f"activity:{item['activity_id']}",
+                )
             interpretation = read["interpretation"]
             if interpretation is not None:
                 Evidence.objects.create(
@@ -6273,21 +6903,6 @@ def advance_run(run):
             )
             if evidence.value != claims or evidence.event_id != report_event.pk:
                 raise DecisionError("report_evidence_conflict", "The manager's saved report evidence conflicts")
-            task, created_task = StaffTask.objects.get_or_create(
-                run=current_run, code="notice:breakfast-stockout:day-1",
-                defaults={
-                    "template_code": StaffWorkName.GUEST_NOTICE_POSTING.value,
-                    "status": StaffTask.Status.AVAILABLE,
-                    "target": locations_by_code["reception"],
-                    "available_at": item["time"],
-                    "expires_at": item["time"] + SECONDS_PER_DAY,
-                    "causal_event": report_event,
-                },
-            )
-            if (task.template_code != StaffWorkName.GUEST_NOTICE_POSTING.value
-                    or task.target_id != locations_by_code["reception"].pk
-                    or task.causal_event_id != report_event.pk):
-                raise DecisionError("notice_task_conflict", "The saved guest notice task conflicts with its report")
             affected.add(manager.code)
             independently_affected.add(manager.code)
         # Free a completed cohort's durable table claim before persisting any

@@ -18,6 +18,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          StaffScheduleEventName, StaffScheduleName, StaffWorkName,
                          StaffWorkStatusName, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
                          ScenarioEventName,
+                         NoticeEventName,
                          STAFF_WORK_DEFINITIONS, MEAL_SERVICE_WINDOWS, staff_duty_context,
                          StaffDutyStateName, meal_seat_wait_seconds)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
@@ -367,6 +368,17 @@ def advance_to_next_boundary(snapshot):
                 if current_location is not None:
                     personal_room_occupants[current_location["id"]].discard(person["id"])
                 segment = route[activity["route_index"]]
+                if {segment.get("from"), segment.get("to")} == {"corridor-f0", "restaurant"}:
+                    state["events"].append({
+                        "kind": NoticeEventName.PASSAGE_ATTEMPTED.value,
+                        "time": env.now, "person_id": person["id"],
+                        "activity_id": str(activity["id"]),
+                        "route_index": activity["route_index"],
+                        "from_location_code": segment["from"],
+                        "to_location_code": segment["to"],
+                        "attempt_key": (f"{activity['id']}:{activity['route_index']}"
+                                        f":{segment['from']}:{segment['to']}"),
+                    })
                 remaining = activity.get("remaining_seconds")
                 duration = (remaining if remaining is not None and (remaining > 0 or process_current_deadlines)
                             else segment["seconds"])

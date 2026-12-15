@@ -6,7 +6,9 @@ from unittest.mock import patch
 import httpx
 
 from world.communication import (MAX_NOTICE_WORDS, NoticeGenerationError,
-                                 generate_notice, interpret_notice)
+                                 generate_notice, generate_notice_composition,
+                                 generate_notice_distribution, interpret_notice,
+                                 notice_composition_prompt)
 
 
 class NoticeGenerationTests(unittest.TestCase):
@@ -207,6 +209,216 @@ class NoticeGenerationTests(unittest.TestCase):
                              hosted_api_key="")
 
         self.assertEqual(raised.exception.attempts[0].error_code, "invalid_uncertainty")
+
+
+class NoticeCompositionTests(unittest.TestCase):
+    def test_shared_audience_prompt_is_neutral_for_mirrored_guest_and_staff_boards(self):
+        prompt = notice_composition_prompt(
+            ["restaurant_meal_service_unavailable"], "shared",
+        )
+
+        self.assertIn("spanning guests and staff", prompt)
+        self.assertIn("avoid wording addressed only to either group", prompt)
+
+    def test_mirror_composes_once_with_neutral_style_and_copies_identical_text(self):
+        prompts = []
+
+        def respond(request):
+            prompt = json.loads(request.content)["prompt"]
+            prompts.append(prompt)
+            self.assertIn("Audience: shared.", prompt)
+            return httpx.Response(200, json={"response": json.dumps({
+                "phrase_ids": ["status.breakfast_unavailable"],
+            })})
+
+        result = generate_notice_distribution(
+            "mirror",
+            [
+                ("staffroom-information-board", ["restaurant_meal_service_unavailable"]),
+                ("reception-information-board", ["restaurant_meal_service_unavailable"]),
+            ],
+            board_audiences={
+                "staffroom-information-board": "staff",
+                "reception-information-board": "public",
+            },
+            local_url="http://qwen.test", transport=httpx.MockTransport(respond),
+            hosted_api_key="",
+        )
+
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual(set(result), {
+            "reception-information-board", "staffroom-information-board",
+        })
+        self.assertEqual(result["reception-information-board"].text,
+                         result["staffroom-information-board"].text)
+        self.assertEqual(result["reception-information-board"].text,
+                         "Breakfast service is unavailable.")
+
+    def test_per_board_composes_each_audience_and_claim_bundle_separately(self):
+        prompts = []
+
+        def respond(request):
+            prompt = json.loads(request.content)["prompt"]
+            prompts.append(prompt)
+            if "head_chef_reported_food_shortage" in prompt:
+                phrase_ids = ["source.chef_reports_shortage",
+                              "status.breakfast_unavailable"]
+            else:
+                phrase_ids = ["status.breakfast_unavailable"]
+            return httpx.Response(200, json={"response": json.dumps({
+                "phrase_ids": phrase_ids,
+            })})
+
+        result = generate_notice_distribution(
+            "per_board",
+            [
+                ("staffroom-information-board",
+                 ["restaurant_meal_service_unavailable",
+                  "head_chef_reported_food_shortage"]),
+                ("reception-information-board",
+                 ["restaurant_meal_service_unavailable"]),
+            ],
+            board_audiences={
+                "staffroom-information-board": "staff",
+                "reception-information-board": "public",
+            },
+            local_url="http://qwen.test", transport=httpx.MockTransport(respond),
+            hosted_api_key="",
+        )
+
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("Audience: public.", prompts[0])
+        self.assertIn("Audience: staff.", prompts[1])
+        self.assertNotEqual(result["reception-information-board"].text,
+                            result["staffroom-information-board"].text)
+
+    def test_no_distribution_and_invalid_mirroring_make_no_provider_call(self):
+        def unexpected(_request):
+            self.fail("provider must not be called for no-post or invalid distribution")
+
+        transport = httpx.MockTransport(unexpected)
+        self.assertEqual(generate_notice_distribution("none", [], transport=transport), {})
+
+        with self.assertRaises(ValueError):
+            generate_notice_distribution(
+                "mirror",
+                [
+                    ("reception-information-board",
+                     ["restaurant_meal_service_unavailable"]),
+                    ("staffroom-information-board",
+                     ["restaurant_meal_service_unavailable",
+                      "head_chef_reported_food_shortage"]),
+                ],
+                board_audiences={
+                    "reception-information-board": "public",
+                    "staffroom-information-board": "staff",
+                },
+                transport=transport,
+            )
+
+    def test_board_assignment_cannot_override_fixed_audience(self):
+        def unexpected(_request):
+            self.fail("invalid board/audience assignment must fail before provider call")
+
+        with self.assertRaises(ValueError):
+            generate_notice_distribution(
+                "per_board",
+                [("reception-information-board", "staff",
+                  ["restaurant_meal_service_unavailable"])],
+                transport=httpx.MockTransport(unexpected), hosted_api_key="",
+            )
+
+    def test_qwen_selects_only_approved_phrases_and_renderer_controls_sign_text(self):
+        requests = []
+
+        def respond(request):
+            body = json.loads(request.content)
+            requests.append(body)
+            self.assertIn('Audience: staff.', body["prompt"])
+            self.assertIn('Required claim IDs: ["restaurant_meal_service_unavailable", '
+                          '"head_chef_reported_food_shortage"]', body["prompt"])
+            self.assertNotIn("reopening_time_unknown", body["prompt"])
+            return httpx.Response(200, json={"response": json.dumps({
+                "phrase_ids": ["source.chef_reports_shortage", "status.breakfast_unavailable"],
+            })})
+
+        result = generate_notice_composition(
+            ["restaurant_meal_service_unavailable", "head_chef_reported_food_shortage"],
+            "staff", local_url="http://qwen.test", transport=httpx.MockTransport(respond),
+            hosted_api_key="test-key",
+        )
+
+        self.assertEqual(result.text, (
+            "The Head Chef reports the kitchen has run out of food. "
+            "Breakfast service is unavailable."
+        ))
+        self.assertEqual(result.phrase_ids,
+                         ("source.chef_reports_shortage", "status.breakfast_unavailable"))
+        self.assertEqual(len(requests), 1)
+
+    def test_unapproved_phrase_id_fails_closed_before_any_notice_text_is_returned(self):
+        def respond(_request):
+            return httpx.Response(200, json={"response": json.dumps({
+                "phrase_ids": ["status.breakfast_unavailable", "invented.claim"],
+            })})
+
+        with self.assertRaises(NoticeGenerationError) as raised:
+            generate_notice_composition(
+                ["restaurant_meal_service_unavailable", "head_chef_reported_food_shortage"],
+                "public", local_url="http://qwen.test", transport=httpx.MockTransport(respond),
+                hosted_api_key="",
+            )
+
+        self.assertEqual(raised.exception.attempts[0].error_code,
+                         "unsupported_or_duplicate_phrase_id")
+        self.assertEqual(raised.exception.attempts[0].status, "invalid")
+
+    def test_missing_claim_phrase_fails_closed(self):
+        def respond(_request):
+            return httpx.Response(200, json={"response": json.dumps({
+                "phrase_ids": ["status.breakfast_unavailable"],
+            })})
+
+        with self.assertRaises(NoticeGenerationError) as raised:
+            generate_notice_composition(
+                ["restaurant_meal_service_unavailable", "head_chef_reported_food_shortage"],
+                "public", local_url="http://qwen.test", transport=httpx.MockTransport(respond),
+                hosted_api_key="",
+            )
+
+        self.assertEqual(raised.exception.attempts[0].error_code,
+                         "phrase_claim_coverage_mismatch")
+
+    def test_free_form_text_or_extra_output_fields_are_rejected(self):
+        def respond(_request):
+            return httpx.Response(200, json={"response": json.dumps({
+                "phrase_ids": ["status.breakfast_unavailable"],
+                "text": "The Head Chef says something else.",
+            })})
+
+        with self.assertRaises(NoticeGenerationError) as raised:
+            generate_notice_composition(
+                ["restaurant_meal_service_unavailable"], "public",
+                local_url="http://qwen.test", transport=httpx.MockTransport(respond),
+                hosted_api_key="",
+            )
+
+        self.assertEqual(raised.exception.attempts[0].error_code,
+                         "invalid_phrase_composition_shape")
+
+    def test_empty_or_unsupported_claims_fail_before_provider_call(self):
+        def unexpected(_request):
+            self.fail("provider must not be called for unsupported claims")
+
+        transport = httpx.MockTransport(unexpected)
+        with self.assertRaises(ValueError):
+            generate_notice_composition([], "public", transport=transport)
+        with self.assertRaises(ValueError):
+            generate_notice_composition(["unknown_claim"], "public", transport=transport)
+        with self.assertRaises(ValueError):
+            generate_notice_composition(
+                ["restaurant_meal_service_unavailable"], "private", transport=transport,
+            )
 
 
 if __name__ == "__main__":
