@@ -1,7 +1,7 @@
 # JIT: Candidate A Run2 pre-advance stop disposition
 
 - Status: proposed, plan-only. This document does not authorize access to Run2, a test run, source implementation, or another simulation arm.
-- Exact refreshed planning/source base: `main@6e0101c81e85a0e11beed6e2af410df9228ae08e`. The intervening PR #229 updates the separate roster-scaling JIT; PR #230 records the Candidate A replacement handoff in the roadmap. Neither changes the cook-start characterization or the saved Run2 boundary evidence below.
+- Exact refreshed planning/source base: `main@f5f6bdb416f6d6e3e4a533e5c5133f1d7cb6949b`. The intervening PR #231 changes only the Stage3 notice JIT and its roadmap row; PRs #229 and #230 remain the separate roster-JIT and Candidate A replacement-roadmap changes. None changes the cook-start characterization or the saved Run2 boundary evidence below.
 - Evidence-only inputs: Session 1's saved owner-card checkpoint for Run2 ID2 and the reviewed Candidate A replacement aggregate `Z:\_agent-scratch\survival-simulator\run-controllers\candidate-a-replacement-20261215-aggregate.md` (SHA256 `53696DABCDA90D23F531681617216CD2E670380D46EA733F8B6389151743E2FC`). Do not open, query, resume, migrate, mutate, or clean Run2, its API, database, or Compose project.
 - Related current-main contract: `.agents/plans/version-two/07a3e-cook-task-next-boundary.md`, merged characterization coverage in `world/test_services.py::test_new_cook_start_assigns_pending_orders_through_advance_run`, and the Stage 1 rows in `docs/v2/roadmap.md`.
 
