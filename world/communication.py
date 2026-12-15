@@ -73,6 +73,17 @@ class NoticeInterpretationResult:
         }
 
 
+@dataclass(frozen=True)
+class NoticeCompositionResult:
+    text: str
+    phrase_ids: tuple[str, ...]
+    provider: str
+    model: str
+    prompt: str
+    fallback_reason: str
+    attempts: tuple[NoticeGenerationAttempt, ...]
+
+
 class NoticeGenerationError(Exception):
     def __init__(self, *, prompt, fallback_reason, attempts):
         super().__init__("No provider produced a structurally valid notice")
@@ -303,6 +314,112 @@ def generate_notice(claims, *, local_url=None, local_model=None, hosted_model=No
         # This short text task otherwise spends the small output budget on
         # reasoning and can return finish_reason=length without notice text.
         hosted_reasoning_effort="none",
+    )
+
+
+NOTICE_CLAIM_PHRASES = {
+    "restaurant_meal_service_unavailable": {
+        "status.breakfast_unavailable": "Breakfast service is unavailable.",
+        "status.restaurant_cannot_serve": "The restaurant cannot serve breakfast.",
+    },
+    "head_chef_reported_food_shortage": {
+        "source.chef_reports_shortage": (
+            "The Head Chef reports the kitchen has run out of food."
+        ),
+        "source.shortage_attributed_to_chef": (
+            "The kitchen has run out of food, according to the Head Chef."
+        ),
+    },
+    "reopening_time_unknown": {
+        "reopening.time_unknown": "No restock or reopening time is known.",
+        "reopening.resume_time_unknown": "We do not know when service will resume.",
+    },
+}
+
+
+def notice_composition_prompt(claim_ids, audience):
+    if not isinstance(claim_ids, (list, tuple)) or not claim_ids:
+        raise ValueError("Notice wording requires at least one supported claim ID")
+    if any(not isinstance(claim_id, str) or claim_id not in NOTICE_CLAIM_PHRASES
+           for claim_id in claim_ids):
+        raise ValueError("Notice wording contains an unsupported claim ID")
+    if len(set(claim_ids)) != len(claim_ids):
+        raise ValueError("Notice wording cannot repeat a claim ID")
+    if audience not in ("public", "staff"):
+        raise ValueError("Notice wording audience must be public or staff")
+
+    allowed = {
+        phrase_id: phrase
+        for claim_id in claim_ids
+        for phrase_id, phrase in NOTICE_CLAIM_PHRASES[claim_id].items()
+    }
+    phrases = "\n".join(f'- {phrase_id}: "{phrase}"' for phrase_id, phrase in allowed.items())
+    return (
+        "Compose a concise hotel notice for the specified audience using only the approved phrase IDs. "
+        "Return exactly one JSON object with one key, phrase_ids, whose value is a JSON array. "
+        "Select exactly one phrase ID for each required claim, do not repeat a claim, and order the "
+        "selected phrases into a readable notice. Do not return wording, facts, or other keys. "
+        f"Audience: {audience}. Required claim IDs: {json.dumps(list(claim_ids))}. "
+        f"Approved phrase IDs and exact wording:\n{phrases}"
+    )
+
+
+def _notice_composition_error(text, claim_ids):
+    try:
+        payload = json.loads(text)
+    except (TypeError, json.JSONDecodeError):
+        return "invalid_phrase_composition_json"
+    if not isinstance(payload, dict) or set(payload) != {"phrase_ids"}:
+        return "invalid_phrase_composition_shape"
+    phrase_ids = payload["phrase_ids"]
+    if not isinstance(phrase_ids, list) or any(not isinstance(item, str) for item in phrase_ids):
+        return "invalid_phrase_ids"
+    if len(phrase_ids) != len(claim_ids) or len(set(phrase_ids)) != len(phrase_ids):
+        return "phrase_claim_coverage_mismatch"
+
+    phrase_claims = {
+        phrase_id: claim_id
+        for claim_id in claim_ids
+        for phrase_id in NOTICE_CLAIM_PHRASES[claim_id]
+    }
+    selected_claims = [phrase_claims.get(phrase_id) for phrase_id in phrase_ids]
+    unsupported = (any(claim_id is None for claim_id in selected_claims)
+                   or set(selected_claims) != set(claim_ids)
+                   or len(selected_claims) != len(set(selected_claims)))
+    if unsupported:
+        return "unsupported_or_duplicate_phrase_id"
+    phrase_to_text = {
+        phrase_id: phrase
+        for claim_id in claim_ids
+        for phrase_id, phrase in NOTICE_CLAIM_PHRASES[claim_id].items()
+    }
+    rendered = " ".join(phrase_to_text[phrase_id] for phrase_id in phrase_ids)
+    if len(rendered.split()) > MAX_NOTICE_WORDS:
+        return "word_limit_exceeded"
+    return ""
+
+
+def generate_notice_composition(claim_ids, audience, *, local_url=None, local_model=None,
+                                hosted_model=None, hosted_api_key=None, timeout=90, transport=None):
+    """Ask Qwen to compose only by selecting approved, claim-linked phrase atoms."""
+    prompt = notice_composition_prompt(claim_ids, audience)
+    generated = _generate_with_fallback(
+        prompt, lambda text: _notice_composition_error(text, claim_ids),
+        max_tokens=MAX_NOTICE_OUTPUT_TOKENS, local_url=local_url, local_model=local_model,
+        hosted_model=hosted_model, hosted_api_key=hosted_api_key, timeout=timeout,
+        transport=transport, hosted_reasoning_effort="none",
+    )
+    phrase_ids = tuple(json.loads(generated.text)["phrase_ids"])
+    phrase_to_text = {
+        phrase_id: phrase
+        for claim_id in claim_ids
+        for phrase_id, phrase in NOTICE_CLAIM_PHRASES[claim_id].items()
+    }
+    return NoticeCompositionResult(
+        text=" ".join(phrase_to_text[phrase_id] for phrase_id in phrase_ids),
+        phrase_ids=phrase_ids, provider=generated.provider, model=generated.model,
+        prompt=generated.prompt, fallback_reason=generated.fallback_reason,
+        attempts=generated.attempts,
     )
 
 

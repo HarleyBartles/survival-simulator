@@ -6,7 +6,7 @@ from unittest.mock import patch
 import httpx
 
 from world.communication import (MAX_NOTICE_WORDS, NoticeGenerationError,
-                                 generate_notice, interpret_notice)
+                                 generate_notice, generate_notice_composition, interpret_notice)
 
 
 class NoticeGenerationTests(unittest.TestCase):
@@ -207,6 +207,100 @@ class NoticeGenerationTests(unittest.TestCase):
                              hosted_api_key="")
 
         self.assertEqual(raised.exception.attempts[0].error_code, "invalid_uncertainty")
+
+
+class NoticeCompositionTests(unittest.TestCase):
+    def test_qwen_selects_only_approved_phrases_and_renderer_controls_sign_text(self):
+        requests = []
+
+        def respond(request):
+            body = json.loads(request.content)
+            requests.append(body)
+            self.assertIn('Audience: staff.', body["prompt"])
+            self.assertIn('Required claim IDs: ["restaurant_meal_service_unavailable", '
+                          '"head_chef_reported_food_shortage"]', body["prompt"])
+            self.assertNotIn("reopening_time_unknown", body["prompt"])
+            return httpx.Response(200, json={"response": json.dumps({
+                "phrase_ids": ["source.chef_reports_shortage", "status.breakfast_unavailable"],
+            })})
+
+        result = generate_notice_composition(
+            ["restaurant_meal_service_unavailable", "head_chef_reported_food_shortage"],
+            "staff", local_url="http://qwen.test", transport=httpx.MockTransport(respond),
+            hosted_api_key="test-key",
+        )
+
+        self.assertEqual(result.text, (
+            "The Head Chef reports the kitchen has run out of food. "
+            "Breakfast service is unavailable."
+        ))
+        self.assertEqual(result.phrase_ids,
+                         ("source.chef_reports_shortage", "status.breakfast_unavailable"))
+        self.assertEqual(len(requests), 1)
+
+    def test_unapproved_phrase_id_fails_closed_before_any_notice_text_is_returned(self):
+        def respond(_request):
+            return httpx.Response(200, json={"response": json.dumps({
+                "phrase_ids": ["status.breakfast_unavailable", "invented.claim"],
+            })})
+
+        with self.assertRaises(NoticeGenerationError) as raised:
+            generate_notice_composition(
+                ["restaurant_meal_service_unavailable", "head_chef_reported_food_shortage"],
+                "public", local_url="http://qwen.test", transport=httpx.MockTransport(respond),
+                hosted_api_key="",
+            )
+
+        self.assertEqual(raised.exception.attempts[0].error_code,
+                         "unsupported_or_duplicate_phrase_id")
+        self.assertEqual(raised.exception.attempts[0].status, "invalid")
+
+    def test_missing_claim_phrase_fails_closed(self):
+        def respond(_request):
+            return httpx.Response(200, json={"response": json.dumps({
+                "phrase_ids": ["status.breakfast_unavailable"],
+            })})
+
+        with self.assertRaises(NoticeGenerationError) as raised:
+            generate_notice_composition(
+                ["restaurant_meal_service_unavailable", "head_chef_reported_food_shortage"],
+                "public", local_url="http://qwen.test", transport=httpx.MockTransport(respond),
+                hosted_api_key="",
+            )
+
+        self.assertEqual(raised.exception.attempts[0].error_code,
+                         "phrase_claim_coverage_mismatch")
+
+    def test_free_form_text_or_extra_output_fields_are_rejected(self):
+        def respond(_request):
+            return httpx.Response(200, json={"response": json.dumps({
+                "phrase_ids": ["status.breakfast_unavailable"],
+                "text": "The Head Chef says something else.",
+            })})
+
+        with self.assertRaises(NoticeGenerationError) as raised:
+            generate_notice_composition(
+                ["restaurant_meal_service_unavailable"], "public",
+                local_url="http://qwen.test", transport=httpx.MockTransport(respond),
+                hosted_api_key="",
+            )
+
+        self.assertEqual(raised.exception.attempts[0].error_code,
+                         "invalid_phrase_composition_shape")
+
+    def test_empty_or_unsupported_claims_fail_before_provider_call(self):
+        def unexpected(_request):
+            self.fail("provider must not be called for unsupported claims")
+
+        transport = httpx.MockTransport(unexpected)
+        with self.assertRaises(ValueError):
+            generate_notice_composition([], "public", transport=transport)
+        with self.assertRaises(ValueError):
+            generate_notice_composition(["unknown_claim"], "public", transport=transport)
+        with self.assertRaises(ValueError):
+            generate_notice_composition(
+                ["restaurant_meal_service_unavailable"], "private", transport=transport,
+            )
 
 
 if __name__ == "__main__":
