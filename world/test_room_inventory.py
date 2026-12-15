@@ -11,7 +11,12 @@ from world import scenario
 from world.decision import DecisionError
 from world.map_layout import grid_capacity
 from world.models import Activity, Boundary, Connection, DecisionRequest, Location, Person, Run, StaffTask
-from world.room_inventory import make_room_inventory, make_staff_room_inventory
+from world.room_inventory import (
+    RoomSlot,
+    make_exact_room_slots,
+    make_room_inventory,
+    make_staff_room_inventory,
+)
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import BOOTSTRAP_RULESET_ID
 from world.services import _snapshot, advance_run, create_run, freeze_decisions, resolve_decisions
@@ -20,6 +25,59 @@ from world.engine import advance_to_next_boundary
 
 
 class RoomInventoryTests(SimpleTestCase):
+    def test_exact_room_slots_use_one_stable_sequence_without_vacancies(self):
+        for party_count, staff_room_count in (
+            (1, 0), (19, 1), (19, 21), (20, 0), (20, 1),
+            (21, 0), (39, 2), (40, 0), (41, 21),
+        ):
+            with self.subTest(party_count=party_count, staff_room_count=staff_room_count):
+                party_codes = [f"party-{index:03}" for index in range(1, party_count + 1)]
+                slots = make_exact_room_slots(
+                    party_codes=party_codes,
+                    staff_room_count=staff_room_count,
+                )
+                total_count = party_count + staff_room_count
+                self.assertEqual(len(slots), total_count)
+                self.assertEqual(len({(slot.floor, slot.position) for slot in slots}), total_count)
+                self.assertEqual(
+                    [(slot.floor, slot.position) for slot in slots],
+                    [((number - 1) // 20 + 1, (number - 1) % 20 + 1)
+                     for number in range(1, total_count + 1)],
+                )
+                self.assertEqual(
+                    [slot.party_code for slot in slots[:party_count]],
+                    party_codes,
+                )
+                self.assertTrue(all(
+                    slot.room_kind == "guest-bedroom" and slot.party_code is not None
+                    for slot in slots[:party_count]
+                ))
+                self.assertTrue(all(
+                    slot.room_kind == "staff-bedroom" and slot.party_code is None
+                    for slot in slots[party_count:]
+                ))
+                expected_floor_count = (total_count + 19) // 20
+                self.assertEqual(max(slot.floor for slot in slots), expected_floor_count)
+                self.assertTrue(all(isinstance(slot, RoomSlot) for slot in slots))
+
+    def test_exact_room_slots_are_repeatable_and_reject_invalid_inputs(self):
+        arguments = {"party_codes": ["party-001", "party-002"], "staff_room_count": 3}
+        first = make_exact_room_slots(**arguments)
+        self.assertEqual(first, make_exact_room_slots(**arguments))
+
+        invalid_arguments = (
+            {"party_codes": [], "staff_room_count": 0},
+            {"party_codes": ["party-001", "party-001"], "staff_room_count": 0},
+            {"party_codes": ["party-001", ""], "staff_room_count": 0},
+            {"party_codes": ["party-001"], "staff_room_count": True},
+            {"party_codes": ["party-001"], "staff_room_count": -1},
+            {"party_codes": ["party-001"], "staff_room_count": 1.0},
+            {"party_codes": ["party-001"], "staff_room_count": "1"},
+        )
+        for invalid in invalid_arguments:
+            with self.subTest(arguments=invalid), self.assertRaises(ValueError):
+                make_exact_room_slots(**invalid)
+
     def test_staff_room_inventory_is_an_opt_in_appended_floor(self):
         guest_floor_count = 6
 

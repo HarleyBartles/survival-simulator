@@ -4,9 +4,61 @@ from __future__ import annotations
 
 import hashlib
 import random
+from dataclasses import dataclass
+from typing import Literal
 
 
 STAFF_ROOM_COUNT_VALUES = (0, 6)
+ROOMS_PER_FLOOR = 20
+
+
+@dataclass(frozen=True)
+class RoomSlot:
+    """One deterministic bedroom position in an exact party/staff inventory."""
+
+    floor: int
+    position: int
+    room_kind: Literal["guest-bedroom", "staff-bedroom"]
+    party_code: str | None
+
+
+def make_exact_room_slots(
+    *, party_codes: list[str], staff_room_count: int
+) -> list[RoomSlot]:
+    """Allocate exactly one slot per guest party and configured staff bedroom.
+
+    Guest parties occupy the first slots in input order. Staff bedrooms follow
+    them in the same stable 20-position hotel-wide sequence. This path does not
+    create vacancy records and is separate from the legacy seeded inventory.
+    """
+    if (not isinstance(party_codes, list) or not party_codes
+            or any(not isinstance(code, str) or not code.strip() for code in party_codes)):
+        raise ValueError("party_codes must contain at least one nonempty string")
+    if len(set(party_codes)) != len(party_codes):
+        raise ValueError("party_codes must be unique")
+    if type(staff_room_count) is not int or staff_room_count < 0:
+        raise ValueError("staff_room_count must be a nonnegative integer")
+
+    slots = [
+        RoomSlot(
+            floor=(slot_number - 1) // ROOMS_PER_FLOOR + 1,
+            position=(slot_number - 1) % ROOMS_PER_FLOOR + 1,
+            room_kind="guest-bedroom",
+            party_code=party_code,
+        )
+        for slot_number, party_code in enumerate(party_codes, start=1)
+    ]
+    slots.extend(
+        RoomSlot(
+            floor=(slot_number - 1) // ROOMS_PER_FLOOR + 1,
+            position=(slot_number - 1) % ROOMS_PER_FLOOR + 1,
+            room_kind="staff-bedroom",
+            party_code=None,
+        )
+        for slot_number in range(len(party_codes) + 1,
+                                 len(party_codes) + staff_room_count + 1)
+    )
+    return slots
 
 
 def make_staff_room_inventory(*, guest_floor_count: int, staff_room_count: int) -> list[tuple[int, int, str]]:

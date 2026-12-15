@@ -1,8 +1,8 @@
 # JIT: Scalable party and bedroom inventory generation
 
-**Status:** reviewed-plan candidate only. This JIT defines a new opt-in scenario-generation path. It grants no source, migration, test, Run, API, or capacity-study authorization. It does not change fixed scenario packages or claim roster coverage, meal service, viability, or performance.
+**Status:** refreshed implementation JIT. This JIT defines a new opt-in scenario-generation path. The current manager-assigned implementation goal authorizes only Phase A, the pure room-slot allocator and tests in `world/room_inventory.py` and `world/test_room_inventory.py`. Phase B, ratio-run creation and persistence, remains gated on Session4's roster/catalog interface PR merging, exact-main refresh, and review of its actual merged interface. This plan grants no migration, live Run, API, provider/model, or capacity-study authorization. It does not change fixed scenario packages or claim roster coverage, meal service, viability, or performance.
 
-**Inspected base:** `main@fcb47af9abb37dc257780f355bb80708eec5a8cc`. Since the prior plan base, PR #235 documented the selected exact-party room rule and `ceil((P+H)/20)` floor count; the subsequent manager-register update changed only roadmap status rows. No runtime source or feature-map policy changed in these base deltas.
+**Inspected base:** `main@76bd958461b341b002b3ff6d730055524d130959`. Since the prior reviewed base `fcb47af9abb37dc257780f355bb80708eec5a8cc`, current main changed only coordination guidance, `AGENTS.md`, the manager-owned roadmap register and dashboard rendering. No simulation source, migration, feature-map policy, or Stage6 JIT contract changed in that delta. The earlier PR #235 decision remains the source of the selected exact-party room rule and `ceil((P+H)/20)` total-floor formula.
 
 ## Goal and settled contract
 
@@ -23,6 +23,12 @@ For generated guest party count P, create exactly one guest bedroom per party, p
 - `docs/v2/feature-map.md` records the selected one-room-per-party and explicit staff-room direction as not implemented; this JIT does not edit the feature map or roadmap because the manager is reconciling the shared register. Refresh those records only in the manager-sequenced documentation change.
 
 ## Inputs, persisted snapshot, and generation behavior
+
+### Implementation sequencing
+
+**Phase A, currently authorized:** add a pure allocator for a validated ordered list of guest party codes plus nonnegative integer H. It returns typed room-slot records in one stable global order: guest records for slots 1..P, then staff-bedroom records for P+1..P+H. Each record identifies floor, position, room kind, and party code only for guest rooms. Slot-to-floor mapping uses 20 positions per floor; the result has exactly P+H records and `ceil((P+H)/20)` floors, with no vacancy records. Determinism means identical ordered inputs yield identical outputs; do not use randomness in this allocator. Preserve `make_room_inventory` and `make_staff_room_inventory` behavior for current fixed scenarios. Phase A does not edit scenario creation, models, views, APIs, migration, or room geometry.
+
+**Phase B, gated:** after Session4's interface PR merges, refresh this JIT to exact current main and inspect only the merged roster/catalog contract. Then integrate the allocator into the opt-in ratio-run path, persist resolved H, derive G from selected roster S, and validate the S=25/G=100/N=125 admission case. Keep all existing fixed scenarios behaviorally unchanged. If Session4's merged contract does not provide the explicit validated roster required here, stop and hand off the exact interface gap; do not inspect or edit Session4's worktree or preempt its source changes.
 
 1. Add a new opt-in ratio-generated scenario path that consumes the explicit selected roster contract from Session4. Keep `storm_hotel` and both existing manager-coverage packages byte-for-byte behaviorally unchanged. Do not silently derive staff roles from S or distribute roles with the historical v1 weight vector.
 2. Resolve S from the validated roster, derive `G=ceil(4*S)` and total people `N=S+G`, then persist the generated people and party membership. Reuse the seed's isolated party-size stream; the same seed/configuration produces the same party sizes and membership ordering. Keep generated party records/assignments as durable snapshot data; do not rely on regenerating them from a future RNG implementation for history.
@@ -57,4 +63,4 @@ The plan is not implementation authorization. Before a source JIT or code edit, 
 
 ## Validation performed for this plan
 
-Read-only source/design inspection at exact `main@fcb47af9abb37dc257780f355bb80708eec5a8cc`, including `world/scenario.py`, `world/room_inventory.py`, `world/models.py`, `world/views.py`, `world/services.py`, `docs/v2/simulation-invariants.md`, current Stage6 feature-map/roadmap at main@fcb47af9 and the merged 06e2 roster plan. No tests, DB/API/Run/provider/model/Docker activity or other-session resources were used. Existing root checkout's untracked `frontend/vite.run4.config.js` was not modified.
+Read-only source/design inspection at exact `main@76bd958461b341b002b3ff6d730055524d130959`, including `world/scenario.py`, `world/room_inventory.py`, `world/test_room_inventory.py`, `world/models.py`, `world/views.py`, `world/services.py`, `docs/v2/simulation-invariants.md`, current Stage6 feature-map/roadmap and the merged 06e2 roster plan. The fcb47af9-to-76bd9584 delta was path-checked and has no simulation source, migration, feature-map or Stage6 JIT changes. No tests, DB/API/Run/provider/model/Docker activity or other-session resources were used. Existing root checkout's untracked `frontend/vite.run4.config.js` was not modified.
