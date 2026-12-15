@@ -126,6 +126,11 @@ def comparison_results(results_dir: Path) -> list[dict[str, object]]:
         raise ValueError(
             "comparison contains a failed test run; do not choose a repeat setting"
         )
+    if any(
+        type(result.get("test_count")) is not int or result["test_count"] <= 0
+        for result in results
+    ):
+        raise ValueError("comparison is missing a positive test count")
 
     for field_name in (
         "source_sha",

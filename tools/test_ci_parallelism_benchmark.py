@@ -124,6 +124,20 @@ class RepeatSelectionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "contains a failed test run"):
                 comparison_results(directory)
 
+    def test_repeat_selection_rejects_missing_test_counts(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            self.write_summaries(
+                directory,
+                [
+                    self.result("serial", 400, test_count=None),
+                    self.result("2", 280, test_count=None),
+                    self.result("4", 300, test_count=None),
+                ],
+            )
+            with self.assertRaisesRegex(ValueError, "missing a positive test count"):
+                comparison_results(directory)
+
 
 if __name__ == "__main__":
     unittest.main()

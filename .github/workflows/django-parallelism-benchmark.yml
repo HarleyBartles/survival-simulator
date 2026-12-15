@@ -17,17 +17,13 @@ concurrency:
 jobs:
   benchmark:
     name: Django benchmark (${{ matrix.workers }})
-    if: >-
-      ${{
-        github.event.label.name == 'django-benchmark-compare' ||
-        (github.event.label.name == 'django-benchmark-diagnose-serial' && matrix.workers == 'serial')
-      }}
+    if: ${{ github.event.label.name == 'django-benchmark-compare' || github.event.label.name == 'django-benchmark-diagnose-serial' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        workers: [serial, "2", "4"]
+        workers: ${{ github.event.label.name == 'django-benchmark-diagnose-serial' && fromJSON('["serial"]') || fromJSON('["serial", "2", "4"]') }}
     services:
       mysql:
         image: mysql:8.4
