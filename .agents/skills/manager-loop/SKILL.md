@@ -15,7 +15,11 @@ Refresh the dedicated main checkout with `git fetch origin main` before reviewin
 
 ## Assign and unblock work
 
-Only send a new bounded assignment when explicit user/system authorization exists. First confirm the owner has no unfinished goal, or that the existing goal has genuinely completed. Set a concrete deliverable, success condition, stop condition, next checkpoint, dependency owner/clearing event, file boundaries, and resource limits. Prefer an achievable handoff that the owner can finish and independently verify.
+Only send a new bounded assignment when explicit user/system authorization exists. First confirm the owner has no unfinished goal, or that the existing goal has genuinely completed. Set a concrete deliverable, success condition, stop condition, next checkpoint, dependency owner/clearing event, file boundaries, and resource limits.
+
+Size the goal around a complete meaningful slice, not the next administrative step. When the implementation is authorized and its dependencies are ready, the default goal runs from exact-main JIT refresh through implementation, relevant validation, owner-owned independent subagent review, fixes and fresh re-review until green, and a draft PR handoff. Do not end a goal at “write the JIT,” “publish the plan,” or “open the PR” when the same owner can proceed through the implementation under the approved contract. Do not create separate publication-only goals for work already in the same authorized slice. Planning-only or audit-only goals are appropriate when the user requests them, a genuine product/source decision is required, or an external dependency prevents implementation; state that reason and a concrete clearing event. A pending review, ordinary findings, or fixes is work within the current goal, not a stop condition.
+
+If a useful scope extension arrives while a goal is active, send the authorized addendum to the owner in that thread and keep the same goal active through the full deliverable. If the goal tool has no objective-edit operation, do not claim the recorded tool objective changed; have the owner mirror the authorized addendum on the card and keep both facts visible. Do not close a short goal merely to create a second goal for the next contiguous phase.
 
 The owner creates the actual goal in their own thread. Ask them to call `goals__get_goal`, then `goals__create_goal` if no unfinished goal exists, and report the successful result. Verify that tool result and the owner-card mirror. If no useful authorized work is ready, leave the session idle without a goal.
 
@@ -33,7 +37,7 @@ The manager owns this reconciliation. Owners keep their own cards current and re
 
 ## Groom the next queue
 
-While sessions make progress, use manager downtime to inspect the roadmap and completed handoffs for dependency-ready follow-up work. Keep an achievable next slice identified for each session when the product has useful authorized work, and clarify dependency or product decisions early. Write only a bounded candidate or working proposal until it is explicitly authorized; do not turn backlog grooming into an unassigned implementation or keep sessions busy with low-value tasks. Check the session capacity and file/resource boundaries before routing the next goal.
+While sessions make progress, use manager downtime to inspect the roadmap and completed handoffs for dependency-ready follow-up work. Keep an achievable end-to-end slice identified for each session when useful authorized work is ready, and clarify dependencies or product decisions early. Do not keep a session busy with repeated planning, publication, sync, or review-only goals when the next implementation phase is already authorized and dependency-ready. Write only a bounded candidate or working proposal until it is explicitly authorized; do not turn backlog grooming into an unassigned implementation or keep sessions busy with low-value tasks. Check session capacity and file/resource boundaries before routing the next goal.
 
 ## Integrate changes
 

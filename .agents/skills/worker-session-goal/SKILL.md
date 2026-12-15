@@ -15,6 +15,10 @@ If a goal exists, do not create a second goal or change its status just to make 
 
 ## Work and review in the same goal
 
+Treat the goal as the complete authorized slice. When implementation is authorized and dependencies are ready, continue from JIT refresh through implementation, relevant validation, exact-head independent subagent review, fixes and fresh re-review until green, and a draft PR handoff. Do not close the goal after a plan-only or publication-only milestone when the assigned implementation remains ready to proceed. A plan-only goal is complete only when that is the requested outcome or the plan discovers a genuine external decision/dependency that prevents safe implementation; deliver the exact blocker, owner, clearing event, last checkpoint, artifact and resource state. Waiting for a subagent review, ordinary findings, or required fixes is not an external blocker.
+
+If the manager authorizes a scope extension during an active goal, continue the same goal and record the addendum on your card. If the goal tool cannot edit its objective, preserve the actual tool objective verbatim and label the manager's authorized addendum separately; do not claim the tool objective was edited or create a second goal just to rename contiguous work.
+
 For a JIT, source change, or PR, own a fresh independent read-only subagent review of the exact plan or final source/PR head in your own session. Freeze and record the exact base/head/diff and scope before review. Keep the snapshot unchanged while the reviewer reads it.
 
 If the reviewer finds actionable issues, fix them in your owned branch, run relevant validation, freeze the corrected exact head, and dispatch a fresh independent review. Repeat until the exact final head passes with no actionable findings. Keep the same goal active through this cycle. A running review, ordinary findings, or a pending repeat review are expected work, not blockers or reasons to assign a peer session. Never ask another session to review or fix routine work.
