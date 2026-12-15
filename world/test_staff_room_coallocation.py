@@ -19,12 +19,17 @@ from world.models import (
 )
 from world.engine import advance_to_next_boundary
 from world.services import _apply_boundary, _snapshot, advance_run, freeze_decisions
-from world.scenario import create_storm_hotel_run
+from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
+                            RATIO_STAFFED_HOTEL_SCENARIO, create_storm_hotel_run)
+from world.test_staff_roster_coverage import roster_fixture
 
 
 class StaffRoomCoallocationPacketTests(TestCase):
     def setUp(self):
-        self.run = create_storm_hotel_run(person_count=12, seed=202612140, provider="scripted")
+        self.run = create_storm_hotel_run(
+            person_count=112, seed=202612140, provider="scripted",
+            scenario=MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
+        )
         self.run.staff_room_count = 6
         self.run.save(update_fields=["staff_room_count"])
         Boundary.objects.filter(run=self.run).delete()
@@ -400,6 +405,61 @@ class StaffRoomCoallocationPacketTests(TestCase):
         self.assertIsNone(holder_packet.staff_room_coallocation)
         self.assertFalse(any(isinstance(option, StaffRoomCoallocationOption)
                              for option in holder_packet.options))
+
+
+class RatioStaffedHotelCoallocationBoundaryTests(TestCase):
+    def test_ratio_run_does_not_deliver_pending_coallocation_even_with_six_staff_rooms(self):
+        run = create_storm_hotel_run(
+            person_count=None, seed=20261219, provider="scripted",
+            scenario=RATIO_STAFFED_HOTEL_SCENARIO,
+            staff_roster=roster_fixture(), staff_room_count=6,
+        )
+        Boundary.objects.filter(run=run).delete()
+        Activity.objects.filter(run=run).update(status=Activity.Status.CANCELLED, open_token=None)
+        holder = run.people.get(code="cook-day-early")
+        requester = run.people.get(code="cook-day-late")
+        room = run.locations.filter(designated_staff_bedroom=True).order_by("code").first()
+        sequence = run.events.aggregate(value=Max("sequence"))["value"] + 1
+        grant_event = WorldEvent.objects.create(
+            run=run, sequence=sequence, simulation_time=run.simulation_time,
+            kind="staff_room_accepted", actors=[holder.code], location=holder.location,
+            payload={"room_code": room.code, "outcome": "allocated"},
+        )
+        StaffRoomAllocation.objects.create(
+            run=run, person=holder, room=room, allocated_at=run.simulation_time,
+            causal_event=grant_event,
+        )
+        request = StaffRoomCoallocationRequest.objects.create(
+            run=run, code="room-share:ratio-boundary", requester=requester, room=room,
+            requested_at=run.simulation_time, source_event_sequence=grant_event.sequence,
+        )
+        recipient = StaffRoomCoallocationRecipient.objects.create(
+            run=run, request=request, holder=holder,
+            allocation_event_sequence=grant_event.sequence,
+        )
+        requester_update = StaffRoomCoallocationUpdate.objects.create(
+            run=run, request=request, owner=requester,
+            audience=StaffRoomCoallocationUpdate.Audience.REQUESTER,
+            status=StaffRoomCoallocationUpdate.Status.PENDING, changed_at=run.simulation_time,
+        )
+
+        boundary = freeze_decisions(run, person_codes=[holder.code, requester.code])
+
+        packets = {
+            decision.person_id: DecisionPacket.model_validate(decision.packet)
+            for decision in boundary.decisions.select_related("person")
+        }
+        holder_packet = packets[holder.pk]
+        requester_packet = packets[requester.pk]
+        self.assertIsNone(holder_packet.staff_room_coallocation)
+        self.assertFalse(any(isinstance(option, StaffRoomCoallocationOption)
+                             for option in holder_packet.options))
+        self.assertEqual(requester_packet.staff_room_coallocation_outcomes, [])
+        recipient.refresh_from_db()
+        requester_update.refresh_from_db()
+        self.assertEqual(recipient.status, StaffRoomCoallocationRecipient.Status.PENDING)
+        self.assertIsNone(recipient.delivered_at)
+        self.assertIsNone(requester_update.packet_delivered_at)
 
 
 class StaffRoomCoallocationRunCompletionTests(TestCase):

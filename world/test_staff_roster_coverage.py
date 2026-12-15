@@ -91,7 +91,8 @@ class StaffRosterCoverageTests(SimpleTestCase):
         self.assertEqual(result.structural_errors, ())
         self.assertEqual(result.current_run_person_limit, 112)
         self.assertFalse(result.within_current_run_person_limit)
-        self.assertFalse(result.ratio_run_creation_supported)
+        self.assertTrue(result.ratio_run_creation_supported)
+        self.assertEqual(result.resolved_staff_room_count, 9)
 
     def test_missing_family_cohort_reports_exact_uncovered_period(self):
         result = analyze_staff_roster(roster_fixture(omit="security-swing"))
@@ -261,9 +262,30 @@ class StaffRosterCoverageTests(SimpleTestCase):
         self.assertTrue(payload["structural_valid"])
         self.assertTrue(payload["family_post_coverage_complete"])
         self.assertTrue(payload["cook_meal_coverage_complete"])
-        self.assertFalse(payload["ratio_run_creation_supported"])
+        self.assertTrue(payload["ratio_run_creation_supported"])
+        self.assertEqual(payload["resolved_staff_room_count"], 9)
         self.assertIn("does not establish duty completion",
                       payload["coverage_scope"])
+
+    def test_validation_endpoint_reports_staff_room_field_overflow_as_unsupported(self):
+        body = {
+            "staff_roster": [member.model_dump(mode="json")
+                             for member in roster_fixture()],
+            "staff_room_count": 32768,
+        }
+        request = RequestFactory().post(
+            "/api/staff-roster/validate/",
+            data=json.dumps(body),
+            content_type="application/json",
+        )
+
+        response = validate_staff_roster(request)
+        payload = json.loads(response.content)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(payload["ratio_run_creation_supported"])
+        self.assertEqual(payload["resolved_staff_room_count"], 32768)
+        self.assertIn("existing stored field limit", payload["ratio_run_creation_reason"])
 
     def test_validation_endpoint_rejects_unknown_fields_and_codes(self):
         body = {

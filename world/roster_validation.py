@@ -31,6 +31,7 @@ class StaffRosterEntry(TypedModel):
 class StaffRosterValidationRequest(TypedModel):
     staff_roster: list[StaffRosterEntry] = Field(min_length=1)
     schedule: dict[StrictStr, object] = Field(default_factory=dict)
+    staff_room_count: StrictInt | None = None
 
 
 class StructuralError(TypedModel):
@@ -62,6 +63,7 @@ class RosterAnalysis(TypedModel):
     current_run_person_limit: StrictInt
     within_current_run_person_limit: StrictBool
     ratio_run_creation_supported: StrictBool = False
+    resolved_staff_room_count: StrictInt | None = 0
     ratio_run_creation_reason: StrictStr = (
         "This endpoint validates rosters only; ratio-run and party/room construction "
         "are not implemented."
@@ -72,7 +74,7 @@ def _member_value(member, field):
     return getattr(member, field)
 
 
-def _structural_errors(roster):
+def _structural_errors(roster, guest_count):
     errors = []
     code_counts = Counter(_member_value(member, "code") for member in roster)
     by_code = {}
@@ -88,6 +90,17 @@ def _structural_errors(roster):
 
     for member in roster:
         code = _member_value(member, "code")
+        if code.startswith("guest-"):
+            guest_number_text = code.removeprefix("guest-")
+            if guest_number_text.isdecimal():
+                guest_number = int(guest_number_text)
+                if (1 <= guest_number <= guest_count
+                        and code == f"guest-{guest_number:03d}"):
+                    errors.append(StructuralError(
+                        code="reserved_guest_person_code",
+                        message=f"staff person code is reserved for a generated guest: {code}",
+                        person_code=code,
+                    ))
         job_code = _member_value(member, "job_code")
         schedule_code = _member_value(member, "schedule_code")
         if job_code not in STAFF_JOB_FAMILY:
@@ -235,18 +248,21 @@ def _coverage_gaps(members, run_schedule, start_seconds, end_seconds):
     return tuple(gaps)
 
 
-def analyze_staff_roster(roster, schedule=None):
+def analyze_staff_roster(roster, schedule=None, staff_room_count=None):
     """Analyze a proposed roster without reading or writing the database."""
     entries = tuple(roster)
     first_by_code = {}
     for member in entries:
         first_by_code.setdefault(_member_value(member, "code"), member)
     unique_entries = tuple(first_by_code.values())
-    structural_errors = _structural_errors(entries)
 
     staff_count = len(entries)
     guest_count = 4 * staff_count
     total_count = staff_count + guest_count
+    structural_errors = _structural_errors(entries, guest_count)
+    resolved_staff_room_count = ((staff_count + 2) // 3
+                                 if staff_room_count is None else
+                                 staff_room_count if type(staff_room_count) is int else None)
 
     family_counts = {family: 0 for family in StaffFamilyName}
     for member in entries:
@@ -297,6 +313,15 @@ def analyze_staff_roster(roster, schedule=None):
 
     from world.scenario import MAX_SUPPORTED_PERSON_COUNT
 
+    room_count_fits = (type(resolved_staff_room_count) is int
+                       and 0 <= resolved_staff_room_count <= 32767
+                       and (guest_count + resolved_staff_room_count + 19) // 20 <= 32767)
+    ratio_supported = not structural_errors and room_count_fits
+    support_reason = ("Ratio-run construction is supported for this structurally valid roster within the "
+                      "stored staff-room and floor field limits; this is not a service-coverage or viability "
+                      "claim." if ratio_supported else
+                      "The roster has structural errors or its requested derived room inventory exceeds an "
+                      "existing stored field limit.")
     return RosterAnalysis(
         staff_count=staff_count,
         guest_count=guest_count,
@@ -313,5 +338,7 @@ def analyze_staff_roster(roster, schedule=None):
         structural_errors=structural_errors,
         current_run_person_limit=MAX_SUPPORTED_PERSON_COUNT,
         within_current_run_person_limit=total_count <= MAX_SUPPORTED_PERSON_COUNT,
-        ratio_run_creation_supported=False,
+        ratio_run_creation_supported=ratio_supported,
+        resolved_staff_room_count=resolved_staff_room_count,
+        ratio_run_creation_reason=support_reason,
     )

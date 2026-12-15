@@ -1486,8 +1486,19 @@ class StaffAccommodationAndSleepEligibilityTests(SimpleTestCase):
             source_event_sequence=1,
         )
         packet = build_packet("staff-room-policy", 80_000, staff, self._rooms(), [policy])
-        self.assertTrue(any(isinstance(item, StaffAccommodationRequestOption)
-                            for item in packet.options))
+        private_only_request = next(
+            item for item in packet.options if isinstance(item, StaffAccommodationRequestOption)
+        )
+        self.assertNotIn("sharing", private_only_request.reason.lower())
+        manager_coverage_options = build_options(
+            staff, self._rooms(), simulation_time=80_000,
+            staff_accommodation_policy_known=True, staff_room_coallocation_enabled=True,
+        )
+        manager_coverage_request = next(
+            item for item in manager_coverage_options
+            if isinstance(item, StaffAccommodationRequestOption)
+        )
+        self.assertIn("sharing", manager_coverage_request.reason.lower())
 
         cases = (
             ("no policy knowledge", staff, False, {"reception"}),

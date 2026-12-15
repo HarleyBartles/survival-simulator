@@ -31,7 +31,8 @@ from world.services import (advance_run, clock_label, continue_run, create_run, 
 from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                             MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO,
                             MAX_SUPPORTED_PERSON_COUNT, MINIMUM_PERSON_COUNT, SCENARIO_NAMES,
-                            STORM_HOTEL_SCENARIO, validate_scenario_population)
+                            RATIO_STAFFED_HOTEL_SCENARIO, STORM_HOTEL_SCENARIO,
+                            validate_scenario_population)
 from world.roster_validation import StaffRosterValidationRequest, analyze_staff_roster
 from world.run_schedule import resolve_run_schedule
 
@@ -94,10 +95,15 @@ def validate_staff_roster(request):
         body = _body(request)
         parsed = StaffRosterValidationRequest.model_validate(body)
         schedule = resolve_run_schedule(parsed.schedule)
-        analysis = analyze_staff_roster(parsed.staff_roster, schedule)
+        analysis = analyze_staff_roster(parsed.staff_roster, schedule,
+                                        staff_room_count=parsed.staff_room_count)
     except (TypeError, ValueError, ValidationError) as error:
         return JsonResponse({"error": "invalid_request", "message": str(error)}, status=400)
 
+    return JsonResponse(_staff_roster_analysis_payload(analysis))
+
+
+def _staff_roster_analysis_payload(analysis):
     payload = analysis.model_dump(mode="json")
     payload.update({
         "structural_valid": not analysis.structural_errors,
@@ -108,7 +114,7 @@ def validate_staff_roster(request):
             "or operational viability"
         ),
     })
-    return JsonResponse(payload)
+    return payload
 
 
 @require_http_methods(["GET"])
@@ -158,6 +164,13 @@ def scenario_configuration(request):
              "default_staff_room_time_sharing_enabled": False,
              "experimental": True,
              "schedule": "Manager 08:00-20:00; deputy 20:00-08:00"},
+            {"code": RATIO_STAFFED_HOTEL_SCENARIO,
+             "label": "Ratio-scaled roster", "default": False,
+             "person_count": None, "guest_count": None, "staff_count": None,
+             "staff_room_count_default": "ceil(staff_count/3)",
+             "staff_room_count_override_supported": True,
+             "staff_room_time_sharing_supported": False,
+             "experimental": True},
         ],
         "meal_slot_capacity_values": MEAL_SLOT_CAPACITY_VALUES,
         "meal_preparation_duration_seconds": MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
@@ -208,7 +221,31 @@ def run_list(request):
             raise DecisionError("invalid_provider", "Provider must be selected from the decision provider catalog")
         if not isinstance(scenario, str) or scenario not in SCENARIO_NAMES:
             raise ValueError("scenario must be one of the supported storm-hotel variants")
-        if (type(person_count) is not int or type(meal_slot_capacity) is not int
+        ratio_scenario = scenario == RATIO_STAFFED_HOTEL_SCENARIO
+        staff_roster = None
+        analysis = None
+        staff_room_count = body.get("staff_room_count", None if ratio_scenario else 0)
+        if ratio_scenario:
+            if "person_count" in body:
+                raise ValueError("person_count is derived from staff_roster for ratio runs")
+            parsed_roster = StaffRosterValidationRequest.model_validate({
+                "staff_roster": body.get("staff_roster"),
+                "schedule": body.get("schedule", {}),
+                "staff_room_count": staff_room_count,
+            })
+            staff_roster = parsed_roster.staff_roster
+            analysis = analyze_staff_roster(
+                staff_roster, resolve_run_schedule(parsed_roster.schedule),
+                staff_room_count=parsed_roster.staff_room_count,
+            )
+            if analysis.structural_errors:
+                raise ValueError("staff_roster has structural errors: " + "; ".join(
+                    error.message for error in analysis.structural_errors
+                ))
+            if not analysis.ratio_run_creation_supported:
+                raise ValueError(analysis.ratio_run_creation_reason)
+            person_count = None
+        if ((not ratio_scenario and type(person_count) is not int) or type(meal_slot_capacity) is not int
                 or type(meal_preparation_seconds) is not int
                 or type(staff_room_offer_response_seconds) is not int
                 or (seed is not None and type(seed) is not int)):
@@ -221,11 +258,12 @@ def run_list(request):
                                  MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO}
                 or body.get("staff_room_count", 0) != 6):
             raise ValueError("staff room time-sharing requires a six-room management coverage scenario")
-        if not MINIMUM_PERSON_COUNT <= person_count <= MAX_SUPPORTED_PERSON_COUNT:
+        if not ratio_scenario and not MINIMUM_PERSON_COUNT <= person_count <= MAX_SUPPORTED_PERSON_COUNT:
             raise ValueError(
                 f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_SUPPORTED_PERSON_COUNT}"
             )
-        validate_scenario_population(scenario, person_count)
+        if not ratio_scenario:
+            validate_scenario_population(scenario, person_count)
         if staff_room_offer_response_seconds <= 0:
             raise ValueError("staff_room_offer_response_seconds must be a positive integer")
         if seed is not None and not 0 <= seed < 2**31:
@@ -237,9 +275,13 @@ def run_list(request):
                          schedule=body.get("schedule"),
                          observation_end_seconds=body.get("observation_end_seconds"),
                          staff_room_offer_response_seconds=staff_room_offer_response_seconds,
-                         staff_room_count=body.get("staff_room_count", 0),
+                          staff_room_count=staff_room_count,
+                          staff_roster=staff_roster,
                          staff_room_time_sharing_enabled=staff_room_time_sharing_enabled)
-        return JsonResponse(serialize_run(run), status=201)
+        payload = serialize_run(run)
+        if ratio_scenario:
+            payload.update(_staff_roster_analysis_payload(analysis))
+        return JsonResponse(payload, status=201)
     except (DecisionError, ValueError, DatabaseError) as error:
         return _error(error)
 

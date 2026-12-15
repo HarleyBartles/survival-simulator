@@ -79,10 +79,14 @@ class Run(models.Model):
                                    name="run_reception_wait_range_order"),
             models.CheckConstraint(condition=Q(staff_room_offer_response_seconds__gt=0),
                                    name="run_staff_room_offer_response_positive"),
-            models.CheckConstraint(condition=Q(staff_room_count__in=[0, 6]),
+            models.CheckConstraint(condition=(Q(scenario="ratio_staffed_hotel")
+                                              | Q(staff_room_count__in=[0, 6])),
                                    name="run_staff_room_count_supported"),
             models.CheckConstraint(
-                condition=Q(staff_room_time_sharing_enabled=False) | Q(staff_room_count=6),
+                condition=(Q(staff_room_time_sharing_enabled=False)
+                           | Q(staff_room_count=6,
+                              scenario__in=["management_coverage_control",
+                                            "management_coverage_experimental"])),
                 name="run_time_sharing_requires_staff_rooms",
             ),
         ]
