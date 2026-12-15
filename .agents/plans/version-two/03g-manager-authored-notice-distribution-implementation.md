@@ -79,7 +79,7 @@ The 03e plan must be refreshed before implementation to read exact `NoticeBoardP
 
 ## Falsifiable implementation acceptance
 
-These are future implementation tests; none is run or authorized by this plan.
+These acceptance tests are required in the active implementation goal; none has been run yet.
 
 | Case | Required observed result | Make the test fail by removing/breaking |
 | --- | --- | --- |
