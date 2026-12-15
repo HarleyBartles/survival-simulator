@@ -3,9 +3,10 @@
 Run from the repository root:
     python tools/roadmap_dashboard.py --serve
 
-The dashboard rescans the tracked Markdown sources for every page request. The
-roadmap's work-slice register is the canonical sub-slice status; owner cards
-provide operational detail, not a second progress ledger.
+The dashboard rescans the tracked roadmap and shared work-slice register for
+every page request. The shared register is operational session data; the
+tracked roadmap remains authoritative for stage scope and product dependencies.
+Owner cards provide operational detail, not a second progress ledger.
 """
 
 from datetime import datetime
@@ -67,11 +68,13 @@ def work_slice_records(markdown, valid_stage_ids):
     raw_rows = []
     id_lines = {}
     in_register = False
+    found_register = False
     for line_number, line in enumerate(markdown.splitlines(), start=1):
         if line.startswith("## "):
             if in_register:
                 break
             in_register = line.strip().lower() == "## work slice register"
+            found_register = found_register or in_register
             continue
         if not in_register or not line.strip().startswith("|"):
             continue
@@ -120,6 +123,9 @@ def work_slice_records(markdown, valid_stage_ids):
             errors.append({"line": line_number, "reason": "; ".join(invalid), "raw": line})
             continue
         rows.append(row)
+    if not found_register:
+        errors.append({"line": "source", "reason": "missing `## Work slice register` section",
+                       "raw": "No session assignments were inferred."})
     return rows, errors
 
 
@@ -137,6 +143,19 @@ def current_resource_snapshot(directory):
     end = next((index for index in range(start + 1, len(lines))
                 if lines[index].startswith("## ")), len(lines))
     return "\n".join(lines[start:end])
+
+
+def current_work_slice_register(directory):
+    """Read manager-maintained assignment state from the shared coordination board."""
+    path = directory / "work-slices.md"
+    try:
+        text = path.read_text(encoding="utf-8")
+        modified = datetime.fromtimestamp(path.stat().st_mtime).astimezone().strftime(
+            "%Y-%m-%d %H:%M:%S %Z"
+        )
+    except (OSError, UnicodeError) as error:
+        return None, f"Shared work-slice register unavailable at {path}: {error}"
+    return text, f"Shared coordination register {path}; file modified {modified}"
 
 
 def canonical_roadmap():
@@ -268,7 +287,13 @@ def render_dashboard(view="stages"):
         roadmap_text = ""
     roadmap = roadmap_records(roadmap_text)
     valid_stage_ids = {row["stage_id"] for row in roadmap}
-    slices, register_errors = work_slice_records(roadmap_text, valid_stage_ids)
+    register_text, register_source = current_work_slice_register(COORDINATION)
+    if register_text is None:
+        slices = []
+        register_errors = [{"line": "source", "reason": "shared register could not be read",
+                            "raw": register_source}]
+    else:
+        slices, register_errors = work_slice_records(register_text, valid_stage_ids)
     for item in slices:
         stage_id = re.search(r"\d+", item["stage"])
         if stage_id:
@@ -346,7 +371,7 @@ def render_dashboard(view="stages"):
         register_error_html = (
             '<aside class="register-errors" role="alert">'
             '<h2>Work-slice register needs correction</h2>'
-            f'<p>{len(register_errors)} malformed or ambiguous row(s) are shown here and excluded from counts and normal views.</p>'
+            f'<p>{len(register_errors)} register issue(s) were found. Invalid rows are excluded; if the source is unavailable, no current assignments are inferred.</p>'
             f'<ul>{error_items}</ul></aside>'
         )
 
@@ -422,7 +447,7 @@ def render_dashboard(view="stages"):
             owner_card = card["path"].split("\\")[-1].split("/")[-1]
             assigned_cards = "".join(slice_card(item) for item in assigned)
             if not assigned:
-                assigned_cards = '<p class="unknown">No roadmap slice is assigned to this session in the current register. Verify its live thread before assigning work.</p>'
+                assigned_cards = '<p class="unknown">No work slice is recorded for this session in the shared register. Verify its live thread before assigning work.</p>'
             session_html += (
                 f'<article class="session-card"><div class="session-head"><h3>{escape(session_name)}</h3>'
                 f'<small>Owner card {escape(owner_card)} · edited {escape(card["modified"])}. Edit time is not live activity.</small></div>'
@@ -567,7 +592,7 @@ def render_dashboard(view="stages"):
 <main>
   <header>
     <div><p>Survival Simulator · manager board</p><h1>Roadmap progress</h1></div>
-    <div class="freshness">Dashboard refreshed {escape(generated)}<br>Roadmap source: {escape(source_sha[:12] + " · " if source_match else "")}{escape(roadmap_source)}<br>Checkout: {escape(str(ROOT))}<br>Page refreshes every 30 seconds</div>
+    <div class="freshness">Dashboard refreshed {escape(generated)}<br>Roadmap source: {escape(source_sha[:12] + " · " if source_match else "")}{escape(roadmap_source)}<br>Work-slice source: {escape(register_source)}<br>Checkout: {escape(str(ROOT))}<br>Page refreshes every 30 seconds</div>
   </header>
   <section class="hero">
     <p><strong>Stage status:</strong> {stage_counts['complete']} complete · {stage_counts['active']} active · {stage_counts['paused']} paused · {stage_counts['pending']} pending · {stage_counts['future']} future</p>
@@ -579,7 +604,7 @@ def render_dashboard(view="stages"):
   </nav>
   {register_error_html}
   <section id="panel-stages" class="panel" aria-labelledby="tab-stages" {'hidden' if view != "stages" else ""}>
-    <div class="panel-head"><h2>Stages and sub-slices</h2><p>Slice status is recorded in the merged roadmap. A completed session handoff does not mean the roadmap slice is merged.</p></div>
+    <div class="panel-head"><h2>Stages and sub-slices</h2><p>Stage scope and dependencies come from the merged roadmap; current session assignments come from the shared work-slice register. A completed session handoff does not mean the roadmap slice is merged.</p></div>
     <p class="note">Evidence and verification times are recorded owner claims unless explicitly marked as live-verified. Check the linked source before acting.</p>
     <div class="stage-grid">{''.join(stage_cards)}</div>
     <article class="stage-card"><div class="stage-head"><span class="stage-id">Cross-stage</span><span>Shared tooling</span></div><div class="slice-list">{cross_stage_html}</div></article>
