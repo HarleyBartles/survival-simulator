@@ -165,11 +165,12 @@ class StaffTaskOfferPacketTests(TestCase):
         housekeeper = run.people.get(job_code="housekeeper")
         self.assertEqual({report["id"] for report in packet["direct_reports"]}, {housekeeper.code})
         self.assertEqual({option["target_person_id"] for option in offers}, {housekeeper.code})
-        self.assertEqual(len(offers), len(room_tasks))
-        self.assertEqual({option["target_location_id"] for option in offers},
-                         {task.target.code for task in room_tasks})
-        self.assertEqual({option["target_location_name"] for option in offers},
-                         {task.target.name for task in room_tasks})
+        self.assertEqual(len(offers), 1)
+        self.assertIsNone(offers[0]["task_id"])
+        self.assertEqual(offers[0]["candidate_task_ids"],
+                         sorted(task.code for task in room_tasks))
+        self.assertIsNone(offers[0]["target_location_id"])
+        self.assertIsNone(offers[0]["target_location_name"])
 
         typed = DecisionPacket.model_validate(packet)
         captured = []
@@ -191,9 +192,11 @@ class StaffTaskOfferPacketTests(TestCase):
 
         criteria = captured[0]["questions"][typed.request_id]["criteria"]
         offer_criteria = {option["id"]: criteria[option["id"]] for option in offers}
-        self.assertTrue(all(option["target_location_name"] in offer_criteria[option["id"]]
-                            for option in offers))
-        self.assertEqual(len(set(offer_criteria.values())), len(offers))
+        criterion = offer_criteria[offers[0]["id"]]
+        self.assertIn("room-cleaning tasks", criterion)
+        self.assertIn(housekeeper.name, criterion)
+        self.assertNotIn(room_tasks[0].code, criterion)
+        self.assertNotIn(room_tasks[0].target.name, criterion)
         request_bytes = len(json.dumps(captured[0], separators=(",", ":"),
                                        ensure_ascii=False).encode("utf-8"))
         self.assertLessEqual(request_bytes, MAX_JEV_REQUEST_BYTES)
@@ -226,10 +229,14 @@ class StaffTaskOfferPacketTests(TestCase):
         self.assertIn(housekeeper.code, availability.actors)
         manager_options = decisions[manager.code].packet["options"]
         self.assertTrue(any(option["kind"] == "staff_task_offer"
-                            and option["task_id"] == task.code for option in manager_options))
-        housekeeper_options = decisions[housekeeper.code].packet["options"]
-        self.assertTrue(any(option.get("kind") == "task"
-                            and option["task_id"] == task.code for option in housekeeper_options))
+                            and task.code in option.get("candidate_task_ids", [])
+                            for option in manager_options))
+        housekeeper_options = [option for option in decisions[housekeeper.code].packet["options"]
+                               if option.get("kind") == "task"
+                               and option.get("task_code") == StaffWorkName.GUEST_ROOM_CLEANING.value]
+        self.assertEqual(len(housekeeper_options), 1)
+        self.assertIsNone(housekeeper_options[0]["task_id"])
+        self.assertEqual(housekeeper_options[0]["candidate_task_ids"], [task.code])
 
     def test_non_supervisor_gets_ordinary_task_choice_without_roster_context(self):
         cook = self.run.people.get(code="staff-cook-1")
