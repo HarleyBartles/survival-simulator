@@ -22,6 +22,8 @@ urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/health/', views.health, name='health'),
     path('api/codex/', views.codex, name='codex'),
+    path('api/staff-roster/validate/', views.validate_staff_roster,
+         name='staff-roster-validate'),
     path('api/decision-providers/', views.decision_providers, name='decision-providers'),
     path('api/scenario-configuration/', views.scenario_configuration, name='scenario-configuration'),
     path('api/runs/', views.run_list, name='run-list'),

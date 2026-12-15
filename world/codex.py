@@ -283,6 +283,9 @@ class DepartmentName(StrEnum):
     HOUSEKEEPING = "housekeeping"
     SECURITY = "security"
     KITCHEN = "kitchen"
+    RESTAURANT_BAR = "restaurant_bar"
+    MAINTENANCE = "maintenance"
+    FIRST_AID = "first_aid"
 
 
 class StaffJobName(StrEnum):
@@ -293,6 +296,20 @@ class StaffJobName(StrEnum):
     SECURITY_OFFICER = "security_officer"
     HEAD_CHEF = "head_chef"
     COOK = "cook"
+    RESTAURANT_BAR_ATTENDANT = "restaurant_bar_attendant"
+    MAINTENANCE_TECHNICIAN = "maintenance_technician"
+    FIRST_AID_ATTENDANT = "first_aid_attendant"
+
+
+class StaffFamilyName(StrEnum):
+    MANAGEMENT = "management"
+    RECEPTION = "reception"
+    KITCHEN = "kitchen"
+    RESTAURANT_BAR = "restaurant_bar"
+    HOUSEKEEPING = "housekeeping"
+    MAINTENANCE = "maintenance"
+    SECURITY = "security"
+    FIRST_AID = "first_aid"
 
 
 class StaffShiftName(StrEnum):
@@ -323,6 +340,31 @@ class StaffScheduleName(StrEnum):
     OVERNIGHT_SECURITY = "overnight_security"
     OVERNIGHT_COOK_EARLY = "overnight_cook_early"
     OVERNIGHT_COOK_LATE = "overnight_cook_late"
+    R_DAY_HOTEL_MANAGER = "r_day_hotel_manager"
+    R_SWING_DEPUTY = "r_swing_deputy"
+    R_NIGHT_DEPUTY = "r_night_deputy"
+    R_DAY_RECEPTION = "r_day_reception"
+    R_SWING_RECEPTION = "r_swing_reception"
+    R_NIGHT_RECEPTION = "r_night_reception"
+    R_DAY_COOK = "r_day_cook"
+    R_SWING_COOK = "r_swing_cook"
+    R_OVERNIGHT_HEAD_CHEF = "r_overnight_head_chef"
+    R_OVERNIGHT_COOK = "r_overnight_cook"
+    R_DAY_RESTBAR = "r_day_restbar"
+    R_SWING_RESTBAR = "r_swing_restbar"
+    R_NIGHT_RESTBAR = "r_night_restbar"
+    R_DAY_HOUSEKEEPER = "r_day_housekeeper"
+    R_SWING_HOUSEKEEPER = "r_swing_housekeeper"
+    R_NIGHT_HOUSEKEEPER = "r_night_housekeeper"
+    R_DAY_MAINTENANCE = "r_day_maintenance"
+    R_SWING_MAINTENANCE = "r_swing_maintenance"
+    R_NIGHT_MAINTENANCE = "r_night_maintenance"
+    R_DAY_SECURITY = "r_day_security"
+    R_SWING_SECURITY = "r_swing_security"
+    R_NIGHT_SECURITY = "r_night_security"
+    R_DAY_FIRSTAID = "r_day_firstaid"
+    R_SWING_FIRSTAID = "r_swing_firstaid"
+    R_NIGHT_FIRSTAID = "r_night_firstaid"
 
 
 class StaffScheduleEventName(StrEnum):
@@ -1056,7 +1098,39 @@ STAFF_JOB_DEFINITIONS = {
     StaffJobName.SECURITY_OFFICER: StaffJobDefinition(title="Security Officer", department=DepartmentName.SECURITY),
     StaffJobName.HEAD_CHEF: StaffJobDefinition(title="Head Chef", department=DepartmentName.KITCHEN),
     StaffJobName.COOK: StaffJobDefinition(title="Cook", department=DepartmentName.KITCHEN),
+    StaffJobName.RESTAURANT_BAR_ATTENDANT: StaffJobDefinition(
+        title="Restaurant/Bar Attendant", department=DepartmentName.RESTAURANT_BAR),
+    StaffJobName.MAINTENANCE_TECHNICIAN: StaffJobDefinition(
+        title="Maintenance Technician", department=DepartmentName.MAINTENANCE),
+    StaffJobName.FIRST_AID_ATTENDANT: StaffJobDefinition(
+        title="First Aid Attendant", department=DepartmentName.FIRST_AID),
 }
+STAFF_JOB_FAMILY = {
+    StaffJobName.HOTEL_MANAGER: StaffFamilyName.MANAGEMENT,
+    StaffJobName.DEPUTY_MANAGER: StaffFamilyName.MANAGEMENT,
+    StaffJobName.RECEPTIONIST: StaffFamilyName.RECEPTION,
+    StaffJobName.HOUSEKEEPER: StaffFamilyName.HOUSEKEEPING,
+    StaffJobName.SECURITY_OFFICER: StaffFamilyName.SECURITY,
+    StaffJobName.HEAD_CHEF: StaffFamilyName.KITCHEN,
+    StaffJobName.COOK: StaffFamilyName.KITCHEN,
+    StaffJobName.RESTAURANT_BAR_ATTENDANT: StaffFamilyName.RESTAURANT_BAR,
+    StaffJobName.MAINTENANCE_TECHNICIAN: StaffFamilyName.MAINTENANCE,
+    StaffJobName.FIRST_AID_ATTENDANT: StaffFamilyName.FIRST_AID,
+}
+
+
+def validate_staff_job_family_catalog(mapping=STAFF_JOB_FAMILY):
+    if set(mapping) != set(StaffJobName):
+        raise ValueError("staff job family map must cover every typed staff job exactly once")
+    if any(not isinstance(family, StaffFamilyName) for family in mapping.values()):
+        raise ValueError("staff job family map values must be typed family codes")
+    if set(mapping.values()) != set(StaffFamilyName):
+        raise ValueError("staff job family map must represent all eight typed families")
+
+
+validate_staff_job_family_catalog()
+
+
 STAFF_SHIFT_DEFINITIONS = {
     StaffShiftName.DAY: StaffShiftDefinition(label="Day shift",
                                              meaning="Scheduled on-duty coverage from 06:00 to 18:00.",
@@ -1074,14 +1148,14 @@ STAFF_SHIFT_DEFINITIONS = {
                                                                           15 * 60 * 60 + 30 * 60),
                                                    bootstrap_meal_window=(17 * 60 * 60, 18 * 60 * 60)),
     StaffShiftName.COVERAGE_DAY: StaffShiftDefinition(
-        label="Experimental management day shift",
-        meaning="Experimental assigned coverage from 08:00 to 20:00.",
+        label="Coverage day shift",
+        meaning="Scheduled on-duty coverage from 08:00 to 20:00.",
         start_seconds=8 * 60 * 60, end_seconds=20 * 60 * 60,
         bootstrap_hotel_arrival_window=(3 * 60 * 60, 4 * 60 * 60),
         bootstrap_meal_window=(4 * 60 * 60, 5 * 60 * 60)),
     StaffShiftName.COVERAGE_OVERNIGHT: StaffShiftDefinition(
-        label="Experimental management overnight shift",
-        meaning="Experimental assigned coverage from 20:00 to 08:00.",
+        label="Coverage overnight shift",
+        meaning="Scheduled on-duty coverage from 20:00 to 08:00.",
         start_seconds=20 * 60 * 60, end_seconds=8 * 60 * 60,
         bootstrap_hotel_arrival_window=(16 * 60 * 60 + 15 * 60, 17 * 60 * 60),
         bootstrap_wake_window=(14 * 60 * 60, 15 * 60 * 60 + 30 * 60),
@@ -1130,6 +1204,81 @@ STAFF_SCHEDULE_DEFINITIONS = {
     StaffScheduleName.OVERNIGHT_COOK_LATE: StaffScheduleDefinition(
         shift=StaffShiftName.OVERNIGHT, job_code=StaffJobName.COOK,
         break_start_seconds=21 * 60 * 60, break_end_seconds=22 * 60 * 60),
+    StaffScheduleName.R_DAY_HOTEL_MANAGER: StaffScheduleDefinition(
+        shift=StaffShiftName.DAY, job_code=StaffJobName.HOTEL_MANAGER,
+        break_start_seconds=15 * 60 * 60, break_end_seconds=16 * 60 * 60),
+    StaffScheduleName.R_SWING_DEPUTY: StaffScheduleDefinition(
+        shift=StaffShiftName.COVERAGE_DAY, job_code=StaffJobName.DEPUTY_MANAGER,
+        break_start_seconds=14 * 60 * 60, break_end_seconds=15 * 60 * 60),
+    StaffScheduleName.R_NIGHT_DEPUTY: StaffScheduleDefinition(
+        shift=StaffShiftName.COVERAGE_OVERNIGHT, job_code=StaffJobName.DEPUTY_MANAGER,
+        break_start_seconds=6 * 60 * 60, break_end_seconds=7 * 60 * 60),
+    StaffScheduleName.R_DAY_RECEPTION: StaffScheduleDefinition(
+        shift=StaffShiftName.DAY, job_code=StaffJobName.RECEPTIONIST,
+        break_start_seconds=15 * 60 * 60, break_end_seconds=16 * 60 * 60),
+    StaffScheduleName.R_SWING_RECEPTION: StaffScheduleDefinition(
+        shift=StaffShiftName.COVERAGE_DAY, job_code=StaffJobName.RECEPTIONIST,
+        break_start_seconds=14 * 60 * 60, break_end_seconds=15 * 60 * 60),
+    StaffScheduleName.R_NIGHT_RECEPTION: StaffScheduleDefinition(
+        shift=StaffShiftName.COVERAGE_OVERNIGHT, job_code=StaffJobName.RECEPTIONIST,
+        break_start_seconds=6 * 60 * 60, break_end_seconds=7 * 60 * 60),
+    StaffScheduleName.R_DAY_COOK: StaffScheduleDefinition(
+        shift=StaffShiftName.DAY, job_code=StaffJobName.COOK,
+        break_start_seconds=15 * 60 * 60, break_end_seconds=16 * 60 * 60),
+    StaffScheduleName.R_SWING_COOK: StaffScheduleDefinition(
+        shift=StaffShiftName.COVERAGE_DAY, job_code=StaffJobName.COOK,
+        break_start_seconds=14 * 60 * 60, break_end_seconds=15 * 60 * 60),
+    StaffScheduleName.R_OVERNIGHT_HEAD_CHEF: StaffScheduleDefinition(
+        shift=StaffShiftName.OVERNIGHT, job_code=StaffJobName.HEAD_CHEF,
+        break_start_seconds=23 * 60 * 60, break_end_seconds=24 * 60 * 60),
+    StaffScheduleName.R_OVERNIGHT_COOK: StaffScheduleDefinition(
+        shift=StaffShiftName.OVERNIGHT, job_code=StaffJobName.COOK,
+        break_start_seconds=22 * 60 * 60, break_end_seconds=23 * 60 * 60),
+    StaffScheduleName.R_DAY_RESTBAR: StaffScheduleDefinition(
+        shift=StaffShiftName.DAY, job_code=StaffJobName.RESTAURANT_BAR_ATTENDANT,
+        break_start_seconds=15 * 60 * 60, break_end_seconds=16 * 60 * 60),
+    StaffScheduleName.R_SWING_RESTBAR: StaffScheduleDefinition(
+        shift=StaffShiftName.COVERAGE_DAY, job_code=StaffJobName.RESTAURANT_BAR_ATTENDANT,
+        break_start_seconds=14 * 60 * 60, break_end_seconds=15 * 60 * 60),
+    StaffScheduleName.R_NIGHT_RESTBAR: StaffScheduleDefinition(
+        shift=StaffShiftName.COVERAGE_OVERNIGHT, job_code=StaffJobName.RESTAURANT_BAR_ATTENDANT,
+        break_start_seconds=6 * 60 * 60, break_end_seconds=7 * 60 * 60),
+    StaffScheduleName.R_DAY_HOUSEKEEPER: StaffScheduleDefinition(
+        shift=StaffShiftName.DAY, job_code=StaffJobName.HOUSEKEEPER,
+        break_start_seconds=15 * 60 * 60, break_end_seconds=16 * 60 * 60),
+    StaffScheduleName.R_SWING_HOUSEKEEPER: StaffScheduleDefinition(
+        shift=StaffShiftName.COVERAGE_DAY, job_code=StaffJobName.HOUSEKEEPER,
+        break_start_seconds=14 * 60 * 60, break_end_seconds=15 * 60 * 60),
+    StaffScheduleName.R_NIGHT_HOUSEKEEPER: StaffScheduleDefinition(
+        shift=StaffShiftName.COVERAGE_OVERNIGHT, job_code=StaffJobName.HOUSEKEEPER,
+        break_start_seconds=6 * 60 * 60, break_end_seconds=7 * 60 * 60),
+    StaffScheduleName.R_DAY_MAINTENANCE: StaffScheduleDefinition(
+        shift=StaffShiftName.DAY, job_code=StaffJobName.MAINTENANCE_TECHNICIAN,
+        break_start_seconds=15 * 60 * 60, break_end_seconds=16 * 60 * 60),
+    StaffScheduleName.R_SWING_MAINTENANCE: StaffScheduleDefinition(
+        shift=StaffShiftName.COVERAGE_DAY, job_code=StaffJobName.MAINTENANCE_TECHNICIAN,
+        break_start_seconds=14 * 60 * 60, break_end_seconds=15 * 60 * 60),
+    StaffScheduleName.R_NIGHT_MAINTENANCE: StaffScheduleDefinition(
+        shift=StaffShiftName.COVERAGE_OVERNIGHT, job_code=StaffJobName.MAINTENANCE_TECHNICIAN,
+        break_start_seconds=6 * 60 * 60, break_end_seconds=7 * 60 * 60),
+    StaffScheduleName.R_DAY_SECURITY: StaffScheduleDefinition(
+        shift=StaffShiftName.DAY, job_code=StaffJobName.SECURITY_OFFICER,
+        break_start_seconds=15 * 60 * 60, break_end_seconds=16 * 60 * 60),
+    StaffScheduleName.R_SWING_SECURITY: StaffScheduleDefinition(
+        shift=StaffShiftName.COVERAGE_DAY, job_code=StaffJobName.SECURITY_OFFICER,
+        break_start_seconds=14 * 60 * 60, break_end_seconds=15 * 60 * 60),
+    StaffScheduleName.R_NIGHT_SECURITY: StaffScheduleDefinition(
+        shift=StaffShiftName.COVERAGE_OVERNIGHT, job_code=StaffJobName.SECURITY_OFFICER,
+        break_start_seconds=6 * 60 * 60, break_end_seconds=7 * 60 * 60),
+    StaffScheduleName.R_DAY_FIRSTAID: StaffScheduleDefinition(
+        shift=StaffShiftName.DAY, job_code=StaffJobName.FIRST_AID_ATTENDANT,
+        break_start_seconds=15 * 60 * 60, break_end_seconds=16 * 60 * 60),
+    StaffScheduleName.R_SWING_FIRSTAID: StaffScheduleDefinition(
+        shift=StaffShiftName.COVERAGE_DAY, job_code=StaffJobName.FIRST_AID_ATTENDANT,
+        break_start_seconds=14 * 60 * 60, break_end_seconds=15 * 60 * 60),
+    StaffScheduleName.R_NIGHT_FIRSTAID: StaffScheduleDefinition(
+        shift=StaffShiftName.COVERAGE_OVERNIGHT, job_code=StaffJobName.FIRST_AID_ATTENDANT,
+        break_start_seconds=6 * 60 * 60, break_end_seconds=7 * 60 * 60),
 }
 
 
