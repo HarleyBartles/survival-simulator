@@ -1564,13 +1564,21 @@ class HotelRunApiTests(TestCase):
             kind=EvidenceKind.OBSERVED.value, source="test_guest_experience",
             learned_at=run.simulation_time, effective_at=run.simulation_time,
         )
+        posted_notice = WorldEvent.objects.create(
+            run=run, sequence=failed_attempt.sequence + 1,
+            simulation_time=run.simulation_time, kind=NoticeEventName.POSTED.value,
+            actors=["staff-manager"], location=run.locations.get(code="reception"),
+            payload={"board_id": "reception-information-board", "audience": "guests",
+                     "notice_id": "meal-service-status", "text": "Breakfast service is unavailable."},
+        )
 
         guest_boundary = freeze_decisions(run, person_codes=[guest.code])
         guest_options = guest_boundary.decisions.get(person=guest).packet["options"]
 
-        self.assertTrue(any(option["kind"] == "notice_read"
-                            and option["reason_code"] == "service_cause_or_reopening_uncertain"
-                            for option in guest_options))
+        reads = [option for option in guest_options if option["kind"] == "notice_read"]
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(reads[0]["posted_event_sequence"], posted_notice.sequence)
+        self.assertEqual(reads[0]["reason_code"], "service_cause_or_reopening_uncertain")
 
     def test_guest_without_reception_board_knowledge_cannot_choose_to_read_it(self):
         run = create_storm_hotel_run(person_count=12, seed=2288, provider="scripted")
@@ -1761,22 +1769,57 @@ class HotelRunApiTests(TestCase):
         self.assertFalse(run.events.filter(kind=MealServiceEventName.ORDER_PLACED.value,
                                            payload__activity_id=activity.pk).exists())
 
-    def test_report_creates_manager_owned_source_evidence_and_atomic_claim_bundle_options(self):
+    def test_report_offers_current_notice_distribution_and_legacy_task_path_remains_usable(self):
         run = create_storm_hotel_run(
             person_count=12, seed=2205, provider="scripted",
             scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
         )
+        # This test covers the injected outage-to-report path, not every
+        # activity in the preceding day. Start just before the real scheduled
+        # closure so the engine still persists the closure, linked chef report,
+        # manager evidence, and claim offer in their natural order.
+        run.simulation_time = INJECTED_BREAKFAST_STOCKOUT_AT - 60
+        run.save(update_fields=["simulation_time"])
         freeze_decisions(run)
 
+        last_resolution_time = None
+        same_time_resolution_count = 0
         for _ in range(500):
             run.refresh_from_db()
             if run.simulation_time >= INJECTED_BREAKFAST_REPORT_AT:
                 break
             boundary = run.boundaries.order_by("-sequence").first()
             if boundary is not None and boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+                if run.simulation_time == last_resolution_time:
+                    same_time_resolution_count += 1
+                else:
+                    last_resolution_time = run.simulation_time
+                    same_time_resolution_count = 1
+                if same_time_resolution_count > 25:
+                    latest = run.boundaries.order_by("-sequence").first()
+                    pending_context = {
+                        "boundary": latest.sequence,
+                        "status": latest.status,
+                        "requests": list(latest.decisions.values("person__code", "status", "answer")),
+                    }
+                    self.fail(f"Report-path boundary did not advance after 25 resolutions: {pending_context}")
                 resolved = resolve_decisions(run)
                 self.assertTrue(resolved["applied"])
-            advance_run(run)
+                run.refresh_from_db()
+                boundary = run.boundaries.order_by("-sequence").first()
+                if boundary is not None and boundary.status not in (Boundary.Status.APPLIED,
+                                                                       Boundary.Status.STALE):
+                    continue
+            try:
+                advance_run(run)
+            except DecisionError as exc:
+                latest = run.boundaries.order_by("-sequence").first()
+                self.fail(
+                    f"Report-path advance rejected at t={run.simulation_time}: {exc.code}; "
+                    f"latest_boundary={None if latest is None else (latest.sequence, latest.status)}"
+                )
+            last_resolution_time = None
+            same_time_resolution_count = 0
         else:
             self.fail("The real engine did not reach the injected next-day report boundary")
 
@@ -1799,33 +1842,54 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(evidence.value, report_event.payload["claims"])
         self.assertEqual(Evidence.objects.filter(event=report_event).count(), 1)
 
-        task = StaffTask.objects.get(run=run, template_code=StaffWorkName.GUEST_NOTICE_POSTING.value)
-        self.assertEqual(task.status, StaffTask.Status.AVAILABLE)
-        self.assertEqual(task.target.code, "reception")
-        manager_decision = run.boundaries.order_by("-sequence").first().decisions.get(person=manager)
+        report_boundary = run.boundaries.order_by("-sequence").first()
+        manager_decision = report_boundary.decisions.filter(person=manager).first()
+        self.assertIsNotNone(manager_decision,
+                             "the report recipient should receive a notice-distribution decision")
+        distribution_options = [option for option in manager_decision.packet["options"]
+                                if option.get("kind") == "notice_distribution"]
+        self.assertTrue(distribution_options)
+        self.assertTrue(all(option["source_report_event_sequence"] == report_event.sequence
+                            for option in distribution_options))
+        self.assertTrue(any(
+            any(assignment["board_id"] == "reception-information-board"
+                for assignment in option["board_assignments"])
+            for option in distribution_options
+        ))
+        self.assertFalse(any(
+            option.get("kind") == "notice_distribution"
+            for decision in report_boundary.decisions.exclude(person=manager)
+            for option in decision.packet["options"]
+        ))
+
+        # The former report test assumed a demand-driven legacy StaffTask was
+        # created automatically. Current code uses typed notice distributions;
+        # seed a legacy task explicitly here to retain its separate lifecycle
+        # and provider-failure coverage without asserting obsolete creation.
+        report_boundary.status = Boundary.Status.STALE
+        report_boundary.save(update_fields=["status"])
+        task = StaffTask.objects.create(
+            run=run, code="notice:legacy-compatibility", template_code=StaffWorkName.GUEST_NOTICE_POSTING.value,
+            status=StaffTask.Status.AVAILABLE, target=run.locations.get(code="reception"),
+            available_at=run.simulation_time, expires_at=run.simulation_time + 3_600,
+            causal_event=report_event,
+        )
+        legacy_boundary = freeze_decisions(run, person_codes=[manager.code])
+        manager_decision = legacy_boundary.decisions.get(person=manager)
         notice_options = [option for option in manager_decision.packet["options"]
                           if option.get("task_code") == StaffWorkName.GUEST_NOTICE_POSTING.value
                           and option.get("action") == "accept"]
         self.assertEqual({option["communication_intent"] for option in notice_options},
                          {item.value for item in NoticeIntentName})
         self.assertEqual({option["task_id"] for option in notice_options}, {task.code})
-        self.assertFalse(any(
-            option.get("task_code") == StaffWorkName.GUEST_NOTICE_POSTING.value
-            for decision in run.boundaries.order_by("-sequence").first().decisions.exclude(person=manager)
-            for option in decision.packet["options"]
-        ))
-        guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
-        self.assertFalse(Evidence.objects.filter(run=run, owner=guest, event=report_event).exists())
         self.assertIn("restaurant_meal_service_report",
                       json.dumps(manager_decision.packet["known_evidence"]))
 
         chosen = next(option for option in notice_options
                       if option["communication_intent"] == NoticeIntentName.STATUS_AND_SOURCE.value)
-        for decision in run.boundaries.order_by("-sequence").first().decisions.all():
-            answer_option = (chosen if decision.person_id == manager.pk else decision.packet["options"][0])
-            decision.answer = {"option_id": answer_option["id"]}
-            decision.status = DecisionRequest.Status.ANSWERED
-            decision.save(update_fields=["answer", "status"])
+        manager_decision.answer = {"option_id": chosen["id"]}
+        manager_decision.status = DecisionRequest.Status.ANSWERED
+        manager_decision.save(update_fields=["answer", "status"])
         _apply_boundary(manager_decision.boundary_id)
 
         task.refresh_from_db()

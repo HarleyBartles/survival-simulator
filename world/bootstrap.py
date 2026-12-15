@@ -12,10 +12,9 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          ActivityName,
                          SETTING_DEFINITIONS, IntentionName, PersonState, PressureName, SettingName,
                          DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
-                         MealServiceEventName, TraitName,
-                         StaffJobName, StaffProfile, StaffScheduleEventName, StaffScheduleName, StaffSupervisor,
+                         MealServiceEventName, StaffJobName, StaffProfile, StaffScheduleEventName, StaffScheduleName, StaffSupervisor,
                          STAFF_JOB_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
-                         STAFF_WORK_DEFINITIONS, StaffWorkName, staff_duty_context)
+                         staff_duty_context)
 from world.meal_capacity import normalize_meal_preparation_seconds, normalize_meal_slot_capacity
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.rules import build_options
@@ -960,7 +959,11 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
                 if wait_seconds > 0:
                     timer = env.timeout(wait_seconds)
                     outcome = yield request_event | timer
-                    if request_event in outcome:
+                    # A store get can be triggered at the same simulation
+                    # instant as the timer. If AnyOf resolves from the timer
+                    # event first, the get may already have removed its item
+                    # even though it is absent from the condition value.
+                    if request_event in outcome or request_event.triggered:
                         begin_preparation(request_event.value)
                     else:
                         request_event.cancel()

@@ -16,7 +16,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          PressureDeferralOption,
                          PRESSURE_DEFERRAL_POLICY,
                          SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS, TRAIT_DEFINITIONS, DecisionOption,
-                         ChoiceAnswer, DecisionPacket, IntentionName, MealSeatWaitOption, PersonState,
+                         ChoiceAnswer, DecisionPacket, IntentionName, PersonState,
                          PartyMealCancellationOption, PartyMealInvitationContext,
                          PartyMealProposalOption, PartyMealResponseOption,
                          RoomVisitAccessActionName,
@@ -929,6 +929,9 @@ class DecisionProviderTests(SimpleTestCase):
             "label": "Accept: kitchen preparation in Kitchen",
             "estimated_duration_seconds": 1800,
         }]
+        # Commitment was added in contract 39; this recipient-offer packet is
+        # a genuine v38 fixture and must omit the newer field.
+        raw["options"][0].pop("commitment", None)
         typed = DecisionPacket.model_validate(raw)
         calls = []
 

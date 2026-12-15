@@ -134,6 +134,8 @@ class StaffIdentityTests(TestCase):
             "shift_code": "day",
             "duty_state": "off_shift",
             "remaining_shift_seconds": 0,
+            "break_start_seconds": 36_000,
+            "break_end_seconds": 39_600,
         })
         self.assertEqual(_person_state(manager).staff_profile.reports_to, None)
         self.assertIsNone(_person_state(guest).staff_profile)
