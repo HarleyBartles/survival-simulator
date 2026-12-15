@@ -1,6 +1,6 @@
 # JIT: Measure Django test parallelism in hosted CI
 
-**Base:** `main@db56ca6375b33d15797e48ec336b65de539195f8` (PR #246 merge). Refresh this plan to current `origin/main` before implementation/review if main advances.
+**Base:** `main@bbbea4dec1d023be29ec9d732e43da875d91867e` (PR #245 merge, after PR #246).
 
 ## Goal
 
@@ -9,7 +9,7 @@ Add an opt-in, reproducible hosted benchmark for the full Django suite at serial
 ## Baseline and scope
 
 - First green serial hosted baseline: PR #246 head `7928cc7e0540d26a4de7c0008d1256b73987e213`; 695 tests, test command duration 402.437 seconds, database setup 12.765 seconds, Django job 7m54s, Ubuntu 26.04 and MySQL 8.4.
-- Current main at plan start is `db56ca6375b33d15797e48ec336b65de539195f8`; it includes PR #246's required CI workflow and PR #245 is being checked against this main. Re-read both exact changes before editing the workflow.
+- Current main includes PR #246's required CI workflow and PR #245's worktree-only credential forwarding. PR #245 changed no workflow path; its integration is recorded here so the benchmark branch stays on the exact latest main.
 - Keep the normal required `Django tests` job serial and unchanged in behavior. Add only a manually dispatched opt-in benchmark path, isolated from pull-request and merge-group gates.
 - Use the same full `manage.py test` suite and standard Django runner for each measurement. Serial means omitting `--parallel`; parallel arms pass `--parallel 2` and `--parallel 4`. Do not use `--keepdb`, a custom test database lifecycle, test skipping, or altered test selection.
 - All three arms in the first measurement use the same workflow commit SHA and hosted runner label, with identical Python/dependency setup, MySQL 8.4 service, environment, and test command apart from `--parallel`. The repeat uses the same source SHA and runner/service configuration.
