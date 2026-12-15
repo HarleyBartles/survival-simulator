@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 
 import httpx
@@ -345,8 +346,14 @@ def notice_composition_prompt(claim_ids, audience):
         raise ValueError("Notice wording contains an unsupported claim ID")
     if len(set(claim_ids)) != len(claim_ids):
         raise ValueError("Notice wording cannot repeat a claim ID")
-    if audience not in ("public", "staff"):
-        raise ValueError("Notice wording audience must be public or staff")
+    audience_guidance = {
+        "public": "for hotel guests",
+        "staff": "for hotel staff",
+        "shared": ("for a shared hotel audience spanning guests and staff; "
+                   "avoid wording addressed only to either group"),
+    }
+    if audience not in audience_guidance:
+        raise ValueError("Notice wording audience must be public, staff, or shared")
 
     allowed = {
         phrase_id: phrase
@@ -355,7 +362,7 @@ def notice_composition_prompt(claim_ids, audience):
     }
     phrases = "\n".join(f'- {phrase_id}: "{phrase}"' for phrase_id, phrase in allowed.items())
     return (
-        "Compose a concise hotel notice for the specified audience using only the approved phrase IDs. "
+        f"Compose a concise hotel notice {audience_guidance[audience]} using only the approved phrase IDs. "
         "Return exactly one JSON object with one key, phrase_ids, whose value is a JSON array. "
         "Select exactly one phrase ID for each required claim, do not repeat a claim, and order the "
         "selected phrases into a readable notice. Do not return wording, facts, or other keys. "
@@ -421,6 +428,70 @@ def generate_notice_composition(claim_ids, audience, *, local_url=None, local_mo
         prompt=generated.prompt, fallback_reason=generated.fallback_reason,
         attempts=generated.attempts,
     )
+
+
+def generate_notice_distribution(mode, board_assignments, *, board_audiences=None,
+                                 local_url=None, local_model=None, hosted_model=None,
+                                 hosted_api_key=None, timeout=90, transport=None):
+    """Compose a selected board set without choosing its boards or source claims."""
+    if mode not in ("none", "mirror", "per_board"):
+        raise ValueError("Notice distribution mode must be none, mirror, or per_board")
+    if not isinstance(board_assignments, (list, tuple)):
+        raise ValueError("Notice board assignments must be an ordered sequence")
+
+    assignments = []
+    seen_board_ids = set()
+    for assignment in board_assignments:
+        if not isinstance(assignment, (list, tuple)) or len(assignment) != 2:
+            raise ValueError("Each notice board assignment requires board ID and claim IDs")
+        board_id, claim_ids = assignment
+        if not isinstance(board_id, str) or not board_id.strip():
+            raise ValueError("Notice board assignment requires a non-empty board ID")
+        if board_id in seen_board_ids:
+            raise ValueError("Notice distribution cannot assign a board more than once")
+        seen_board_ids.add(board_id)
+        if not isinstance(board_audiences, Mapping) or board_id not in board_audiences:
+            raise ValueError("Notice board must exist in the canonical audience registry")
+        audience = board_audiences[board_id]
+        # Validate the registry-derived audience and supported, non-repeated claim IDs
+        # before any provider call. Callers cannot override a board's fixed audience.
+        notice_composition_prompt(claim_ids, audience)
+        assignments.append((board_id, audience, tuple(claim_ids)))
+
+    assignments.sort(key=lambda item: item[0])
+    if mode == "none":
+        if assignments:
+            raise ValueError("No-post distribution cannot include board assignments")
+        return {}
+    if not assignments:
+        raise ValueError("Notice distribution requires at least one selected board")
+
+    claim_bundles = {claim_ids for _, _, claim_ids in assignments}
+    generation_options = {
+        "local_url": local_url,
+        "local_model": local_model,
+        "hosted_model": hosted_model,
+        "hosted_api_key": hosted_api_key,
+        "timeout": timeout,
+        "transport": transport,
+    }
+    if mode == "mirror":
+        if len(claim_bundles) != 1:
+            raise ValueError("Mirrored boards must use the same approved claim bundle")
+        audiences = {audience for _, audience, _ in assignments}
+        audience = next(iter(audiences)) if len(audiences) == 1 else "shared"
+        claim_ids = list(assignments[0][2])
+        composition = generate_notice_composition(claim_ids, audience, **generation_options)
+        return {board_id: composition for board_id, _, _ in assignments}
+
+    if len(assignments) > 1 and len(claim_bundles) == 1:
+        raise ValueError("Per-board distribution requires at least two distinct claim bundles")
+    return {
+        board_id: generate_notice_composition(
+            list(claim_ids), audience, **generation_options,
+        )
+        for board_id, audience, claim_ids in assignments
+    }
 
 
 def interpret_notice(raw_text, reader_context, *, local_url=None, local_model=None, hosted_model=None,
