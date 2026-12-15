@@ -1,6 +1,7 @@
 import unittest
 import json
 import tempfile
+from unittest.mock import patch
 from pathlib import Path
 
 from tools.benchmark_django_parallelism import (
@@ -61,6 +62,7 @@ class BenchmarkCommandTests(unittest.TestCase):
             build_test_command("8")
 
 
+@patch.dict("os.environ", {"BENCHMARK_SOURCE_SHA": ""})
 class RepeatSelectionTests(unittest.TestCase):
     @staticmethod
     def result(
