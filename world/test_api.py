@@ -418,6 +418,36 @@ class HotelRunApiTests(TestCase):
         self.assertTrue(cleaning_tasks.exists())
         self.assertFalse(cleaning_tasks.filter(owner__isnull=False).exists())
 
+    def test_ratio_run_rejects_staff_code_colliding_with_generated_guest_before_persisting(self):
+        roster = [person.model_dump(mode="json") for person in roster_fixture()]
+        manager_code = next(person["code"] for person in roster
+                            if person["job_code"] == StaffJobName.HOTEL_MANAGER.value)
+        for person in roster:
+            if person["code"] == manager_code:
+                person["code"] = "guest-001"
+            if person["supervisor_code"] == manager_code:
+                person["supervisor_code"] = "guest-001"
+        body = {
+            "provider": "scripted", "seed": 20261221,
+            "scenario": "ratio_staffed_hotel", "staff_roster": roster,
+        }
+
+        preflight = self.client.post(
+            reverse("staff-roster-validate"),
+            data=json.dumps({"staff_roster": roster}),
+            content_type="application/json",
+        )
+        response = self.client.post(
+            reverse("run-list"), data=json.dumps(body), content_type="application/json",
+        )
+
+        self.assertEqual(preflight.status_code, 200, preflight.json())
+        errors = preflight.json()["structural_errors"]
+        self.assertIn("reserved_guest_person_code", {error["code"] for error in errors})
+        self.assertFalse(preflight.json()["ratio_run_creation_supported"])
+        self.assertEqual(response.status_code, 400, response.json())
+        self.assertEqual(Run.objects.count(), 0)
+
     def test_ratio_run_preserves_explicit_staff_room_override(self):
         response = self.client.post(
             reverse("run-list"),

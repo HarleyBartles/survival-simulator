@@ -74,7 +74,7 @@ def _member_value(member, field):
     return getattr(member, field)
 
 
-def _structural_errors(roster):
+def _structural_errors(roster, guest_count):
     errors = []
     code_counts = Counter(_member_value(member, "code") for member in roster)
     by_code = {}
@@ -90,6 +90,17 @@ def _structural_errors(roster):
 
     for member in roster:
         code = _member_value(member, "code")
+        if code.startswith("guest-"):
+            guest_number_text = code.removeprefix("guest-")
+            if guest_number_text.isdecimal():
+                guest_number = int(guest_number_text)
+                if (1 <= guest_number <= guest_count
+                        and code == f"guest-{guest_number:03d}"):
+                    errors.append(StructuralError(
+                        code="reserved_guest_person_code",
+                        message=f"staff person code is reserved for a generated guest: {code}",
+                        person_code=code,
+                    ))
         job_code = _member_value(member, "job_code")
         schedule_code = _member_value(member, "schedule_code")
         if job_code not in STAFF_JOB_FAMILY:
@@ -244,11 +255,11 @@ def analyze_staff_roster(roster, schedule=None, staff_room_count=None):
     for member in entries:
         first_by_code.setdefault(_member_value(member, "code"), member)
     unique_entries = tuple(first_by_code.values())
-    structural_errors = _structural_errors(entries)
 
     staff_count = len(entries)
     guest_count = 4 * staff_count
     total_count = staff_count + guest_count
+    structural_errors = _structural_errors(entries, guest_count)
     resolved_staff_room_count = ((staff_count + 2) // 3
                                  if staff_room_count is None else
                                  staff_room_count if type(staff_room_count) is int else None)
