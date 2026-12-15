@@ -7,6 +7,10 @@ description: Use when carrying out an assigned Survival Simulator goal across a 
 
 Use this skill when you own an assigned task in a parallel Survival Simulator session. The manager assigns and integrates work; you own your goal, branch/worktree, validation, review cycle, and handoff.
 
+## Message the correct thread
+
+Progress and handoff reports go to the verified manager thread. Before any peer-session message, refresh the live Codex session/thread list, match the intended session title and owner to its exact current thread ID, and read that target thread's metadata to confirm the title and ID. Send only to that verified ID and confirm the tool result names the intended destination. Never guess from stage number, card filename, session ordinal, stale notes or a copied ID. Message peers only for a specific dependency or handoff authorized by the assignment. If the intended recipient is unclear, ask the manager rather than sending to a guessed thread.
+
 ## Establish the real goal
 
 In your own thread, call `goals__get_goal` and inspect the exact objective/status. If there is no unfinished goal and the assignment is explicitly authorized by the user/system, call `goals__create_goal` with one achievable deliverable and a measurable success/stop condition. A manager's message is sufficient only when it carries that already-authorized assignment. Report the successful tool result before saying the goal is set, then mirror it on your owner card with the next checkpoint, dependency and resource state.
