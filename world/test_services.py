@@ -563,7 +563,7 @@ class MealServicePersistenceTests(TestCase):
         request_sequence = (run.meal_requests.aggregate(value=Max("sequence"))["value"] or 0) + 1
         event_sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
         requests = []
-        for offset, (guest, table) in enumerate(zip(guests, tables, strict=True)):
+        for offset, (guest, table) in enumerate(zip(guests[:1], tables[:1], strict=True)):
             Activity.objects.filter(
                 run=run, person=guest, status__in=OPEN_ACTIVITY_STATUSES,
             ).update(status=Activity.Status.CANCELLED, open_token=None, wait_reason="")
@@ -602,11 +602,12 @@ class MealServicePersistenceTests(TestCase):
         on_shift_cooks = set(_eligible_staff_codes(
             run, STAFF_WORK_DEFINITIONS[StaffWorkName.KITCHEN_PREPARATION],
         ))
-        cook = run.people.filter(
+        available_cooks = list(run.people.filter(
             code__in=available_actors & on_shift_cooks,
             job_code=StaffJobName.COOK.value,
-        ).order_by("code").first()
-        self.assertIsNotNone(cook)
+        ).order_by("code"))
+        self.assertGreaterEqual(len(available_cooks), 2)
+        cook = available_cooks[0]
         Activity.objects.filter(
             run=run, person=cook, status__in=OPEN_ACTIVITY_STATUSES,
         ).update(status=Activity.Status.CANCELLED, open_token=None, wait_reason="")
@@ -664,7 +665,7 @@ class MealServicePersistenceTests(TestCase):
         preparations = list(run.meal_preparations.filter(task=task).select_related(
             "request__causal_event", "slot", "causal_event",
         ).order_by("sequence"))
-        self.assertEqual(len(preparations), 2)
+        self.assertEqual(len(preparations), 1)
         self.assertEqual([item.request.sequence for item in preparations],
                          [item.sequence for item in requests])
         for request in requests:
@@ -673,7 +674,7 @@ class MealServicePersistenceTests(TestCase):
         self.assertEqual({item.status for item in preparations},
                          {MealPreparation.Status.PREPARING})
         self.assertTrue(all(item.completed_at is None for item in preparations))
-        self.assertEqual(run.meal_requests.count(), 2)
+        self.assertEqual(run.meal_requests.count(), 1)
         self.assertEqual(run.events.filter(
             kind=MealServiceEventName.PREPARATION_STARTED.value,
             payload__task_id=task.code,
@@ -683,7 +684,7 @@ class MealServicePersistenceTests(TestCase):
             kind=MealServiceEventName.ORDER_ASSIGNED.value,
             causal_decision=decision,
         ).order_by("sequence"))
-        self.assertEqual(len(assignments), 2)
+        self.assertEqual(len(assignments), 1)
         self.assertEqual({event.causal_decision_id for event in assignments}, {decision.id})
         self.assertEqual([event.causal_event_sequence for event in assignments],
                          [request.causal_event.sequence for request in requests])
@@ -691,7 +692,7 @@ class MealServicePersistenceTests(TestCase):
                          [request.id for request in requests])
         self.assertEqual({event.payload["task_id"] for event in assignments}, {task.code})
         self.assertEqual({event.payload["cook_person_id"] for event in assignments}, {cook.code})
-        self.assertEqual(len({event.payload["slot_number"] for event in assignments}), 2)
+        self.assertEqual(len({event.payload["slot_number"] for event in assignments}), 1)
         for preparation, assignment in zip(preparations, assignments, strict=True):
             preparation.refresh_from_db()
             preparation.slot.refresh_from_db()
@@ -700,6 +701,45 @@ class MealServicePersistenceTests(TestCase):
             self.assertEqual(preparation.slot.cook_id, cook.id)
             self.assertEqual(preparation.slot.current_preparation_id, preparation.id)
             self.assertEqual(assignment.payload["slot_number"], preparation.slot.slot_number)
+
+        late_guest = guests[1]
+        Activity.objects.filter(
+            run=run, person=late_guest, status__in=OPEN_ACTIVITY_STATUSES,
+        ).update(status=Activity.Status.CANCELLED, open_token=None, wait_reason="")
+        late_guest.location = restaurant
+        late_guest.save(update_fields=["location"])
+        late_activity = Activity.objects.create(
+            run=run, person=late_guest, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.RUNNING,
+            origin=restaurant, target=restaurant, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value,
+            created_sequence=10_000, started_at=run.simulation_time,
+            due_at=run.simulation_time + 600, duration_seconds=600,
+            remaining_seconds=600, service_window_code=MealWindowName.DINNER.value,
+            open_token=late_guest.code,
+        )
+
+        advance_run(run)
+
+        late_request = MealRequest.objects.get(activity=late_activity)
+        start_event.refresh_from_db()
+        late_order_event = late_request.causal_event
+        self.assertEqual(late_order_event.simulation_time, start_event.simulation_time)
+        self.assertLess(start_event.sequence, late_order_event.sequence)
+        late_request.refresh_from_db()
+        self.assertEqual(late_request.status, MealRequestStatusName.PENDING.value)
+        self.assertFalse(run.meal_preparations.filter(request=late_request).exists())
+        self.assertFalse(run.events.filter(
+            kind=MealServiceEventName.ORDER_ASSIGNED.value,
+            payload__request_id=late_request.pk,
+        ).exists())
+        later_task = run.staff_tasks.filter(
+            template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+            status=StaffTask.Status.AVAILABLE,
+            meal_service_location=restaurant,
+        ).exclude(pk=task.pk).first()
+        self.assertIsNotNone(later_task)
+        self.assertGreater(later_task.causal_event.sequence, late_order_event.sequence)
 
     def test_pending_orders_use_free_slots_of_an_already_claimed_cook(self):
         from world.services import _ensure_meal_work
@@ -883,9 +923,10 @@ class MealServicePersistenceTests(TestCase):
         self.assertEqual(run.meal_requests.filter(status=MealRequestStatusName.PENDING.value).count(), 1)
         self.assertEqual(run.meal_cook_slots.filter(current_preparation__isnull=False).count(), 4)
 
-    def test_late_order_fills_free_slot_of_a_cook_already_preparing_another_order(self):
+    def test_later_order_waits_for_a_distinct_task_when_a_cook_slot_frees(self):
         run = create_storm_hotel_run(
             person_count=20, seed=202612113, provider="scripted", meal_slot_capacity=2,
+            restaurant_table_capacities=[1, 1],
         )
         now = run.simulation_time
         restaurant = run.locations.get(code="restaurant")
@@ -914,10 +955,16 @@ class MealServicePersistenceTests(TestCase):
             payload={"activity_id": str(prior_activity.pk),
                      "service_window": MealWindowName.DINNER.value},
         )
+        prior_table = run.restaurant_tables.order_by("code").first()
+        prior_claim = RestaurantTableClaim.objects.create(
+            run=run, table=prior_table, cohort_code="late-order-prior-cohort",
+            active_table_code=prior_table.code, claimed_at=now,
+        )
         prior_request = MealRequest.objects.create(
             run=run, person=prior_guest, activity=prior_activity, service_location=restaurant,
             service_window=MealWindowName.DINNER.value, requested_at=now, sequence=1,
             status=MealRequestStatusName.PREPARING.value, causal_event=order_event,
+            table_claim=prior_claim,
         )
         cook = run.people.get(code="staff-cook-3")
         cook.location = kitchen
@@ -931,18 +978,25 @@ class MealServicePersistenceTests(TestCase):
         prior_preparation = MealPreparation.objects.create(
             run=run, code="late-order-prior-preparation", sequence=1, request=prior_request,
             task=task, slot=occupied_slot, status=MealPreparation.Status.PREPARING,
-            started_at=now, due_at=now + 3_600, duration_seconds=3_600,
-            remaining_seconds=3_600, causal_event=order_event,
+            started_at=now, due_at=now, duration_seconds=3_600,
+            remaining_seconds=0, causal_event=order_event,
         )
         occupied_slot.current_preparation = prior_preparation
         occupied_slot.save(update_fields=["current_preparation"])
-        Activity.objects.create(
+        task_activity = Activity.objects.create(
             run=run, person=cook, kind=ActivityKindName.STAFF_WORK.value,
             activity_code=StaffWorkName.KITCHEN_PREPARATION.value, staff_task=task,
             status=Activity.Status.RUNNING, origin=kitchen, target=kitchen,
             route=[], route_index=0, stage=ActivityStageName.SERVICE.value,
             created_sequence=2, started_at=now, due_at=now + 7_200,
             duration_seconds=7_200, remaining_seconds=7_200, open_token=cook.code,
+        )
+        task_start_event = WorldEvent.objects.create(
+            run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=now, kind=MealServiceEventName.PREPARATION_STARTED.value,
+            actors=[cook.code], location=kitchen,
+            payload={"task_id": task.code, "task_code": task.template_code,
+                     "activity_id": str(task_activity.pk)},
         )
         arriving_activity = Activity.objects.create(
             run=run, person=arriving_guest, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
@@ -957,17 +1011,31 @@ class MealServicePersistenceTests(TestCase):
         advance_run(run)
 
         late_request = MealRequest.objects.get(activity=arriving_activity)
-        late_preparation = MealPreparation.objects.get(request=late_request)
+        late_request.refresh_from_db()
         free_slot = run.meal_cook_slots.get(cook=cook, slot_number=2)
         prior_preparation.refresh_from_db()
-        self.assertEqual(late_request.status, MealRequestStatusName.PREPARING.value)
-        self.assertEqual(late_preparation.slot_id, free_slot.pk)
-        self.assertEqual(free_slot.current_preparation_id, late_preparation.pk)
+        self.assertGreater(late_request.causal_event.sequence, task_start_event.sequence)
+        self.assertEqual(late_request.status, MealRequestStatusName.PENDING.value)
+        self.assertFalse(MealPreparation.objects.filter(request=late_request).exists())
+        self.assertIsNone(free_slot.current_preparation_id)
         self.assertEqual(prior_preparation.slot_id, occupied_slot.pk)
         self.assertEqual(occupied_slot.current_preparation_id, prior_preparation.pk)
-        assignment = run.events.get(kind=MealServiceEventName.ORDER_ASSIGNED.value,
-                                    payload__request_id=late_request.pk)
-        self.assertEqual(assignment.causal_event_sequence, late_request.causal_event.sequence)
+        self.assertFalse(run.events.filter(kind=MealServiceEventName.ORDER_ASSIGNED.value,
+                                           payload__request_id=late_request.pk).exists())
+
+        prior_preparation.refresh_from_db()
+        task.refresh_from_db()
+        late_request.refresh_from_db()
+        self.assertEqual(prior_preparation.status, MealPreparation.Status.COMPLETE)
+        self.assertEqual(task.status, StaffTask.Status.COMPLETE)
+        self.assertIsNone(task.owner_id)
+        self.assertEqual(late_request.status, MealRequestStatusName.PENDING.value)
+        self.assertFalse(MealPreparation.objects.filter(request=late_request).exists())
+        self.assertTrue(run.staff_tasks.filter(
+            template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+            status=StaffTask.Status.AVAILABLE,
+            meal_service_location=restaurant,
+        ).exclude(pk=task.pk).exists())
 
     def test_stale_meal_task_is_expired_without_claiming_an_order(self):
         from world.services import _ensure_meal_work

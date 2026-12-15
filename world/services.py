@@ -2427,24 +2427,36 @@ def _ensure_meal_work(run):
         if slots <= 0:
             break
         service_location = Location.objects.get(pk=demand["service_location_id"])
-        available_tasks = StaffTask.objects.filter(
+        available_tasks = list(StaffTask.objects.filter(
             run=run, template_code=StaffWorkName.KITCHEN_PREPARATION.value,
             meal_service_location=service_location,
             status__in=(StaffTask.Status.AVAILABLE, StaffTask.Status.OFFERED),
-        )
-        claimed_tasks = StaffTask.objects.filter(
+        ).order_by("code"))
+        claimed_tasks = list(StaffTask.objects.filter(
             run=run, template_code=StaffWorkName.KITCHEN_PREPARATION.value,
             meal_service_location=service_location, owner__isnull=False,
             status__in=(StaffTask.Status.CLAIMED, StaffTask.Status.PAUSED),
-        )
-        claimed_free_slots = MealCookSlot.objects.filter(
-            run=run, cook_id__in=claimed_tasks.values("owner_id"),
-            slot_number__lte=run.meal_slot_capacity,
-            current_preparation__isnull=True,
-        ).count()
-        covered_orders = (available_tasks.count() * run.meal_slot_capacity
-                          + claimed_free_slots)
-        uncovered_orders = max(0, demand["outstanding"] - covered_orders)
+        ).select_related("owner").order_by("code"))
+        pending_requests = list(MealRequest.objects.filter(
+            run=run, service_location=service_location,
+            status=MealRequestStatusName.PENDING.value,
+        ).select_related("causal_event").order_by("sequence", "id"))
+        covered_request_ids = {
+            request.pk for request in pending_requests[:len(available_tasks) * run.meal_slot_capacity]
+        }
+        for claimed_task in claimed_tasks:
+            free_slots = MealCookSlot.objects.filter(
+                run=run, cook_id=claimed_task.owner_id,
+                slot_number__lte=run.meal_slot_capacity,
+                current_preparation__isnull=True,
+            ).count()
+            start_event = _meal_task_start_event(run, claimed_task)
+            eligible_pending = [request for request in pending_requests
+                                if request.pk not in covered_request_ids
+                                and (start_event is None
+                                     or request.causal_event.sequence < start_event.sequence)]
+            covered_request_ids.update(request.pk for request in eligible_pending[:free_slots])
+        uncovered_orders = max(0, len(pending_requests) - len(covered_request_ids))
         needed_tasks = ((uncovered_orders + run.meal_slot_capacity - 1)
                         // run.meal_slot_capacity)
         for _ in range(min(slots, needed_tasks)):
@@ -2495,7 +2507,14 @@ def _ensure_meal_work(run):
     return newly_affected
 
 
-def _assign_meal_preparations(run, task, source_event, decision=None):
+def _meal_task_start_event(run, task):
+    return WorldEvent.objects.filter(
+        run=run, kind=MealServiceEventName.PREPARATION_STARTED.value,
+        payload__task_id=task.code,
+    ).order_by("sequence").first()
+
+
+def _assign_meal_preparations(run, task, source_event, decision=None, task_start_event=None):
     """Fill this accepted cook task's free slots with the oldest unassigned orders."""
     if (task.template_code != StaffWorkName.KITCHEN_PREPARATION.value
             or task.meal_service_location_id is None or task.owner_id is None):
@@ -2506,10 +2525,16 @@ def _assign_meal_preparations(run, task, source_event, decision=None):
         run=run, cook_id=task.owner_id, slot_number__lte=run.meal_slot_capacity,
         current_preparation__isnull=True,
     ).order_by("slot_number")[:run.meal_slot_capacity])
-    requests = list(MealRequest.objects.select_for_update().filter(
+    task_start_event = task_start_event or _meal_task_start_event(run, task)
+    pending_requests = MealRequest.objects.select_for_update().filter(
         run=run, service_location_id=task.meal_service_location_id,
         status=MealRequestStatusName.PENDING.value,
-    ).order_by("sequence", "id")[:len(slots)])
+    )
+    if task_start_event is not None:
+        pending_requests = pending_requests.filter(
+            causal_event__sequence__lt=task_start_event.sequence,
+        )
+    requests = list(pending_requests.order_by("sequence", "id")[:len(slots)])
     if not requests:
         return 0
     next_preparation_sequence = (run.meal_preparations.aggregate(value=Max("sequence"))["value"] or 0) + 1
@@ -2582,7 +2607,10 @@ def _apply_meal_preparation_started(run, task, source_event):
         preparation.status = MealPreparationStatusName.PREPARING.value
         preparation.due_at = run.simulation_time + preparation.remaining_seconds
         preparation.save(update_fields=["status", "due_at"])
-    return len(paused) + _assign_meal_preparations(run, task, source_event, task.causal_decision)
+    task_start_event = _meal_task_start_event(run, task)
+    return len(paused) + _assign_meal_preparations(
+        run, task, source_event, task.causal_decision, task_start_event,
+    )
 
 
 def _apply_meal_preparation_boundary(run, result, tasks, activities, persisted_events):
@@ -2635,7 +2663,10 @@ def _apply_meal_preparation_boundary(run, result, tasks, activities, persisted_e
     for task_code, source_event in sorted(ready_by_task.items()):
         task = tasks[task_code]
         if task.status == StaffTask.Status.CLAIMED and task_code not in pause_task_codes:
-            _assign_meal_preparations(run, task, source_event, task.causal_decision)
+            _assign_meal_preparations(
+                run, task, source_event, task.causal_decision,
+                _meal_task_start_event(run, task),
+            )
 
     for task_code, source_event in sorted(ready_by_task.items()):
         task = tasks[task_code]
@@ -2648,7 +2679,13 @@ def _apply_meal_preparation_boundary(run, result, tasks, activities, persisted_e
         pending_orders = MealRequest.objects.filter(
             run=run, service_location=task.meal_service_location,
             status=MealRequestStatusName.PENDING.value,
-        ).exists()
+        )
+        task_start_event = _meal_task_start_event(run, task)
+        if task_start_event is not None:
+            pending_orders = pending_orders.filter(
+                causal_event__sequence__lt=task_start_event.sequence,
+            )
+        pending_orders = pending_orders.exists()
         if active_preparations or pending_orders:
             continue
         activity = next((candidate for candidate in activities.values()
@@ -6381,7 +6418,10 @@ def advance_run(run):
             ).select_related("owner", "target", "meal_service_location").distinct().order_by("code")
             source_event = min(meal_events.values(), key=lambda event: event.sequence)
             for task in active_tasks:
-                _assign_meal_preparations(current_run, task, source_event, task.causal_decision)
+                _assign_meal_preparations(
+                    current_run, task, source_event, task.causal_decision,
+                    _meal_task_start_event(current_run, task),
+                )
         completed_cooks = _apply_meal_preparation_boundary(
             current_run, result, tasks, activities, persisted_boundary_events,
         )
