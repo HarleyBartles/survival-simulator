@@ -68,6 +68,8 @@ $djangoPort = (Select-String '^DJANGO_PORT=' .env).Line.Split('=')[1]
 python tools/run.py worktree-python -- manage.py runserver "127.0.0.1:$djangoPort"
 ```
 
+For `manage.py runserver`, the helper passes the launching user's `OPENROUTER_API_KEY` to that API process when it is available. The key is never written into the worktree. Tests and other Python commands remain credential-free.
+
 Then run `npm run dev` from `frontend/`; Vite reads the repository `.env` for its port and API proxy. Use `worktree-python -- manage.py test ...` for Django tests. To inspect and then remove only the verified Compose resources for this registered worktree:
 
 ```powershell

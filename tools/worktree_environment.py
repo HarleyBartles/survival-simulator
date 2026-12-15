@@ -688,8 +688,11 @@ def bootstrap_worktree(root: Path) -> None:
     setup_worktree(root)
 
 
-def run_worktree_python(root: Path, arguments: list[str]) -> int:
-    """Run Django/Python commands with this registered worktree's venv and .env."""
+def run_worktree_python(
+    root: Path,
+    arguments: list[str],
+) -> int:
+    """Run a command with this worktree's venv and generated environment."""
     if not arguments:
         raise WorktreeEnvironmentError("Provide a Python command, such as manage.py runserver")
     manifest = _load_verified_environment(root)
@@ -707,7 +710,9 @@ def run_worktree_python(root: Path, arguments: list[str]) -> int:
         command = arguments[1:]
     if not command:
         command = ["--version"]
-    child_environment = _worktree_python_environment(root)
+    child_environment = _worktree_python_environment(
+        root, include_openrouter_fallback=_is_manage_runserver(command)
+    )
     result = subprocess.run(
         [str(python), *command],
         cwd=root,
@@ -717,8 +722,18 @@ def run_worktree_python(root: Path, arguments: list[str]) -> int:
     return result.returncode
 
 
-def _worktree_python_environment(root: Path) -> dict[str, str]:
-    """Pass generated worktree settings and only OS variables needed to run Python."""
+def _is_manage_runserver(command: list[str]) -> bool:
+    return (
+        len(command) >= 2
+        and Path(command[0]).name.lower() == "manage.py"
+        and command[1].lower() == "runserver"
+    )
+
+
+def _worktree_python_environment(
+    root: Path, *, include_openrouter_fallback: bool = False
+) -> dict[str, str]:
+    """Build a scrubbed environment, with optional runserver-only OpenRouter access."""
     operating_system_keys = {
         "PATH",
         "PATHEXT",
@@ -740,6 +755,10 @@ def _worktree_python_environment(root: Path) -> dict[str, str]:
         if key.upper() in operating_system_keys
     }
     child.update(_parse_env(_env_path(root)))
+    if include_openrouter_fallback:
+        key = os.environ.get("OPENROUTER_API_KEY", "")
+        if key:
+            child["OPENROUTER_API_KEY"] = key
     return child
 
 
