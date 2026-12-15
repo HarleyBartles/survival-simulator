@@ -5,7 +5,7 @@ description: Set and maintain real Codex goals for bounded work across Survival 
 
 # Collaboration goal loop
 
-Use this workflow when the manager assigns, reviews, resumes or closes work in a parallel Survival Simulator session. A chat message or owner-card entry is not a Codex goal. The goal tool is authoritative for whether that session has an active, blocked, paused or completed goal.
+Use this workflow when the manager assigns, reviews, resumes or closes work in a parallel Survival Simulator session. A chat message or owner-card entry is not a Codex goal. The goal tool is authoritative for whether that session has an active, blocked, paused or completed goal. Creating a goal requires explicit user, system, or developer authorization. A manager's chat alone is not authorization unless it conveys a specific assignment already authorized by the user/system. Without authorization, report the gap and continue only work already authorized by the existing goal.
 
 ## Assign a bounded goal
 
@@ -26,8 +26,8 @@ The recipient must perform these steps in their own session thread:
 
 1. Call `goals__get_goal` and inspect the exact objective and status.
 2. If there is no unfinished goal, call `goals__create_goal` with the bounded assignment. A successful tool result is required before saying the new goal is set.
-3. If an unfinished goal exists, do not create a second goal. Continue that goal through its actual success or blocker-handoff outcome. Use `goals__update_goal(status="complete")` only when its objective is truly achieved and no required work remains. Use `status="blocked"` only under the tool's repeated-blocker rule. Never change status just to make goal creation possible.
-4. If the goal tool rejects the operation, report the exact current objective/status and exact tool error to the manager. Keep working on authorized useful work; a manager cannot create or update a goal in another thread through the current goal-tool interface. If the goal is `blocked` and only the user/system can clear it, the manager must tell the user with the exact stale objective and blocker, then wait for the user to clear it and provide the replacement goal. Do not claim that an owner-card entry or new chat assignment has changed the blocked goal.
+3. If an unfinished goal exists, do not create a second goal. Continue that goal through its actual success or blocker-handoff outcome. Use `goals__update_goal(status="complete")` only when its objective is truly achieved and no required work remains. Use `status="blocked"` only after the same blocking condition recurs for three consecutive goal turns, counting the original/user-triggered turn and any automatic continuations. Never change status just to make goal creation possible.
+4. If the goal tool rejects the operation, report the exact current objective/status and exact tool error to the manager. Keep working only on work already authorized by the existing goal; a manager cannot create or update a goal in another thread through the current goal-tool interface. If the goal is `blocked` and only the user/system can clear it, the manager must tell the user with the exact stale objective and blocker, then wait for the user to clear it and provide a replacement assignment that is explicitly authorized. The owner then creates the replacement goal in their own thread. Do not claim that an owner-card entry or new chat assignment has changed the blocked goal.
 5. Mirror the real goal on the owner's card, including success/stop/next action/dependency/resource details, and return the tool result plus card path/hash.
 
 The manager verifies the tool result, card mirror and live thread status. “Understood”, “will do”, an `Active goal` card heading, or a thread marked active is not proof that a goal was set.
