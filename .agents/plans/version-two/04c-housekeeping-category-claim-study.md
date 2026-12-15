@@ -2,7 +2,7 @@
 
 Status: refreshed test-only implementation JIT for the manager-assigned two-worker/two-task characterization. Fresh exact-plan review is required before tests. This goal authorizes only a focused `world/test_services.py` test, its falsifiable mutation/restored cycle, and the owned helper DB needed to run it. No production behavior change, API/Run/provider/model operation, or other-owner resource use is authorized.
 
-Base: `main@e314fdd8f7c2681ca51f35732eee8b7857f76b1b`.
+Base: `main@35b491d2c9386265308f7743e749dad510ccbbc6`.
 
 ## Question and bounded scope
 
@@ -12,7 +12,7 @@ This is only the two-staff/two-task housekeeping case. It does not implement cap
 
 ## Current source contract and integration gate
 
-The source audit is refreshed against `main@e314fdd8f7c2681ca51f35732eee8b7857f76b1b`:
+The source audit is refreshed against `main@35b491d2c9386265308f7743e749dad510ccbbc6`. PR #218 changed only one Stage1 row in `docs/v2/roadmap.md`; the 04c source seams and test files are unchanged from the reviewed e314 base:
 
 - `world/rules.py::build_options` (definition at line 171; room-cleaning candidate construction around lines 827-855) emits one `StaffWorkOption` with stable sorted `candidate_task_ids` and no provider-visible concrete target.
 - `world/services.py::_select_room_cleaning_task` (line 2230) re-queries only that frozen candidate set, filters current status, owner, availability, expiry, worker eligibility, knowledge, access, route, deferral and shift constraints, and locks eligible task rows with `select_for_update()` before deterministic target/code ordering.
