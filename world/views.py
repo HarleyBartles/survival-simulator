@@ -100,6 +100,10 @@ def validate_staff_roster(request):
     except (TypeError, ValueError, ValidationError) as error:
         return JsonResponse({"error": "invalid_request", "message": str(error)}, status=400)
 
+    return JsonResponse(_staff_roster_analysis_payload(analysis))
+
+
+def _staff_roster_analysis_payload(analysis):
     payload = analysis.model_dump(mode="json")
     payload.update({
         "structural_valid": not analysis.structural_errors,
@@ -110,7 +114,7 @@ def validate_staff_roster(request):
             "or operational viability"
         ),
     })
-    return JsonResponse(payload)
+    return payload
 
 
 @require_http_methods(["GET"])
@@ -219,6 +223,7 @@ def run_list(request):
             raise ValueError("scenario must be one of the supported storm-hotel variants")
         ratio_scenario = scenario == RATIO_STAFFED_HOTEL_SCENARIO
         staff_roster = None
+        analysis = None
         staff_room_count = body.get("staff_room_count", None if ratio_scenario else 0)
         if ratio_scenario:
             if "person_count" in body:
@@ -273,7 +278,10 @@ def run_list(request):
                           staff_room_count=staff_room_count,
                           staff_roster=staff_roster,
                          staff_room_time_sharing_enabled=staff_room_time_sharing_enabled)
-        return JsonResponse(serialize_run(run), status=201)
+        payload = serialize_run(run)
+        if ratio_scenario:
+            payload.update(_staff_roster_analysis_payload(analysis))
+        return JsonResponse(payload, status=201)
     except (DecisionError, ValueError, DatabaseError) as error:
         return _error(error)
 

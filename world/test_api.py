@@ -314,13 +314,13 @@ class HotelRunApiTests(TestCase):
         adjacency = {}
         for edge in persisted["connections"]:
             adjacency.setdefault(edge["origin"], set()).add(edge["destination"])
-            self.assertEqual(
-                edge["door"],
-                doorway_between(
-                    locations_by_code[edge["origin"]]["map_geometry"],
-                    locations_by_code[edge["destination"]]["map_geometry"],
-                ),
+            expected_door = doorway_between(
+                locations_by_code[edge["origin"]]["map_geometry"],
+                locations_by_code[edge["destination"]]["map_geometry"],
             )
+            self.assertIsNotNone(expected_door)
+            self.assertIsNotNone(edge["door"])
+            self.assertEqual(edge["door"], expected_door)
 
         def can_reach(start, target):
             pending = [start]
@@ -399,6 +399,19 @@ class HotelRunApiTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 201, response.json())
+        created_payload = response.json()
+        preflight_payload = preflight.json()
+        self.assertIs(created_payload.get("structural_valid"), preflight_payload["structural_valid"])
+        for key in (
+                "staff_count", "guest_count", "total_count", "family_counts", "family_gaps",
+                "cook_window_gaps", "structural_errors", "family_post_coverage_complete",
+                "cook_meal_coverage_complete", "coverage_scope", "current_run_person_limit",
+                "within_current_run_person_limit", "ratio_run_creation_supported",
+                "resolved_staff_room_count", "ratio_run_creation_reason"):
+            with self.subTest(response_field=key):
+                self.assertEqual(created_payload.get(key), preflight_payload[key])
+        self.assertFalse(created_payload["family_post_coverage_complete"])
+        self.assertTrue(created_payload["ratio_run_creation_supported"])
         run = Run.objects.get(pk=response.json()["id"])
         self.assertEqual(run.people.filter(role=Person.Role.STAFF).count(), len(roster))
         cleaning_tasks = run.staff_tasks.filter(template_code=StaffWorkName.GUEST_ROOM_CLEANING.value)
