@@ -13,6 +13,10 @@ At meaningful checkpoints, inspect the current `origin/main` roadmap and feature
 
 Refresh the dedicated main checkout with `git fetch origin main` before reviewing the dashboard or admitting a PR. Do not switch, reset, or clean another owner's worktree.
 
+## Route messages to the intended session
+
+Before assigning work or sending any cross-session message, refresh the live Codex session/thread list. Match the intended session title and owner to the current exact thread ID, then read that target thread's metadata to confirm its title and ID before sending. Pass only that verified thread ID and confirm the send result names the intended destination. Never infer a recipient from a roadmap stage, owner-card name, ordinal, stale card/message or copied thread ID. If the target is ambiguous, send the question to the verified manager thread or ask instead of guessing. Keep ordinary progress reports in the manager thread; message a peer only for a concrete dependency handoff authorized by the assignment.
+
 ## Assign and unblock work
 
 Only send a new bounded assignment when explicit user/system authorization exists. First confirm the owner has no unfinished goal, or that the existing goal has genuinely completed. Set a concrete deliverable, success condition, stop condition, next checkpoint, dependency owner/clearing event, file boundaries, and resource limits.
@@ -32,6 +36,8 @@ The dashboard's session assignments come from `roadmap-coordination/work-slices.
 At each manager checkpoint, compare `work-slices.md` against every rostered session's actual goal-tool status, owner card, live work, and PR. Add or update the current row when a session is assigned, its goal or scope changes, a handoff occurs, it becomes blocked or idle, or its PR opens, changes state, merges, or closes. Include the stable slice ID, stage, current goal/status, assigned session and owner card, exact evidence or PR reference, blocker/clearing event, and UTC verification time. Retain completed rows as history, but never leave completed or superseded work presented as current. For an idle session represented by a current row, set goal status `idle`, keep the session and owner card, and state that no active goal exists. Use `unassigned` for ownerless work. The Sessions view renders idle rows under their owner; its no-slice message means assignment is unverified, not proof of idle. Do not infer current work from a card heading or stale PR field.
 
 After every merge, fetch and fast-forward main, update `work-slices.md` directly for any changed operational assignments, reconcile durable roadmap/feature-map/resource records only when scope or evidence changed, then verify the rendered dashboard shows the merge SHA and expected session assignments. At other meaningful checkpoints, open the Sessions view and verify that active goals appear under the right rostered owner, idle rows appear as idle, and no completed goal is presented as current. If an active goal is missing from the dashboard, update the shared register immediately. Dashboard code or durable product-policy changes still follow the normal reviewed repository workflow.
+
+Keep the Sessions view focused on each session's current assignment and a clear working, blocked, assigned, or idle state. Update the register at meaningful assignment and handoff milestones, not for every simulation boundary, provider attempt, or other operational micro-step. Keep detailed evidence and runtime telemetry in owner cards and the resource ledger. Show assignment freshness compactly so the user can tell when the manager last checked it.
 
 The manager owns this reconciliation. Owners keep their own cards current and report tool results; the manager does not hand-edit owner cards to simulate activity.
 

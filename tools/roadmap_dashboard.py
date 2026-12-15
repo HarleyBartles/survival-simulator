@@ -405,90 +405,135 @@ def render_dashboard(view="stages"):
                     if source_match and roadmap_source.startswith("Fetched origin/main") else
                     '<span class="note">This local preview is not merged; the integrated dashboard links to fetched origin/main.</span>')
     if sessions is None:
-        session_html = '<p class="unknown">Active session roster unavailable. No owner mapping is inferred.</p>'
+        session_html = '<p class="unknown">Session roster unavailable. Current assignments are unknown.</p>'
+        session_summary = "Session status unknown"
+        session_warnings = ""
+        session_last_verified = "not available"
+        session_freshness = session_last_verified
     else:
         session_html = ""
         by_session = {card["session"]: card for card in sessions}
         groups = {card["session"]: [] for card in sessions}
-        manager_goals = []
-        unassigned_goals = []
+        unassigned_current = []
         unrostered_goals = {}
         owner_card_mismatches = {}
         for item in slices:
             if item["goal status"] == "unassigned":
-                unassigned_goals.append(item)
                 continue
             if item["goal status"] not in {"assigned", "active", "blocked", "idle"}:
                 continue
             session_name = item["assigned session"] or ""
             if session_name == "Session Manager":
-                manager_goals.append(item)
-            elif not session_name:
-                unassigned_goals.append(item)
+                continue
+            if not session_name:
+                unassigned_current.append(item)
             elif session_name in groups:
                 current_card = Path(by_session[session_name]["path"]).name.casefold()
                 declared_card = Path(item["owner card"].replace("\\", "/")).name.casefold()
                 if declared_card and declared_card == current_card:
                     groups[session_name].append(item)
                 else:
-                    owner_card_mismatches.setdefault(session_name, []).append((item, current_card))
+                    owner_card_mismatches.setdefault(session_name, []).append(item)
             else:
                 unrostered_goals.setdefault(session_name, []).append(item)
-        for session_name in sorted(groups):
+
+        state_counts = {state: 0 for state in ("active", "blocked", "assigned", "idle", "needs-check", "unknown")}
+        verified_values = []
+        for session_name in sorted(
+            groups,
+            key=lambda value: (int(re.search(r"\d+", value).group()) if re.search(r"\d+", value) else 999, value),
+        ):
             assigned = groups[session_name]
-            card = by_session.get(session_name)
-            if card is None:
-                session_html += (
-                    f'<article class="session-card"><h3>{escape(session_name)}</h3>'
-                    '<p class="unknown">Assigned session or owner card is not in the active roster.</p>'
-                    f'<div class="slice-list">{"".join(slice_card(item) for item in assigned)}</div></article>'
-                )
-                continue
-            owner_card = card["path"].split("\\")[-1].split("/")[-1]
-            assigned_cards = "".join(slice_card(item) for item in assigned)
-            if not assigned:
-                assigned_cards = '<p class="unknown">No work slice is recorded for this session in the shared register. Verify its live thread before assigning work.</p>'
+            mismatches = owner_card_mismatches.get(session_name, [])
+            status_rows = [
+                item for item in assigned
+                if item["goal status"] in {"active", "blocked", "assigned", "idle"}
+            ]
+            status_rows.sort(key=lambda item: item["verified at (utc)"], reverse=True)
+            if mismatches:
+                state = "needs-check"
+                focus_html = '<p class="session-empty">Work assignment needs manager verification.</p>'
+            elif status_rows:
+                latest_row = status_rows[0]
+                tied_rows = [
+                    item for item in status_rows
+                    if item["verified at (utc)"] == latest_row["verified at (utc)"]
+                ]
+                tied_states = {item["goal status"] for item in tied_rows}
+                if len(tied_states) > 1:
+                    state = "needs-check"
+                    focus_html = '<p class="session-empty">Work assignment needs manager verification.</p>'
+                else:
+                    state = latest_row["goal status"]
+                    if state == "idle":
+                        focus_html = '<p class="session-empty">No active assignment</p>'
+                    else:
+                        stage_label = (
+                            "Cross-stage"
+                            if latest_row["stage"].casefold() == "cross-stage"
+                            else f'Stage {latest_row["stage"]}'
+                        )
+                        focus_html = (
+                            f'<p class="session-focus"><span>{escape(stage_label)}</span>'
+                            f'{escape(latest_row["sub-slice"] or latest_row["current goal"] or "Assigned work")}</p>'
+                        )
+            else:
+                state = "unknown"
+                focus_html = '<p class="session-empty">No current assignment recorded</p>'
+
+            state_counts[state] += 1
+            for item in assigned:
+                if item["verified at (utc)"]:
+                    verified_values.append(item["verified at (utc)"])
+            badge_text = {
+                "active": "Working",
+                "blocked": "Blocked",
+                "assigned": "Assigned",
+                "idle": "Idle",
+                "needs-check": "Needs check",
+                "unknown": "Not recorded",
+            }[state]
+            badge_class = {
+                "active": "goal-active",
+                "blocked": "goal-blocked",
+                "assigned": "goal-assigned",
+                "idle": "goal-idle",
+                "needs-check": "goal-blocked",
+                "unknown": "unknown",
+            }[state]
             session_html += (
                 f'<article class="session-card"><div class="session-head"><h3>{escape(session_name)}</h3>'
-                f'<small>Owner card {escape(owner_card)} · edited {escape(card["modified"])}. Edit time is not live activity.</small></div>'
-                f'<div class="slice-list">{assigned_cards}</div>'
-                f'<details><summary>Owner checkpoint and operational detail</summary>'
-                f'<p>{escape(card["path"])}</p><pre>{escape(card["body"])}</pre></details></article>'
+                f'<span class="badge {badge_class}">{badge_text}</span></div>'
+                f'<div class="session-focus-list">{focus_html}</div></article>'
             )
-        if manager_goals:
-            session_html += (
-                '<article class="session-card"><div class="session-head">'
-                '<h3>Session Manager</h3><small>Current manager-owned goals</small></div>'
-                f'<div class="slice-list">{"".join(slice_card(item) for item in manager_goals)}</div>'
-                '</article>'
-            )
-        if unassigned_goals:
-            session_html += (
-                '<article class="session-card"><div class="session-head">'
-                '<h3>Unassigned work</h3><small>Current assigned, active or blocked goals without an owner</small></div>'
-                f'<div class="slice-list">{"".join(slice_card(item) for item in unassigned_goals)}</div>'
-                '</article>'
-            )
-        for session_name, assigned in sorted(unrostered_goals.items()):
-            session_html += (
-                f'<article class="session-card"><h3>{escape(session_name)}</h3>'
-                '<p class="unknown">Assigned, active, blocked or idle work is not in the current roster; verify the owner mapping.</p>'
-                f'<div class="slice-list">{"".join(slice_card(item) for item in assigned)}</div></article>'
-            )
-        for session_name, mismatches in sorted(owner_card_mismatches.items()):
-            mismatch_cards = "".join(
-                f'<div class="mismatch-note">Not attached to {escape(session_name)}\'s current owner card. '
-                f'Declared card: {escape(item["owner card"] or "not recorded")}; roster card: {escape(current_card)}.</div>'
-                f'{slice_card(item)}'
-                for item, current_card in mismatches
-            )
-            session_html += (
-                '<article class="session-card"><div class="session-head">'
-                '<h3>Owner-card mismatches</h3><small>Current goals are withheld from the session card until the roadmap and roster agree.</small></div>'
-                f'<div class="slice-list">{mismatch_cards}</div></article>'
-            )
+
         if not session_html:
-            session_html = '<p class="unknown">No assigned, active, blocked or idle goals are recorded for the rostered sessions.</p>'
+            session_html = '<p class="unknown">No sessions are listed.</p>'
+        count_parts = [f"{len(sessions)} sessions"]
+        if state_counts["active"]:
+            count_parts.append(f'{state_counts["active"]} working')
+        if state_counts["assigned"]:
+            count_parts.append(f'{state_counts["assigned"]} assigned')
+        if state_counts["blocked"]:
+            count_parts.append(f'{state_counts["blocked"]} blocked')
+        if state_counts["idle"]:
+            count_parts.append(f'{state_counts["idle"]} idle')
+        if state_counts["needs-check"] + state_counts["unknown"]:
+            count_parts.append(f'{state_counts["needs-check"] + state_counts["unknown"]} need status')
+        session_summary = " · ".join(count_parts)
+        session_last_verified = max(verified_values, default="not recorded")
+        session_freshness = session_last_verified.replace("T", " ").replace("Z", " UTC")
+        warning_count = (
+            len(unassigned_current)
+            + len(unrostered_goals)
+            + sum(map(len, owner_card_mismatches.values()))
+            + len(register_errors)
+        )
+        session_warnings = (
+            '<p class="session-warning">Some session assignments need a manager check.</p>'
+            if warning_count
+            else ""
+        )
     cross_stage_html = ("".join(slice_card(item) for item in cross_stage_slices)
                         if cross_stage_slices else
                         '<p class="unknown">No cross-stage work slices are recorded.</p>')
@@ -544,7 +589,16 @@ def render_dashboard(view="stages"):
     .register-errors {{ background:#fff4e5; border:1px solid #dcae5a; border-radius:10px; padding:14px 18px; margin:14px 0; }}
     .register-errors h2 {{ margin:0 0 8px; }}
     .register-errors li {{ margin:8px 0; }}
-    .session-grid {{ display:grid; grid-template-columns:1fr; gap:12px; }}
+    .session-grid {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }}
+    .session-card {{ padding:18px; min-height:116px; }}
+    .session-head {{ margin-bottom:10px; }}
+    .session-head h3 {{ margin:0; font-size:16px; }}
+    .session-focus-list {{ min-width:0; }}
+    .session-focus {{ margin:0; color:var(--ink); font-size:14px; overflow-wrap:anywhere; }}
+    .session-focus span {{ display:block; margin-bottom:3px; color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.04em; }}
+    .session-empty {{ margin:0; color:var(--muted); font-size:14px; }}
+    .session-summary {{ margin:0 0 14px; color:var(--muted); font-size:13px; }}
+    .session-warning {{ margin:0 0 14px; color:var(--red); font-size:13px; }}
     .view-tabs {{ display:flex; gap:8px; margin:0 0 14px; }}
     .view-tabs a {{ border:1px solid var(--line); background:var(--surface); border-radius:8px; padding:9px 14px; color:var(--ink); font:inherit; text-decoration:none; }}
     .view-tabs a[aria-current="page"] {{ background:#174c6b; border-color:#174c6b; color:white; }}
@@ -579,22 +633,22 @@ def render_dashboard(view="stages"):
     @media(max-width:760px) {{
       header {{ align-items:start; flex-direction:column; }}
       .freshness {{ text-align:left; }}
-      .stage-grid {{ grid-template-columns:1fr; }}
+      .stage-grid, .session-grid {{ grid-template-columns:1fr; }}
       .panel {{ padding:14px; }}
       .panel-head {{ align-items:start; flex-direction:column; }}
       th,td {{ padding:8px 5px; }}
       table {{ font-size:12px; }}
-      .slice-top, .session-head {{ align-items:flex-start; flex-direction:column; }}
+      .slice-top {{ align-items:flex-start; flex-direction:column; }}
     }}
   </style>
 </head>
 <body>
 <main>
   <header>
-    <div><p>Survival Simulator · manager board</p><h1>Roadmap progress</h1></div>
-    <div class="freshness">Dashboard refreshed {escape(generated)}<br>Roadmap source: {escape(source_sha[:12] + " · " if source_match else "")}{escape(roadmap_source)}<br>Work-slice source: {escape(register_source)}<br>Checkout: {escape(str(ROOT))}<br>Page refreshes every 30 seconds</div>
+    <div>{'<p>Survival Simulator · manager board</p>' if view == "stages" else ''}<h1>{'Current sessions' if view == "sessions" else 'Roadmap progress'}</h1></div>
+    <div class="freshness">{'Latest assignment update ' + escape(session_freshness) if view == "sessions" else 'Dashboard refreshed ' + escape(generated) + '<br>Roadmap source: ' + escape(source_sha[:12] + " · " if source_match else "") + escape(roadmap_source) + '<br>Work-slice source: ' + escape(register_source) + '<br>Checkout: ' + escape(str(ROOT)) + '<br>Page refreshes every 30 seconds'}</div>
   </header>
-  <section class="hero">
+  <section class="hero" {'hidden' if view == "sessions" else ""}>
     <p><strong>Stage status:</strong> {stage_counts['complete']} complete · {stage_counts['active']} active · {stage_counts['paused']} paused · {stage_counts['pending']} pending · {stage_counts['future']} future</p>
     <p><strong>Tracked sub-slices:</strong> {slice_counts['merged']} merged · {slice_counts['handed off']} handed off · {slice_counts['active']} active · {slice_counts['blocked']} blocked · {slice_counts['todo']} todo</p>
   </section>
@@ -602,7 +656,7 @@ def render_dashboard(view="stages"):
     <a id="tab-stages" href="/?view=stages" {'aria-current="page"' if view == "stages" else ""}>Stages</a>
     <a id="tab-sessions" href="/?view=sessions" {'aria-current="page"' if view == "sessions" else ""}>Sessions</a>
   </nav>
-  {register_error_html}
+  {register_error_html if view == "stages" else ''}
   <section id="panel-stages" class="panel" aria-labelledby="tab-stages" {'hidden' if view != "stages" else ""}>
     <div class="panel-head"><h2>Stages and sub-slices</h2><p>Stage scope and dependencies come from the merged roadmap; current session assignments come from the shared work-slice register. A completed session handoff does not mean the roadmap slice is merged.</p></div>
     <p class="note">Evidence and verification times are recorded owner claims unless explicitly marked as live-verified. Check the linked source before acting.</p>
@@ -611,13 +665,12 @@ def render_dashboard(view="stages"):
     <p>{roadmap_link}</p>
   </section>
   <section id="panel-sessions" class="panel" aria-labelledby="tab-sessions" {'hidden' if view != "sessions" else ""}>
-    <div class="panel-head"><h2>Session assignments</h2><p>Assigned, active, blocked and explicitly idle goals are grouped under current sessions. Historical handoffs remain in the stage view.</p></div>
-    <p class="note">Evidence and verification times are recorded owner claims unless explicitly marked as live-verified. Check the linked source before acting; card edit time is not live activity.</p>
+    <p class="session-summary">{escape(session_summary)}</p>
+    {session_warnings}
     <div class="session-grid">{session_html}</div>
-    <p class="note">Shared coordination board: {escape(str(COORDINATION))}</p>
   </section>
-  <section class="panel"><div class="panel-head"><h2>Open design questions</h2><p>The recommendation becomes a revisable working default after the response window.</p></div>{questions}</section>
-  <section class="panel"><div class="panel-head"><h2>Current resource snapshot</h2><p>Owner-reported custody and exact cleanup triggers. Verify before acting.</p></div><pre>{escape(resources)}</pre></section>
+  {'<section class="panel"><div class="panel-head"><h2>Open design questions</h2><p>The recommendation becomes a revisable working default after the response window.</p></div>' + questions + '</section>' if view == "stages" else ''}
+  {'<section class="panel"><div class="panel-head"><h2>Current resource snapshot</h2><p>Owner-reported custody and exact cleanup triggers. Verify before acting.</p></div><pre>' + escape(resources) + '</pre></section>' if view == "stages" else ''}
 </main>
 </body>
 </html>'''

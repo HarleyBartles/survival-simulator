@@ -15,5 +15,6 @@ This is the shared entrypoint for parallel Survival Simulator work. Use the [man
 - The owner maintains their card and performs the owner-owned review cycle. The manager assigns work, reconciles shared status, controls serialized PR integration, and verifies handoffs.
 - Check current goal-tool recovery capabilities when a goal is blocked. Follow the tool's available operation; do not present current tool limits as a permanent product policy.
 - Cross-session Codex messages use `model: "gpt-6-luna"` and `thinking: "medium"` in tool arguments.
+- Before a cross-session message, refresh the live Codex session/thread list and map the intended session title/number and owner to its current exact thread ID. Read the target thread metadata to confirm its title and ID, then send only to that verified ID and confirm the send result names the intended destination. Do not infer a recipient from a roadmap stage, owner-card filename, session number alone, stale message, or copied thread ID. If the recipient is ambiguous, route the question to the verified manager thread or ask; do not guess. Send peer messages only for a concrete assigned dependency or handoff. Routine progress goes to the manager thread.
 
 Read the role-specific skill for the steps and responsibility boundaries.
