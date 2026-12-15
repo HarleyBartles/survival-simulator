@@ -33,6 +33,7 @@ class EvidencePredicate(StrEnum):
     STAFF_ACCOMMODATION_POLICY = "staff_accommodation_policy"
     STAFF_ACCOMMODATION_OUTCOME = "staff_accommodation_outcome"
     NOTICE_INTERPRETATION = "notice_interpretation"
+    NOTICE_OBSERVATION = "notice_observation"
 
 
 class ActivityExperienceOutcome(StrEnum):
@@ -135,6 +136,22 @@ class NoticeInterpretationBelief(KnowledgeModel):
 class NoticeInterpretationProjection(KnowledgeModel):
     beliefs: list[NoticeInterpretationBelief] = Field(default_factory=list, max_length=30)
     has_older_interpretations: StrictBool = False
+
+
+class NoticeObservation(KnowledgeModel):
+    board_id: StrictStr
+    audience: StrictStr
+    text: StrictStr
+    observation_kind: StrictStr
+    posted_event_sequence: StrictInt = Field(ge=1)
+    observed_event_sequence: StrictInt = Field(ge=1)
+    trigger_event_sequence: StrictInt = Field(ge=1)
+    observed_at: StrictInt = Field(ge=0)
+
+
+class NoticeObservationProjection(KnowledgeModel):
+    items: list[NoticeObservation] = Field(default_factory=list, max_length=30)
+    has_older_observations: StrictBool = False
 
 
 class EvidenceRecord(KnownEvidence):

@@ -1,6 +1,7 @@
 """Deterministic eligibility and person-understanding projections."""
 
 import json
+from itertools import combinations, product
 from hashlib import sha256
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
@@ -15,6 +16,9 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          TRAIT_DEFINITIONS, ActivityInterruptionContext, ActivityName,
                          ActivityWaitReasonName, MealSeatWaitContext, MealSeatWaitOption,
                          NoticeReadOption, NoticeReadReasonName, MealWindowName,
+                         NoticeBoardId, NoticeBoardAssignment, NoticeDistributionMode,
+                         NoticeDistributionOption,
+                         StaffNoticeCheckOption, NoticeBoardLocationFact,
                          ReceptionServiceWaitContext, ReceptionServiceWaitOption,
                          StaffRoomOfferContext, StaffRoomOfferOption, StaffRoomOfferActionName,
                          StaffRoomReleaseOption,
@@ -44,7 +48,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
 from world.knowledge import (CLAIM_POLICIES, ClaimPredicate, ClaimResolution, EvidencePredicate,
                              EvidenceCitation, EvidenceRecord,
                              KnownEvidence, KnownUnderstanding, UnderstandingStatus,
-                             NoticeInterpretationProjection)
+                             NoticeInterpretationProjection, NoticeObservationProjection)
 from world.room_use import personal_room_use_allowed
 
 
@@ -52,7 +56,8 @@ def project_knowledge(owner_id, evidence, as_of):
     """Return this person's evidence available by a simulation-time boundary."""
     records = [EvidenceRecord.model_validate(item.model_dump() if hasattr(item, "model_dump") else item)
                for item in evidence]
-    records = [item for item in records if item.owner_id == owner_id and item.learned_at <= as_of]
+    records = [item for item in records if item.owner_id == owner_id and item.learned_at <= as_of
+               and item.predicate != EvidencePredicate.NOTICE_OBSERVATION.value]
     records.sort(key=lambda item: (item.learned_at, item.source, item.subject_id, item.predicate))
     return [KnownEvidence.model_validate(item.model_dump(exclude={
         "owner_id", "evidence_id", "correction_of_id"
@@ -168,6 +173,42 @@ def _value(item, key):
     return getattr(item, key) if hasattr(item, key) else item[key]
 
 
+def _notice_distribution_options(source_report_event_sequence):
+    if source_report_event_sequence is None:
+        return []
+    boards = list(NoticeBoardId)
+    bundles = list(NOTICE_CLAIM_BUNDLES)
+    configurations = [(NoticeDistributionMode.NONE, ())]
+    for size in range(1, len(boards) + 1):
+        for selected in combinations(boards, size):
+            for claim_bundle in bundles:
+                configurations.append((NoticeDistributionMode.MIRROR,
+                                       tuple((board, claim_bundle) for board in selected)))
+            if size > 1:
+                for assigned in product(bundles, repeat=size):
+                    if len(set(assigned)) == 1:
+                        continue
+                    configurations.append((NoticeDistributionMode.PER_BOARD,
+                                           tuple(zip(selected, assigned, strict=True))))
+    options = []
+    for mode, config in configurations:
+        assignments = [NoticeBoardAssignment(board_id=board, claim_bundle_id=bundle)
+                       for board, bundle in config]
+        descriptor = ",".join(f"{board.value}={bundle.value}" for board, bundle in config) or "none"
+        option_id = f"notice-distribution:{source_report_event_sequence}:{mode.value}:{descriptor}"
+        options.append(NoticeDistributionOption(
+            id=option_id, kind="notice_distribution",
+            source_report_event_sequence=source_report_event_sequence,
+            mode=mode, board_assignments=assignments,
+            reason=("Choose whether to post the exact Head Chef report claims on the listed boards. "
+                    "The boards have fixed audiences and locations; wording uses only approved claims."),
+            label=("Do not post a notice" if not config else
+                   f"Post {mode.value.replace('_', ' ')} notice on "
+                   + ", ".join(board.value.replace("-", " ") for board, _ in config)),
+        ))
+    return options
+
+
 def build_options(person: PersonState, locations: list[dict], *, reachable_location_codes,
                   simulation_time=LIVE_START, staff_tasks=None, direct_reports=None,
                   staff_work_offers=None,
@@ -182,15 +223,21 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                   run_seed=0,
                   party_meal_proposal=None, party_meal_invitations=None,
                   cancellable_party_meal_plans=None,
+                  notice_distribution_report_sequence=None,
+                  notice_read_posted_event_sequence=None,
+                  staff_notice_check_available=False,
                   ) -> list[DecisionOption | StaffWorkOption | StaffTaskOfferOption |
                             RoomVisitResponseOption | RoomVisitAccessOption | MealSeatWaitOption |
-                            NoticeReadOption | ReceptionInquiryOption | PartyMealProposalOption |
+                            NoticeReadOption | NoticeDistributionOption | StaffNoticeCheckOption | ReceptionInquiryOption | PartyMealProposalOption |
                             PartyMealResponseOption | PartyMealCancellationOption |
                             StaffRoomOfferOption | StaffRoomCoallocationOption |
                             StaffAccommodationRequestOption | StaffRoomTimeSharingOption |
                             StaffRoomTimeSharingRequestOption]:
     """Match pressures to catalogued activities in accessible, reachable spaces."""
     options = []
+    if (person.role == "staff" and person.staff_profile is not None
+            and person.staff_profile.job_code == StaffJobName.HOTEL_MANAGER.value):
+        options.extend(_notice_distribution_options(notice_distribution_report_sequence))
     interruption = (ActivityInterruptionContext.model_validate(current_activity)
                     if current_activity is not None else None)
     current_activity_interruptible = bool(interruption and activity_is_interruptible(
@@ -645,6 +692,7 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                     estimated_duration_seconds=exact_duration,
                 ))
     if (person.role == "guest" and notice_read_reason is not None
+            and notice_read_posted_event_sequence is not None
             and (interruption is None or current_activity_interruptible)):
         board = next((location for location in locations if location["id"] == "reception"), None)
         if (board is not None and board["id"] in reachable_location_codes
@@ -660,12 +708,26 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                 ),
             }
             options.append(NoticeReadOption(
-                id=f"notice-read:{person.id}:{simulation_time}", kind="notice_read",
+                id=(f"notice-read:{person.id}:{simulation_time}:"
+                    f"{notice_read_posted_event_sequence}"), kind="notice_read",
                 board_id="reception-information-board", target_location_id="reception",
+                posted_event_sequence=notice_read_posted_event_sequence,
                 reason_code=reason_code,
                 interrupts_activity=interruption if interruption is not None else None,
                 reason=labels[reason_code], label="Check the reception information board",
             ))
+    staff_board = next((location for location in locations if location["id"] == "staff-room"), None)
+    if (person.role == "staff" and staff_notice_check_available and staff_board is not None
+            and "staff-room" in reachable_location_codes and person.location_id != "staff-room"
+            and "staff" in staff_board.get("access_roles", ["guest", "staff"])
+            and (person.activity_id is None or current_activity_interruptible)
+            and not person.is_asleep):
+        options.append(StaffNoticeCheckOption(
+            id=f"staff-notice-check:{person.id}:{simulation_time}",
+            kind="staff_notice_check", target_location_id="staff-room",
+            interrupts_activity=interruption,
+            reason="A staff notice is available at the staffroom board, which you can check in person.",
+        ))
     task_options = []
     room_cleaning_candidates = []
     if person.role == "staff" and person.staff_profile is not None:
@@ -1049,6 +1111,10 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  staff_room_coallocation_enabled=False,
                  staff_room_time_sharing_enabled=False, staff_room_time_sharing=None,
                  notice_interpretations=None,
+                 notice_observations=None,
+                 notice_distribution_report_sequence=None,
+                 notice_read_posted_event_sequence=None,
+                 staff_notice_check_available=False,
                  party_meal_proposal=None, party_meal_invitations=None,
                  cancellable_party_meal_plans=None,
                  meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
@@ -1061,6 +1127,9 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                             room_visit_requests=room_visit_requests,
                             room_visit_access=room_visit_access, current_activity=current_activity,
                             meal_seat_wait=meal_seat_wait, notice_read_reason=notice_read_reason,
+                            notice_distribution_report_sequence=notice_distribution_report_sequence,
+                            notice_read_posted_event_sequence=notice_read_posted_event_sequence,
+                            staff_notice_check_available=staff_notice_check_available,
         reception_inquiry_need=reception_inquiry_need,
                             reception_service_wait=reception_service_wait,
                             staff_room_offer=staff_room_offer,
@@ -1147,6 +1216,11 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
         notice_interpretations=(
             NoticeInterpretationProjection.model_validate(notice_interpretations or {})
             if person.role == "guest" else NoticeInterpretationProjection()
+        ),
+        notice_observations=NoticeObservationProjection.model_validate(notice_observations or {}),
+        known_notice_board_locations=(
+            [NoticeBoardLocationFact(board_id="staffroom-information-board", location_code="staff-room")]
+            if person.role == "staff" else []
         ),
         options=options,
     )

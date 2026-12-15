@@ -7,14 +7,14 @@ from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictInt, Stric
                       model_validator)
 
 from world.knowledge import (EvidencePredicate, KnownEvidence, KnownUnderstanding,
-                             NoticeInterpretationProjection)
+                             NoticeInterpretationProjection, NoticeObservationProjection)
 from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      MEAL_SLOT_CAPACITY_VALUES, MEAL_WINDOWS, SECONDS_PER_DAY)
 
 
-PREVIOUS_CONTRACT_VERSION = 37
+PREVIOUS_CONTRACT_VERSION = 38
 MIN_SUPPORTED_CONTRACT_VERSION = 36
-CONTRACT_VERSION = 38
+CONTRACT_VERSION = 39
 STAFF_ROOM_RELEASE_CONTRACT_VERSION = 37
 CONTRACT_ID = "hotel-person-decision"
 
@@ -38,6 +38,7 @@ class ActivityName(StrEnum):
     SLEEP = "sleep"
     WATCH_TV = "watch_tv"
     READ = "read"
+    CHECK_NOTICE = "check_notice"
     PLAY_GAMES = "play_games"
     SHELTER = "shelter"
 
@@ -177,6 +178,9 @@ class NoticeEventName(StrEnum):
     POSTED = "guest_notice_posted"
     GENERATION_FAILED = "guest_notice_generation_failed"
     READ = "guest_notice_read"
+    BOARD_POSTED = "notice_board_posted"
+    PASSAGE_ATTEMPTED = "restaurant_board_passage_attempted"
+    OBSERVED = "notice_board_observed"
 
 
 class ReceptionQuestionName(StrEnum):
@@ -400,6 +404,32 @@ class NoticeReadReasonName(StrEnum):
 
 NOTICE_BOARD_ID = "reception-information-board"
 NOTICE_READING_SECONDS = 60
+
+
+class NoticeBoardId(StrEnum):
+    RECEPTION = "reception-information-board"
+    RESTAURANT_ENTRANCE = "restaurant-public-entrance-board"
+    STAFFROOM = "staffroom-information-board"
+
+
+class NoticeAudience(StrEnum):
+    PUBLIC = "public"
+    STAFF = "staff"
+
+
+class NoticeDistributionMode(StrEnum):
+    NONE = "none"
+    MIRROR = "mirror"
+    PER_BOARD = "per_board"
+
+
+NOTICE_BOARD_DEFINITIONS = {
+    NoticeBoardId.RECEPTION: {"location_code": "reception", "audience": NoticeAudience.PUBLIC},
+    NoticeBoardId.RESTAURANT_ENTRANCE: {
+        "edge": ("corridor-f0", "restaurant"), "audience": NoticeAudience.PUBLIC,
+    },
+    NoticeBoardId.STAFFROOM: {"location_code": "staff-room", "audience": NoticeAudience.STAFF},
+}
 
 
 NOTICE_INTENT_LABELS = {
@@ -1014,6 +1044,12 @@ ACTIVITY_DEFINITIONS = {
                                                   SettingName.QUIET_PUBLIC]),
                                           ],
                                           local_label="Read here", remote_label="Read at {location}"),
+    ActivityName.CHECK_NOTICE: ActivityDefinition(
+        pressure=PressureName.RECREATION, duration_seconds=1, effect={},
+        verb="Check the staffroom noticeboard",
+        eligible_contexts=[ActivityContextEligibility(role="staff", settings=[SettingName.STAFF_ONLY])],
+        local_label="Check the staffroom noticeboard", remote_label="Check the staffroom noticeboard",
+    ),
     ActivityName.PLAY_GAMES: ActivityDefinition(pressure=PressureName.RECREATION, duration_seconds=1_800,
                                                 effect={PressureName.RECREATION: -0.25}, verb="Play games",
                                                 interruptible_by_decision=True,
@@ -1624,11 +1660,63 @@ class NoticeReadOption(TypedModel):
     kind: Literal["notice_read"]
     board_id: Literal["reception-information-board"]
     target_location_id: Literal["reception"]
+    posted_event_sequence: StrictInt | None = Field(default=None, gt=0)
     reason_code: NoticeReadReasonName
     interrupts_activity: "ActivityInterruptionContext | None" = None
     reason: str
     label: str
     estimated_duration_seconds: Literal[60] = NOTICE_READING_SECONDS
+
+
+class NoticeBoardAssignment(TypedModel):
+    board_id: NoticeBoardId
+    claim_bundle_id: NoticeIntentName
+
+
+class NoticeDistributionOption(TypedModel):
+    id: str
+    kind: Literal["notice_distribution"]
+    source_report_event_sequence: StrictInt = Field(gt=0)
+    mode: NoticeDistributionMode
+    board_assignments: list[NoticeBoardAssignment] = Field(max_length=3)
+    reason: str
+    label: str
+
+    @model_validator(mode="after")
+    def canonical_distribution(self):
+        assignments = self.board_assignments
+        ids = [item.board_id for item in assignments]
+        if ids != sorted(ids, key=lambda item: list(NoticeBoardId).index(item)):
+            raise ValueError("notice board assignments must use canonical board order")
+        if len(set(ids)) != len(ids):
+            raise ValueError("notice distribution cannot assign a board more than once")
+        if self.mode == NoticeDistributionMode.NONE:
+            if assignments:
+                raise ValueError("no-distribution choice cannot select boards")
+        elif not assignments:
+            raise ValueError("notice distribution must select at least one board")
+        elif self.mode == NoticeDistributionMode.MIRROR:
+            if len({item.claim_bundle_id for item in assignments}) != 1:
+                raise ValueError("mirrored boards must use one identical claim bundle")
+        elif self.mode == NoticeDistributionMode.PER_BOARD:
+            if len(assignments) < 2 or len({item.claim_bundle_id for item in assignments}) == 1:
+                raise ValueError("per-board distribution requires distinct bundle assignments")
+        return self
+
+
+class StaffNoticeCheckOption(TypedModel):
+    id: str
+    kind: Literal["staff_notice_check"]
+    target_location_id: Literal["staff-room"]
+    interrupts_activity: "ActivityInterruptionContext | None" = None
+    reason: str
+    label: str = "Go check the staffroom noticeboard"
+    estimated_duration_seconds: Literal[0] = 0
+
+
+class NoticeBoardLocationFact(TypedModel):
+    board_id: Literal["staffroom-information-board"]
+    location_code: Literal["staff-room"]
 
 
 class DecisionOption(TypedModel):
@@ -2003,11 +2091,14 @@ class DecisionPacket(TypedModel):
     known_evidence: list[KnownEvidence] = Field(max_length=30)
     known_understanding: list[KnownUnderstanding] = Field(default_factory=list, max_length=30)
     notice_interpretations: NoticeInterpretationProjection = Field(default_factory=NoticeInterpretationProjection)
+    notice_observations: NoticeObservationProjection = Field(default_factory=NoticeObservationProjection)
+    known_notice_board_locations: list[NoticeBoardLocationFact] = Field(default_factory=list, max_length=1)
     staff_work_definitions: dict[StaffWorkName, StaffWorkDefinition] = Field(default_factory=dict)
     room_visit_requests: list[RoomVisitPrompt] = Field(default_factory=list, max_length=255)
     room_visit_access: list[RoomVisitAccessPrompt] = Field(default_factory=list, max_length=255)
     party_meal_invitations: list[PartyMealInvitationContext] = Field(default_factory=list, max_length=255)
     options: list[DecisionOption | PressureDeferralOption | MealSeatWaitOption | NoticeReadOption |
+                  NoticeDistributionOption | StaffNoticeCheckOption |
                   StaffWorkOption | StaffTaskOfferOption | RoomVisitResponseOption | RoomVisitAccessOption |
                   PartyMealProposalOption | PartyMealResponseOption | PartyMealCancellationOption |
                   ReceptionInquiryOption | ReceptionServiceWaitOption | StaffRoomOfferOption |
@@ -2255,6 +2346,22 @@ class DecisionPacket(TypedModel):
             if isinstance(option, NoticeReadOption):
                 if self.person.role != "guest" or option.interrupts_activity != expected_interruption:
                     raise ValueError("board reading is guest work and must preserve interruption context")
+                if self.contract_version >= 39 and option.posted_event_sequence is None:
+                    raise ValueError("v39 board-reading options must identify the exact posted notice")
+                continue
+            if isinstance(option, NoticeDistributionOption):
+                if (self.contract_version < 39 or self.person.role != "staff"
+                        or self.person.staff_profile is None
+                        or self.person.staff_profile.job_code != StaffJobName.HOTEL_MANAGER.value):
+                    raise ValueError("notice distribution requires a v39 Hotel Manager packet")
+                continue
+            if isinstance(option, StaffNoticeCheckOption):
+                if (self.contract_version < 39 or self.person.role != "staff"
+                        or option.interrupts_activity != expected_interruption
+                        or not any(fact.board_id == "staffroom-information-board"
+                                   and fact.location_code == "staff-room"
+                                   for fact in self.known_notice_board_locations)):
+                    raise ValueError("staff noticeboard check requires the known staffroom board fact")
                 continue
             if isinstance(option, ReceptionInquiryOption):
                 need = self.reception_inquiry_need

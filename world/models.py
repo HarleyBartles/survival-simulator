@@ -13,7 +13,7 @@ from world.codex import (ActivityKindName, ActivityStageName, ActivityStatusName
                          ReceptionServiceRequestStatusName,
                          StaffJobName, StaffScheduleName, StaffWorkName, StaffWorkStatusName,
                          StaffWorkOfferStatusName,
-                         STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS)
+                         STAFF_JOB_DEFINITIONS)
 from world.knowledge import EVIDENCE_KIND_CHOICES, EVIDENCE_SUBJECT_KIND_CHOICES
 from world.pressures import PRESSURE_DECIMAL_PLACES
 from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER
@@ -1173,6 +1173,37 @@ class NoticeExposureCandidate(models.Model):
         indexes = [models.Index(
             fields=["run", "recipient", "candidate_at"],
             name="notice_candidate_owner_time",
+        )]
+
+
+class NoticeBoardPost(models.Model):
+    """Audience-protected wording for one board selected by one manager request."""
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="notice_board_posts")
+    decision_request = models.ForeignKey(
+        DecisionRequest, on_delete=models.PROTECT, related_name="notice_board_posts",
+    )
+    source_report_event = models.ForeignKey(
+        WorldEvent, on_delete=models.PROTECT, related_name="notice_board_posts_from_report",
+    )
+    posted_event = models.OneToOneField(
+        WorldEvent, on_delete=models.PROTECT, related_name="notice_board_post_content",
+    )
+    board_id = models.CharField(max_length=80)
+    audience = models.CharField(max_length=16)
+    mode = models.CharField(max_length=16)
+    claim_bundle_id = models.CharField(max_length=80)
+    claim_ids = models.JSONField(default=list)
+    text = models.CharField(max_length=512)
+    phrase_ids = models.JSONField(default=list)
+    published_at = models.PositiveBigIntegerField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=["decision_request", "board_id"], name="notice_post_request_board_uq",
+        )]
+        indexes = [models.Index(
+            fields=["run", "board_id", "published_at", "id"], name="notice_post_board_time_idx",
         )]
 
 

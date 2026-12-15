@@ -14,7 +14,7 @@ from django.urls import reverse
 from world.codex import (ActivityEventName, ActivityKindName, ActivityName, ActivityStageName,
                          CONTRACT_ID, CONTRACT_VERSION,
                          ActivityWaitReasonName, MealRequestStatusName, MealServiceEventName, MealWindowName,
-                         MealSeatWaitOption, NoticeEventName, RoomVisitEventName, ScenarioEventName,
+                         NoticeEventName, RoomVisitEventName, ScenarioEventName,
                          StaffWorkEventName, StaffWorkName, NoticeIntentName)
 from world.communication import (NoticeGenerationAttempt, NoticeGenerationError,
                                  NoticeGenerationResult, NoticeInterpretationResult)
@@ -65,6 +65,8 @@ def guest_notice_read_fixture(*, seed, notice_text):
         )
     boundary = freeze_decisions(run, person_codes=[guest.code])
     decision = boundary.decisions.get(person=guest)
+    if notice is None:
+        return run, guest, None, decision, None, _snapshot(run), run.simulation_time
     read_option = next(option for option in decision.packet["options"]
                        if option["kind"] == "notice_read")
     decision.answer = {"option_id": read_option["id"]}
@@ -107,16 +109,16 @@ class NoticeInterpretationProjectionTests(TestCase):
                             uncertainty=0.2, board_id="reception-information-board",
                             notice_sequence=None, kind=NoticeEventName.READ.value, actors=None,
                             reader_code=None, failure=None, event_run=None):
+        payload = {"board_id": board_id,
+                   "reader_code": reader_code if reader_code is not None else person.code,
+                   "notice_event_sequence": (self.board.sequence if notice_sequence is None
+                                             else notice_sequence)}
+        if failure is not None:
+            payload["failure"] = failure
         event = WorldEvent.objects.create(
             run=event_run or self.run, sequence=sequence, simulation_time=learned_at,
             kind=kind, actors=actors if actors is not None else [person.code], location=self.reception,
-            payload={"board_id": board_id,
-                     "reader_code": reader_code if reader_code is not None else person.code,
-                     "notice_event_sequence": (self.board.sequence if notice_sequence is None
-                                               else notice_sequence),
-                     "text": text,
-                     "interpretation": {"best_understanding": understood, "uncertainty": uncertainty},
-                     "failure": failure},
+            payload=payload,
         )
         evidence = Evidence.objects.create(
             run=self.run, owner=person, subject_kind="event",
@@ -1101,7 +1103,9 @@ class HotelRunApiTests(TestCase):
         )
         read_event = run.events.get(kind=NoticeEventName.READ.value)
         self.assertEqual(read_event.payload["notice_event_sequence"], notice.sequence)
-        self.assertEqual(read_event.payload["text"], notice.payload["text"])
+        self.assertNotIn("text", read_event.payload)
+        self.assertNotIn("interpretation", read_event.payload)
+        self.assertNotIn("failure", read_event.payload)
         self.assertEqual(read_event.causal_event_sequence,
                          run.events.get(kind=ActivityEventName.COMPLETED.value,
                                         payload__activity_id=activity.pk).sequence)
@@ -1158,7 +1162,7 @@ class HotelRunApiTests(TestCase):
                                                  predicate="notice_interpretation").count(), 1)
 
     def test_completed_provider_work_is_reused_after_restart_before_apply(self):
-        run, guest, notice, _, _, result, _ = guest_notice_read_fixture(
+        run, guest, notice, decision, _, result, _ = guest_notice_read_fixture(
             seed=2290, notice_text="Breakfast is unavailable until further notice.",
         )
         run.refresh_from_db()
@@ -1190,40 +1194,49 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(evidence.value["best_understanding"],
                          "Breakfast is not currently available.")
 
-    def test_empty_board_read_is_recorded_without_interpretation_or_knowledge(self):
+    def test_empty_board_has_no_read_option_or_read_event(self):
         run, guest, notice, _, _, result, _ = guest_notice_read_fixture(seed=2282, notice_text=None)
         self.assertIsNone(notice)
 
-        with patch("world.services.advance_to_next_boundary", return_value=result), \
-                patch("world.services.interpret_notice") as interpret:
-            advance_run(run)
-
-        interpret.assert_not_called()
-        read_event = run.events.get(kind=NoticeEventName.READ.value)
-        self.assertIsNone(read_event.payload["notice_event_sequence"])
-        self.assertEqual(read_event.payload["text"], "")
-        self.assertIsNone(read_event.payload["interpretation"])
-        self.assertFalse(Evidence.objects.filter(run=run, owner=guest,
-                                                 predicate="notice_interpretation").exists())
         boundary = run.boundaries.order_by("-sequence").first()
         self.assertFalse(any(option["kind"] == "notice_read"
                              for option in boundary.decisions.get(person=guest).packet["options"]))
+        self.assertFalse(run.events.filter(kind=NoticeEventName.READ.value,
+                                           payload__reader_code=guest.code).exists())
+        self.assertFalse(Evidence.objects.filter(run=run, owner=guest,
+                                                 predicate="notice_interpretation").exists())
 
     def test_read_at_same_boundary_as_post_sees_pre_boundary_board_state(self):
-        run, _, _, _, _, result, _ = guest_notice_read_fixture(seed=2284, notice_text=None)
+        run, guest, notice, decision, _, result, _ = guest_notice_read_fixture(
+            seed=2284, notice_text="The frozen notice remains the selected source.",
+        )
+        later_notice = WorldEvent.objects.create(
+            run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
+            simulation_time=run.simulation_time,
+            kind=NoticeEventName.POSTED.value, actors=["staff-manager"],
+            location=run.locations.get(code="reception"),
+            payload={"board_id": "reception-information-board", "audience": "guests",
+                     "notice_id": "later-notice", "text": "A newer notice."},
+        )
         result["events"].append({
             "kind": StaffWorkEventName.COMPLETED.value,
             "time": result["simulation_time"], "person_id": "staff-manager",
             "task_id": "notice:simultaneous-post", "notice_result": {"text": "Breakfast is closed."},
         })
 
-        with patch("world.services.interpret_notice") as interpret:
+        with patch("world.services.interpret_notice", return_value=NoticeInterpretationResult(
+                best_understanding="The frozen notice remains the selected source.", uncertainty=0.1,
+                provider="fake", model="test", prompt="", fallback_reason="", attempts=())) as interpret:
             _prepare_completed_notice_interpretations(run, result)
 
-        interpret.assert_not_called()
+        breakfast_meaning = decision.packet["meal_service_windows"]["breakfast"]["meaning"]
+        interpret.assert_called_once_with(
+            "The frozen notice remains the selected source.", [breakfast_meaning],
+        )
         read = result["events"][0]["notice_read_result"]
-        self.assertIsNone(read["notice_event_sequence"])
-        self.assertEqual(read["text"], "")
+        self.assertEqual(read["notice_event_sequence"], notice.sequence)
+        self.assertEqual(read["text"], "The frozen notice remains the selected source.")
+        self.assertGreater(later_notice.sequence, notice.sequence)
 
     def test_reception_notice_read_activity_completes_in_the_real_engine(self):
         run, guest, _, _, activity, _, _ = guest_notice_read_fixture(
@@ -1372,10 +1385,9 @@ class HotelRunApiTests(TestCase):
 
         read_event = run.events.get(kind=NoticeEventName.READ.value)
         self.assertEqual(read_event.payload["notice_event_sequence"], notice.sequence)
-        self.assertEqual(read_event.payload["text"], notice.payload["text"])
-        self.assertIsNone(read_event.payload["interpretation"])
-        self.assertEqual(read_event.payload["failure"]["attempts"][0]["error_code"],
-                         "invalid_interpretation_json")
+        self.assertNotIn("text", read_event.payload)
+        self.assertNotIn("interpretation", read_event.payload)
+        self.assertNotIn("failure", read_event.payload)
         self.assertFalse(Evidence.objects.filter(run=run, owner=guest,
                                                  predicate="notice_interpretation").exists())
 

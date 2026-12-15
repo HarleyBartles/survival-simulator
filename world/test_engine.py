@@ -9,6 +9,7 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInter
                          MealServiceEventName, MealWindowName, PressureDeferralEventName, RoomVisitEventName,
                          StaffScheduleEventName, StaffScheduleName, StaffTaskOfferExpiryOutcomeName,
                          StaffWorkEventName, StaffWorkName, STAFF_SCHEDULE_DEFINITIONS,
+                         NoticeEventName,
                          MEAL_SERVICE_WINDOWS, ScenarioEventName, PressureName,
                          PRESSURE_DEFINITIONS, meal_seat_wait_seconds)
 from world.engine import NEED_RATES_PER_HOUR, advance_to_next_boundary
@@ -60,6 +61,61 @@ def staff_schedule_snapshot(now, schedule_codes, staff_tasks=None):
 
 
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_restaurant_board_attempt_event_precedes_wait_on_public_edge_both_directions(self):
+        for origin, destination in (("corridor-f0", "restaurant"),
+                                    ("restaurant", "corridor-f0")):
+            with self.subTest(origin=origin, destination=destination):
+                state = {
+                    "simulation_time": 100,
+                    "people": [{"id": "guest-1", "role": "guest", "location_id": origin,
+                                "traits": {"patience": 0.5},
+                                "needs": {"hunger": 0.5, "thirst": 0.2, "fatigue": 0.2,
+                                          "recreation": 0.2, "danger": 0.0}}],
+                    "locations": [{"id": code, "activities": [], "capacities": {}}
+                                  for code in ("corridor-f0", "restaurant")],
+                    "connections": [],
+                    "activities": [{
+                        "id": 81, "person_id": "guest-1", "activity_code": "read",
+                        "target_location_id": destination,
+                        "route": [{"from": origin, "to": destination, "seconds": 12}],
+                        "route_index": 0, "stage": "travel", "status": "running",
+                        "remaining_seconds": 12, "duration_seconds": 12,
+                        "created_sequence": 1,
+                    }],
+                }
+                result = advance_to_next_boundary(state)
+                attempt, = [event for event in result["events"]
+                            if event["kind"] == NoticeEventName.PASSAGE_ATTEMPTED.value]
+                self.assertEqual(attempt["time"], 100)
+                self.assertEqual(attempt["from_location_code"], origin)
+                self.assertEqual(attempt["to_location_code"], destination)
+                self.assertEqual(result["simulation_time"], 112)
+                self.assertLess(result["events"].index(attempt), next(
+                    index for index, event in enumerate(result["events"])
+                    if event.get("kind") == "person_arrived"))
+
+    def test_kitchen_edge_does_not_trigger_the_public_restaurant_board(self):
+        state = {
+            "simulation_time": 200,
+            "people": [{"id": "cook-1", "role": "staff", "location_id": "corridor-f0",
+                        "traits": {"patience": 0.5},
+                        "needs": {"hunger": 0.5, "thirst": 0.2, "fatigue": 0.2,
+                                  "recreation": 0.2, "danger": 0.0}}],
+            "locations": [{"id": code, "activities": [], "capacities": {}}
+                          for code in ("corridor-f0", "kitchen")],
+            "connections": [],
+            "activities": [{
+                "id": 82, "person_id": "cook-1", "activity_code": "read",
+                "target_location_id": "kitchen",
+                "route": [{"from": "corridor-f0", "to": "kitchen", "seconds": 12}],
+                "route_index": 0, "stage": "travel", "status": "running",
+                "remaining_seconds": 12, "duration_seconds": 12, "created_sequence": 1,
+            }],
+        }
+        result = advance_to_next_boundary(state)
+        self.assertFalse(any(event["kind"] == NoticeEventName.PASSAGE_ATTEMPTED.value
+                             for event in result["events"]))
+
     def test_pending_staff_room_offer_expires_at_its_persisted_deadline_without_owner_identity(self):
         state = {
             "simulation_time": 100,

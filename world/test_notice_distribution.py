@@ -1,0 +1,330 @@
+from django.db.models import Max
+from django.test import TestCase
+from unittest.mock import patch
+
+from world.codex import (NoticeAudience, NoticeBoardId, NoticeDistributionMode,
+                         NoticeEventName, NoticeDistributionOption,
+                         NoticeReadOption, ActivityEventName, ActivityName,
+                         ScenarioEventName)
+from world.communication import NoticeCompositionResult, NoticeInterpretationResult
+from world.knowledge import EvidencePredicate
+from world.models import (Activity, Boundary, DecisionRequest, Evidence,
+                          NoticeBoardPost, Person, WorldEvent)
+from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO,
+                            create_storm_hotel_run)
+from world.services import (_apply_boundary, _notice_observations_for_people,
+                            _record_typed_notice_observations, advance_run,
+                            _notice_interpretations_for_people, _snapshot,
+                            freeze_decisions)
+
+
+class ManagerNoticeDistributionTests(TestCase):
+    claims = {
+        "restaurant_meal_service_unavailable": True,
+        "head_chef_reported_food_shortage": True,
+        "reopening_time_unknown": True,
+    }
+
+    def _manager_report(self, run, manager):
+        sequence = run.events.aggregate(value=Max("sequence"))["value"] + 1
+        report = WorldEvent.objects.create(
+            run=run, sequence=sequence, simulation_time=run.simulation_time,
+            kind=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
+            actors=[manager.code], location=run.locations.get(code="restaurant"),
+            payload={"reporter_code": "staff-head-chef", "recipient_code": manager.code,
+                     "claims": self.claims},
+        )
+        Evidence.objects.create(
+            run=run, owner=manager, event=report, subject_kind="world",
+            subject_code="restaurant", predicate="restaurant_meal_service_report",
+            value=self.claims, kind="reported", source=report.kind,
+            learned_at=run.simulation_time, effective_at=run.simulation_time,
+        )
+        return report
+
+    def _choose_and_publish(self, run, manager, report, board_ids):
+        boundary = freeze_decisions(run, person_codes=[manager.code])
+        decision = boundary.decisions.get(person=manager)
+        options = [NoticeDistributionOption.model_validate(item)
+                   for item in decision.packet["options"]
+                   if item.get("kind") == "notice_distribution"]
+        selected = next(option for option in options
+                        if option.mode == (NoticeDistributionMode.PER_BOARD if len(board_ids) > 1
+                                           else NoticeDistributionMode.MIRROR)
+                        and [item.board_id.value for item in option.board_assignments] == board_ids)
+        decision.answer = {"option_id": selected.id}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        _apply_boundary(boundary.pk)
+
+        def compose(_mode, assignments, *, board_audiences=None, **_kwargs):
+            return {
+                board_id: NoticeCompositionResult(
+                    text=f"Approved notice for {board_id}.",
+                    phrase_ids=("status.breakfast_unavailable",),
+                    provider="fake", model="test", prompt="", fallback_reason="", attempts=(),
+                ) for board_id, _claim_ids in assignments
+            }
+
+        with patch("world.services.generate_notice_distribution", side_effect=compose):
+            advance_run(run)
+        return list(NoticeBoardPost.objects.filter(run=run).order_by("board_id"))
+
+    def test_manager_distribution_persists_exact_board_set_and_private_text(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=49001, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        manager = run.people.get(code="staff-manager")
+        guest = run.people.get(code="guest-001")
+        guest.location = run.locations.get(code="reception")
+        guest.hunger = 0.9
+        guest.save(update_fields=["location", "hunger"])
+        report = self._manager_report(run, manager)
+
+        posts = self._choose_and_publish(
+            run, manager, report,
+            [NoticeBoardId.RECEPTION.value, NoticeBoardId.STAFFROOM.value],
+        )
+
+        self.assertEqual({post.board_id for post in posts}, {
+            NoticeBoardId.RECEPTION.value, NoticeBoardId.STAFFROOM.value,
+        })
+        for post in posts:
+            with self.subTest(board=post.board_id):
+                self.assertEqual(post.source_report_event_id, report.pk)
+                self.assertEqual(post.audience, (
+                    NoticeAudience.STAFF.value if post.board_id == NoticeBoardId.STAFFROOM.value
+                    else NoticeAudience.PUBLIC.value
+                ))
+                self.assertEqual(post.posted_event.causal_event_sequence, report.sequence)
+                self.assertNotIn("text", post.posted_event.payload)
+                self.assertNotIn("phrase_ids", post.posted_event.payload)
+                self.assertIn("Approved notice", post.text)
+
+        reception_post = next(post for post in posts if post.board_id == NoticeBoardId.RECEPTION.value)
+        observation = Evidence.objects.get(
+            run=run, owner=guest, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(reception_post.pk),
+        )
+        projection = _notice_observations_for_people(run, [guest], run.simulation_time)[guest.code]
+        self.assertEqual(len(projection.items), 1)
+        self.assertEqual(projection.items[0].text, reception_post.text)
+        self.assertEqual(projection.items[0].observation_kind, "reception_presence")
+        self.assertNotIn("Approved notice", str(observation.value))
+        self.assertFalse(Evidence.objects.filter(
+            run=run, owner=guest, predicate="known_understanding",
+        ).exists())
+
+        current = run.boundaries.order_by("-sequence").first()
+        if current is not None and current.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+            current.status = Boundary.Status.STALE
+            current.save(update_fields=["status"])
+        boundary = freeze_decisions(run, person_codes=[guest.code])
+        guest_decision = boundary.decisions.get(person=guest)
+        read_option = next(NoticeReadOption.model_validate(item)
+                           for item in guest_decision.packet["options"]
+                           if item.get("kind") == "notice_read")
+        self.assertEqual(read_option.posted_event_sequence, reception_post.posted_event.sequence)
+        self.assertNotIn(reception_post.text, str(read_option.model_dump(mode="json")))
+
+    def test_failed_restaurant_entrance_attempt_still_observes_current_post(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=49004, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        manager = run.people.get(code="staff-manager")
+        guest = run.people.get(code="guest-001")
+        report = self._manager_report(run, manager)
+        posts = self._choose_and_publish(
+            run, manager, report, [NoticeBoardId.RESTAURANT_ENTRANCE.value],
+        )
+        post = posts[0]
+        first_sequence = run.events.aggregate(value=Max("sequence"))["value"] + 1
+        attempt = WorldEvent.objects.create(
+            run=run, sequence=first_sequence, simulation_time=run.simulation_time + 5,
+            kind=NoticeEventName.PASSAGE_ATTEMPTED.value, actors=[guest.code], location=None,
+            payload={"attempt_key": "activity-123:0:corridor-f0:restaurant",
+                     "from_location_code": "corridor-f0", "to_location_code": "restaurant"},
+        )
+        failure = WorldEvent.objects.create(
+            run=run, sequence=first_sequence + 1, simulation_time=run.simulation_time + 17,
+            kind=ActivityEventName.FAILED.value, actors=[guest.code],
+            location=run.locations.get(code="corridor-f0"),
+            payload={"activity_id": "activity-123", "reason_code": "route_interrupted"},
+        )
+
+        _record_typed_notice_observations(
+            run,
+            {"events": [
+                {"kind": NoticeEventName.PASSAGE_ATTEMPTED.value,
+                 "time": attempt.simulation_time, "person_id": guest.code,
+                 "attempt_key": attempt.payload["attempt_key"],
+                 "from_location_code": "corridor-f0", "to_location_code": "restaurant"},
+                {"kind": ActivityEventName.FAILED.value, "time": failure.simulation_time,
+                 "person_id": guest.code, "activity_id": "activity-123"},
+            ]},
+            [attempt, failure],
+            {NoticeBoardId.RESTAURANT_ENTRANCE: post},
+            [],
+        )
+
+        self.assertFalse(run.events.filter(kind="person_arrived", actors__contains=[guest.code],
+                                           location__code="restaurant").exists())
+        observation = Evidence.objects.get(
+            run=run, owner=guest, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(post.pk),
+        )
+        projection = _notice_observations_for_people(run, [guest], failure.simulation_time)[guest.code]
+        self.assertEqual(projection.items[0].observation_kind, "restaurant_passage_attempt")
+        self.assertEqual(projection.items[0].text, post.text)
+        self.assertEqual(observation.event.causal_event_sequence, attempt.sequence)
+        self.assertLess(attempt.simulation_time, failure.simulation_time)
+
+        replay_sequence = run.events.aggregate(value=Max("sequence"))["value"] + 1
+        replay = WorldEvent.objects.create(
+            run=run, sequence=replay_sequence, simulation_time=attempt.simulation_time,
+            kind=NoticeEventName.PASSAGE_ATTEMPTED.value, actors=[guest.code], location=None,
+            payload={**attempt.payload},
+        )
+        _record_typed_notice_observations(
+            run,
+            {"events": [{"kind": NoticeEventName.PASSAGE_ATTEMPTED.value,
+                         "time": replay.simulation_time, "person_id": guest.code,
+                         "attempt_key": replay.payload["attempt_key"]}]},
+            [replay], {NoticeBoardId.RESTAURANT_ENTRANCE.value: post}, [],
+        )
+        self.assertEqual(Evidence.objects.filter(
+            run=run, owner=guest, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(post.pk),
+        ).count(), 1)
+        self.assertEqual(WorldEvent.objects.filter(
+            run=run, kind=NoticeEventName.OBSERVED.value,
+            payload__semantic_operation_key=observation.event.payload["semantic_operation_key"],
+        ).count(), 1)
+
+    def test_typed_guest_read_persists_owner_observation_without_generic_event_text(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=49003, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        manager = run.people.get(code="staff-manager")
+        guest = run.people.get(code="guest-001")
+        guest.location = run.locations.get(code="reception")
+        guest.hunger = 0.9
+        guest.save(update_fields=["location", "hunger"])
+        report = self._manager_report(run, manager)
+        posts = self._choose_and_publish(run, manager, report, [NoticeBoardId.RECEPTION.value])
+        post = posts[0]
+        current = run.boundaries.order_by("-sequence").first()
+        if current is not None and current.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+            current.status = Boundary.Status.STALE
+            current.save(update_fields=["status"])
+
+        boundary = freeze_decisions(run, person_codes=[guest.code])
+        decision = boundary.decisions.get(person=guest)
+        option = next(NoticeReadOption.model_validate(item)
+                      for item in decision.packet["options"]
+                      if item.get("kind") == "notice_read")
+        self.assertEqual(option.posted_event_sequence, post.posted_event.sequence)
+        decision.answer = {"option_id": option.id}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        _apply_boundary(boundary.pk)
+        activity = Activity.objects.get(run=run, person=guest, activity_code=ActivityName.READ.value,
+                                        status=Activity.Status.RUNNING)
+
+        completed_at = run.simulation_time + 60
+        result = _snapshot(run)
+        for person_state in result["people"]:
+            if person_state["id"] == guest.code:
+                person_state["location_id"] = "reception"
+        activity_state = next(item for item in result["activities"] if item["id"] == activity.pk)
+        activity_state.update({"status": Activity.Status.COMPLETE, "stage": "service",
+                               "route_index": len(activity_state["route"]),
+                               "remaining_seconds": 0, "due_at": completed_at})
+        result.update({"simulation_time": completed_at,
+                       "events": [{"kind": ActivityEventName.COMPLETED.value,
+                                   "time": completed_at, "person_id": guest.code,
+                                   "activity_id": activity.pk, "activity_code": ActivityName.READ.value,
+                                   "location_id": "reception", "outcome": "read"}]})
+        interpretation = NoticeInterpretationResult(
+            best_understanding="The restaurant is not serving breakfast.", uncertainty=0.2,
+            provider="fake", model="test", prompt="", fallback_reason="", attempts=(),
+        )
+        with patch("world.services.advance_to_next_boundary", return_value=result), \
+                patch("world.services.interpret_notice", return_value=interpretation):
+            advance_run(run)
+
+        read_event = run.events.get(kind=NoticeEventName.READ.value, payload__reader_code=guest.code)
+        self.assertEqual(read_event.payload["notice_event_sequence"], post.posted_event.sequence)
+        self.assertFalse({"text", "interpretation", "failure"} & set(read_event.payload))
+        observation_evidence = Evidence.objects.get(
+            run=run, owner=guest, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(post.pk), event__causal_event_sequence=read_event.sequence,
+        )
+        projected = _notice_observations_for_people(run, [guest], completed_at)[guest.code]
+        self.assertEqual(projected.items[0].observation_kind, "explicit_guest_read")
+        self.assertEqual(projected.items[0].text, post.text)
+        self.assertNotIn(post.text, str(observation_evidence.value))
+        beliefs = _notice_interpretations_for_people(run, [guest], completed_at)[guest.code].beliefs
+        self.assertEqual(beliefs[0].notice_event_sequence, post.posted_event.sequence)
+        self.assertEqual(beliefs[0].best_understanding, "The restaurant is not serving breakfast.")
+
+    def test_staff_check_is_one_private_option_and_disappears_after_arrival_sighting(self):
+        run = create_storm_hotel_run(person_count=12, seed=49002, provider="scripted")
+        manager = run.people.get(code="staff-manager")
+        staff = run.people.exclude(pk=manager.pk).filter(role=Person.Role.STAFF).order_by("code").first()
+        staff.location = run.locations.get(code="corridor-f0")
+        staff.save(update_fields=["location"])
+        report = self._manager_report(run, manager)
+        posts = self._choose_and_publish(run, manager, report, [NoticeBoardId.STAFFROOM.value])
+        staff_post = posts[0]
+
+        current = run.boundaries.order_by("-sequence").first()
+        if current is not None and current.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+            current.status = Boundary.Status.STALE
+            current.save(update_fields=["status"])
+        boundary = freeze_decisions(run, person_codes=[staff.code])
+        decision = boundary.decisions.get(person=staff)
+        packet = decision.packet
+        self.assertEqual(packet["known_notice_board_locations"], [{
+            "board_id": NoticeBoardId.STAFFROOM.value, "location_code": "staff-room",
+        }])
+        self.assertNotIn(staff_post.text, str(packet))
+        checks = [item for item in packet["options"] if item.get("kind") == "staff_notice_check"]
+        self.assertEqual(len(checks), 1)
+        self.assertNotIn("post_id", checks[0])
+        self.assertNotIn("text", checks[0])
+
+        decision.answer = {"option_id": checks[0]["id"]}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        _apply_boundary(boundary.pk)
+        activity = staff.activities.filter(status="running").order_by("-id").first()
+        self.assertIsNotNone(activity)
+        staff_room = run.locations.get(code="staff-room")
+        arrival_sequence = run.events.aggregate(value=Max("sequence"))["value"] + 1
+        arrival = WorldEvent.objects.create(
+            run=run, sequence=arrival_sequence, simulation_time=run.simulation_time + 1,
+            kind="person_arrived", actors=[staff.code], location=staff_room,
+            payload={"activity_id": str(activity.pk)},
+        )
+        _record_typed_notice_observations(
+            run,
+            {"events": [{"kind": "person_arrived", "time": arrival.simulation_time,
+                         "person_id": staff.code, "location_id": "staff-room",
+                         "activity_id": str(activity.pk)}]},
+            [arrival], {}, [],
+        )
+
+        self.assertTrue(Evidence.objects.filter(
+            run=run, owner=staff, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(staff_post.pk),
+        ).exists())
+        next_boundary = run.boundaries.order_by("-sequence").first()
+        if next_boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+            next_boundary.status = Boundary.Status.STALE
+            next_boundary.save(update_fields=["status"])
+        next_boundary = freeze_decisions(run, person_codes=[staff.code])
+        self.assertIsNone(next_boundary)
