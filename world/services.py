@@ -5879,9 +5879,20 @@ def advance_run(run):
             current_run = Run.objects.select_for_update().get(pk=run.pk)
             if current_run.revision != source_revision:
                 raise DecisionError("stale_state", "The run changed while SimPy was advancing")
+            locations_by_code = {location.code: location for location in current_run.locations.all()}
+            created_notice_posts = _persist_manager_notice_distributions(
+                current_run, result.get("_manager_notice_distributions", []), locations_by_code,
+            )
+            _record_typed_notice_observations(
+                current_run, result, [], typed_notice_posts_before, created_notice_posts,
+            )
             pending_boundary = Boundary.objects.filter(run=current_run).exclude(
                 status__in=(Boundary.Status.APPLIED, Boundary.Status.STALE),
             ).exists()
+            updates = []
+            if created_notice_posts:
+                current_run.revision += 1
+                updates.append("revision")
             if not pending_boundary:
                 for proposal in StaffRoomCoallocationRequest.objects.select_for_update().filter(
                         run=current_run, status=StaffRoomCoallocationRequest.Status.PENDING,
@@ -5900,10 +5911,11 @@ def advance_run(run):
                         current_run.simulation_time,
                     )
                 current_run.status = Run.Status.COMPLETE
-                updates = ["status"]
+                updates.append("status")
                 if current_run.observation_boundary_pending_at == current_run.simulation_time:
                     current_run.observation_boundary_pending_at = None
                     updates.append("observation_boundary_pending_at")
+            if updates:
                 current_run.save(update_fields=updates)
         return {"simulation_time": run.simulation_time, "event_count": 0, "no_future_work": True}
     with transaction.atomic():

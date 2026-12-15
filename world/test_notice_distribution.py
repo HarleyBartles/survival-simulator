@@ -128,6 +128,66 @@ class ManagerNoticeDistributionTests(TestCase):
         self.assertEqual(read_option.posted_event_sequence, reception_post.posted_event.sequence)
         self.assertNotIn(reception_post.text, str(read_option.model_dump(mode="json")))
 
+    def test_manager_distribution_persists_when_advance_has_no_future_work(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=49006, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        manager = run.people.get(code="staff-manager")
+        guest = run.people.get(code="guest-001")
+        guest.location = run.locations.get(code="reception")
+        guest.save(update_fields=["location"])
+        report = self._manager_report(run, manager)
+
+        boundary = freeze_decisions(run, person_codes=[manager.code])
+        decision = boundary.decisions.get(person=manager)
+        option = next(
+            NoticeDistributionOption.model_validate(item)
+            for item in decision.packet["options"]
+            if item.get("kind") == "notice_distribution"
+            and len(item.get("board_assignments", [])) == 1
+            and item["board_assignments"][0]["board_id"] == NoticeBoardId.RECEPTION.value
+        )
+        decision.answer = {"option_id": option.id}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        _apply_boundary(boundary.pk)
+
+        def compose(_mode, assignments, *, board_audiences=None, **_kwargs):
+            return {
+                board_id: NoticeCompositionResult(
+                    text="Breakfast service is unavailable.",
+                    phrase_ids=("status.breakfast_unavailable",),
+                    provider="fake", model="test", prompt="", fallback_reason="", attempts=(),
+                ) for board_id, _claim_ids in assignments
+            }
+
+        no_future_result = {
+            "simulation_time": run.simulation_time,
+            "events": [],
+            "no_future_work": True,
+        }
+        with patch("world.services.advance_to_next_boundary", return_value=no_future_result), \
+                patch("world.services.generate_notice_distribution", side_effect=compose):
+            result = advance_run(run)
+
+        run.refresh_from_db()
+        post = NoticeBoardPost.objects.get(run=run, decision_request=decision,
+                                           board_id=NoticeBoardId.RECEPTION.value)
+        self.assertEqual(result["no_future_work"], True)
+        self.assertEqual(run.status, run.Status.COMPLETE)
+        self.assertEqual(post.source_report_event_id, report.pk)
+        self.assertEqual(post.text, "Breakfast service is unavailable.")
+        self.assertTrue(run.events.filter(
+            pk=post.posted_event_id, kind=NoticeEventName.BOARD_POSTED.value,
+        ).exists())
+        observation = Evidence.objects.get(
+            run=run, owner=guest, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(post.pk),
+        )
+        self.assertEqual(observation.event.kind, NoticeEventName.OBSERVED.value)
+        self.assertEqual(observation.event.causal_event_sequence, post.posted_event.sequence)
+
     def test_failed_restaurant_entrance_attempt_still_observes_current_post(self):
         run = create_storm_hotel_run(
             person_count=12, seed=49004, provider="scripted",
