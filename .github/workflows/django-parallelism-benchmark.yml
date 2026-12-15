@@ -6,24 +6,26 @@ on:
       - main
     types:
       - labeled
+      - synchronize
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
-  group: django-parallelism-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
+  group: django-parallelism-${{ github.event.pull_request.number }}
   cancel-in-progress: false
 
 jobs:
   benchmark:
     name: Django benchmark (${{ matrix.workers }})
-    if: ${{ github.event.label.name == 'django-benchmark-compare' || github.event.label.name == 'django-benchmark-diagnose-serial' }}
+    if: ${{ (github.event.action == 'labeled' && (github.event.label.name == 'django-benchmark-compare' || github.event.label.name == 'django-benchmark-diagnose-serial')) || (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'django-benchmark-compare')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        workers: ${{ github.event.label.name == 'django-benchmark-diagnose-serial' && fromJSON('["serial"]') || fromJSON('["serial", "2", "4"]') }}
+        workers: ${{ github.event.action == 'labeled' && github.event.label.name == 'django-benchmark-diagnose-serial' && fromJSON('["serial"]') || fromJSON('["serial", "2", "4"]') }}
     services:
       mysql:
         image: mysql:8.4
@@ -48,7 +50,7 @@ jobs:
       DJANGO_DEBUG: "false"
       BENCHMARK_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
       BENCHMARK_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-      BENCHMARK_LABEL: ${{ github.event.label.name }}
+      BENCHMARK_LABEL: ${{ github.event.action == 'synchronize' && 'django-benchmark-compare' || github.event.label.name }}
     steps:
       - name: Check out exact pull request head
         uses: actions/checkout@v7
@@ -94,7 +96,7 @@ jobs:
   repeat-fastest:
     name: Repeat faster parallel arm
     needs: benchmark
-    if: ${{ needs.benchmark.result == 'success' && github.event.label.name == 'django-benchmark-compare' }}
+    if: ${{ needs.benchmark.result == 'success' && ((github.event.action == 'labeled' && github.event.label.name == 'django-benchmark-compare') || (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'django-benchmark-compare'))) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     services:
@@ -154,12 +156,50 @@ jobs:
           path: compare-results
           merge-multiple: false
 
+      - name: Verify PR head and base before repeat
+        uses: actions/github-script@v7
+        env:
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        with:
+          script: |
+            const { data: pullRequest } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.issue.number,
+            });
+            if (pullRequest.head.sha !== process.env.EXPECTED_HEAD_SHA ||
+                pullRequest.base.sha !== process.env.EXPECTED_BASE_SHA) {
+              core.setFailed("PR head or base advanced during comparison; synchronize will start a fresh comparison.");
+              return;
+            }
+            core.exportVariable("BENCHMARK_CURRENT_PR_HEAD_SHA", pullRequest.head.sha);
+            core.exportVariable("BENCHMARK_CURRENT_PR_BASE_SHA", pullRequest.base.sha);
+
       - name: Run repeat of faster parallel setting
         run: >-
           python tools/benchmark_django_parallelism.py
           --workers auto
           --phase "$BENCHMARK_LABEL"
           --results-dir benchmark-results/repeat
+
+      - name: Verify PR head and base stayed fixed during repeat
+        if: always()
+        uses: actions/github-script@v7
+        env:
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        with:
+          script: |
+            const { data: pullRequest } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.issue.number,
+            });
+            if (pullRequest.head.sha !== process.env.EXPECTED_HEAD_SHA ||
+                pullRequest.base.sha !== process.env.EXPECTED_BASE_SHA) {
+              core.setFailed("PR head or base advanced during repeat; the result is not comparable. synchronize starts a fresh comparison.");
+            }
 
       - name: Upload repeat evidence
         if: always()

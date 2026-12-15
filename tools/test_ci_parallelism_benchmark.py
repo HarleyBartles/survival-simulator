@@ -7,6 +7,7 @@ from tools.benchmark_django_parallelism import (
     OutputSummary,
     build_test_command,
     comparison_results,
+    repeat_test_count_error,
 )
 
 
@@ -72,6 +73,8 @@ class RepeatSelectionTests(unittest.TestCase):
             "pr_head_sha": source_sha,
             "pr_base_sha": "base-123",
             "runner_label": "ubuntu-26.04",
+            "runner_os_image": "Ubuntu 26.04; image=ubuntu26; version=20261201.1",
+            "python_version": "3.13.11",
             "mysql_version": "8.4.4",
             "test_count": test_count,
             "exit_code": exit_code,
@@ -109,6 +112,61 @@ class RepeatSelectionTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "disagree on source_sha"):
                 comparison_results(directory)
+
+    def test_repeat_selection_rejects_base_and_runtime_metadata_mismatches(self):
+        for field_name in ("pr_base_sha", "runner_os_image", "python_version"):
+            with (
+                self.subTest(field=field_name),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                directory = Path(temporary)
+                results = [
+                    self.result("serial", 400),
+                    self.result("2", 280),
+                    self.result("4", 300),
+                ]
+                results[2][field_name] = "different-value"
+                self.write_summaries(directory, results)
+                with self.assertRaisesRegex(ValueError, f"disagree on {field_name}"):
+                    comparison_results(directory)
+
+    def test_repeat_selection_rejects_current_environment_mismatches(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            baseline = self.result("4", 300)
+            self.write_summaries(
+                directory,
+                [
+                    self.result("serial", 400),
+                    self.result("2", 280),
+                    baseline,
+                ],
+            )
+            for field_name in (
+                "source_sha",
+                "pr_head_sha",
+                "pr_base_sha",
+                "runner_label",
+                "runner_os_image",
+                "python_version",
+                "mysql_version",
+            ):
+                with self.subTest(field=field_name):
+                    actual_value = "different-value"
+                    if field_name in {"source_sha", "pr_head_sha"}:
+                        actual_value = "head-xyz"
+                    with self.assertRaisesRegex(
+                        ValueError,
+                        f"repeat environment disagrees with comparison on {field_name}",
+                    ):
+                        comparison_results(directory, {field_name: actual_value})
+
+    def test_repeat_test_count_mismatch_is_not_comparable(self):
+        self.assertEqual(
+            repeat_test_count_error(695, 694),
+            "repeat test count 694 does not match comparison count 695",
+        )
+        self.assertIsNone(repeat_test_count_error(695, 695))
 
     def test_repeat_selection_rejects_failed_comparison(self):
         with tempfile.TemporaryDirectory() as temporary:

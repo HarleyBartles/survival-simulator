@@ -113,7 +113,9 @@ def operating_system() -> str:
     return platform.platform()
 
 
-def comparison_results(results_dir: Path) -> list[dict[str, object]]:
+def comparison_results(
+    results_dir: Path, current_environment: dict[str, object] | None = None
+) -> list[dict[str, object]]:
     summaries = sorted(results_dir.rglob("summary.json"))
     if len(summaries) != 3:
         raise ValueError(f"expected three comparison summaries, found {len(summaries)}")
@@ -137,6 +139,8 @@ def comparison_results(results_dir: Path) -> list[dict[str, object]]:
         "pr_head_sha",
         "pr_base_sha",
         "runner_label",
+        "runner_os_image",
+        "python_version",
         "mysql_version",
         "test_count",
     ):
@@ -145,6 +149,12 @@ def comparison_results(results_dir: Path) -> list[dict[str, object]]:
     expected_sha = os.environ.get("BENCHMARK_SOURCE_SHA")
     if expected_sha and results[0]["source_sha"] != expected_sha:
         raise ValueError("comparison summaries do not match the current PR head SHA")
+    if current_environment:
+        for field_name, actual_value in current_environment.items():
+            if results[0].get(field_name) != actual_value:
+                raise ValueError(
+                    f"repeat environment disagrees with comparison on {field_name}"
+                )
 
     parallel = [
         result for result in results if result["workers_requested"] in {"2", "4"}
@@ -152,20 +162,17 @@ def comparison_results(results_dir: Path) -> list[dict[str, object]]:
     return sorted(parallel, key=lambda result: float(result["wall_seconds"]))
 
 
+def repeat_test_count_error(expected: object, actual: object) -> str | None:
+    if type(expected) is not int or type(actual) is not int or expected != actual:
+        return (
+            f"repeat test count {actual!r} does not match comparison count {expected!r}"
+        )
+    return None
+
+
 def run_benchmark(workers: str, phase: str, results_dir: Path) -> int:
     results_dir.mkdir(parents=True, exist_ok=True)
     repeat_selection = None
-    if workers == "auto":
-        compare_dir = Path(os.environ["BENCHMARK_COMPARE_RESULTS_DIR"])
-        selected = comparison_results(compare_dir)[0]
-        workers = str(selected["workers_requested"])
-        repeat_selection = {
-            "selected_workers": workers,
-            "selected_wall_seconds": selected["wall_seconds"],
-            "compared_source_sha": selected["source_sha"],
-            "compared_test_count": selected["test_count"],
-        }
-    command = build_test_command(workers)
     actual_sha = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], text=True
     ).strip()
@@ -178,6 +185,39 @@ def run_benchmark(workers: str, phase: str, results_dir: Path) -> int:
     version = mysql_version()
     if not version.startswith("8.4"):
         raise RuntimeError(f"expected MySQL 8.4, found {version}")
+    runner_os_image = operating_system()
+    python_version = platform.python_version()
+
+    if workers == "auto":
+        compare_dir = Path(os.environ["BENCHMARK_COMPARE_RESULTS_DIR"])
+        current_head_sha = os.environ.get("BENCHMARK_CURRENT_PR_HEAD_SHA")
+        current_base_sha = os.environ.get("BENCHMARK_CURRENT_PR_BASE_SHA")
+        if current_head_sha != expected_sha:
+            raise RuntimeError(
+                "current PR head differs from the comparison event; rerun comparison"
+            )
+        if current_base_sha != os.environ.get("BENCHMARK_BASE_SHA"):
+            raise RuntimeError(
+                "current PR base differs from the comparison event; rerun comparison"
+            )
+        current_environment = {
+            "source_sha": actual_sha,
+            "pr_head_sha": current_head_sha,
+            "pr_base_sha": current_base_sha,
+            "runner_label": "ubuntu-26.04",
+            "runner_os_image": runner_os_image,
+            "python_version": python_version,
+            "mysql_version": version,
+        }
+        selected = comparison_results(compare_dir, current_environment)[0]
+        workers = str(selected["workers_requested"])
+        repeat_selection = {
+            "selected_workers": workers,
+            "selected_wall_seconds": selected["wall_seconds"],
+            "compared_source_sha": selected["source_sha"],
+            "compared_test_count": selected["test_count"],
+        }
+    command = build_test_command(workers)
 
     metadata = {
         "phase": phase,
@@ -186,8 +226,8 @@ def run_benchmark(workers: str, phase: str, results_dir: Path) -> int:
         "pr_head_sha": expected_sha,
         "pr_base_sha": os.environ.get("BENCHMARK_BASE_SHA"),
         "runner_label": "ubuntu-26.04",
-        "runner_os_image": operating_system(),
-        "python_version": platform.python_version(),
+        "runner_os_image": runner_os_image,
+        "python_version": python_version,
         "mysql_version": version,
         "command": command,
         "started_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -220,11 +260,19 @@ def run_benchmark(workers: str, phase: str, results_dir: Path) -> int:
         exit_code = process.wait()
     wall_seconds = round(time.monotonic() - started, 3)
 
+    repeat_error = None
+    if repeat_selection:
+        repeat_error = repeat_test_count_error(
+            repeat_selection["compared_test_count"], summary.test_count
+        )
+
     result = {
         **metadata,
         "finished_at_utc": datetime.now(timezone.utc).isoformat(),
         "wall_seconds": wall_seconds,
         "exit_code": exit_code,
+        "repeat_comparable": None if repeat_selection is None else repeat_error is None,
+        "repeat_comparison_error": repeat_error,
         **summary.to_dict(),
     }
     summary_path = results_dir / "summary.json"
@@ -233,7 +281,7 @@ def run_benchmark(workers: str, phase: str, results_dir: Path) -> int:
     )
     write_step_summary(result)
     print(f"Benchmark summary: {json.dumps(result, sort_keys=True)}", flush=True)
-    return exit_code
+    return 1 if repeat_error else exit_code
 
 
 def write_step_summary(result: dict[str, object]) -> None:
@@ -261,6 +309,8 @@ def write_step_summary(result: dict[str, object]) -> None:
         ("DB setup timing source", result["database_setup_timing_source"]),
         ("Test command wall seconds", result["wall_seconds"]),
         ("Exit code", result["exit_code"]),
+        ("Repeat comparable", result["repeat_comparable"]),
+        ("Repeat comparison validation", result["repeat_comparison_error"]),
     ]
     lines = [
         "## Django parallelism benchmark",
