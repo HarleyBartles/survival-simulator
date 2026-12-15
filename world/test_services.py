@@ -2661,14 +2661,14 @@ class StaffWorkOpportunityTests(TestCase):
             worker.known_location_codes = sorted(set(worker.known_location_codes) | {room.code for room in rooms})
             worker.save(update_fields=["known_location_codes"])
         tasks = [StaffTask.objects.create(
-            # Deliberately reverse task-code order against target order so the
-            # stable target-first selector is observably different from either
-            # task-code or insertion-order selection.
-            run=run, code=f"room-cleaning:shared-{len(rooms) - index + 1}",
+            # Both task-code and insertion order are deliberately opposite
+            # target order, so only target-first selection produces the expected
+            # first assignment.
+            run=run, code=f"room-cleaning:shared-{index}",
             template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
             status=StaffTask.Status.AVAILABLE, target=room,
             available_at=run.simulation_time, expires_at=run.simulation_time + 3_600,
-        ) for index, room in enumerate(rooms, start=1)]
+        ) for index, room in enumerate(reversed(rooms), start=1)]
         expected_tasks = sorted(tasks, key=lambda task: (task.target.code, task.code))
 
         boundary = freeze_decisions(run, person_codes=[first_worker.code, second_worker.code])
