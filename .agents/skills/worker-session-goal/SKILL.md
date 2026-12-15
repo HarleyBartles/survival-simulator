@@ -1,0 +1,36 @@
+---
+name: worker-session-goal
+description: Use when carrying out an assigned Survival Simulator goal across a worktree, validation, review, and handoff.
+---
+
+# Worker session goal
+
+Use this skill when you own an assigned task in a parallel Survival Simulator session. The manager assigns and integrates work; you own your goal, branch/worktree, validation, review cycle, and handoff.
+
+## Establish the real goal
+
+In your own thread, call `goals__get_goal` and inspect the exact objective/status. If there is no unfinished goal and the assignment is explicitly authorized by the user/system, call `goals__create_goal` with one achievable deliverable and a measurable success/stop condition. A manager's message is sufficient only when it carries that already-authorized assignment. Report the successful tool result before saying the goal is set, then mirror it on your owner card with the next checkpoint, dependency and resource state.
+
+If a goal exists, do not create a second goal or change its status just to make room. Continue the existing goal through its real success or blocker-handoff outcome. Use `goals__update_goal(status="complete")` only when the stated handoff is achieved. Use `blocked` only under the goal tool's current criteria, after checking whether a supported recovery operation exists. Under the current tool rule, that means the same blocker has recurred for at least three consecutive goal turns, counting the original/user-triggered and automatic turns, and no meaningful progress remains. Do not block for a review in progress, ordinary review findings, or fixes that belong to the same goal.
+
+## Work and review in the same goal
+
+For a JIT, source change, or PR, own a fresh independent read-only subagent review of the exact plan or final source/PR head in your own session. Freeze and record the exact base/head/diff and scope before review. Keep the snapshot unchanged while the reviewer reads it.
+
+If the reviewer finds actionable issues, fix them in your owned branch, run relevant validation, freeze the corrected exact head, and dispatch a fresh independent review. Repeat until the exact final head passes with no actionable findings. Keep the same goal active through this cycle. A running review, ordinary findings, or a pending repeat review are expected work, not blockers or reasons to assign a peer session. Never ask another session to review or fix routine work.
+
+If an external dependency genuinely prevents progress, do any safe authorized independent work that remains useful. When none remains, provide a precise blocker handoff: missing artifact/decision, responsible owner, clearing event, last verified checkpoint, exact branch/artifact state, and resource custody. Do not poll or sleep-loop.
+
+## Keep the owner card and resources true
+
+Use the stable card path `roadmap-coordination/sessions/session-N.md` for Session N, regardless of the roadmap stage assigned. Keep prior stage work as chronological sections within that card; do not rename the active card when the session changes stages.
+
+Update your own card at meaningful goal, branch/head/base, PR, evidence, blocker, next-action, or resource changes. Record exact branch/worktree/base, goal status, PR/review/check state, latest evidence, active resources, next action and cleanup trigger. Update `resources.md` as required for shared leases. Do not use the owner card as a transcript and do not claim goal creation from a heading or chat acknowledgement.
+
+Before using a shared model, database, port, run, or container, check ownership and follow the assigned JIT/runbook. Preserve exact run identities and data through the stated handoff trigger. Only clean the exact authorized resource after its evidence trigger.
+
+## Close the handoff
+
+Report the exact artifact and source pin or base/head, hash, owner-owned review result, validation/evidence, limitations, remaining dependency, and resource state to the manager. Complete the goal at its stated handoff, including a precise blocker handoff when that is the authorized outcome. Do not claim unfinished implementation is complete. The manager verifies the handoff and decides PR queue admission/merge.
+
+For assignment, dashboard reconciliation, shared records, and integration order, see the [manager loop skill](../manager-loop/SKILL.md) and the [coordination guide](../../coordination/README.md).

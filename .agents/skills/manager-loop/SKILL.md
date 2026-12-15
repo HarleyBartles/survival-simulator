@@ -1,0 +1,42 @@
+---
+name: manager-loop
+description: Use when coordinating Survival Simulator sessions, shared roadmap state, dashboard assignments, resources, or pull request integration.
+---
+
+# Manager loop
+
+Use this skill when managing parallel Survival Simulator sessions. The manager coordinates shared status and integration; each session owner controls their own goal and worktree.
+
+## Check current state
+
+At meaningful checkpoints, inspect the current `origin/main` roadmap and feature map, the shared roster and resources, each current owner card, actual goal-tool results reported by the owner, live thread/model status, branch/worktree and PR state, and active resource custody. A thread marked active is not proof of an active goal. If shared records disagree with live state, reconcile them before consequential action.
+
+Refresh the dedicated main checkout with `git fetch origin main` before reviewing the dashboard or admitting a PR. Do not switch, reset, or clean another owner's worktree.
+
+## Assign and unblock work
+
+Only send a new bounded assignment when explicit user/system authorization exists. First confirm the owner has no unfinished goal, or that the existing goal has genuinely completed. Set a concrete deliverable, success condition, stop condition, next checkpoint, dependency owner/clearing event, file boundaries, and resource limits. Prefer an achievable handoff that the owner can finish and independently verify.
+
+The owner creates the actual goal in their own thread. Ask them to call `goals__get_goal`, then `goals__create_goal` if no unfinished goal exists, and report the successful result. Verify that tool result and the owner-card mirror. If no useful authorized work is ready, leave the session idle without a goal.
+
+If the goal tool refuses a new goal, keep the exact objective/status/error and recovery options on the manager record. The owner continues only already-authorized work. Check current tool recovery capabilities for blocked goals. Use a supported manager-side recovery operation if available; otherwise tell the user which session needs its goal cleared or resumed. After recovery, send the authorized replacement assignment and verify the owner creates the new goal. Do not create a false completion or blocker to make room for another goal.
+
+## Keep the dashboard current
+
+The dashboard's session assignments come from the work-slice register in `docs/v2/roadmap.md`, not from live goal-tool or GitHub queries. Its 30-second page refresh only rereads rendered data. It does not fetch `origin/main` or synchronize the register.
+
+At each manager checkpoint, compare the register against every rostered session's actual goal-tool status, owner card, live work, and PR. Add or update the current row when a session is assigned, its goal or scope changes, a handoff occurs, it becomes blocked or idle, or its PR opens, changes state, merges, or closes. Include the stable slice ID, stage, current goal/status, assigned session and owner card, exact evidence or PR reference, blocker/clearing event, and UTC verification time. Retain completed rows as history, but never leave completed or superseded work presented as current. For an idle session represented by a current row, set goal status `idle`, keep the session and owner card, and state that no active goal exists. Use `unassigned` for ownerless work. The Sessions view renders idle rows under their owner; its no-slice message means assignment is unverified, not proof of idle. Do not infer current work from a card heading or stale PR field.
+
+After every merge, fetch and fast-forward main, reconcile the work-slice register and affected roadmap, feature-map and resource records, then verify the rendered dashboard shows the merge SHA and expected session assignments. At other meaningful checkpoints, open the Sessions view and verify that active goals appear under the right rostered owner, idle rows appear as idle, and no completed goal is presented as current. If an active goal is missing from the dashboard, update the register through the normal reviewed main workflow.
+
+The manager owns this reconciliation. Owners keep their own cards current and report tool results; the manager does not hand-edit owner cards to simulate activity.
+
+## Groom the next queue
+
+While sessions make progress, use manager downtime to inspect the roadmap and completed handoffs for dependency-ready follow-up work. Keep an achievable next slice identified for each session when the product has useful authorized work, and clarify dependency or product decisions early. Write only a bounded candidate or working proposal until it is explicitly authorized; do not turn backlog grooming into an unassigned implementation or keep sessions busy with low-value tasks. Check the session capacity and file/resource boundaries before routing the next goal.
+
+## Integrate changes
+
+Keep shared ownership explicit and PR integration serialized. Admit one exact-head-reviewed PR at a time. Verify the owner-owned fresh GPT-6 Luna/medium subagent review, validation, required checks, and resource state. Mark ready only with owner confirmation, then merge, fetch, fast-forward main, reconcile shared status/dashboard, and notify only affected owners. Do not claim roadmap completion from a draft PR or owner-card statement alone.
+
+For each owner goal's independent review cycle and blocker handoff rules, see the [worker session goal skill](../worker-session-goal/SKILL.md). For shared conventions and record locations, see the [coordination guide](../../coordination/README.md).

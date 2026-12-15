@@ -296,14 +296,25 @@ def render_dashboard(view="stages"):
         goal = item["current goal"] or "No current session goal"
         stage_label = ("Cross-stage" if item["stage"].casefold() == "cross-stage"
                        else f"Stage {item['stage']}")
-        assignment_label = ("Current session" if item["goal status"] in {"assigned", "active", "blocked"}
-                            else "Session at handoff")
-        current_goal_badge = (
-            f'<span class="badge goal-{item["goal status"]}" '
-            f'aria-label="Current goal is {escape(item["goal status"])}">'
-            f'{escape(item["goal status"])} goal</span>'
-            if item["goal status"] in {"active", "blocked"} else ""
+        assignment_label = (
+            "Current session" if item["goal status"] in {"active", "blocked"}
+            else "Pending goal receipt" if item["goal status"] == "assigned"
+            else "Session state" if item["goal status"] == "idle"
+            else "Session at handoff"
         )
+        if item["goal status"] == "idle":
+            current_goal_badge = (
+                '<span class="badge goal-idle" aria-label="Session is idle with no active goal">'
+                'idle session</span>'
+            )
+        elif item["goal status"] in {"assigned", "active", "blocked"}:
+            current_goal_badge = (
+                f'<span class="badge goal-{item["goal status"]}" '
+                f'aria-label="Current goal is {escape(item["goal status"])}">'
+                f'{escape(item["goal status"])} goal</span>'
+            )
+        else:
+            current_goal_badge = ""
         blocker = (f'<p class="blocker"><strong>Blocker / clears when:</strong> '
                    f'{escape(item["blocker / clears when"])}</p>'
                    if item["blocker / clears when"] else "")
@@ -382,7 +393,7 @@ def render_dashboard(view="stages"):
             if item["goal status"] == "unassigned":
                 unassigned_goals.append(item)
                 continue
-            if item["goal status"] not in {"assigned", "active", "blocked"}:
+            if item["goal status"] not in {"assigned", "active", "blocked", "idle"}:
                 continue
             session_name = item["assigned session"] or ""
             if session_name == "Session Manager":
@@ -436,7 +447,7 @@ def render_dashboard(view="stages"):
         for session_name, assigned in sorted(unrostered_goals.items()):
             session_html += (
                 f'<article class="session-card"><h3>{escape(session_name)}</h3>'
-                '<p class="unknown">Assigned, active or blocked work is not in the current roster; verify the owner mapping.</p>'
+                '<p class="unknown">Assigned, active, blocked or idle work is not in the current roster; verify the owner mapping.</p>'
                 f'<div class="slice-list">{"".join(slice_card(item) for item in assigned)}</div></article>'
             )
         for session_name, mismatches in sorted(owner_card_mismatches.items()):
@@ -448,11 +459,11 @@ def render_dashboard(view="stages"):
             )
             session_html += (
                 '<article class="session-card"><div class="session-head">'
-                '<h3>Owner-card mismatches</h3><small>Active goals are withheld from the session card until the roadmap and roster agree.</small></div>'
+                '<h3>Owner-card mismatches</h3><small>Current goals are withheld from the session card until the roadmap and roster agree.</small></div>'
                 f'<div class="slice-list">{mismatch_cards}</div></article>'
             )
         if not session_html:
-            session_html = '<p class="unknown">No assigned, active or blocked goals are recorded for the rostered sessions.</p>'
+            session_html = '<p class="unknown">No assigned, active, blocked or idle goals are recorded for the rostered sessions.</p>'
     cross_stage_html = ("".join(slice_card(item) for item in cross_stage_slices)
                         if cross_stage_slices else
                         '<p class="unknown">No cross-stage work slices are recorded.</p>')
@@ -532,8 +543,10 @@ def render_dashboard(view="stages"):
     .badge.todo,.badge.pending {{ background:#f4f0e5; color:#796018; }}
     .badge.future {{ background:#f0ebf6; color:#685085; }}
     .badge.blocked {{ background:#fae9e8; color:#8a3030; }}
+    .badge.goal-assigned {{ background:#f4f0e5; color:#796018; }}
     .badge.goal-active {{ background:#d9ecf7; color:#124f73; }}
     .badge.goal-blocked {{ background:#f6dedd; color:#782424; }}
+    .badge.goal-idle {{ background:#edf1f4; color:#586773; }}
     .badge.handed-off {{ background:#eeeafa; color:#5b4b83; }}
     .badge.merged {{ background:#e4f4ed; color:#176849; }}
     .badge.unknown {{ background:#edf1f4; color:#586773; }}
@@ -573,7 +586,7 @@ def render_dashboard(view="stages"):
     <p>{roadmap_link}</p>
   </section>
   <section id="panel-sessions" class="panel" aria-labelledby="tab-sessions" {'hidden' if view != "sessions" else ""}>
-    <div class="panel-head"><h2>Session assignments</h2><p>Only assigned, active or blocked goals are grouped under current sessions. Historical handoffs remain in the stage view.</p></div>
+    <div class="panel-head"><h2>Session assignments</h2><p>Assigned, active, blocked and explicitly idle goals are grouped under current sessions. Historical handoffs remain in the stage view.</p></div>
     <p class="note">Evidence and verification times are recorded owner claims unless explicitly marked as live-verified. Check the linked source before acting; card edit time is not live activity.</p>
     <div class="session-grid">{session_html}</div>
     <p class="note">Shared coordination board: {escape(str(COORDINATION))}</p>
