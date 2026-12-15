@@ -46,7 +46,7 @@
 
 Status: plan-only candidate. This plan covers typed role and schedule support plus a deterministic roster/coverage preflight. It does not make a ratio-based simulation run available, claim operational viability, or authorize implementation.
 
-Base inspected: `main@4fe805d6d4ed2d981b47490c022326de061dbcd3`.
+Base inspected: `main@76bd958461b341b002b3ff6d730055524d130959`.
 
 ## Current source contract
 
@@ -61,6 +61,7 @@ Base inspected: `main@4fe805d6d4ed2d981b47490c022326de061dbcd3`.
 - `world/scenario.py::create_storm_hotel_run` owns transactional Run/person/party/location/connection construction. It derives guest count from a fixed roster and uses the seeded party-size RNG. `world/room_inventory.py::make_room_inventory` currently adds vacancy slots, including a spare floor for exact multiples of 20. `make_staff_room_inventory` and `Run` constraints currently support only 0 or 6 staff rooms; the Run builder only enables staff-room time-sharing for fixed management scenarios. This coupling is why actual ratio-run construction is a separate follow-on slice.
 - The main delta from prior plan base `fec3489ad300cc7144f1db224cd67d0b4a12fb81` to this base adds the separate plan `.agents/plans/version-two/06e3-scalable-party-room-generation.md` and updates Stage6 roadmap/feature-map register text. It changes no `world/` source or staff runtime interface. The 06e3 plan owns the actual party and room-construction contract, including the revisable `ceil(S/3)` initial H default; the current feature map and roadmap describe it as product direction, not implemented v2 support.
 - The subsequent `364e53fc..4fe805d6` delta moves dashboard work-slice register rows from `docs/v2/roadmap.md` into shared coordination records and updates dashboard/manager guidance. It changes no Stage6 plan, `docs/v2/feature-map.md`, `world/` source, or staff runtime interface.
+- The `4fe805d6..76bd9584` delta from PR #238 updates only collaboration/manager guidance; it changes no Stage6 plan, feature map, `world/` source, or staff runtime interface.
 
 ## Proposed typed roster and schedule
 
@@ -198,4 +199,4 @@ Plan-readiness self-review checklist:
 - [ ] The implementation does not infer a family allocation, staff-bedroom count, staff-room assignment, product cap, or operational viability.
 - [ ] A fresh exact-head independent plan reviewer confirms source claims, interval arithmetic, cap math, stop gates, and no stale room-choice language before this plan is handed to execution.
 
-Source inspection was read-only at `main@4fe805d6d4ed2d981b47490c022326de061dbcd3`; the merged 06e2 JIT, separate 06e3 party/room JIT, Stage4 kitchen split audit, and current product-direction docs are cited inputs. No source, test, schema, database, API, Run, provider/model, profiler, Docker, or runtime resource was used. This plan is a proposed implementation sequence only.
+Source inspection was read-only at `main@76bd958461b341b002b3ff6d730055524d130959`; the merged 06e2 JIT, separate 06e3 party/room JIT, Stage4 kitchen split audit, and current product-direction docs are cited inputs. No source, test, schema, database, API, Run, provider/model, profiler, Docker, or runtime resource was used. This plan is a proposed implementation sequence only.
