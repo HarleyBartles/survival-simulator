@@ -979,8 +979,30 @@ class HotelBootstrapKnowledgeTests(TestCase):
                        and event.payload.get("preparation_completion_event_sequence") is not None]
 
         self.assertTrue(meal_requests)
+        missing_request_sequences = sorted(
+            {event.sequence for event in meal_requests} - set(fulfilled_request_sequences)
+        )
+        missing_request_details = {}
+        for sequence in missing_request_sequences:
+            request = next(event for event in meal_requests if event.sequence == sequence)
+            relevant_events = [event for event in events
+                               if event.kind in (MealServiceEventName.ORDER_ASSIGNED.value,
+                                                 MealServiceEventName.PREPARATION_STARTED.value,
+                                                 MealServiceEventName.ORDER_READY.value)
+                               and (event.payload.get("request_event_sequence") == sequence
+                                    or event.causal_event_sequence == sequence)]
+            missing_request_details[sequence] = {
+                "request_time": request.simulation_time,
+                "request_actors": request.actors,
+                "request_cause": request.causal_event_sequence,
+                "request_payload": request.payload,
+                "events": [{"sequence": event.sequence, "kind": event.kind,
+                            "time": event.simulation_time, "actors": event.actors,
+                            "payload": event.payload} for event in relevant_events],
+            }
         self.assertCountEqual(fulfilled_request_sequences,
-                              [event.sequence for event in meal_requests])
+                              [event.sequence for event in meal_requests],
+                              msg=f"unfulfilled seeded meal requests: {missing_request_details}")
         self.assertCountEqual([event.payload["request_event_sequence"]
                                for event in assigned_orders],
                               [event.sequence for event in meal_requests])
