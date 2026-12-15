@@ -16,8 +16,9 @@ from world.codex import (ActivityEventName, ActivityKindName, ActivityName, Acti
                          ActivityWaitReasonName, MealRequestStatusName, MealServiceEventName, MealWindowName,
                          NoticeEventName, RoomVisitEventName, ScenarioEventName,
                          StaffJobName, StaffWorkEventName, StaffWorkName, NoticeIntentName)
-from world.communication import (NoticeGenerationAttempt, NoticeGenerationError,
-                                 NoticeGenerationResult, NoticeInterpretationResult)
+from world.communication import (NOTICE_CLAIM_PHRASES, NoticeCompositionResult, NoticeGenerationAttempt,
+                                 NoticeGenerationError, NoticeGenerationResult,
+                                 NoticeInterpretationResult)
 from world.engine import advance_to_next_boundary
 from world.map_layout import SELECTED_MARKER_RADIUS, doorway_between, grid_capacity, marker_grid_for
 from world.models import (Activity, AdvanceProviderWork, Boundary, DecisionRequest, Evidence, Location,
@@ -1793,6 +1794,26 @@ class HotelRunApiTests(TestCase):
         generation_patch = patch("world.services.generate_notice", return_value=fixture_notice)
         generation_patch.start()
         self.addCleanup(generation_patch.stop)
+        distribution_patch = patch(
+            "world.services.generate_notice_distribution",
+            side_effect=lambda mode, assignments, **kwargs: {
+                board_id: NoticeCompositionResult(
+                    text=" ".join(
+                        NOTICE_CLAIM_PHRASES[claim_id][next(iter(NOTICE_CLAIM_PHRASES[claim_id]))]
+                        for claim_id in claim_ids
+                    ),
+                    phrase_ids=tuple(
+                        next(iter(NOTICE_CLAIM_PHRASES[claim_id]))
+                        for claim_id in claim_ids
+                    ),
+                    provider="fixture", model="fixture", prompt="fixture",
+                    fallback_reason="", attempts=(),
+                )
+                for board_id, claim_ids in assignments
+            },
+        )
+        distribution_patch.start()
+        self.addCleanup(distribution_patch.stop)
 
         last_resolution_time = None
         same_time_resolution_count = 0
