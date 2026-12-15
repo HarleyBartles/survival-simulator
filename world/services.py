@@ -103,7 +103,8 @@ from world.restaurant_tables import DEFAULT_RESTAURANT_TABLE_CAPACITIES
 from world.room_use import personal_room_use_allowed
 from world.run_schedule import run_schedule_for
 from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO,
-                            INJECTED_RECEPTION_INQUIRY_SCENARIO, STORM_HOTEL_SCENARIO,
+                            INJECTED_RECEPTION_INQUIRY_SCENARIO, MANAGEMENT_COVERAGE_SCENARIOS,
+                            STORM_HOTEL_SCENARIO,
                             create_storm_hotel_run)
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START,
                                      INJECTED_BREAKFAST_REPORT_AT, INJECTED_BREAKFAST_STOCKOUT_AT,
@@ -1050,6 +1051,7 @@ def _location_state(location):
             "access_roles": location.access_roles or [Person.Role.GUEST, Person.Role.STAFF],
             "known_to_roles": location.known_to_roles,
             "party_code": location.party_code or None, "setting": location.setting,
+            "designated_staff_bedroom": location.designated_staff_bedroom,
             "sleeping_capacity": location.sleeping_capacity}
 
 
@@ -1270,7 +1272,7 @@ def create_run(*, person_count=12, seed=None, provider=None,
                restaurant_table_capacities=DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                scenario=STORM_HOTEL_SCENARIO, schedule=None, observation_end_seconds=None,
                staff_room_offer_response_seconds=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
-               staff_room_count=0, staff_room_time_sharing_enabled=False):
+               staff_room_count=None, staff_room_time_sharing_enabled=False, staff_roster=None):
     run = create_storm_hotel_run(person_count=person_count, seed=seed, provider=provider,
                                  meal_slot_capacity=meal_slot_capacity,
                                  meal_preparation_seconds=meal_preparation_seconds,
@@ -1279,7 +1281,8 @@ def create_run(*, person_count=12, seed=None, provider=None,
                                   observation_end_seconds=observation_end_seconds,
                                   staff_room_offer_response_seconds=staff_room_offer_response_seconds,
                                   staff_room_count=staff_room_count,
-                                  staff_room_time_sharing_enabled=staff_room_time_sharing_enabled)
+                                   staff_room_time_sharing_enabled=staff_room_time_sharing_enabled,
+                                   staff_roster=staff_roster)
     if observation_end_seconds is not None:
         _record_observation_window_started(run, LIVE_START, observation_end_seconds)
     freeze_decisions(run)
@@ -1882,7 +1885,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                                 staff_room_offer=staff_room_offer,
                                 staff_room_coallocation=relay_context,
                                 staff_room_coallocation_outcomes=relay_outcomes,
-                                staff_room_coallocation_enabled=bool(run.staff_room_count),
+                                staff_room_coallocation_enabled=(run.scenario in MANAGEMENT_COVERAGE_SCENARIOS
+                                                                 and bool(run.staff_room_count)),
                                 staff_room_time_sharing_enabled=run.staff_room_time_sharing_enabled,
                                 staff_room_time_sharing=time_sharing_by_owner.get(person.pk, []),
                                 staff_accommodation_policy_known=(
@@ -1958,7 +1962,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         staff_room_offer=staff_room_offer,
         staff_room_coallocation=relay_context,
         staff_room_coallocation_outcomes=relay_outcomes,
-        staff_room_coallocation_enabled=bool(run.staff_room_count),
+        staff_room_coallocation_enabled=(run.scenario in MANAGEMENT_COVERAGE_SCENARIOS
+                                         and bool(run.staff_room_count)),
         staff_room_time_sharing_enabled=run.staff_room_time_sharing_enabled,
         staff_room_time_sharing=time_sharing_by_owner.get(person.pk, []),
         notice_interpretations=notice_interpretations_by_person[person.code].model_dump(mode="json"),
@@ -6730,6 +6735,7 @@ def advance_run(run):
                          "source_evidence_id": source_evidence.pk if source_evidence else None},
             )
             if (request.inquiry.question_code == ReceptionQuestionName.STAFF_ACCOMMODATION.value
+                    and current_run.scenario in MANAGEMENT_COVERAGE_SCENARIOS
                     and offered_room is None):
                 _queue_staff_room_coallocation(
                     current_run, requester, request, response_event,
@@ -7360,7 +7366,23 @@ def serialize_run(run):
     )}
     reception_counts = {row["status"]: row["count"] for row in
                         run.reception_service_requests.values("status").annotate(count=Count("pk"))}
+    ratio_summary = {}
+    if run.scenario == "ratio_staffed_hotel":
+        staff_count = sum(person.role == Person.Role.STAFF for person in people)
+        guest_people = [person for person in people if person.role == Person.Role.GUEST]
+        bedrooms = [location for location in locations if location.sleeping_capacity is not None]
+        guest_bedrooms = [location for location in bedrooms if location.party_code]
+        ratio_summary = {
+            "person_count": len(people),
+            "staff_count": staff_count,
+            "guest_count": len(guest_people),
+            "party_count": len({person.party_code for person in guest_people if person.party_code}),
+            "guest_room_count": len(guest_bedrooms),
+            "total_bedroom_count": len(bedrooms),
+            "bedroom_floor_count": max((location.floor for location in bedrooms), default=0),
+        }
     return {
+        **ratio_summary,
         "id": run.pk, "scenario": run.scenario, "status": run.status,
         "simulation_time": run.simulation_time, "clock": clock_label(run.simulation_time),
         "seed": run.seed, "bootstrap_ruleset": run.bootstrap_ruleset,

@@ -26,6 +26,7 @@ class ScenarioName(StrEnum):
     INJECTED_RECEPTION_INQUIRY = "injected_reception_inquiry"
     MANAGEMENT_COVERAGE_CONTROL = "management_coverage_control"
     MANAGEMENT_COVERAGE_EXPERIMENTAL = "management_coverage_experimental"
+    RATIO_STAFFED_HOTEL = "ratio_staffed_hotel"
 
 
 INJECTED_BREAKFAST_STOCKOUT_AT = SECONDS_PER_DAY + 6 * 60 * 60 + 55 * 60

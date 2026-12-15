@@ -29,19 +29,22 @@ from world.meal_capacity import (normalize_meal_preparation_seconds,
 from world.map_layout import doorway_between, grid_capacity
 from world.knowledge import EvidenceKind, EvidencePredicate
 from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER, DecisionProviderCode
-from world.room_inventory import STAFF_ROOM_COUNT_VALUES, make_room_inventory, make_staff_room_inventory
+from world.room_inventory import (STAFF_ROOM_COUNT_VALUES, ROOMS_PER_FLOOR as ROOM_SLOTS_PER_FLOOR,
+                                  make_exact_room_slots, make_room_inventory,
+                                  make_staff_room_inventory)
 from world.restaurant_tables import (DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                                      restaurant_table_definitions)
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START, STAFF_SERVICE_COVERAGE_WINDOWS,
                                     INJECTED_RECEPTION_INQUIRY_AT,
                                     STORM_START, STORM_START_EVENT_KEY, ScenarioName)
 from world.run_schedule import resolve_run_schedule
+from world.roster_validation import StaffRosterEntry, analyze_staff_roster
 
 
 START_TIME = LIVE_START
 STORM_TIME = STORM_START
 MAX_SUPPORTED_PERSON_COUNT = 112
-ROOMS_PER_GUEST_FLOOR = 20
+ROOMS_PER_GUEST_FLOOR = ROOM_SLOTS_PER_FLOOR
 BEDROOM_SLEEPING_CAPACITY = 3
 BEDROOM_OCCUPANT_CAPACITY = 6
 STORM_HOTEL_SCENARIO = ScenarioName.STORM_HOTEL.value
@@ -51,6 +54,7 @@ MANAGEMENT_COVERAGE_CONTROL_SCENARIO = ScenarioName.MANAGEMENT_COVERAGE_CONTROL.
 MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO = ScenarioName.MANAGEMENT_COVERAGE_EXPERIMENTAL.value
 MANAGEMENT_COVERAGE_SCENARIOS = frozenset({MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                                             MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO})
+RATIO_STAFFED_HOTEL_SCENARIO = ScenarioName.RATIO_STAFFED_HOTEL.value
 MANAGEMENT_COVERAGE_PERSON_COUNT = 112
 SCENARIO_NAMES = frozenset(item.value for item in ScenarioName)
 
@@ -160,6 +164,8 @@ def validate_staff_roster(roster=STAFF_ROSTER):
             current = by_code.get(current.supervisor_code)
             if current is None:
                 raise ValueError("staff supervisor is missing from the roster")
+
+
     for member in roster:
         if member is managers[0]:
             continue
@@ -188,6 +194,56 @@ def validate_staff_roster(roster=STAFF_ROSTER):
         if not on_shift_cooks:
             raise ValueError("staff schedules leave a meal-service window without an available cook")
     return roster
+
+
+_RATIO_STAFF_POSTS = {
+    StaffJobName.HOTEL_MANAGER: "manager-office",
+    StaffJobName.DEPUTY_MANAGER: "manager-office",
+    StaffJobName.RECEPTIONIST: "reception",
+    StaffJobName.HOUSEKEEPER: "corridor-f0",
+    StaffJobName.SECURITY_OFFICER: "security-post",
+    StaffJobName.HEAD_CHEF: "kitchen",
+    StaffJobName.COOK: "kitchen",
+    StaffJobName.RESTAURANT_BAR_ATTENDANT: "restaurant",
+    StaffJobName.MAINTENANCE_TECHNICIAN: "corridor-f0",
+    StaffJobName.FIRST_AID_ATTENDANT: "lobby",
+}
+
+
+def _ratio_roster_members(staff_roster, schedule):
+    if not isinstance(staff_roster, list) or not staff_roster:
+        raise ValueError("staff_roster must be a nonempty typed staff roster")
+    if any(not isinstance(member, StaffRosterEntry) for member in staff_roster):
+        raise ValueError("staff_roster entries must use the typed roster contract")
+    analysis = analyze_staff_roster(staff_roster, schedule)
+    if analysis.structural_errors:
+        raise ValueError("staff_roster has structural errors: " + "; ".join(
+            error.message for error in analysis.structural_errors
+        ))
+    return [
+        StaffRosterMember(
+            code=member.code, job_code=member.job_code, schedule_code=member.schedule_code,
+            gender="", post_code=_RATIO_STAFF_POSTS[member.job_code],
+            supervisor_code=member.supervisor_code,
+        )
+        for member in staff_roster
+    ], analysis
+
+
+def _supervisor_first_roster(roster):
+    pending = list(roster)
+    placed = set()
+    ordered = []
+    while pending:
+        next_member = next((member for member in pending
+                            if member.supervisor_code is None
+                            or member.supervisor_code in placed), None)
+        if next_member is None:
+            raise ValueError("staff supervisor graph cannot be ordered")
+        pending.remove(next_member)
+        ordered.append(next_member)
+        placed.add(next_member.code)
+    return ordered
 
 
 def _event(run, spec, sequence_by_key, locations):
@@ -272,20 +328,46 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                            meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
                            restaurant_table_capacities=DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                            scenario=STORM_HOTEL_SCENARIO, schedule=None,
-                           observation_end_seconds=None, staff_room_count=0,
+                           observation_end_seconds=None, staff_room_count=None,
                            staff_room_offer_response_seconds=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
-                           staff_room_time_sharing_enabled=False):
+                           staff_room_time_sharing_enabled=False, staff_roster=None):
     if not isinstance(scenario, str) or scenario not in SCENARIO_NAMES:
         raise ValueError("scenario must be one of the supported storm-hotel variants")
-    roster = staff_roster_for_scenario(scenario)
-    validate_staff_roster(roster)
-    validate_scenario_population(scenario, person_count)
-    if type(staff_room_count) is not int or staff_room_count not in STAFF_ROOM_COUNT_VALUES:
+    ratio_scenario = scenario == RATIO_STAFFED_HOTEL_SCENARIO
+    if ratio_scenario:
+        if person_count is not None:
+            raise ValueError("person_count is derived from staff_roster for ratio runs")
+        roster, roster_analysis = _ratio_roster_members(staff_roster, schedule)
+        person_count = roster_analysis.total_count
+    else:
+        if staff_roster is not None:
+            raise ValueError("staff_roster is supported only for ratio_staffed_hotel")
+        roster = staff_roster_for_scenario(scenario)
+        validate_staff_roster(roster)
+        validate_scenario_population(scenario, person_count)
+        roster_analysis = None
+    if ratio_scenario and staff_room_count is None:
+        staff_room_count = (len(roster) + 2) // 3
+    elif staff_room_count is None:
+        staff_room_count = 0
+    if type(staff_room_count) is not int or staff_room_count < 0:
+        raise ValueError("staff_room_count must be a nonnegative integer")
+    if ratio_scenario:
+        max_staff_rooms = max(
+            (validator.limit_value for validator in Run._meta.get_field("staff_room_count").validators
+             if hasattr(validator, "limit_value")),
+            default=32767,
+        )
+        if staff_room_count > max_staff_rooms:
+            raise ValueError(f"staff_room_count exceeds the stored field maximum {max_staff_rooms}")
+    elif staff_room_count not in STAFF_ROOM_COUNT_VALUES:
         raise ValueError("staff_room_count must be 0 or 6")
-    if staff_room_count and scenario not in MANAGEMENT_COVERAGE_SCENARIOS:
+    if staff_room_count and not ratio_scenario and scenario not in MANAGEMENT_COVERAGE_SCENARIOS:
         raise ValueError("staff_room_count=6 requires a management coverage scenario")
     if type(staff_room_time_sharing_enabled) is not bool:
         raise ValueError("staff_room_time_sharing_enabled must be a boolean")
+    if ratio_scenario and staff_room_time_sharing_enabled:
+        raise ValueError("staff room time-sharing is unsupported for ratio_staffed_hotel")
     if staff_room_time_sharing_enabled and (
             staff_room_count != 6 or scenario not in MANAGEMENT_COVERAGE_SCENARIOS):
         raise ValueError("staff room time-sharing requires a six-room management coverage scenario")
@@ -337,7 +419,8 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
     ).digest(), byteorder="big")
     fake.seed_instance(name_seed)
 
-    guest_count = person_count - len(roster)
+    guest_count = (roster_analysis.guest_count if ratio_scenario
+                   else person_count - len(roster))
     parties = []
     remaining = guest_count
     while remaining:
@@ -348,12 +431,23 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
             surname = f"{fake.last_name()}-{len(parties) + 1}"
         parties.append({"code": party_code, "surname": surname, "size": size})
         remaining -= size
-    room_inventory = make_room_inventory(
-        party_codes=[party["code"] for party in parties],
-        rooms_per_floor=ROOMS_PER_GUEST_FLOOR,
-        seed=seed,
-    )
-    guest_floor_count = max(floor for floor, _, _ in room_inventory)
+    if ratio_scenario:
+        exact_slots = make_exact_room_slots(
+            party_codes=[party["code"] for party in parties], staff_room_count=staff_room_count,
+        )
+        room_specs = [(slot.floor, slot.position, slot.party_code,
+                       slot.room_kind == "staff-bedroom") for slot in exact_slots]
+    else:
+        legacy_inventory = make_room_inventory(
+            party_codes=[party["code"] for party in parties],
+            rooms_per_floor=ROOMS_PER_GUEST_FLOOR,
+            seed=seed,
+        )
+        room_specs = [(floor, position, party_code, False)
+                      for floor, position, party_code in legacy_inventory]
+    guest_floor_count = max(floor for floor, _, _, _ in room_specs)
+    if guest_floor_count > 32767:
+        raise ValueError("generated floor count exceeds the stored Location.floor maximum 32767")
     party_by_code = {party["code"]: party for party in parties}
 
     location_specs = [
@@ -414,34 +508,46 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                       (f"stairs-f{floor}", f"corridor-f{floor}", 35)])
 
     room_geometries_by_floor = {floor: [] for floor in range(1, guest_floor_count + 1)}
-    for floor, position, party_code in room_inventory:
+    for floor, position, party_code, is_staff_bedroom in room_specs:
         room_index = (floor - 1) * ROOMS_PER_GUEST_FLOOR + position
         party = party_by_code.get(party_code)
-        room_code = f"room-{room_index:03}"
+        room_code = (f"staff-bedroom-{room_index:03}" if is_staff_bedroom
+                     else f"room-{room_index:03}")
         column = (position - 1) // 2
         is_upper = (position - 1) % 2 == 0
         room_x = 220 + column * 105
         room_y = 245 if is_upper else 540
         room_geometry = {"x": room_x, "y": room_y, "width": 105, "height": 155}
-        if grid_capacity(room_geometry) < BEDROOM_OCCUPANT_CAPACITY:
+        occupant_capacity = 2 if is_staff_bedroom else BEDROOM_OCCUPANT_CAPACITY
+        sleeping_capacity = 2 if is_staff_bedroom else BEDROOM_SLEEPING_CAPACITY
+        if grid_capacity(room_geometry) < occupant_capacity:
             raise ValueError("A guest room footprint is too small for its physical occupancy")
         room_geometries_by_floor[floor].append(room_geometry)
+        activities = (["rest", ActivityName.SLEEP.value] if is_staff_bedroom else
+                      ["rest", ActivityName.SLEEP.value, "watch_tv", "read",
+                       ActivityName.DRINK_WATER.value])
+        capacities = ({"rest": sleeping_capacity, ActivityName.SLEEP.value: sleeping_capacity}
+                      if is_staff_bedroom else
+                      {"rest": sleeping_capacity, ActivityName.SLEEP.value: sleeping_capacity,
+                       "watch_tv": sleeping_capacity, "read": sleeping_capacity,
+                       ActivityName.DRINK_WATER.value: occupant_capacity})
         locations[room_code] = Location.objects.create(
-            run=run, code=room_code, name=f"Room {room_index}", floor=floor,
+            run=run, code=room_code,
+            name=(f"Staff bedroom {room_index}" if is_staff_bedroom else f"Room {room_index}"),
+            floor=floor,
             x=room_x + 52.5, y=room_y + 77.5,
             map_geometry=room_geometry,
-            occupant_capacity=BEDROOM_OCCUPANT_CAPACITY,
-            sleeping_capacity=BEDROOM_SLEEPING_CAPACITY,
-            activities=["rest", ActivityName.SLEEP.value, "watch_tv", "read", ActivityName.DRINK_WATER.value],
-            capacities={"rest": BEDROOM_SLEEPING_CAPACITY, ActivityName.SLEEP.value: BEDROOM_SLEEPING_CAPACITY,
-                        "watch_tv": BEDROOM_SLEEPING_CAPACITY,
-                        "read": BEDROOM_SLEEPING_CAPACITY,
-                        ActivityName.DRINK_WATER.value: BEDROOM_OCCUPANT_CAPACITY},
-            access_roles=["guest", "staff"], known_to_roles=[Person.Role.STAFF],
+            occupant_capacity=occupant_capacity,
+            sleeping_capacity=sleeping_capacity,
+            activities=activities,
+            capacities=capacities,
+            designated_staff_bedroom=is_staff_bedroom,
+            access_roles=["staff"] if is_staff_bedroom else ["guest", "staff"],
+            known_to_roles=[Person.Role.STAFF],
             party_code=party_code or "", setting="private",
         )
         if party:
-            if party["size"] > BEDROOM_SLEEPING_CAPACITY:
+            if party["size"] > sleeping_capacity:
                 raise ValueError("A guest party is larger than the bedroom sleeping capacity")
             party["room"] = room_code
         edges.append((room_code, f"corridor-f{floor}", 25 + route_rng.randrange(20)))
@@ -456,10 +562,10 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
         corridor.occupant_capacity = min(corridor.occupant_capacity, grid_capacity(geometry))
         corridor.save(update_fields=["map_geometry", "x", "occupant_capacity"])
 
-    staff_rooms = make_staff_room_inventory(
-        guest_floor_count=guest_floor_count, staff_room_count=staff_room_count,
-    )
-    if staff_rooms:
+    if not ratio_scenario and staff_room_count:
+        staff_rooms = make_staff_room_inventory(
+            guest_floor_count=guest_floor_count, staff_room_count=staff_room_count,
+        )
         floor = guest_floor_count + 1
         stairs = f"stairs-f{floor}"
         corridor = f"corridor-f{floor}"
@@ -530,8 +636,12 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                              "bootstrap_public_locations": public_locations})
             guest_number += 1
 
-    for member in roster:
-        name = fake.name_female() if member.gender == "female" else fake.name_male()
+    profile_roster = _supervisor_first_roster(roster) if ratio_scenario else roster
+    for member in profile_roster:
+        gender = (profile_rng.choice(["female", "male", "nonbinary"])
+                  if ratio_scenario else member.gender)
+        name = (fake.name_female() if gender == "female" else
+                fake.name_male() if gender == "male" else fake.name())
         traits = {trait: round(profile_rng.uniform(0.1, 0.95), 3)
                   for trait in ("composure", "risk_tolerance", "patience", "social_preference")}
         if member.job_code == StaffJobName.COOK:
@@ -539,7 +649,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
         profiles.append({"code": member.code, "party_code": "", "name": name, "role": Person.Role.STAFF,
                          "job_code": member.job_code.value, "schedule_code": member.schedule_code.value,
                          "supervisor_code": member.supervisor_code,
-                         "age": profile_rng.randint(24, 62), "gender": member.gender,
+                         "age": profile_rng.randint(24, 62), "gender": gender,
                          "post_code": member.post_code, "traits": traits,
                          "known_location_codes": sorted(
                              {location.code for location in locations.values()
@@ -649,7 +759,9 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                  "learned_at": START_TIME, "effective_at": START_TIME},
             ))
 
-    manager = people_by_code["staff-manager"]
+    manager = (next(person for person in people_by_code.values()
+                    if person.job_code == StaffJobName.HOTEL_MANAGER.value)
+               if ratio_scenario else people_by_code["staff-manager"])
     staff = [person for person in people_by_code.values() if person.role == Person.Role.STAFF and person != manager]
     accommodation_policy_key = "staff-accommodation-policy"
     event_specs.append({

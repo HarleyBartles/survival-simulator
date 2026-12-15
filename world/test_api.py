@@ -39,6 +39,7 @@ from world.services import (_apply_boundary, _current_evidence_for_people, _know
                             route_between, DECISION_CLAIM_LEASE)
 from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO, create_storm_hotel_run)
 from world.test_staff_fixtures import add_kitchen_work_fixture
+from world.test_staff_roster_coverage import roster_fixture
 from world.scenario_contract import (INJECTED_BREAKFAST_REPORT_AT, INJECTED_BREAKFAST_STOCKOUT_AT,
                                      ROOM_VISIT_RESPONSE_WINDOW_SECONDS)
 from world.room_inventory import make_room_inventory
@@ -236,6 +237,138 @@ class NoticeInterpretationProjectionTests(TestCase):
 
 
 class HotelRunApiTests(TestCase):
+    def test_ratio_scenario_creates_and_reloads_125_person_party_room_snapshot(self):
+        response = self.client.post(
+            reverse("run-list"),
+            data=json.dumps({
+                "provider": "scripted",
+                "seed": 20261215,
+                "scenario": "ratio_staffed_hotel",
+                "staff_roster": [person.model_dump(mode="json") for person in roster_fixture()],
+            }),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.json())
+        payload = response.json()
+        self.assertEqual(payload["scenario"], "ratio_staffed_hotel")
+        self.assertEqual((payload["staff_count"], payload["guest_count"], payload["person_count"]),
+                         (25, 100, 125))
+        self.assertEqual(payload["staff_room_count"], 9)
+        self.assertEqual((payload["guest_room_count"], payload["total_bedroom_count"]),
+                         (payload["party_count"], payload["party_count"] + 9))
+
+        run = Run.objects.get(pk=payload["id"])
+        self.assertEqual(run.people.count(), 125)
+        self.assertEqual(run.people.filter(role=Person.Role.STAFF).count(), 25)
+        self.assertEqual(run.people.filter(role=Person.Role.GUEST).count(), 100)
+        self.assertEqual(run.locations.filter(designated_staff_bedroom=False,
+                                              party_code__gt="").count(), payload["party_count"])
+        self.assertEqual(run.locations.filter(designated_staff_bedroom=True).count(), 9)
+        expected_staff = {
+            item.code: (item.job_code.value, item.schedule_code.value, item.supervisor_code)
+            for item in roster_fixture()
+        }
+        actual_staff = {
+            code: (job_code, schedule_code, supervisor_code)
+            for code, job_code, schedule_code, supervisor_code in run.people.filter(
+                role=Person.Role.STAFF,
+            ).order_by("code").values_list(
+                "code", "job_code", "staff_schedule_code", "supervisor__code",
+            )
+        }
+        self.assertEqual(actual_staff, expected_staff)
+
+        detail = self.client.get(reverse("run-detail", args=[run.pk]))
+        self.assertEqual(detail.status_code, 200)
+        persisted = detail.json()
+        self.assertEqual(persisted["scenario"], "ratio_staffed_hotel")
+        self.assertEqual(persisted["staff_room_count"], 9)
+        self.assertEqual(len(persisted["people"]), 125)
+        self.assertEqual(sum(person["role"] == "staff" for person in persisted["people"]), 25)
+        self.assertEqual(sum(person["role"] == "guest" for person in persisted["people"]), 100)
+        self.assertEqual(sum(room["designated_staff_bedroom"] for room in persisted["locations"]), 9)
+        guest_rooms = [room for room in persisted["locations"] if room["party_code"]]
+        self.assertEqual(len(guest_rooms), payload["party_count"])
+        self.assertEqual({room["party_code"] for room in guest_rooms},
+                         {person["party_code"] for person in persisted["people"]
+                          if person["role"] == "guest"})
+        bedrooms = [room for room in persisted["locations"] if room["sleeping_capacity"] is not None]
+        self.assertEqual(len(bedrooms), payload["party_count"] + 9)
+        self.assertEqual(payload["bedroom_floor_count"], (len(bedrooms) + 19) // 20)
+        self.assertEqual({room["floor"] for room in bedrooms},
+                         set(range(1, payload["bedroom_floor_count"] + 1)))
+        self.assertLessEqual(max(sum(room["floor"] == floor for room in bedrooms)
+                                 for floor in range(1, payload["bedroom_floor_count"] + 1)), 20)
+        staff_bedrooms = [room for room in bedrooms if room["designated_staff_bedroom"]]
+        self.assertEqual(len(staff_bedrooms), 9)
+        for room in staff_bedrooms:
+            self.assertEqual(room["access_roles"], ["staff"])
+            self.assertEqual(room["known_to_roles"], ["staff"])
+            self.assertEqual(room["sleeping_capacity"], 2)
+        edge_pairs = {(edge["origin"], edge["destination"]) for edge in persisted["connections"]}
+        for room in bedrooms:
+            self.assertIn((room["id"], f"corridor-f{room['floor']}"), edge_pairs)
+        for floor in range(1, payload["bedroom_floor_count"] + 1):
+            self.assertIn((f"stairs-f{floor}", f"corridor-f{floor}"), edge_pairs)
+            self.assertIn((f"stairs-f{floor - 1}", f"stairs-f{floor}"), edge_pairs)
+        self.assertFalse(any(
+            option["kind"] == "staff_room_coallocation"
+            for decision in payload["pending_decisions"]
+            for option in decision["packet"]["options"]
+        ))
+
+        repeated = self.client.post(
+            reverse("run-list"),
+            data=json.dumps({
+                "provider": "scripted", "seed": 20261215,
+                "scenario": "ratio_staffed_hotel",
+                "staff_roster": [person.model_dump(mode="json") for person in roster_fixture()],
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(repeated.status_code, 201, repeated.json())
+        repeated_people = self.client.get(reverse("run-detail", args=[repeated.json()["id"]])).json()["people"]
+        self.assertEqual(
+            [(person["id"], person["party_code"]) for person in persisted["people"]
+             if person["role"] == "guest"],
+            [(person["id"], person["party_code"]) for person in repeated_people
+             if person["role"] == "guest"],
+        )
+
+    def test_ratio_run_preserves_explicit_staff_room_override(self):
+        response = self.client.post(
+            reverse("run-list"),
+            data=json.dumps({
+                "provider": "scripted", "seed": 20261216,
+                "scenario": "ratio_staffed_hotel", "staff_room_count": 2,
+                "staff_roster": [person.model_dump(mode="json") for person in roster_fixture()],
+            }),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.json())
+        run = Run.objects.get(pk=response.json()["id"])
+        self.assertEqual(run.staff_room_count, 2)
+        self.assertEqual(run.locations.filter(designated_staff_bedroom=True).count(), 2)
+        self.assertEqual(self.client.get(reverse("run-detail", args=[run.pk])).json()
+                         ["staff_room_count"], 2)
+
+    def test_ratio_run_rejects_person_count_that_could_disagree_with_roster(self):
+        response = self.client.post(
+            reverse("run-list"),
+            data=json.dumps({
+                "provider": "scripted",
+                "scenario": "ratio_staffed_hotel",
+                "person_count": 125,
+                "staff_roster": [person.model_dump(mode="json") for person in roster_fixture()],
+            }),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(Run.objects.count(), 0)
+
     def test_staff_task_notice_completion_enters_provider_work_claim_path(self):
         run = create_storm_hotel_run(person_count=12, seed=2206, provider="scripted",
                                      scenario=INJECTED_BREAKFAST_REPORT_SCENARIO)
