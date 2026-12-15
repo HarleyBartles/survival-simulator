@@ -1782,6 +1782,18 @@ class HotelRunApiTests(TestCase):
         run.save(update_fields=["simulation_time"])
         freeze_decisions(run)
 
+        # Advancing through the scenario can complete unrelated notice work
+        # before the report boundary. Keep this test independent of local
+        # models and hosted credentials; the targeted generation behavior is
+        # asserted explicitly below.
+        fixture_notice = NoticeGenerationResult(
+            text="A deterministic fixture notice.", provider="fixture", model="fixture",
+            prompt="fixture", fallback_reason="", attempts=(),
+        )
+        generation_patch = patch("world.services.generate_notice", return_value=fixture_notice)
+        generation_patch.start()
+        self.addCleanup(generation_patch.stop)
+
         last_resolution_time = None
         same_time_resolution_count = 0
         for _ in range(500):
