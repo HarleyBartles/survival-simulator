@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 from django.test.client import RequestFactory
+from django.urls import resolve
 
 from world.codex import StaffJobName, StaffScheduleName
 from world.roster_validation import (
@@ -180,6 +181,34 @@ class StaffRosterCoverageTests(SimpleTestCase):
                             for error in result.structural_errors))
         self.assertEqual((result.staff_count, result.guest_count, result.total_count),
                          (26, 104, 130))
+
+    def test_duplicate_identity_cannot_fill_a_missing_family_cohort(self):
+        roster = roster_fixture()
+        security_swing = next(member for member in roster
+                              if member.code == "security-swing")
+        security_swing.schedule_code = StaffScheduleName.R_DAY_SECURITY
+        roster.append(StaffRosterEntry(
+            code="security-swing",
+            job_code=StaffJobName.SECURITY_OFFICER,
+            schedule_code=StaffScheduleName.R_SWING_SECURITY,
+            supervisor_code="manager",
+        ))
+
+        result = analyze_staff_roster(roster)
+
+        self.assertTrue(any(error.code == "duplicate_person_code"
+                            for error in result.structural_errors))
+        security_gaps = [gap for gap in result.family_gaps
+                         if gap.family_code.value == "security"]
+        self.assertEqual(
+            [(gap.start_seconds // HOUR, gap.end_seconds // HOUR)
+             for gap in security_gaps],
+            [(15, 16), (18, 20)],
+        )
+
+    def test_roster_preflight_url_is_reachable(self):
+        self.assertIs(resolve("/api/staff-roster/validate/").func,
+                      validate_staff_roster)
 
     def test_cook_coverage_uses_effective_shifted_meal_window(self):
         roster = [member for member in roster_fixture()
