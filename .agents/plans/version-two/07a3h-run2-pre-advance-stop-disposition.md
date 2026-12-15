@@ -1,7 +1,7 @@
 # JIT: Candidate A Run2 pre-advance stop disposition
 
 - Status: proposed, plan-only. This document does not authorize access to Run2, a test run, source implementation, or another simulation arm.
-- Exact planning/source base: `main@6b15b2bdcd7efacb94ace0102e70ea3cfca5dff4`.
+- Exact refreshed planning/source base: `main@6e0101c81e85a0e11beed6e2af410df9228ae08e`. The intervening PR #229 updates the separate roster-scaling JIT; PR #230 records the Candidate A replacement handoff in the roadmap. Neither changes the cook-start characterization or the saved Run2 boundary evidence below.
 - Evidence-only inputs: Session 1's saved owner-card checkpoint for Run2 ID2 and the reviewed Candidate A replacement aggregate `Z:\_agent-scratch\survival-simulator\run-controllers\candidate-a-replacement-20261215-aggregate.md` (SHA256 `53696DABCDA90D23F531681617216CD2E670380D46EA733F8B6389151743E2FC`). Do not open, query, resume, migrate, mutate, or clean Run2, its API, database, or Compose project.
 - Related current-main contract: `.agents/plans/version-two/07a3e-cook-task-next-boundary.md`, merged characterization coverage in `world/test_services.py::test_new_cook_start_assigns_pending_orders_through_advance_run`, and the Stage 1 rows in `docs/v2/roadmap.md`.
 
@@ -53,4 +53,4 @@ References at the exact base:
 - `world/test_services.py::test_new_cook_start_assigns_pending_orders_through_advance_run`: current merged characterization, with requests created before cook acceptance.
 - `world/services.py::_apply_meal_preparation_started`, `_assign_meal_preparations`, and `advance_run`: current source path inspected read-only; the exact same-boundary Run2 sequence is not represented by the cited characterization test.
 - Reviewed replacement aggregate above: replacement arm outcome, run/source receipt, aggregate counts, and replacement-arm inference limits.
-- Session 1 `table-seating-study.md`: saved Run2 stop fields and earlier incomplete-arm handoff. No Run2 resource was accessed.
+- Session 1 `session-1.md`: saved Run2 stop fields and earlier incomplete-arm handoff. No Run2 resource was accessed.
