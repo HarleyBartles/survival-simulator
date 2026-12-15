@@ -79,7 +79,7 @@ The 03e plan must be refreshed before implementation to read exact `NoticeBoardP
 
 ## Falsifiable implementation acceptance
 
-These acceptance tests are required in the active implementation goal; none has been run yet.
+These cases define falsifiable acceptance for the implementation; run the affected behavior group after each relevant source change.
 
 | Case | Required observed result | Make the test fail by removing/breaking |
 | --- | --- | --- |
@@ -91,6 +91,7 @@ These acceptance tests are required in the active implementation goal; none has 
 | Same-advance order | At equal simulation time, an attempt preceding publication cannot observe the later post. A reception/staffroom presence observation can occur only after the post event. Exact event sequence and causes agree with the ordered scenario. | Stable event ordering/watermark and post-trigger reconciliation. |
 | All-or-none persistence | Inject a database failure after the first of multiple post writes but before transaction commit. Assert no selected post row/event remains, no partial text is visible, and the accepted Manager decision is retained for retry. On successful retry all selected boards appear once. | One Run-locked transaction for the whole distribution. |
 | Retry/idempotency | Force Qwen/provider failure for a nonempty accepted request. The request remains APPLIED, no post row/event exists, and same-revision advance work is marked failed. After the supported recovery command resets that work row, the next advance rediscovers the still-pending DecisionRequest, calls the provider again, and persists exactly one post row/event per selected board. A later-revision advance also rediscovers it if still pending. Then replay the completed operation/post-commit request: it reuses the exact complete post set without another Qwen call or event. Reusing request+board with changed source, audience, claims, or text fails closed; two distinct accepted manager requests have distinct keys. A stale concurrent advance is rejected. | Durable APPLIED-request selector plus missing post-key check, existing provider-work recovery, DB unique constraint, locked existing-row checks, atomic event/content link, and Run revision fence. |
+| Terminal no-future publication | Apply a valid nonempty Manager distribution, then make the next engine result report `no_future_work`. Before `advance_run` returns, each selected post/event and applicable occupant observation is persisted atomically; the run completes and its revision reflects created posts. The generated result must not remain only in cached provider work. | The no-future early-return path's Run-locked publication/observation persistence. |
 | No cognitive shortcut | Posting does not create owner Evidence, `known_understanding`, option effect, or wakeup. Only a separate completed 03e sighting/read path can produce its defined owner-scoped observation. | Any generic post-to-Evidence/wakeup side effect. |
 | Historical packet compatibility | v36-v38 frozen packets continue to parse/apply with existing semantics, including legacy reception notices; v39 serializes all supported choices and rejects an incompatible saved option without inventing a replacement. | Version validators or a version-specific compatibility branch. |
 
