@@ -4,6 +4,8 @@ The live board is `Z:/_agent-scratch/survival-simulator/roadmap-coordination/`. 
 
 The dashboard's `current-sessions.txt` roster uses `Session N | owner-card.md` entries. Keep the card filename exact and remove closed or superseded cards. Legacy filename-only entries remain readable but render with an unknown session label. The roadmap work-slice register is canonical for sub-slice assignment and goal handoff state; owner cards provide operational detail.
 
+Every assignment uses both the session's actual Codex goal tool and its owner card. A card entry or chat acknowledgement is not a goal-tool goal. The manager sends the bounded objective; the owner calls `goals__get_goal` and `goals__create_goal` in their own thread, reports the tool result, then mirrors the real goal on their card. If creation is rejected because an unfinished goal exists, the owner reports its exact objective/status and tool error. Never mark an old goal complete or blocked just to make room. Continue useful assigned work while the manager resolves the constraint.
+
 For an unmerged local preview only, set `SURVIVAL_DASHBOARD_ROADMAP_SOURCE=checkout`; the page labels that source as a local, unmerged preview. The default remains the locally fetched `origin/main` roadmap.
 
 ## Start or join work
@@ -41,6 +43,17 @@ When using the Codex thread message tool, pass `model: "gpt-6-luna"` and `thinki
 ## Bounded session goals
 
 Set one goal per achievable handoff, not one long-running goal for an entire roadmap stage. State its success condition and stop condition up front. Success can be a current-main JIT that passed its owner's exact review, or a validated PR with a fresh owner-owned review ready for manager queue admission. The owner reports the exact artifact, base/head, review and validation evidence; the manager owns queue admission and merge. A PR-ready goal is complete at that handoff, even while the PR awaits its merge slot. Include a blocker-handoff closeout as a valid terminal outcome: if a dependency prevents the planned deliverable, record the exact blocker, what event clears it, the last verified checkpoint, artifact and resource state, then complete that handoff goal and idle. Do not mark an unmet implementation deliverable complete; the completed objective in that case is the blocker handoff itself.
+
+### Goal-tool adoption is required
+
+The manager's chat assignment and the owner's card entry are supporting records. They do not create a Codex goal. In the receiving session's own thread, the owner must:
+
+1. Call `goals__get_goal` and inspect the current objective and status.
+2. If no unfinished goal exists, call `goals__create_goal` with the bounded assignment and report the successful tool result to the manager.
+3. If an unfinished goal exists, do not create a parallel goal and do not change its status dishonestly. Continue or close that objective according to its real success/blocker criteria, then create the next bounded goal when the tool permits. If the old goal appears stale or incompatible with current authorization, report its exact objective/status and the tool error to the manager for disposition.
+4. Mirror the created goal in the owner card with a short, dated entry and return both the tool result and card hash.
+
+The manager verifies the goal-tool result, owner-card mirror, and live thread state. “Understood,” “will do,” a `Goal:` card heading, or an active thread status alone does not prove that the goal was set. If the thread goes idle before the assigned handoff, check the goal tool and card; prompt the owner to set the real goal or report the exact tool constraint, then keep the assigned work moving.
 
 Session owners are not permanently assigned to one roadmap stage. The manager uses the four session slots to advance valuable, independent roadmap work in parallel, assigning a free session a bounded goal outside its usual stage when dependencies and file/resource ownership allow. Keep the PR integration queue serialized and avoid overlapping edits to shared seams. When a dependency blocks the next slice, record the exact blocker, the event that clears it, the last verified checkpoint, and resource state on the owner card. If no useful non-overlapping task remains, complete the blocker-handoff outcome described above and leave the session idle; do not poll, sleep-loop, or repeatedly ask the manager. The manager monitors the dependency and sends one resume prompt with new evidence and a new bounded goal when the dependency clears.
 
