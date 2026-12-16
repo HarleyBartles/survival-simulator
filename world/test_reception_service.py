@@ -18,7 +18,7 @@ from world.engine import advance_to_next_boundary
 from world.rules import build_options, build_packet
 from world.services import (_apply_boundary, _reception_desk_appears_unavailable,
                             _ensure_front_reception_service_task,
-                            _snapshot, advance_run, continue_run, freeze_decisions, resolve_decisions)
+                            _snapshot, advance_run, continue_run)
 from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence, Location, Person,
                           ReceptionInquiryNeed, ReceptionServiceRequest, Run, StaffRoomAllocation,
                           StaffRoomCoallocationRecipient, StaffRoomCoallocationRequest,
@@ -26,6 +26,8 @@ from world.models import (Activity, Boundary, Connection, DecisionRequest, Evide
 from world.scenario import (INJECTED_RECEPTION_INQUIRY_SCENARIO,
                             MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                             RATIO_STAFFED_HOTEL_SCENARIO, create_storm_hotel_run)
+from world.test_staff_fixtures import (LegacyJointChoiceServiceTests,
+                                       freeze_legacy_decisions as freeze_decisions)
 
 
 class ReceptionWaitPolicyTests(SimpleTestCase):
@@ -345,7 +347,7 @@ class ReceptionEngineBoundaryTests(SimpleTestCase):
         self.assertEqual(result['simulation_time'], 160)
 
 
-class ReceptionServiceJourneyTests(TestCase):
+class ReceptionServiceJourneyTests(LegacyJointChoiceServiceTests, TestCase):
     @staticmethod
     def _create_pending_staff_room_offer(run, owner, room, *, start, suffix):
         sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
@@ -783,7 +785,7 @@ class ReceptionServiceJourneyTests(TestCase):
             staff_schedule_code="day_manager", age=40, gender="female", location=reception,
             known_location_codes=["reception"],
         )
-        receptionist = Person.objects.create(
+        Person.objects.create(
             run=run, code="receptionist", name="Receptionist", role="staff",
             job_code="receptionist", staff_schedule_code="day_receptionist", supervisor=manager,
             age=30, gender="male", location=reception, known_location_codes=["reception"],
@@ -987,7 +989,6 @@ class ReceptionServiceJourneyTests(TestCase):
         run.reception_service_seconds = 30
         run.save(update_fields=['simulation_time', 'reception_service_seconds'])
         guest = run.people.get(code='guest-001')
-        reception = run.locations.get(code='reception')
         advance_run(run)
         inquiry = run.reception_inquiries.get(requester=guest)
         first = Boundary.objects.filter(run=run).order_by('-sequence').first()
@@ -1036,8 +1037,8 @@ class ReceptionServiceJourneyTests(TestCase):
         engine_results = []
         original_engine_advance = advance_to_next_boundary
 
-        def capture_engine_result(snapshot):
-            result = original_engine_advance(snapshot)
+        def capture_engine_result(snapshot, **kwargs):
+            result = original_engine_advance(snapshot, **kwargs)
             engine_results.append(result)
             return result
 
@@ -1651,7 +1652,7 @@ class ReceptionServiceJourneyTests(TestCase):
             kind="staff_room_accepted", actors=[manager.code], location=room,
             payload={"room_code": room.code, "outcome": "allocated"},
         )
-        allocation = StaffRoomAllocation.objects.create(
+        StaffRoomAllocation.objects.create(
             run=run, person=manager, room=room, allocated_at=start - 600,
             causal_event=allocation_event,
         )
@@ -1817,8 +1818,9 @@ class ReceptionServiceJourneyTests(TestCase):
         self.assertEqual(inquiry.status, ReceptionInquiryNeed.Status.OPEN)
 
 
-class ReceptionPersistenceContractTests(TestCase):
+class ReceptionPersistenceContractTests(LegacyJointChoiceServiceTests, TestCase):
     def setUp(self):
+        super().setUp()
         self.run = Run.objects.create(seed=20261212)
         self.reception = Location.objects.create(
             run=self.run, code='reception', name='Reception', floor=0,

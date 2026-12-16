@@ -20,9 +20,11 @@ from world.room_inventory import (
 )
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import BOOTSTRAP_RULESET_ID
-from world.services import _snapshot, advance_run, create_run, freeze_decisions, resolve_decisions
+from world.services import _snapshot, advance_run, create_run, resolve_decisions
 from world.codex import ActivityKindName, ActivityStageName
 from world.engine import advance_to_next_boundary
+from world.test_staff_fixtures import (LegacyJointChoiceServiceTests,
+                                       freeze_legacy_decisions as freeze_decisions)
 
 
 class RoomInventoryTests(SimpleTestCase):
@@ -183,7 +185,7 @@ class RoomInventoryTests(SimpleTestCase):
                 make_room_inventory(**arguments)
 
 
-class RoomInventoryScenarioTests(TestCase):
+class RoomInventoryScenarioTests(LegacyJointChoiceServiceTests, TestCase):
     def make_test_run(self, *, person_count=12, seed=61308):
         return create_storm_hotel_run(
             person_count=person_count,

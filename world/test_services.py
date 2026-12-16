@@ -1,4 +1,5 @@
 import asyncio
+import copy
 from datetime import timedelta
 from unittest.mock import Mock, patch
 
@@ -11,9 +12,10 @@ from django.utils import timezone
 from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInterruptionReasonName,
                          ActivityKindName, ActivityName,
                          ActivityStageName, ActivityWaitReasonName, ChoiceAnswer,
+                         DecisionPacket, IntentionChoiceOption, IntentionName,
                          MealRequestStatusName, MealServiceEventName, MealWindowName,
                          TraitName,
-                         DecisionOption, DecisionPacket, MealSeatWaitOption, PressureDeferralOption,
+                         DecisionOption, MealSeatWaitOption, PressureDeferralOption,
                          StaffRoomReleaseOption,
                          StaffDutyStateName,
                          StaffJobName, StaffScheduleName, StaffWorkCommitmentName,
@@ -27,28 +29,49 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInter
 from world.codex import staff_duty_context
 from world.decision import (DecisionError, ScriptedProvider, SystemOneWithJevFallback,
                             build_decision_body)
+from world.decision_composition import DomainCatalog
 from world.engine import advance_to_next_boundary
 from world.knowledge import (ActivityExperienceOutcome, EvidenceKind, EvidencePredicate,
-                             RoomVisitExperienceOutcome)
+                             EvidenceSubjectKind, RoomVisitExperienceOutcome)
 from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, DecisionRequest, Evidence, Location,
                           MealPreparation, MealRequest, Person, RestaurantTable,
                           RestaurantTableClaim, RoomVisitRequest, RoomVisitResponse,
                           PhysicalExposureCandidate, Run, StaffRoomAllocation, StaffTask,
                           StaffTaskResponse, StaffWorkOffer, StaffWorkOfferCooldown, WorldEvent)
 from world.provider_catalog import ProviderAttemptOutcome
+from world.rules import DOMAIN_CATALOG
+from world.roster_validation import StaffRosterEntry
 from world.services import (_apply_boundary, _assign_meal_preparations, _person_state, _snapshot, advance_run, create_run,
                              create_room_visit_request, freeze_decisions, resolve_decisions,
                              DECISION_CLAIM_LEASE, OPEN_ACTIVITY_STATUSES,
                              route_between, serialize_person, _adjacency,
                              _eligible_staff_codes, _record_activity_experiences, _resolve_one,
                              _validate_staff_task_scope)
-from world.scenario import create_storm_hotel_run
+from world.scenario import (RATIO_STAFFED_HOTEL_SCENARIO, STORM_HOTEL_SCENARIO,
+                            create_storm_hotel_run, staff_roster_for_scenario)
 from world.scenario_contract import LIVE_START, ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY
 from world.test_staff_fixtures import add_kitchen_work_fixture, create_staff_work_run
 
 
-class MealServicePersistenceTests(TestCase):
+def freeze_legacy_decisions(*args, **kwargs):
+    """Freeze old joint packets for tests focused on established domain mechanics."""
+    kwargs["decision_phase_enabled"] = False
+    return freeze_decisions(*args, **kwargs)
+
+
+class LegacyJointChoiceServiceTests:
+    """Keep pre-phase service assertions on their explicit v39 packet contract."""
+
     def setUp(self):
+        super().setUp()
+        service_patch = patch("world.services.freeze_decisions", freeze_legacy_decisions)
+        service_patch.start()
+        self.addCleanup(service_patch.stop)
+
+
+class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
+    def setUp(self):
+        super().setUp()
         self.run = create_storm_hotel_run(person_count=20, seed=202612110, provider="scripted")
         self.person = self.run.people.filter(role=Person.Role.GUEST).order_by("code").first()
         self.location = self.run.locations.get(code="restaurant")
@@ -204,13 +227,24 @@ class MealServicePersistenceTests(TestCase):
             causal_event=order_event, table_claim=table_claim,
         )
 
-        advance_run(run)
+        advance_result = advance_run(run)
 
         run.refresh_from_db()
         holder_activity.refresh_from_db()
         waiter_activity.refresh_from_db()
         table_claim.refresh_from_db()
-        waiter_order = MealRequest.objects.get(activity=waiter_activity)
+        waiter_order = MealRequest.objects.filter(activity=waiter_activity).first()
+        self.assertIsNotNone(waiter_order, {
+            "advance_result": advance_result,
+            "simulation_time": run.simulation_time,
+            "holder_status": holder_activity.status,
+            "waiter_status": waiter_activity.status,
+            "table_claim": {"released_at": table_claim.released_at,
+                            "active_table_code": table_claim.active_table_code},
+            "latest_boundary": run.boundaries.order_by("-sequence").values(
+                "sequence", "status", "simulation_time",
+            ).first(),
+        })
         self.assertEqual(run.simulation_time, now + 1)
         self.assertEqual(holder_activity.status, Activity.Status.COMPLETE)
         self.assertEqual(table_claim.released_at, now + 1)
@@ -256,7 +290,7 @@ class MealServicePersistenceTests(TestCase):
             resource_requested_at=run.simulation_time, open_token=person.code,
         ) for index, person in enumerate((owner, other_waiter))]
 
-        boundary = freeze_decisions(
+        boundary = freeze_legacy_decisions(
             run, person_codes=[person.code for person in guests],
             allow_open_activity_person_codes=[owner.code],
             meal_seat_observations={str(activities[0].pk): {"people_ahead": 2}},
@@ -292,7 +326,7 @@ class MealServicePersistenceTests(TestCase):
             wait_reason=ActivityWaitReasonName.SEATING.value,
             resource_requested_at=requested_at, open_token=person.code,
         )
-        boundary = freeze_decisions(
+        boundary = freeze_legacy_decisions(
             run, person_codes=[person.code], allow_open_activity_person_codes=[person.code],
             meal_seat_observations={str(activity.pk): {"people_ahead": 0}},
         )
@@ -335,7 +369,7 @@ class MealServicePersistenceTests(TestCase):
             resource_requested_at=run.simulation_time, open_token=person.code,
         )
 
-        boundary = freeze_decisions(
+        boundary = freeze_legacy_decisions(
             run, person_codes=[person.code], allow_open_activity_person_codes=[person.code],
             meal_seat_observations={str(activity.pk): {"people_ahead": 0}},
         )
@@ -365,7 +399,7 @@ class MealServicePersistenceTests(TestCase):
             wait_reason=ActivityWaitReasonName.SEATING.value,
             resource_requested_at=run.simulation_time, open_token=person.code,
         )
-        boundary = freeze_decisions(
+        boundary = freeze_legacy_decisions(
             run, person_codes=[person.code], allow_open_activity_person_codes=[person.code],
             meal_seat_observations={str(activity.pk): {"people_ahead": 1}},
         )
@@ -433,7 +467,7 @@ class MealServicePersistenceTests(TestCase):
         self.person.save(update_fields=["location", "hunger", "known_location_codes"])
         self.run.simulation_time = event.simulation_time
         self.run.save(update_fields=["simulation_time"])
-        boundary = freeze_decisions(self.run, person_codes=[self.person.code])
+        boundary = freeze_legacy_decisions(self.run, person_codes=[self.person.code])
         packet = DecisionPacket.model_validate(boundary.decisions.get(person=self.person).packet)
         owner_history = [item for item in packet.known_evidence
                          if item.source_event_sequence == event.sequence]
@@ -457,7 +491,7 @@ class MealServicePersistenceTests(TestCase):
         person.known_location_codes = list(dict.fromkeys([*person.known_location_codes, "restaurant"]))
         person.save(update_fields=["hunger", "thirst", "fatigue", "recreation", "perceived_danger",
                                    "known_location_codes"])
-        boundary = freeze_decisions(run, person_codes=[person.code])
+        boundary = freeze_legacy_decisions(run, person_codes=[person.code])
         decision = boundary.decisions.get(person=person)
         packet = DecisionPacket.model_validate(decision.packet)
         meal = next(option for option in packet.options
@@ -525,7 +559,7 @@ class MealServicePersistenceTests(TestCase):
 
         cook = self.run.people.filter(code__in=actors, job_code=StaffJobName.COOK.value).order_by("code").first()
         self.assertIsNotNone(cook)
-        boundary = freeze_decisions(self.run, person_codes=[cook.code])
+        boundary = freeze_legacy_decisions(self.run, person_codes=[cook.code])
         decision = boundary.decisions.get(person=cook)
         packet = DecisionPacket.model_validate(decision.packet)
         self.assertEqual(packet.meal_slot_capacity, self.run.meal_slot_capacity)
@@ -620,9 +654,7 @@ class MealServicePersistenceTests(TestCase):
             meal_service_location=restaurant,
         )
 
-        boundary = freeze_decisions(
-            run, person_codes=[cook.code], allow_open_activity_person_codes=[cook.code],
-        )
+        boundary = freeze_legacy_decisions(run, person_codes=[cook.code])
         decision = boundary.decisions.get(person=cook)
         packet = DecisionPacket.model_validate(decision.packet)
         accepted = next(option for option in packet.options
@@ -896,7 +928,7 @@ class MealServicePersistenceTests(TestCase):
         cooks = list(run.people.filter(code__in=actors, job_code=StaffJobName.COOK.value).order_by("code"))
         self.assertGreaterEqual(len(tasks), 2)
         self.assertGreaterEqual(len(cooks), 2)
-        boundary = freeze_decisions(run, person_codes=[person.code for person in cooks[:2]])
+        boundary = freeze_legacy_decisions(run, person_codes=[person.code for person in cooks[:2]])
         for cook, task in zip(cooks[:2], tasks[:2]):
             decision = boundary.decisions.get(person=cook)
             packet = DecisionPacket.model_validate(decision.packet)
@@ -1057,7 +1089,7 @@ class MealServicePersistenceTests(TestCase):
         actors = _ensure_meal_work(self.run)
         task = self.run.staff_tasks.get(template_code=StaffWorkName.KITCHEN_PREPARATION.value)
         cook = self.run.people.filter(code__in=actors, job_code=StaffJobName.COOK.value).order_by("code").first()
-        boundary = freeze_decisions(self.run, person_codes=[cook.code])
+        boundary = freeze_legacy_decisions(self.run, person_codes=[cook.code])
         decision = boundary.decisions.get(person=cook)
         packet = DecisionPacket.model_validate(decision.packet)
         accept = next(option for option in packet.options
@@ -1208,7 +1240,7 @@ class MealServicePersistenceTests(TestCase):
         self.assertTrue({cook.code for cook in on_shift_cooks}.issubset(actors))
 
         cook = on_shift_cooks[0]
-        boundary = freeze_decisions(
+        boundary = freeze_legacy_decisions(
             self.run, person_codes=actors, allow_open_activity_person_codes=actors,
         )
         decision = boundary.decisions.get(person=cook)
@@ -1728,7 +1760,7 @@ class EventEvidenceIdentityTests(TestCase):
         self.assertNotEqual(first_generated.pk, second_generated.pk)
 
 
-class BoundaryRecoveryTests(TestCase):
+class BoundaryRecoveryTests(LegacyJointChoiceServiceTests, TestCase):
     def test_pressure_deferral_is_saved_with_its_review_event_cause_and_visible_option(self):
         run = create_storm_hotel_run(person_count=12, seed=202612120, provider="scripted")
         Person.objects.filter(run=run).update(hunger=0, thirst=0, fatigue=0, recreation=0,
@@ -1741,7 +1773,7 @@ class BoundaryRecoveryTests(TestCase):
         person.known_location_codes = [room.code]
         person.thirst = 0.4
         person.save(update_fields=["location", "known_location_codes", "thirst"])
-        boundary = freeze_decisions(run, person_codes=[person.code])
+        boundary = freeze_legacy_decisions(run, person_codes=[person.code])
         decision = boundary.decisions.get(person=person)
         packet = DecisionPacket.model_validate(decision.packet)
         self.assertEqual(len(packet.options), 2)
@@ -1798,6 +1830,7 @@ class BoundaryRecoveryTests(TestCase):
         self.assertEqual(person.pressure_deferrals, {})
         self.assertTrue(person.activities.filter(activity_code=ActivityName.DRINK_WATER.value).exists())
         self.assertEqual(DeferringProvider.calls, 2)
+
 
     def test_local_fallback_answer_and_provider_attempts_persist_together(self):
         run = create_run(person_count=12, seed=20261296, provider="scripted")
@@ -2240,8 +2273,8 @@ class BoundaryRecoveryTests(TestCase):
 
         engine_results = []
 
-        def capture_boundary(snapshot):
-            result = advance_to_next_boundary(snapshot)
+        def capture_boundary(snapshot, **kwargs):
+            result = advance_to_next_boundary(snapshot, **kwargs)
             engine_results.append(result)
             return result
 
@@ -2375,7 +2408,7 @@ class BoundaryRecoveryTests(TestCase):
         self.assertEqual(list(boundary.decisions.values_list("person_id", flat=True)), [person.id])
 
 
-class PersonalActivityExperienceTests(TestCase):
+class PersonalActivityExperienceTests(LegacyJointChoiceServiceTests, TestCase):
     def _run_with_activity(self, *, activity_code=ActivityName.READ.value, duration=10):
         run = create_storm_hotel_run(person_count=20, seed=20261210, provider="scripted")
         owner = run.people.filter(role=Person.Role.GUEST).order_by("id").first()
@@ -2469,7 +2502,7 @@ class PersonalActivityExperienceTests(TestCase):
             duration_seconds=7 * 3_600, remaining_seconds=7 * 3_600, open_token=owner.code,
         )
 
-        boundary = freeze_decisions(run, person_codes=[owner.code],
+        boundary = freeze_legacy_decisions(run, person_codes=[owner.code],
                                     allow_open_activity_person_codes=[owner.code])
         advance_run(run)
         run.refresh_from_db()
@@ -2528,14 +2561,14 @@ class PersonalActivityExperienceTests(TestCase):
         run, owner, _bystander, activity = self._run_with_activity(duration=100)
         advance = advance_to_next_boundary
 
-        def advance_with_interruption(state):
+        def advance_with_interruption(state, **kwargs):
             state["interruptions"] = [{
                 "time": state["simulation_time"] + 5,
                 "sequence": 1,
                 "person_id": owner.code,
                 "reason": "private_interrupt_reason",
             }]
-            return advance(state)
+            return advance(state, **kwargs)
 
         with patch("world.services.advance_to_next_boundary", side_effect=advance_with_interruption):
             advance_run(run)
@@ -2659,7 +2692,7 @@ class PersonalActivityExperienceTests(TestCase):
                                                  predicate=EvidencePredicate.ACTIVITY_OUTCOME.value).count(), 1)
 
 
-class StaffWorkOpportunityTests(TestCase):
+class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
     @staticmethod
     def _rewind_fixture_run(run, simulation_time):
         # These focused fixtures start at an earlier synthetic clock than the
@@ -2672,7 +2705,6 @@ class StaffWorkOpportunityTests(TestCase):
         run.save(update_fields=["simulation_time", "history_contract_version",
                                 "history_coverage_from", "history_coverage_through",
                                 "history_coverage_through_sequence"])
-
     def test_manager_category_offer_keeps_tasks_open_until_housekeeper_accepts(self):
         run = create_storm_hotel_run(person_count=20, seed=202612133, provider="scripted")
         self._rewind_fixture_run(run, 13 * 3_600)  # manager's paid break, housekeeper remains on shift
@@ -2689,7 +2721,7 @@ class StaffWorkOpportunityTests(TestCase):
             available_at=run.simulation_time, expires_at=run.simulation_time + 3_600,
         ) for index, room in enumerate(rooms, start=1)]
 
-        manager_boundary = freeze_decisions(run, person_codes=[manager.code])
+        manager_boundary = freeze_legacy_decisions(run, person_codes=[manager.code])
         manager_request = manager_boundary.decisions.get(person=manager)
         manager_packet = DecisionPacket.model_validate(manager_request.packet)
         offer_choice = next(option for option in manager_packet.options
@@ -2826,7 +2858,7 @@ class StaffWorkOpportunityTests(TestCase):
 
     def test_unavailable_category_offer_acceptance_closes_offer_and_does_not_repeat_choice(self):
         run, manager, housekeeper, task, offer = self._pending_category_offer()
-        boundary = freeze_decisions(run, person_codes=[housekeeper.code])
+        boundary = freeze_legacy_decisions(run, person_codes=[housekeeper.code])
         request = boundary.decisions.get(person=housekeeper)
         packet = DecisionPacket.model_validate(request.packet)
         accept = next(item for item in packet.options
@@ -2883,7 +2915,7 @@ class StaffWorkOpportunityTests(TestCase):
             active_key=f"{second_housekeeper.code}:{StaffWorkName.GUEST_ROOM_CLEANING.value}",
             causal_event=second_event,
         )
-        boundary = freeze_decisions(run, person_codes=[housekeeper.code, second_housekeeper.code])
+        boundary = freeze_legacy_decisions(run, person_codes=[housekeeper.code, second_housekeeper.code])
         for person in (housekeeper, second_housekeeper):
             request = boundary.decisions.get(person=person)
             packet = DecisionPacket.model_validate(request.packet)
@@ -2920,7 +2952,7 @@ class StaffWorkOpportunityTests(TestCase):
             status=StaffTask.Status.AVAILABLE, target=room,
             available_at=run.simulation_time, expires_at=run.simulation_time + 3_600,
         )
-        boundary = freeze_decisions(run, person_codes=[housekeeper.code])
+        boundary = freeze_legacy_decisions(run, person_codes=[housekeeper.code])
         request = boundary.decisions.get(person=housekeeper)
         packet = DecisionPacket.model_validate(request.packet)
         choice = next(item for item in packet.options
@@ -2970,7 +3002,7 @@ class StaffWorkOpportunityTests(TestCase):
         ) for index, room in enumerate(reversed(rooms), start=1)]
         expected_tasks = sorted(tasks, key=lambda task: (task.target.code, task.code))
 
-        boundary = freeze_decisions(run, person_codes=[first_worker.code, second_worker.code])
+        boundary = freeze_legacy_decisions(run, person_codes=[first_worker.code, second_worker.code])
         requests = [boundary.decisions.get(person=worker) for worker in (first_worker, second_worker)]
         frozen_candidate_sets = []
         for request in requests:
@@ -3127,7 +3159,7 @@ class StaffWorkOpportunityTests(TestCase):
 
     def test_due_work_is_only_offered_to_eligible_cooks_and_has_a_stable_schedule(self):
         run = create_storm_hotel_run(person_count=12, seed=20261217, provider="scripted")
-        boundary = freeze_decisions(run)
+        boundary = freeze_legacy_decisions(run)
         kitchen_tasks = run.staff_tasks.filter(template_code=StaffWorkName.KITCHEN_PREPARATION.value)
         self.assertEqual(kitchen_tasks.count(), 0)
         packets = {request.person.code: DecisionPacket.model_validate(request.packet)
@@ -3214,7 +3246,7 @@ class StaffWorkOpportunityTests(TestCase):
         cook.save(update_fields=["thirst"])
         task = add_kitchen_work_fixture(run)
 
-        first = freeze_decisions(run, person_codes=[cook.code])
+        first = freeze_legacy_decisions(run, person_codes=[cook.code])
         request = first.decisions.get(person=cook)
         packet = DecisionPacket.model_validate(request.packet)
         water = next(option for option in packet.options
@@ -3583,7 +3615,7 @@ class StaffWorkOpportunityTests(TestCase):
             requested_at=run.simulation_time, arrival_event=arrival,
         )
         occupants = list(run.people.filter(role=Person.Role.GUEST, location=task.target).order_by("code"))
-        boundary = freeze_decisions(run, person_codes=[person.code for person in occupants])
+        boundary = freeze_legacy_decisions(run, person_codes=[person.code for person in occupants])
         for decision in boundary.decisions.all():
             packet = DecisionPacket.model_validate(decision.packet)
             allow = next(option for option in packet.options
@@ -3660,7 +3692,7 @@ class StaffWorkOpportunityTests(TestCase):
             run=run, requester=housekeeper, task=task, activity=activity,
             requested_at=run.simulation_time, arrival_event=arrival,
         )
-        boundary = freeze_decisions(run, person_codes=[guest.code])
+        boundary = freeze_legacy_decisions(run, person_codes=[guest.code])
         decision = boundary.decisions.get(person=guest)
         packet = DecisionPacket.model_validate(decision.packet)
         allow = next(option for option in packet.options
@@ -3713,7 +3745,7 @@ class StaffWorkOpportunityTests(TestCase):
             run=run, requester=housekeeper, task=task, activity=activity,
             requested_at=run.simulation_time, arrival_event=arrival,
         )
-        boundary = freeze_decisions(run, person_codes=[guest.code for guest in guests])
+        boundary = freeze_legacy_decisions(run, person_codes=[guest.code for guest in guests])
         decisions = list(boundary.decisions.select_related("person").order_by("person_id"))
         for index, decision in enumerate(decisions):
             packet = DecisionPacket.model_validate(decision.packet)
@@ -3808,7 +3840,7 @@ class StaffWorkOpportunityTests(TestCase):
         self.assertNotIn(guests[2].pk, {item.owner_id for item in request_evidence})
         self.assertTrue(all(item.value["request_id"] == visit.code for item in request_evidence))
 
-        boundary = freeze_decisions(run, person_codes=[guest.code for guest in guests])
+        boundary = freeze_legacy_decisions(run, person_codes=[guest.code for guest in guests])
         requests = {item.person.code: DecisionPacket.model_validate(item.packet)
                     for item in boundary.decisions.select_related("person")}
         frozen_packets = {item.person.code: item.packet
@@ -3922,7 +3954,7 @@ class StaffWorkOpportunityTests(TestCase):
                 actors=[housekeeper.code], location=task.target,
             ),
         )
-        boundary = freeze_decisions(run, person_codes=[guest.code for guest in guests])
+        boundary = freeze_legacy_decisions(run, person_codes=[guest.code for guest in guests])
         for decision in boundary.decisions.select_related("person"):
             packet = DecisionPacket.model_validate(decision.packet)
             option = next(item for item in packet.options
@@ -3982,7 +4014,7 @@ class StaffWorkOpportunityTests(TestCase):
             available_at=run.simulation_time, expires_at=run.simulation_time + 86_400,
             owner=person,
         )
-        boundary = freeze_decisions(run, person_codes=[person.code])
+        boundary = freeze_legacy_decisions(run, person_codes=[person.code])
         request = boundary.decisions.get(person=person)
         packet = DecisionPacket.model_validate(request.packet)
         self.assertFalse(any(isinstance(option, StaffWorkOption)
@@ -4037,7 +4069,7 @@ class StaffWorkOpportunityTests(TestCase):
         person.save(update_fields=["hunger"])
         task.available_at = run.simulation_time
         task.save(update_fields=["available_at"])
-        boundary = freeze_decisions(run, person_codes=[person.code])
+        boundary = freeze_legacy_decisions(run, person_codes=[person.code])
         request = boundary.decisions.get(person=person)
         packet = request.packet
         packet["staff_work_definitions"][task.template_code] = \
@@ -4099,7 +4131,7 @@ class StaffWorkOpportunityTests(TestCase):
         task.status = StaffTask.Status.PAUSED
         task.save(update_fields=["status"])
 
-        boundary = freeze_decisions(run, person_codes=[task.owner.code])
+        boundary = freeze_legacy_decisions(run, person_codes=[task.owner.code])
         request = boundary.decisions.get(person=task.owner)
         packet = DecisionPacket.model_validate(request.packet)
         resume = next(option for option in packet.options
@@ -4134,7 +4166,7 @@ class StaffWorkOpportunityTests(TestCase):
                      duration_seconds=600, remaining_seconds=600, open_token=person.code)
             for index, person in enumerate(other_cooks, start=1)
         ])
-        first_boundary = freeze_decisions(run, person_codes=["staff-cook-3"])
+        first_boundary = freeze_legacy_decisions(run, person_codes=["staff-cook-3"])
         self._answer_boundary(first_boundary, {"staff-cook-3"})
         _apply_boundary(first_boundary.pk)
         task = run.staff_tasks.get(status=StaffTask.Status.CLAIMED)
@@ -4151,7 +4183,7 @@ class StaffWorkOpportunityTests(TestCase):
             status=Activity.Status.CANCELLED, open_token=None,
         )
 
-        boundary = freeze_decisions(run, person_codes=[owner.code])
+        boundary = freeze_legacy_decisions(run, person_codes=[owner.code])
         request = boundary.decisions.get(person=owner)
         packet = DecisionPacket.model_validate(request.packet)
         release = next(option for option in packet.options
@@ -4191,7 +4223,7 @@ class StaffWorkOpportunityTests(TestCase):
     def test_released_paused_meal_preparation_moves_to_the_next_cook_slot(self):
         run = create_storm_hotel_run(person_count=12, seed=202612114, provider="scripted")
         task = add_kitchen_work_fixture(run)
-        first_boundary = freeze_decisions(run, person_codes=["staff-cook-3"])
+        first_boundary = freeze_legacy_decisions(run, person_codes=["staff-cook-3"])
         self._answer_boundary(first_boundary, {"staff-cook-3"})
         _apply_boundary(first_boundary.pk)
         task.refresh_from_db()
@@ -4224,7 +4256,7 @@ class StaffWorkOpportunityTests(TestCase):
         replacement_cook.location = run.locations.get(code="kitchen")
         replacement_cook.save(update_fields=["location"])
 
-        release_boundary = freeze_decisions(run, person_codes=[previous_cook.code])
+        release_boundary = freeze_legacy_decisions(run, person_codes=[previous_cook.code])
         release_request = release_boundary.decisions.get(person=previous_cook)
         release_packet = DecisionPacket.model_validate(release_request.packet)
         release = next(option for option in release_packet.options
@@ -4393,7 +4425,7 @@ class StaffWorkOpportunityTests(TestCase):
         person.fatigue = 0
         person.recreation = 0.55
         person.save(update_fields=["location", "hunger", "thirst", "fatigue", "recreation"])
-        freeze_decisions(run, person_codes=[person.code])
+        freeze_legacy_decisions(run, person_codes=[person.code])
         resolve_decisions(run)
         person.location = room
         person.recreation = 0.55
@@ -4435,7 +4467,7 @@ class StaffWorkOpportunityTests(TestCase):
         Connection.objects.filter(run=run, origin__code="stairs-f1", destination__code="corridor-f1").delete()
         self.assertIsNone(route_between(_adjacency(run), room.code, "lounge"))
 
-        boundary = freeze_decisions(run, person_codes=[person.code])
+        boundary = freeze_legacy_decisions(run, person_codes=[person.code])
 
         request = boundary.decisions.get(person=person)
         offered_targets = {option["target_location_id"] for option in request.packet["options"]}
@@ -4482,7 +4514,7 @@ class StaffWorkOpportunityTests(TestCase):
         due_people = list(Person.objects.filter(run=run, role=Person.Role.GUEST).order_by("id")[:2])
         due_codes = [person.code for person in due_people]
 
-        def reach_thresholds_together(snapshot):
+        def reach_thresholds_together(snapshot, **_kwargs):
             snapshot["simulation_time"] += 66
             for person in snapshot["people"]:
                 if person["id"] in due_codes:
@@ -4519,7 +4551,7 @@ class StaffWorkOpportunityTests(TestCase):
             "running_activity_count": Activity.objects.filter(run=run, status=Activity.Status.RUNNING).count(),
         }
 
-        def complete_boundary(snapshot):
+        def complete_boundary(snapshot, **_kwargs):
             snapshot["simulation_time"] += 1
             first = snapshot["activities"][0]
             for activity in snapshot["activities"]:
@@ -4550,7 +4582,7 @@ class StaffWorkOpportunityTests(TestCase):
         )
 
 
-class StaffRoomReleasePersistenceTests(TestCase):
+class StaffRoomReleasePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
     def _run_and_grant(self, *, owner_code="staff-cook-3", room_index=0):
         run = create_storm_hotel_run(person_count=12, seed=202612130, provider="scripted")
         owner = run.people.get(code=owner_code)
@@ -4575,7 +4607,7 @@ class StaffRoomReleasePersistenceTests(TestCase):
 
     @staticmethod
     def _choose_release(run, owner):
-        boundary = freeze_decisions(run, person_codes=[owner.code])
+        boundary = freeze_legacy_decisions(run, person_codes=[owner.code])
         request = boundary.decisions.get(person=owner)
         packet = DecisionPacket.model_validate(request.packet)
         option = next(option for option in packet.options
@@ -4594,7 +4626,7 @@ class StaffRoomReleasePersistenceTests(TestCase):
         owner.fatigue = 0.8
         owner.save(update_fields=["location", "fatigue"])
 
-        boundary = freeze_decisions(run, person_codes=[owner.code])
+        boundary = freeze_legacy_decisions(run, person_codes=[owner.code])
         request = boundary.decisions.get(person=owner)
         packet = DecisionPacket.model_validate(request.packet)
         selected = next(option for option in packet.options
@@ -4707,7 +4739,7 @@ class StaffRoomReleasePersistenceTests(TestCase):
         self.assertNotEqual(state.personal_room_allocation_event_sequence,
                             other_grant.causal_event.sequence)
 
-        boundary = freeze_decisions(run, person_codes=[owner.code])
+        boundary = freeze_legacy_decisions(run, person_codes=[owner.code])
         owner_packet = DecisionPacket.model_validate(boundary.decisions.get(person=owner).packet)
         release_options = [item for item in owner_packet.options
                            if isinstance(item, StaffRoomReleaseOption)]
@@ -4758,6 +4790,7 @@ class StaffRoomReleasePersistenceTests(TestCase):
         self.assertEqual(event.causal_decision_id, request.pk)
         self.assertEqual(event.payload, {"option_id": option.id, "label": option.label,
                                          "prior_intention": None, "reason": option.reason,
+                                         "decision_phase": "joint",
                                          "room_code": room.code, "outcome": "room_released"})
         evidence = Evidence.objects.get(event=event, owner=owner,
                                         predicate=EvidencePredicate.STAFF_ACCOMMODATION_OUTCOME.value)
@@ -4783,6 +4816,7 @@ class StaffRoomReleasePersistenceTests(TestCase):
             _apply_boundary(boundary.pk)
         self.assertTrue(StaffRoomAllocation.objects.filter(pk=grant.pk).exists())
         self.assertFalse(run.events.filter(kind="staff_room_released").exists())
+
 
     def test_cross_run_allocation_cause_rejects_release(self):
         run, owner, _room, grant = self._run_and_grant()
@@ -4811,3 +4845,713 @@ class StaffRoomReleasePersistenceTests(TestCase):
             _apply_boundary(boundary.pk)
         self.assertTrue(StaffRoomAllocation.objects.filter(pk=grant.pk).exists())
         self.assertEqual(sleep.status, Activity.Status.RUNNING)
+
+class SharedIntentActionPhaseTests(TestCase):
+    def test_production_catalog_registers_activity_execution_and_names_special_adapter_mode(self):
+        DOMAIN_CATALOG.validate(require_handlers=True)
+        activity_action = DOMAIN_CATALOG.actions["activity:travel_to_water_source"]
+        self.assertEqual(activity_action.application_mode, "catalog")
+        self.assertTrue(callable(DOMAIN_CATALOG.handlers[activity_action.apply_key]))
+        special_action = DOMAIN_CATALOG.actions["notice_read"]
+        self.assertEqual(special_action.application_mode, "compatibility")
+        self.assertIsNone(special_action.apply_key)
+
+    def test_pressureless_intention_survives_direct_action_that_starts_work(self):
+        run = create_storm_hotel_run(person_count=12, seed=202612161, provider="scripted")
+        task = add_kitchen_work_fixture(run, code="kitchen_preparation:intention-continuation")
+        available = run.events.get(
+            kind=StaffWorkEventName.AVAILABLE.value,
+            payload__task_id=task.code,
+        )
+        owner = run.people.get(code=available.actors[0])
+        owner.intention = IntentionName.DO_WORK.value
+        owner.save(update_fields=["intention"])
+
+        boundary = freeze_decisions(run, person_codes=[owner.code], decision_phase_enabled=True)
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        self.assertEqual(packet.decision_envelope.phase.value, "action")
+        self.assertEqual(packet.decision_envelope.active_intention, IntentionName.DO_WORK.value)
+        accept = next(option for option in packet.options
+                      if isinstance(option, StaffWorkOption) and option.task_id == task.code
+                      and option.action == StaffWorkActionName.ACCEPT)
+        request.answer = {"option_id": accept.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        owner.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(task.activities.count(), 1)
+        self.assertEqual(owner.intention, IntentionName.DO_WORK.value)
+        self.assertFalse(run.events.filter(
+            kind="intention_completed", actors__contains=[owner.code],
+        ).exists())
+
+    def test_selected_intention_reopens_action_phase_from_persisted_rows_after_reload(self):
+        run = create_storm_hotel_run(person_count=12, seed=202612155, provider="scripted")
+        person = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        restaurant = run.locations.get(code="restaurant")
+        simulation_time = run.simulation_time
+        person.location = restaurant
+        person.known_location_codes = sorted(set(person.known_location_codes) | {restaurant.code})
+        person.hunger = person.thirst = 0.8
+        person.fatigue = person.recreation = person.perceived_danger = 0
+        person.intention = ""
+        person.save(update_fields=["location", "known_location_codes", "hunger", "thirst", "fatigue",
+                                   "recreation", "perceived_danger", "intention"])
+        unrelated = run.people.exclude(pk=person.pk).order_by("code").first()
+        unrelated.intention = IntentionName.GET_WATER.value
+        unrelated.save(update_fields=["intention"])
+
+        intent_boundary = freeze_decisions(
+            run, person_codes=[person.code], decision_phase_enabled=True,
+        )
+        intent_request = intent_boundary.decisions.get(person=person)
+        intent_packet = DecisionPacket.model_validate(intent_request.packet)
+        self.assertEqual(intent_packet.decision_envelope.phase.value, "intention")
+        self.assertIsNone(intent_packet.decision_envelope.predecessor_boundary_sequence)
+        intent_options = {option.intention_code.value: option for option in intent_packet.options
+                          if isinstance(option, IntentionChoiceOption)}
+        self.assertEqual(set(intent_options), {"obtain_food", "get_water"})
+
+        class ChooseFoodIntentionProvider:
+            name = "scripted"
+
+            def choose(self, packet):
+                selected = next(option for option in packet.options
+                                if isinstance(option, IntentionChoiceOption)
+                                and option.intention_code.value == "obtain_food")
+                return ChoiceAnswer(request_id=packet.request_id, option_id=selected.id,
+                                    provider=self.name), {"selected_option": selected.id}
+
+        with patch("world.services.provider_for", return_value=ChooseFoodIntentionProvider()):
+            self.assertTrue(resolve_decisions(run)["applied"])
+        person.refresh_from_db()
+        run.refresh_from_db()
+        self.assertEqual(person.intention, "obtain_food")
+        self.assertEqual(float(person.thirst), 0.8)
+        self.assertEqual(run.simulation_time, simulation_time)
+        intent_event = WorldEvent.objects.get(causal_decision=intent_request, kind="decision_applied")
+        self.assertEqual(intent_event.payload["decision_phase"], "intention")
+        self.assertEqual(intent_event.payload["selected_intention"], "obtain_food")
+
+        # A worker restart loses these Python objects; the committed request/event and
+        # Person intention must be enough to derive the conditional action phase.
+        run = Run.objects.get(pk=run.pk)
+        person = Person.objects.get(pk=person.pk)
+        result = advance_run(run)
+        run.refresh_from_db()
+        action_boundary = run.boundaries.order_by("-sequence").first()
+        action_request = action_boundary.decisions.get(person=person)
+        action_packet = DecisionPacket.model_validate(action_request.packet)
+        self.assertEqual(run.simulation_time, simulation_time,
+                         "the engine must not advance between conditional decision phases")
+        self.assertGreater(action_boundary.sequence, intent_boundary.sequence)
+        self.assertEqual(list(action_boundary.decisions.order_by("person_id")
+                              .values_list("person__code", flat=True)), [person.code])
+        self.assertEqual(action_packet.decision_envelope.phase.value, "action")
+        self.assertEqual(action_packet.decision_envelope.active_intention, "obtain_food")
+        self.assertEqual(action_packet.decision_envelope.predecessor_boundary_sequence,
+                         intent_boundary.sequence)
+        self.assertIn(intent_event.sequence, action_request.causal_event_sequences)
+        self.assertTrue(action_packet.options)
+        self.assertTrue(all(isinstance(option, DecisionOption) and option.activity_code == "eat"
+                            for option in action_packet.options))
+        self.assertEqual(result["simulation_time"], simulation_time)
+
+        self.assertTrue(resolve_decisions(run)["applied"])
+        person.refresh_from_db()
+        self.assertEqual(float(person.thirst), 0.8)
+        self.assertEqual(person.intention, "obtain_food")
+        self.assertTrue(person.activities.filter(
+            activity_code="eat", status__in=OPEN_ACTIVITY_STATUSES,
+        ).exists())
+
+    def test_intention_phase_rollback_retry_and_post_commit_replay_are_single_application(self):
+        run = create_storm_hotel_run(person_count=12, seed=202612158, provider="scripted")
+        person = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        restaurant = run.locations.get(code="restaurant")
+        person.location = restaurant
+        person.known_location_codes = sorted(set(person.known_location_codes) | {restaurant.code})
+        person.hunger = 0
+        person.thirst = 0.8
+        person.fatigue = person.recreation = person.perceived_danger = 0
+        person.intention = ""
+        person.save(update_fields=["location", "known_location_codes", "hunger", "thirst",
+                                   "fatigue", "recreation", "perceived_danger", "intention"])
+        boundary = freeze_decisions(run, person_codes=[person.code], decision_phase_enabled=True)
+        request = boundary.decisions.get(person=person)
+        packet = DecisionPacket.model_validate(request.packet)
+        selected = next(option for option in packet.options
+                        if isinstance(option, IntentionChoiceOption)
+                        and option.intention_code == IntentionName.GET_WATER)
+        request.answer = {"option_id": selected.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+        revision_before = run.revision
+        original_create = WorldEvent.objects.create
+        event_attempts = []
+
+        def create_then_fail_once(*args, **kwargs):
+            event = original_create(*args, **kwargs)
+            if kwargs.get("kind") == "decision_applied" and not event_attempts:
+                event_attempts.append(event.pk)
+                raise RuntimeError("injected rollback after intention persistence")
+            return event
+
+        with patch.object(WorldEvent.objects, "create", side_effect=create_then_fail_once):
+            with self.assertRaisesRegex(RuntimeError, "injected rollback after intention persistence"):
+                _apply_boundary(boundary.pk)
+        person.refresh_from_db()
+        request.refresh_from_db()
+        boundary.refresh_from_db()
+        run.refresh_from_db()
+        self.assertEqual(person.intention, "")
+        self.assertEqual(request.status, DecisionRequest.Status.ANSWERED)
+        self.assertEqual(boundary.status, Boundary.Status.FROZEN)
+        self.assertEqual(run.revision, revision_before)
+        self.assertFalse(run.events.filter(causal_decision=request,
+                                           kind="decision_applied").exists())
+
+        self.assertEqual(_apply_boundary(boundary.pk), 0)
+        person.refresh_from_db()
+        self.assertEqual(person.intention, IntentionName.GET_WATER.value)
+        self.assertEqual(run.events.filter(causal_decision=request,
+                                           kind="decision_applied").count(), 1)
+        with self.assertRaises(DecisionError) as replay:
+            _apply_boundary(boundary.pk)
+        self.assertEqual(replay.exception.code, "already_applied")
+        self.assertEqual(run.events.filter(causal_decision=request,
+                                           kind="decision_applied").count(), 1)
+        self.assertEqual(Person.objects.get(pk=person.pk).intention, IntentionName.GET_WATER.value)
+
+
+class KnownWaterSourceCompositionTests(TestCase):
+    def _run_with_completed_owner_drink(self, *, owner_is_source=True, multiple_sources=False, run=None):
+        run = run or create_storm_hotel_run(person_count=20, seed=202612156, provider="scripted")
+        owner = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        source = run.locations.get(party_code=owner.party_code, sleeping_capacity__isnull=False)
+        other = run.people.filter(role=Person.Role.GUEST).exclude(pk=owner.pk).order_by("code").first()
+        departure = run.locations.get(code="restaurant")
+        owner.location = departure
+        owner.known_location_codes = sorted(set(owner.known_location_codes) | {departure.code, source.code})
+        owner.hunger = owner.fatigue = owner.recreation = owner.perceived_danger = 0
+        owner.thirst = 0.8
+        owner.intention = IntentionName.GET_WATER.value
+        owner.save(update_fields=["location", "known_location_codes", "hunger", "thirst", "fatigue",
+                                  "recreation", "perceived_danger", "intention"])
+        source_time = run.simulation_time
+        sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
+        targets = [source]
+        if multiple_sources:
+            targets.append(run.locations.get(code="lounge"))
+        evidences = []
+        for index, target in enumerate(targets):
+            event_sequence = sequence + index
+            activity = Activity.objects.create(
+                run=run, person=owner, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+                activity_code=ActivityName.DRINK_WATER.value, status=Activity.Status.COMPLETE,
+                origin=target, target=target, route=[], route_index=0,
+                stage=ActivityStageName.SERVICE.value, created_sequence=event_sequence,
+                started_at=max(0, source_time - 5), due_at=source_time,
+                duration_seconds=5, remaining_seconds=0, completed_at=source_time,
+            )
+            event = WorldEvent.objects.create(
+                run=run, sequence=event_sequence, simulation_time=source_time,
+                kind=ActivityEventName.COMPLETED.value, actors=[owner.code], location=target,
+                payload={"activity_id": str(activity.pk),
+                         "activity_code": ActivityName.DRINK_WATER.value},
+            )
+            evidences.append(Evidence.objects.create(
+                run=run, owner=owner if owner_is_source else other,
+                subject_kind=EvidenceSubjectKind.EVENT.value, subject_code=str(activity.pk),
+                predicate=EvidencePredicate.ACTIVITY_OUTCOME.value,
+                value={"activity_code": ActivityName.DRINK_WATER.value,
+                       "outcome": ActivityExperienceOutcome.COMPLETED.value,
+                       "target_location_code": target.code},
+                kind=EvidenceKind.EXPERIENCED.value, source=event.kind,
+                learned_at=source_time, effective_at=source_time, event=event,
+            ))
+        return run, owner, source, departure, evidences[0]
+
+    def test_single_feasible_intention_is_durably_selected_without_inference(self):
+        run, owner, _source, _departure, _evidence = self._run_with_completed_owner_drink()
+        catalog = copy.deepcopy(DOMAIN_CATALOG)
+        run.provider = "system_one"
+        run.save(update_fields=["provider"])
+        owner.intention = ""
+        owner.hunger = owner.fatigue = owner.recreation = owner.perceived_danger = 0
+        owner.thirst = 0.8
+        owner.save(update_fields=["intention", "hunger", "fatigue", "recreation",
+                                  "perceived_danger", "thirst"])
+
+        with patch("world.services.build_options", return_value=[]), \
+                patch("world.rules.build_options", return_value=[]):
+            boundary = freeze_decisions(
+                run, person_codes=[owner.code], decision_phase_enabled=True,
+                domain_catalog=catalog,
+            )
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        intent_options = [item for item in packet.options if isinstance(item, IntentionChoiceOption)]
+        self.assertEqual(packet.decision_envelope.phase.value, "intention")
+        self.assertEqual([item.intention_code for item in intent_options], [IntentionName.GET_WATER])
+
+        self.assertTrue(resolve_decisions(run, domain_catalog=catalog)["applied"])
+        request.refresh_from_db()
+        owner.refresh_from_db()
+        self.assertEqual(request.provider_evidence["resolution"], "engine_sole_option")
+        self.assertEqual(request.provider_evidence["attempts"], [])
+        self.assertEqual(owner.intention, IntentionName.GET_WATER.value)
+        applied = run.events.get(causal_decision=request, kind="decision_applied")
+        self.assertEqual(applied.payload["decision_phase"], "intention")
+        self.assertEqual(applied.payload["selected_intention"], IntentionName.GET_WATER.value)
+        self.assertFalse(owner.activities.filter(causal_decision=request).exists())
+
+        action_result = advance_run(run, domain_catalog=catalog)
+        action_boundary = run.boundaries.order_by("-sequence").first()
+        action_request = action_boundary.decisions.get(person=owner)
+        action_packet = DecisionPacket.model_validate(action_request.packet)
+        self.assertEqual(action_result["decision_phase"], "action")
+        self.assertEqual(action_packet.decision_envelope.active_intention,
+                         IntentionName.GET_WATER.value)
+        self.assertIn(applied.sequence, action_request.causal_event_sequences)
+
+    def test_infeasible_active_intention_is_abandoned_before_reselecting_food(self):
+        run, owner, _source, _departure, _evidence = self._run_with_completed_owner_drink()
+        restaurant = run.locations.get(code="restaurant")
+        owner.location = restaurant
+        owner.intention = IntentionName.GET_WATER.value
+        owner.hunger = 0.8
+        owner.thirst = owner.fatigue = owner.recreation = owner.perceived_danger = 0
+        owner.save(update_fields=["location", "intention", "hunger", "thirst", "fatigue",
+                                  "recreation", "perceived_danger"])
+
+        boundary = freeze_decisions(run, person_codes=[owner.code], decision_phase_enabled=True)
+
+        owner.refresh_from_db()
+        self.assertEqual(owner.intention, "")
+        abandoned = run.events.get(kind="intention_abandoned", actors__contains=[owner.code])
+        self.assertEqual(abandoned.payload, {
+            "intention_code": IntentionName.GET_WATER.value,
+            "reason": "no_feasible_action",
+        })
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        self.assertEqual(packet.decision_envelope.phase.value, "intention")
+        choices = [item for item in packet.options if isinstance(item, IntentionChoiceOption)]
+        codes = {item.intention_code.value for item in choices}
+        self.assertIn("obtain_food", codes)
+        self.assertNotIn(IntentionName.GET_WATER.value, codes)
+
+    def test_owner_source_knowledge_travels_then_gets_a_fresh_local_drink_choice(self):
+        run, owner, source, _departure, evidence = self._run_with_completed_owner_drink()
+        thirst_before = float(owner.thirst)
+        boundary = freeze_decisions(
+            run, person_codes=[owner.code], decision_phase_enabled=True,
+        )
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        travel = next(option for option in packet.options
+                      if isinstance(option, DecisionOption) and option.kind == "travel_to_water")
+        travel_boundary_sequence = boundary.sequence
+        self.assertEqual(packet.decision_envelope.phase.value, "action")
+        self.assertEqual(travel.target_location_id, source.code)
+        self.assertEqual(travel.intention_code, IntentionName.GET_WATER)
+        self.assertEqual(travel.water_source_evidence_id, evidence.pk)
+        self.assertEqual(travel.water_source_event_sequence, evidence.event.sequence)
+
+        class ChooseTravelProvider:
+            name = "scripted"
+
+            def choose(self, packet):
+                option = next(item for item in packet.options
+                              if isinstance(item, DecisionOption) and item.kind == "travel_to_water")
+                return ChoiceAnswer(request_id=packet.request_id, option_id=option.id,
+                                    provider=self.name), {"selected_option": option.id}
+
+        activity_handler = DOMAIN_CATALOG.handlers["activity_action_handler"]
+        applied_action_ids = []
+
+        def record_registered_application(payload, context):
+            applied_action_ids.append(payload.id)
+            return activity_handler(payload, context)
+
+        with patch.dict(DOMAIN_CATALOG.handlers,
+                        {"activity_action_handler": record_registered_application}), \
+                patch("world.services.provider_for", return_value=ChooseTravelProvider()):
+            self.assertTrue(resolve_decisions(run)["applied"])
+        self.assertEqual(applied_action_ids, [travel.id])
+        owner.refresh_from_db()
+        travel_activity = owner.activities.get(activity_code=ActivityName.TRAVEL_TO_WATER_SOURCE.value)
+        self.assertGreaterEqual(float(owner.thirst), thirst_before)
+        self.assertEqual(travel_activity.target_id, source.pk)
+        self.assertEqual(travel_activity.stage, ActivityStageName.TRAVEL.value)
+        self.assertEqual(travel_activity.duration_seconds, travel.estimated_duration_seconds)
+
+        # Rehydrate the committed intermediate travel state as if the worker had
+        # restarted before its next advancement/arrival reconciliation.
+        run = Run.objects.get(pk=run.pk)
+        owner = Person.objects.get(pk=owner.pk)
+        travel_activity = Activity.objects.get(pk=travel_activity.pk)
+
+        class ChooseFirstOptionProvider:
+            name = "scripted"
+
+            def choose(self, packet):
+                option = packet.options[0]
+                return ChoiceAnswer(request_id=packet.request_id, option_id=option.id,
+                                    provider=self.name), {"selected_option": option.id}
+
+        advance_result = None
+        for _ in range(len(travel.water_route) + 5):
+            advance_result = advance_run(run)
+            owner.refresh_from_db()
+            travel_activity.refresh_from_db()
+            if owner.location_id == source.pk and travel_activity.status == Activity.Status.COMPLETE:
+                break
+            pending = Boundary.objects.filter(run=run).order_by("-sequence").first()
+            if pending and pending.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+                self.assertFalse(pending.decisions.filter(person=owner).exists())
+                with patch("world.services.provider_for", return_value=ChooseFirstOptionProvider()):
+                    self.assertTrue(resolve_decisions(run)["applied"])
+        owner.refresh_from_db()
+        self.assertEqual(owner.location_id, source.pk)
+        self.assertGreaterEqual(float(owner.thirst), thirst_before)
+        self.assertGreater(advance_result["new_decisions"], 0)
+        arrival_boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
+        arrival_request = arrival_boundary.decisions.get(person=owner)
+        arrival_packet = DecisionPacket.model_validate(arrival_request.packet)
+        self.assertEqual(arrival_packet.decision_envelope.phase.value, "action")
+        self.assertEqual(arrival_packet.decision_envelope.active_intention, IntentionName.GET_WATER.value)
+        self.assertEqual(arrival_packet.decision_envelope.predecessor_boundary_sequence,
+                         travel_boundary_sequence)
+        local_drink = next(option for option in arrival_packet.options
+                           if isinstance(option, DecisionOption)
+                           and option.activity_code == ActivityName.DRINK_WATER.value)
+        self.assertIsNone(local_drink.target_location_id)
+        self.assertFalse(owner.activities.filter(
+            activity_code=ActivityName.DRINK_WATER.value,
+            status__in=OPEN_ACTIVITY_STATUSES,
+        ).exists())
+
+        class ChooseLocalDrinkProvider:
+            name = "scripted"
+
+            def choose(self, packet):
+                selected = next(option for option in packet.options
+                                if isinstance(option, DecisionOption)
+                                and option.activity_code == ActivityName.DRINK_WATER.value)
+                return ChoiceAnswer(request_id=packet.request_id, option_id=selected.id,
+                                    provider=self.name), {"selected_option": selected.id}
+
+        before_drink = float(owner.thirst)
+        with patch("world.services.provider_for", return_value=ChooseLocalDrinkProvider()):
+            self.assertTrue(resolve_decisions(run)["applied"])
+        owner.refresh_from_db()
+        drink = owner.activities.get(
+            activity_code=ActivityName.DRINK_WATER.value, status=Activity.Status.RUNNING,
+        )
+        self.assertEqual(drink.target_id, source.pk)
+        self.assertEqual(drink.duration_seconds, 5)
+        self.assertEqual(float(owner.thirst), before_drink,
+                         "choosing a local drink must not apply the completion effect early")
+        self.assertEqual(owner.intention, IntentionName.GET_WATER.value)
+
+        advance_run(run)
+        owner.refresh_from_db()
+        drink.refresh_from_db()
+        self.assertEqual(drink.status, Activity.Status.COMPLETE)
+        self.assertLess(float(owner.thirst), before_drink)
+        self.assertEqual(owner.intention, "")
+
+    def test_injected_registered_provider_freezes_and_applies_with_empty_legacy_options(self):
+        run, owner, source, _departure, _evidence = self._run_with_completed_owner_drink()
+        catalog = copy.deepcopy(DOMAIN_CATALOG)
+        provider_calls = []
+        provider = catalog.handlers["water_source_travel_options"]
+
+        def observed_provider(context, offerings):
+            provider_calls.append((context.run_id, context.owner_id))
+            return provider(context, offerings)
+
+        catalog.handlers["water_source_travel_options"] = observed_provider
+        owner.intention = IntentionName.GET_WATER.value
+        owner.save(update_fields=["intention"])
+
+        service_builder_calls = []
+        packet_builder_calls = []
+
+        def empty_service_builder(*args, **kwargs):
+            service_builder_calls.append(True)
+            return []
+
+        def empty_packet_builder(*args, **kwargs):
+            packet_builder_calls.append(True)
+            return []
+
+        with patch("world.services.build_options", side_effect=empty_service_builder), \
+                patch("world.rules.build_options", side_effect=empty_packet_builder):
+            boundary = freeze_decisions(
+                run, person_codes=[owner.code], decision_phase_enabled=True,
+                domain_catalog=catalog,
+            )
+        self.assertEqual(service_builder_calls, [True])
+        self.assertEqual(packet_builder_calls, [True])
+        self.assertIsNotNone(boundary, "registered candidates must reach the production freeze path")
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        travel = next(option for option in packet.options
+                      if isinstance(option, DecisionOption) and option.kind == "travel_to_water")
+        self.assertEqual(packet.decision_envelope.phase.value, "action")
+        self.assertEqual(packet.decision_envelope.active_intention, IntentionName.GET_WATER.value)
+        self.assertEqual(travel.target_location_id, source.code)
+        self.assertEqual(provider_calls, [(str(run.pk), owner.code)])
+
+        class ChooseTravelProvider:
+            name = "scripted"
+
+            def choose(self, packet):
+                selected = next(item for item in packet.options
+                                if isinstance(item, DecisionOption)
+                                and item.kind == "travel_to_water")
+                return ChoiceAnswer(request_id=packet.request_id, option_id=selected.id,
+                                    provider=self.name), {"selected_option": selected.id}
+
+        with patch("world.services.provider_for", return_value=ChooseTravelProvider()):
+            result = resolve_decisions(run, domain_catalog=catalog)
+        self.assertTrue(result["applied"])
+        owner.refresh_from_db()
+        self.assertTrue(owner.activities.filter(
+            activity_code=ActivityName.TRAVEL_TO_WATER_SOURCE.value,
+            target=source, status=Activity.Status.RUNNING,
+        ).exists())
+
+    def test_phase_action_rollback_retry_and_post_commit_replay_are_single_application(self):
+        run, owner, source, _departure, _evidence = self._run_with_completed_owner_drink()
+        boundary = freeze_decisions(run, person_codes=[owner.code], decision_phase_enabled=True)
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        travel = next(option for option in packet.options
+                      if isinstance(option, DecisionOption) and option.kind == "travel_to_water")
+        request.answer = {"option_id": travel.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+        revision_before = run.revision
+        original_apply = DomainCatalog.apply
+        applied_attempts = []
+
+        def apply_then_fail_once(catalog, action_code, payload, context):
+            result = original_apply(catalog, action_code, payload, context)
+            applied_attempts.append(payload.id)
+            if len(applied_attempts) == 1:
+                raise RuntimeError("injected rollback after catalog action writes")
+            return result
+
+        with patch.object(DomainCatalog, "apply", apply_then_fail_once):
+            with self.assertRaisesRegex(RuntimeError, "injected rollback"):
+                _apply_boundary(boundary.pk)
+        request.refresh_from_db()
+        boundary.refresh_from_db()
+        run.refresh_from_db()
+        owner.refresh_from_db()
+        self.assertEqual(request.status, DecisionRequest.Status.ANSWERED)
+        self.assertEqual(boundary.status, Boundary.Status.FROZEN)
+        self.assertEqual(run.revision, revision_before)
+        self.assertEqual(owner.activities.filter(
+            activity_code=ActivityName.TRAVEL_TO_WATER_SOURCE.value,
+        ).count(), 0)
+        self.assertFalse(run.events.filter(causal_decision=request,
+                                           kind="decision_applied").exists())
+
+        self.assertEqual(_apply_boundary(boundary.pk), 1)
+        request.refresh_from_db()
+        boundary.refresh_from_db()
+        run.refresh_from_db()
+        self.assertEqual(request.status, DecisionRequest.Status.APPLIED)
+        self.assertEqual(boundary.status, Boundary.Status.APPLIED)
+        self.assertEqual(run.activities.filter(
+            person=owner, activity_code=ActivityName.TRAVEL_TO_WATER_SOURCE.value,
+            target=source,
+        ).count(), 1)
+        self.assertEqual(run.events.filter(causal_decision=request,
+                                           kind="decision_applied").count(), 1)
+        with self.assertRaises(DecisionError) as replay:
+            _apply_boundary(boundary.pk)
+        self.assertEqual(replay.exception.code, "already_applied")
+        self.assertEqual(run.activities.filter(
+            person=owner, activity_code=ActivityName.TRAVEL_TO_WATER_SOURCE.value,
+            target=source,
+        ).count(), 1)
+
+    def test_frozen_water_route_change_is_rejected_before_activity_or_effect(self):
+        run, owner, _source, _departure, _evidence = self._run_with_completed_owner_drink()
+        boundary = freeze_decisions(run, person_codes=[owner.code], decision_phase_enabled=True)
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        travel = next(option for option in packet.options
+                      if isinstance(option, DecisionOption) and option.kind == "travel_to_water")
+        first_leg = travel.water_route[0]
+        edge = Connection.objects.get(
+            run=run, origin__code=first_leg.origin_location_id,
+            destination__code=first_leg.destination_location_id,
+        )
+        edge.travel_seconds += 1
+        edge.save(update_fields=["travel_seconds"])
+        request.answer = {"option_id": travel.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+        thirst_before = owner.thirst
+        event_count_before = run.events.count()
+
+        with self.assertRaises(DecisionError) as stale:
+            _apply_boundary(boundary.pk)
+
+        self.assertEqual(stale.exception.code, "stale_water_route")
+        owner.refresh_from_db()
+        self.assertEqual(float(owner.thirst), float(thirst_before))
+        self.assertEqual(owner.activities.filter(
+            activity_code=ActivityName.TRAVEL_TO_WATER_SOURCE.value,
+        ).count(), 0)
+        self.assertEqual(run.events.count(), event_count_before)
+
+    def test_frozen_water_offering_removal_is_rejected_before_activity_or_effect(self):
+        run, owner, source, _departure, _evidence = self._run_with_completed_owner_drink()
+        boundary = freeze_decisions(run, person_codes=[owner.code], decision_phase_enabled=True)
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        travel = next(option for option in packet.options
+                      if isinstance(option, DecisionOption) and option.kind == "travel_to_water")
+        source.activities = [code for code in source.activities if code != ActivityName.DRINK_WATER.value]
+        source.save(update_fields=["activities"])
+        request.answer = {"option_id": travel.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+        thirst_before = owner.thirst
+        event_count_before = run.events.count()
+
+        with self.assertRaises(DecisionError) as stale:
+            _apply_boundary(boundary.pk)
+
+        self.assertEqual(stale.exception.code, "stale_water_source")
+        owner.refresh_from_db()
+        self.assertEqual(float(owner.thirst), float(thirst_before))
+        self.assertFalse(owner.activities.filter(
+            activity_code=ActivityName.TRAVEL_TO_WATER_SOURCE.value,
+        ).exists())
+        self.assertEqual(run.events.count(), event_count_before)
+
+    def test_frozen_water_access_change_is_rejected_before_activity_or_effect(self):
+        run, owner, source, _departure, _evidence = self._run_with_completed_owner_drink()
+        boundary = freeze_decisions(run, person_codes=[owner.code], decision_phase_enabled=True)
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        travel = next(option for option in packet.options
+                      if isinstance(option, DecisionOption) and option.kind == "travel_to_water")
+        source.access_roles = [role for role in source.access_roles if role != owner.role]
+        source.save(update_fields=["access_roles"])
+        request.answer = {"option_id": travel.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+        thirst_before = owner.thirst
+        event_count_before = run.events.count()
+
+        with self.assertRaises(DecisionError) as stale:
+            _apply_boundary(boundary.pk)
+
+        self.assertEqual(stale.exception.code, "stale_water_source")
+        owner.refresh_from_db()
+        self.assertEqual(float(owner.thirst), float(thirst_before))
+        self.assertFalse(owner.activities.filter(
+            activity_code=ActivityName.TRAVEL_TO_WATER_SOURCE.value,
+        ).exists())
+        self.assertEqual(run.events.count(), event_count_before)
+
+    def test_ratio_run_water_source_comes_from_that_runs_persisted_topology(self):
+        roster = [StaffRosterEntry(
+            code=item.code, job_code=item.job_code,
+            schedule_code=item.schedule_code, supervisor_code=item.supervisor_code,
+        ) for item in staff_roster_for_scenario(STORM_HOTEL_SCENARIO)]
+        ratio_run = create_storm_hotel_run(
+            person_count=None, seed=202612157, provider="scripted",
+            scenario=RATIO_STAFFED_HOTEL_SCENARIO, staff_roster=roster,
+        )
+        run, owner, source, _departure, _evidence = self._run_with_completed_owner_drink(
+            run=ratio_run,
+        )
+        boundary = freeze_decisions(run, person_codes=[owner.code], decision_phase_enabled=True)
+        packet = DecisionPacket.model_validate(boundary.decisions.get(person=owner).packet)
+        travel = next(option for option in packet.options
+                      if isinstance(option, DecisionOption) and option.kind == "travel_to_water")
+        self.assertEqual(travel.target_location_id, source.code)
+        self.assertEqual(travel.water_route[-1].destination_location_id, source.code)
+
+    def test_active_intention_without_feasible_actions_is_abandoned(self):
+        run, owner, _source, _departure, _evidence = self._run_with_completed_owner_drink()
+        owner.intention = IntentionName.GET_WATER.value
+        owner.thirst = owner.hunger = owner.fatigue = owner.recreation = owner.perceived_danger = 0
+        owner.save(update_fields=["intention", "thirst", "hunger", "fatigue", "recreation",
+                                  "perceived_danger"])
+        revision = run.revision
+
+        boundary = freeze_decisions(run, person_codes=[owner.code], decision_phase_enabled=True)
+
+        owner.refresh_from_db()
+        run.refresh_from_db()
+        self.assertIsNone(boundary)
+        self.assertEqual(owner.intention, "")
+        self.assertGreater(run.revision, revision)
+        abandoned = run.events.get(kind="intention_abandoned",
+                                   actors__contains=[owner.code])
+        self.assertEqual(abandoned.payload, {
+            "intention_code": IntentionName.GET_WATER.value,
+            "reason": "no_feasible_action",
+        })
+
+    def test_foreign_completed_drink_evidence_does_not_create_a_water_action(self):
+        run, owner, _source, _departure, _evidence = self._run_with_completed_owner_drink(
+            owner_is_source=False,
+        )
+        boundary = freeze_decisions(
+            run, person_codes=[owner.code], decision_phase_enabled=True,
+        )
+        self.assertIsNotNone(boundary)
+        owner.refresh_from_db()
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        self.assertFalse(any(
+            isinstance(option, DecisionOption) and option.kind == "travel_to_water"
+            for option in packet.options
+        ))
+        self.assertFalse(any(
+            isinstance(option, IntentionChoiceOption)
+            and option.intention_code == IntentionName.GET_WATER
+            for option in packet.options
+        ))
+        self.assertFalse(owner.activities.filter(
+            activity_code=ActivityName.TRAVEL_TO_WATER_SOURCE.value,
+        ).exists())
+
+    def test_multiple_known_sources_still_create_one_water_intention_candidate(self):
+        run, owner, source, _departure, _evidence = self._run_with_completed_owner_drink(
+            multiple_sources=True,
+        )
+        owner.intention = ""
+        owner.hunger = 0.8
+        owner.recreation = 0.8
+        owner.save(update_fields=["intention", "hunger", "recreation"])
+        boundary = freeze_decisions(
+            run, person_codes=[owner.code], decision_phase_enabled=True,
+        )
+        self.assertIsNotNone(boundary)
+        packet = DecisionPacket.model_validate(boundary.decisions.get(person=owner).packet)
+        water_intentions = [option for option in packet.options
+                            if isinstance(option, IntentionChoiceOption)
+                            and option.intention_code == IntentionName.GET_WATER]
+        self.assertEqual(len(water_intentions), 1)
+        water_travel_ids = [option_id for option_id in water_intentions[0].feasible_action_ids
+                            if option_id.startswith("travel-to-water:")]
+        self.assertEqual(len(water_travel_ids), 2)

@@ -15,12 +15,15 @@ from world.models import (Activity, Boundary, DecisionRequest, Evidence, Locatio
 from world.engine import advance_to_next_boundary
 from world.decision import DecisionError
 from world.services import (_apply_boundary, _queue_staff_room_time_share, _snapshot,
-                            advance_run, freeze_decisions)
+                            advance_run)
 from world.scenario_contract import ScenarioName
+from world.test_staff_fixtures import (LegacyJointChoiceServiceTests,
+                                       freeze_legacy_decisions as freeze_decisions)
 
 
-class StaffRoomTimeSharingLifecycleTests(TestCase):
+class StaffRoomTimeSharingLifecycleTests(LegacyJointChoiceServiceTests, TestCase):
     def setUp(self):
+        super().setUp()
         self.start = 8 * 3_600
         self.run = Run.objects.create(
             seed=2026121402, simulation_time=self.start, provider="scripted",

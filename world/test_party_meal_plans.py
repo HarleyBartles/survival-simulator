@@ -6,18 +6,20 @@ from world.codex import (ActivityKindName, ActivityName, ActivityStageName,
                          MealWindowName, PartyMealProposalOption,
                          PartyMealResponseOption, PartyMealCancellationOption,
                          PartyMealActionName)
-from world.models import (Activity, DecisionRequest as DecisionRequestModel, Evidence, MealRequest,
+from world.models import (Activity, Boundary, DecisionRequest as DecisionRequestModel, Evidence, MealRequest,
                           PartyMealInvitation, PartyMealPlan, Person, RestaurantTable,
                           RestaurantTableClaim, WorldEvent)
 from world.run_schedule import resolve_run_schedule
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import LIVE_START
-from world.services import (_apply_boundary, _snapshot, advance_run, freeze_decisions,
-                            resolve_decisions)
+from world.services import (_apply_boundary, _snapshot, advance_run, resolve_decisions)
+from world.test_staff_fixtures import (LegacyJointChoiceServiceTests,
+                                       freeze_legacy_decisions as freeze_decisions)
 
 
-class PartyMealInvitationTests(TestCase):
+class PartyMealInvitationTests(LegacyJointChoiceServiceTests, TestCase):
     def setUp(self):
+        super().setUp()
         self.run = create_storm_hotel_run(person_count=24, seed=202612122, provider="scripted")
         parties = {}
         for guest in self.run.people.filter(role=Person.Role.GUEST).order_by("code"):
@@ -180,6 +182,15 @@ class PartyMealInvitationTests(TestCase):
             status=Activity.Status.RUNNING, wait_reason="", remaining_seconds=1,
             due_at=self.run.simulation_time + 1,
         )
+        # The measured contract here is table-claim release at meal completion.
+        # Clear unrelated goals so another owner's fresh action phase cannot pause
+        # the engine before those seeded meal activities complete.
+        self.run.people.update(intention="")
+        pending = self.run.boundaries.order_by("-sequence").first()
+        if pending is not None and pending.status not in (
+                Boundary.Status.APPLIED, Boundary.Status.STALE):
+            pending.status = Boundary.Status.STALE
+            pending.save(update_fields=["status"])
         resolve_decisions(self.run)
         advance_run(self.run)
 
@@ -223,8 +234,8 @@ class PartyMealInvitationTests(TestCase):
 
         advance_engine = services.advance_to_next_boundary
 
-        def inject_mismatched_cutoff(snapshot):
-            result = advance_engine(snapshot)
+        def inject_mismatched_cutoff(snapshot, **kwargs):
+            result = advance_engine(snapshot, **kwargs)
             result["events"] = [item for item in result["events"]
                                 if item["kind"] != MealServiceEventName.COHORT_CUTOFF_SET.value]
             result["events"].append({**invalid_cutoff_event, "time": result["simulation_time"]})

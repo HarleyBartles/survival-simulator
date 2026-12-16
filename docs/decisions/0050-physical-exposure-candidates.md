@@ -1,4 +1,4 @@
-# ADR-0049: Persist generic physical exposure candidates separately from observations
+# ADR-0050: Persist generic physical exposure candidates separately from observations
 
 - Status: Accepted
 - Date: 2026-12-16

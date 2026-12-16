@@ -1,6 +1,7 @@
 """Explicit staff-task fixtures for tests of the shared task lifecycle."""
 
 from django.db.models import Max
+from unittest.mock import patch
 
 from world.codex import (ActivityKindName, ActivityName, ActivityStageName, ActivityWaitReasonName,
                          MealRequestStatusName, MealServiceEventName, MealWindowName,
@@ -9,6 +10,22 @@ from world.codex import (ActivityKindName, ActivityName, ActivityStageName, Acti
 from world.models import Activity, MealRequest, Person, StaffTask, WorldEvent
 from world.scenario import create_storm_hotel_run
 from world.services import freeze_decisions
+
+
+def freeze_legacy_decisions(*args, **kwargs):
+    """Use the v39 joint packet for tests of established domain handlers."""
+    kwargs["decision_phase_enabled"] = False
+    return freeze_decisions(*args, **kwargs)
+
+
+class LegacyJointChoiceServiceTests:
+    """Keep service-triggered follow-up packets on the explicit v39 contract."""
+
+    def setUp(self):
+        super().setUp()
+        service_patch = patch("world.services.freeze_decisions", new=freeze_legacy_decisions)
+        service_patch.start()
+        self.addCleanup(service_patch.stop)
 
 
 def add_kitchen_work_fixture(run, *, code="kitchen_preparation:001"):
@@ -35,7 +52,7 @@ def add_kitchen_work_fixture(run, *, code="kitchen_preparation:001"):
         actors=[guest.code], location=restaurant,
         payload={"activity_id": str(activity.pk), "service_window": MealWindowName.DINNER.value},
     )
-    request = MealRequest.objects.create(
+    MealRequest.objects.create(
         run=run, person=guest, activity=activity, service_location=restaurant,
         service_window=MealWindowName.DINNER.value, requested_at=run.simulation_time,
         sequence=(run.meal_requests.aggregate(value=Max("sequence"))["value"] or 0) + 1,
@@ -71,7 +88,8 @@ def add_kitchen_work_fixture(run, *, code="kitchen_preparation:001"):
 
 
 def create_staff_work_run(*, person_count=12, seed=None, provider="scripted"):
+    """Create a fixture for legacy joint-packet staff-handler assertions."""
     run = create_storm_hotel_run(person_count=person_count, seed=seed, provider=provider)
     add_kitchen_work_fixture(run)
-    freeze_decisions(run)
+    freeze_decisions(run, decision_phase_enabled=False)
     return run

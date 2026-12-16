@@ -29,7 +29,8 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          MealPreparationStatusName, MealRequestStatusName,
                          MealServiceEventName, MealWindowName,
                          DecisionEventName,
-                         DecisionOption, DecisionPacket, NEED_MODEL_FIELDS, PersonState,
+                         DecisionOption, DecisionPacket, DecisionPhaseName, IntentionChoiceOption,
+                         NEED_MODEL_FIELDS, PersonState,
                          MealSeatWaitContext, MealSeatWaitOption, meal_seat_wait_seconds,
                          activity_is_interruptible,
                          PressureDeferralOption, PressureDeferralEventName,
@@ -99,9 +100,11 @@ from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, D
                           Run, StaffTask, StaffTaskResponse, StaffWorkOffer,
                           StaffWorkOfferCooldown, WorldEvent)
 from world.pressures import pressure_decimal
-from world.rules import build_options, build_packet, project_understanding
+from world.rules import (DOMAIN_CATALOG, _active_role_work_obligation, build_options,
+                         build_packet, project_understanding)
 from world.restaurant_tables import DEFAULT_RESTAURANT_TABLE_CAPACITIES
 from world.room_use import personal_room_use_allowed
+from world.decision_composition import CandidateContext
 from world.run_schedule import run_schedule_for
 from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO,
                             INJECTED_RECEPTION_INQUIRY_SCENARIO, MANAGEMENT_COVERAGE_SCENARIOS,
@@ -468,6 +471,84 @@ def _knowledge_for_people(run, people, as_of):
     for item in records:
         known[person_codes[item.owner_id]].append(_evidence_record(person_codes[item.owner_id], item))
     return known
+
+
+def _water_source_contexts_for_people(run, people, locations, graph, as_of):
+    """Find each owner's completed local drink experiences and reachable offered sources."""
+    contexts = {person.code: [] for person in people}
+    if not people:
+        return contexts
+    people_by_id = {person.pk: person for person in people}
+    locations_by_code = {location.code: location for location in locations}
+    evidence_rows = list(Evidence.objects.filter(
+        run=run, owner_id__in=people_by_id, learned_at__lte=as_of,
+        subject_kind=EvidenceSubjectKind.EVENT.value,
+        predicate=EvidencePredicate.ACTIVITY_OUTCOME.value,
+        kind=EvidenceKind.EXPERIENCED.value,
+        value__activity_code=ActivityName.DRINK_WATER.value,
+        value__outcome=ActivityExperienceOutcome.COMPLETED.value,
+        event__kind=ActivityEventName.COMPLETED.value,
+    ).select_related("owner", "event").order_by("owner_id", "event__sequence", "id"))
+    activity_ids = set()
+    for evidence in evidence_rows:
+        try:
+            activity_ids.add(int(evidence.subject_code))
+        except (TypeError, ValueError):
+            continue
+    activities = {
+        activity.pk: activity for activity in Activity.objects.filter(
+            run=run, pk__in=activity_ids, person_id__in=people_by_id,
+            activity_code=ActivityName.DRINK_WATER.value,
+            status=Activity.Status.COMPLETE,
+        ).select_related("person", "target")
+    }
+    latest_by_owner_source = {}
+    for evidence in evidence_rows:
+        activity = activities.get(int(evidence.subject_code)) if evidence.subject_code.isdigit() else None
+        owner = people_by_id.get(evidence.owner_id)
+        if (activity is None or owner is None or evidence.event is None
+                or evidence.event.run_id != run.pk or owner.run_id != run.pk
+                or owner.code not in evidence.event.actors
+                or evidence.event.simulation_time != evidence.learned_at
+                or evidence.event.payload.get("activity_id") not in (activity.pk, str(activity.pk))
+                or evidence.event.payload.get("activity_code") != ActivityName.DRINK_WATER.value
+                or activity.person_id != owner.pk
+                or activity.completed_at != evidence.learned_at
+                or activity.target.run_id != run.pk
+                or evidence.value.get("target_location_code") != activity.target.code
+                or ActivityName.DRINK_WATER.value not in activity.target.activities):
+            continue
+        key = (owner.pk, activity.target.code)
+        previous = latest_by_owner_source.get(key)
+        if previous is None or (evidence.event.sequence, evidence.pk) > (
+                previous.event.sequence, previous.pk):
+            latest_by_owner_source[key] = evidence
+    for (owner_id, source_code), evidence in latest_by_owner_source.items():
+        owner = people_by_id[owner_id]
+        source = locations_by_code.get(source_code)
+        if source is None:
+            continue
+        route = route_between(graph, owner.location.code, source_code)
+        if not route:
+            continue
+        current_code = owner.location.code
+        typed_route = []
+        for leg in route:
+            typed_route.append({
+                "origin_location_id": current_code,
+                "destination_location_id": leg["to"],
+                "travel_seconds": leg["seconds"],
+            })
+            current_code = leg["to"]
+        contexts[owner.code].append({
+            "location_id": source_code,
+            "evidence_id": evidence.pk,
+            "event_sequence": evidence.event.sequence,
+            "route": typed_route,
+        })
+    for owner_contexts in contexts.values():
+        owner_contexts.sort(key=lambda item: item["location_id"])
+    return contexts
 
 
 def _current_evidence_for_people(run, people, as_of):
@@ -1493,12 +1574,14 @@ def create_room_visit_request(*, run, requester, task, activity, requested_at, a
 
 @transaction.atomic
 def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
-                     allow_open_activity_person_codes=(), meal_seat_observations=None):
+                     allow_open_activity_person_codes=(), meal_seat_observations=None,
+                     decision_phase_enabled=True, domain_catalog=None):
     run = Run.objects.select_for_update().get(pk=run.pk)
     _require_current_ruleset(run)
     coallocation_enabled = (run.scenario in MANAGEMENT_COVERAGE_SCENARIOS
                             and bool(run.staff_room_count))
     run_schedule = run_schedule_for(run)
+    catalog = domain_catalog or DOMAIN_CATALOG
     meal_windows = run_schedule.meal_windows
     staff_break_windows = run_schedule.staff_breaks
     current = Boundary.objects.filter(run=run).order_by("-sequence").first()
@@ -1519,6 +1602,10 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
     if person_codes is not None:
         people_query = people_query.filter(code__in=person_codes)
     boundary_people = list(people_query)
+    water_source_contexts_by_person = _water_source_contexts_for_people(
+        run, boundary_people, locations, graph, run.simulation_time,
+    )
+    knowledge_by_person = _knowledge_for_people(run, boundary_people, run.simulation_time)
     latest_staff_notice_post = NoticeBoardPost.objects.filter(
         run=run, board_id=NoticeBoardId.STAFFROOM.value,
     ).select_related("posted_event").order_by("-posted_event__sequence").first()
@@ -1636,6 +1723,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
             owner_updates[update.request_id] = update
         outcome_update_ids.setdefault((update.owner_id, update.request_id), []).append(update.pk)
     candidate_contexts = []
+    next_event_sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
     tasks = list(run.staff_tasks.filter(status__in=(StaffTask.Status.AVAILABLE, StaffTask.Status.PAUSED,
                                                     StaffTask.Status.OFFERED))
                  .select_related("target", "owner", "offered_by", "offered_to", "meal_service_location")
@@ -1942,7 +2030,60 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                                 party_meal_proposal=party_meal_proposal,
                                 party_meal_invitations=person_party_invites,
                                 cancellable_party_meal_plans=person_cancellable_plans)
-        if not options:
+        owner_locations = [_location_state(location) for location in visible_locations]
+        candidate_context = CandidateContext(
+            run_id=str(run.pk), owner_id=person.code, simulation_time=run.simulation_time,
+            base_revision=run.revision, owner_state=state,
+            visible_locations=tuple(owner_locations),
+            reachable_location_codes=frozenset(reachable_codes), route_graph=graph,
+            owner_evidence=tuple(knowledge_by_person[person.code]),
+            water_source_contexts=tuple(water_source_contexts_by_person[person.code]),
+            values={
+                "current_activity": current_activity,
+                "current_activity_interruptible": bool(
+                    current_activity is not None and activity_is_interruptible(
+                        current_activity.activity_code, current_activity.status,
+                        current_activity.wait_reason,
+                    )
+                ),
+                "active_role_work_obligation": _active_role_work_obligation(
+                    state, person_tasks, run.simulation_time, staff_break_windows,
+                ),
+            },
+        )
+        composition = catalog.derive(
+            candidate_context, compatibility_options=options,
+            active_intention=(state.intention.value if state.intention in catalog.intentions else None),
+        ) if decision_phase_enabled else None
+        if decision_phase_enabled:
+            active_intention = (state.intention.value
+                                if state.intention in catalog.intentions else None)
+            if (active_intention is not None and composition.phase == "action"
+                    and not composition.actions and not composition.intentions):
+                # A selected goal can become impossible after a meaningful
+                # state change. Clear it under the Run lock and immediately
+                # derive from the remaining feasible action candidates.
+                person.intention = ""
+                person.save(update_fields=["intention"])
+                state.intention = None
+                WorldEvent.objects.create(
+                    run=run, sequence=next_event_sequence,
+                    simulation_time=run.simulation_time,
+                    kind=DecisionEventName.INTENTION_ABANDONED.value,
+                    actors=[person.code], location=person.location,
+                    payload={"intention_code": active_intention,
+                             "reason": "no_feasible_action"},
+                )
+                next_event_sequence += 1
+                run.revision += 1
+                run.save(update_fields=["revision"])
+                composition = catalog.derive(
+                    candidate_context, compatibility_options=options,
+                )
+            if (composition.phase == "action" and not composition.actions
+                    or composition.phase == "intention" and not composition.intentions):
+                continue
+        elif not options:
             continue
         if len(options) == 1 and isinstance(options[0], MealSeatWaitOption):
             continue
@@ -1959,13 +2100,11 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                                    person_cancellable_plans,
                                    current_activity, meal_seat_wait, reception_inquiry_need,
                                    reception_service_wait, staff_room_offer, relay_context,
-                                   relay_outcomes, notice_read_reason, request_id))
+                                   relay_outcomes, notice_read_reason, request_id,
+                                   candidate_context, composition))
     if not candidate_contexts:
         return None
 
-    knowledge_by_person = _knowledge_for_people(
-        run, [item[0] for item in candidate_contexts], run.simulation_time,
-    )
     understanding_evidence_by_person = _current_evidence_for_people(
         run, [item[0] for item in candidate_contexts], run.simulation_time,
     )
@@ -1975,6 +2114,16 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
     notice_observations_by_person = _notice_observations_for_people(
         run, [item[0] for item in candidate_contexts], run.simulation_time,
     )
+    previous_owner_decisions = DecisionRequest.objects.filter(
+        person_id__in=[item[0].pk for item in candidate_contexts],
+        boundary__run=run,
+        status=DecisionRequest.Status.APPLIED,
+    ).select_related("boundary").order_by(
+        "person_id", "-boundary__sequence", "-id",
+    )
+    previous_boundary_by_person = {}
+    for previous in previous_owner_decisions:
+        previous_boundary_by_person.setdefault(previous.person_id, previous.boundary.sequence)
     candidates = [(person, build_packet(
         request_id, run.simulation_time, state,
         [_location_state(location) for location in visible_locations], knowledge_by_person[person.code],
@@ -1998,12 +2147,16 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         staff_room_coallocation_enabled=coallocation_enabled,
         staff_room_time_sharing_enabled=run.staff_room_time_sharing_enabled,
         staff_room_time_sharing=time_sharing_by_owner.get(person.pk, []),
+        decision_phase_enabled=decision_phase_enabled,
+        predecessor_boundary_sequence=previous_boundary_by_person.get(person.pk),
         notice_interpretations=notice_interpretations_by_person[person.code].model_dump(mode="json"),
         notice_observations=notice_observations_by_person[person.code].model_dump(mode="json"),
         notice_read_reason=notice_read_reason,
         notice_distribution_report_sequence=notice_report_sequences_by_owner.get(person.pk),
         notice_read_posted_event_sequence=(
             latest_guest_notice.sequence if latest_guest_notice is not None else None),
+        water_source_contexts=water_source_contexts_by_person[person.code],
+        candidate_context=candidate_context, domain_catalog=catalog, composition=composition,
         staff_notice_check_available=(
             latest_staff_notice_post is not None
             and person.role == Person.Role.STAFF
@@ -2017,8 +2170,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
            person_room_visits, person_room_access, party_meal_proposal,
            person_party_invites, person_cancellable_plans, current_activity, meal_seat_wait,
            reception_inquiry_need, reception_service_wait, staff_room_offer, relay_context,
-           relay_outcomes, notice_read_reason,
-           request_id in candidate_contexts]
+           relay_outcomes, notice_read_reason, request_id, candidate_context, composition
+           in candidate_contexts]
 
     candidate_person_ids = [person.pk for person, _ in candidates]
     previous_decisions = DecisionRequest.objects.filter(
@@ -3169,7 +3322,181 @@ def _resolve_one(decision_id, provider):
     return True
 
 
-def _apply_boundary(boundary_id):
+def _water_travel_target_and_route(run, person, option, graph):
+    target = Location.objects.filter(run=run, code=option.target_location_id).first()
+    evidence = Evidence.objects.select_related("event").filter(
+        pk=option.water_source_evidence_id, run=run, owner=person,
+        subject_kind=EvidenceSubjectKind.EVENT.value,
+        predicate=EvidencePredicate.ACTIVITY_OUTCOME.value,
+        kind=EvidenceKind.EXPERIENCED.value,
+        value__activity_code=ActivityName.DRINK_WATER.value,
+        value__outcome=ActivityExperienceOutcome.COMPLETED.value,
+        event__sequence=option.water_source_event_sequence,
+        event__kind=ActivityEventName.COMPLETED.value,
+    ).first()
+    source_activity = (Activity.objects.select_related("target").filter(
+        run=run, pk=int(evidence.subject_code), person=person,
+        activity_code=ActivityName.DRINK_WATER.value, status=Activity.Status.COMPLETE,
+    ).first() if evidence is not None and evidence.subject_code.isdigit() else None)
+    drink_definition = ACTIVITY_DEFINITIONS[ActivityName.DRINK_WATER]
+    valid = (target is not None and evidence is not None and evidence.event is not None
+             and source_activity is not None and source_activity.target_id == target.pk
+             and source_activity.completed_at == evidence.learned_at
+             and person.code in evidence.event.actors
+             and evidence.event.simulation_time == evidence.learned_at
+             and evidence.event.payload.get("activity_id") in (source_activity.pk, str(source_activity.pk))
+             and evidence.event.payload.get("activity_code") == ActivityName.DRINK_WATER.value
+             and evidence.value.get("target_location_code") == target.code
+             and target.run_id == run.pk
+             and ActivityName.DRINK_WATER.value in target.activities
+             and option.target_location_id in person.known_location_codes
+             and pressure_decimal(person.thirst)
+             >= pressure_decimal(PRESSURE_DEFINITIONS[PressureName.THIRST].offers_at)
+             and any(context.role == person.role and context.settings
+                     for context in drink_definition.eligible_contexts
+                     if SettingName(target.setting) in context.settings)
+             and person.role in (target.access_roles or [Person.Role.GUEST, Person.Role.STAFF])
+             and not (person.role == Person.Role.GUEST and target.party_code
+                      and target.party_code != person.party_code))
+    if not valid:
+        raise DecisionError("stale_water_source", "The frozen water source or its owner evidence is no longer valid")
+    personal_room_code = (StaffRoomAllocation.objects.filter(run=run, person=person)
+                          .values_list("room__code", flat=True).first()
+                          if person.role == Person.Role.STAFF else None)
+    if (not personal_room_use_allowed(
+            role=person.role, party_code=person.party_code or None,
+            location=_location_state(target), personal_room_code=personal_room_code)
+            or (person.role == Person.Role.STAFF and target.sleeping_capacity is not None)):
+        raise DecisionError("stale_water_source_access", "The frozen water source is no longer accessible")
+    route = route_between(graph, person.location.code, target.code)
+    frozen_route = [leg.model_dump() for leg in option.water_route]
+    current_route = []
+    current_code = person.location.code
+    for leg in route or []:
+        current_route.append({"origin_location_id": current_code,
+                              "destination_location_id": leg["to"],
+                              "travel_seconds": leg["seconds"]})
+        current_code = leg["to"]
+    if route is None or not route or current_route != frozen_route:
+        raise DecisionError("stale_water_route", "The frozen water-source route is no longer current")
+    return target, route
+
+
+def _apply_registered_activity_action(selected, context):
+    """Execute an ordinary activity through its catalog-registered domain handler."""
+    if not isinstance(selected, DecisionOption):
+        raise DecisionError("invalid_action_payload", "Activity handler requires a DecisionOption")
+
+    run = context["run"]
+    request = context["request"]
+    packet = context["packet"]
+    person = context["person"]
+    graph = context["graph"]
+    water_travel_route = context["water_travel_route"]
+    option_payload = context["option_payload"]
+    retry_person_codes = context["retry_person_codes"]
+    next_event_sequence = context["next_event_sequence"]
+    next_activity_sequence = context["next_activity_sequence"]
+    created = context["created"]
+
+    person.intention = selected.intention_code.value
+    pressure = ACTIVITY_DEFINITIONS[ActivityName(selected.activity_code)].pressure.value
+    if pressure in person.pressure_deferrals:
+        person.pressure_deferrals = {
+            key: value for key, value in person.pressure_deferrals.items() if key != pressure
+        }
+    person.save(update_fields=["intention", "pressure_deferrals"])
+    deferred_task_ids = set()
+    for task_option in (option for option in packet.options
+                        if isinstance(option, StaffWorkOption)
+                        and option.action == StaffWorkActionName.ACCEPT):
+        option_task_ids = (task_option.candidate_task_ids if task_option.candidate_task_ids
+                           else [task_option.task_id])
+        for option_task_id in option_task_ids:
+            if option_task_id in deferred_task_ids:
+                continue
+            deferred_task_ids.add(option_task_id)
+            if option_task_id != getattr(selected, "task_id", None):
+                if task_option.commitment != StaffWorkCommitmentName.SHIFT_DUTY:
+                    continue
+                activity_definition = ACTIVITY_DEFINITIONS[ActivityName(selected.activity_code)]
+                if not activity_definition.may_precede_due_work:
+                    raise DecisionError(
+                        "duty_option_conflict",
+                        "A personal activity cannot postpone suitable work during this shift",
+                    )
+                task = StaffTask.objects.select_related("target").get(
+                    run=run, code=option_task_id)
+                _validate_staff_task_scope(run, person, task)
+                target_code = selected.target_location_id or person.location.code
+                route = route_between(graph, person.location.code, target_code)
+                if route is None:
+                    raise DecisionError("infeasible_choice", "The selected activity is unreachable")
+                elapsed_before_reconsideration = (
+                    sum(leg["seconds"] for leg in route) + selected.estimated_duration_seconds
+                )
+                review_at = min(run.simulation_time + max(1, elapsed_before_reconsideration),
+                                task.expires_at)
+                StaffTaskResponse.objects.update_or_create(
+                    task=task, person=person,
+                    defaults={"deferred_until": review_at, "causal_decision": request},
+                )
+                WorldEvent.objects.create(
+                    run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
+                    kind=StaffWorkEventName.DEFERRED.value, actors=[person.code],
+                    location=task.target,
+                    causal_event_sequence=(task.causal_event.sequence
+                                           if task.causal_event_id else None),
+                    causal_decision=request,
+                    payload={"task_id": task.code, "task_code": task.template_code,
+                             "task_action": StaffWorkActionName.DEFER.value,
+                             "deferred_until": review_at,
+                             "activity_code": selected.activity_code,
+                             "activity_and_travel_seconds": elapsed_before_reconsideration},
+                )
+                next_event_sequence += 1
+
+    if selected.kind != "continue":
+        target_code = selected.target_location_id or person.location.code
+        target = Location.objects.get(run=run, code=target_code)
+        route = (water_travel_route if selected.kind == "travel_to_water" else
+                 route_between(graph, person.location.code, target.code))
+        if route is None:
+            raise DecisionError("infeasible_choice", "The frozen target is no longer reachable")
+        if selected.interrupts_activity is not None:
+            _interrupt_for_decision(
+                run=run, person=person, request=request,
+                context=selected.interrupts_activity, sequence=next_event_sequence,
+            )
+            next_event_sequence += 1
+        stage = ActivityStageName.TRAVEL.value if route else ActivityStageName.SERVICE.value
+        remaining = route[0]["seconds"] if route else selected.estimated_duration_seconds
+        Activity.objects.create(
+            run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=selected.activity_code,
+            status=Activity.Status.RUNNING, origin=person.location, target=target,
+            route=route, route_index=0, stage=stage, created_sequence=next_activity_sequence,
+            started_at=run.simulation_time, due_at=run.simulation_time + remaining,
+            duration_seconds=selected.estimated_duration_seconds, remaining_seconds=remaining,
+            service_window_code=(selected.service_window.value if selected.service_window else ""),
+            open_token=person.code, causal_decision=request,
+        )
+        next_activity_sequence += 1
+        created += 1
+    option_payload.update({"intention": person.intention,
+                           "activity_code": selected.activity_code})
+    return {"next_event_sequence": next_event_sequence,
+            "next_activity_sequence": next_activity_sequence,
+            "created": created,
+            "retry_person_codes": retry_person_codes}
+
+
+DOMAIN_CATALOG.register_handler("activity_action_handler", _apply_registered_activity_action)
+DOMAIN_CATALOG.validate(require_handlers=True)
+
+
+def _apply_boundary(boundary_id, domain_catalog=None):
+    catalog = domain_catalog or DOMAIN_CATALOG
     with transaction.atomic():
         boundary = Boundary.objects.select_for_update().select_related("run").get(pk=boundary_id)
         run = Run.objects.select_for_update().get(pk=boundary.run_id)
@@ -3205,12 +3532,13 @@ def _apply_boundary(boundary_id):
         if room_conflicts:
             boundary.status = Boundary.Status.STALE
             boundary.save(update_fields=["status"])
-            freeze_decisions(run, person_codes=room_conflicts)
+            freeze_decisions(run, person_codes=room_conflicts, domain_catalog=catalog)
             return -1
         if boundary.base_revision != run.revision:
             boundary.status = Boundary.Status.STALE
             boundary.save(update_fields=["status"])
-            freeze_decisions(run, person_codes=[item.person.code for item in decisions])
+            freeze_decisions(run, person_codes=[item.person.code for item in decisions],
+                             domain_catalog=catalog)
             return -2
         graph = _adjacency(run)
         next_activity_sequence = (run.activities.aggregate(value=Max("created_sequence"))["value"] or 0) + 1
@@ -3231,9 +3559,19 @@ def _apply_boundary(boundary_id):
             if selected is None:
                 raise DecisionError("invalid_answer", "Stored answer no longer matches frozen options")
             person = request.person
+            if (packet.decision_envelope is not None
+                    and packet.decision_envelope.phase == DecisionPhaseName.ACTION
+                    and packet.decision_envelope.active_intention):
+                person.intention = packet.decision_envelope.active_intention
+                person.save(update_fields=["intention"])
+            water_travel_route = None
+            if isinstance(selected, DecisionOption) and selected.kind == "travel_to_water":
+                _, water_travel_route = _water_travel_target_and_route(run, person, selected, graph)
             previous_intention = person.intention or None
             option_payload = {"option_id": selected.id, "label": selected.label,
-                              "prior_intention": previous_intention}
+                              "prior_intention": previous_intention,
+                              "decision_phase": (packet.decision_envelope.phase.value
+                                                 if packet.decision_envelope else "joint")}
             pending_coallocation_approval = None
             pending_time_share_action = None
             pending_time_share_transfer = None
@@ -3241,9 +3579,22 @@ def _apply_boundary(boundary_id):
                 option_payload["reason"] = selected.reason
             if isinstance(selected, StaffTaskOfferOption):
                 option_payload["commitment"] = selected.commitment.value if selected.commitment else None
+            if isinstance(selected, DecisionOption) and selected.kind == "travel_to_water":
+                option_payload.update({
+                    "water_source_location_id": selected.target_location_id,
+                    "water_source_evidence_id": selected.water_source_evidence_id,
+                    "water_source_event_sequence": selected.water_source_event_sequence,
+                })
             event_kind = DecisionEventName.APPLIED.value
             event_actors = [person.code]
-            if isinstance(selected, StaffTaskOfferOption) and selected.task_id is None:
+            if isinstance(selected, IntentionChoiceOption):
+                person.intention = selected.intention_code.value
+                person.save(update_fields=["intention"])
+                option_payload.update({
+                    "selected_intention": selected.intention_code.value,
+                    "feasible_action_ids": selected.feasible_action_ids,
+                })
+            elif isinstance(selected, StaffTaskOfferOption) and selected.task_id is None:
                 if selected.action == StaffTaskOfferActionName.OFFER:
                     recipient = Person.objects.select_for_update().select_related(
                         "supervisor", "location",
@@ -3376,7 +3727,6 @@ def _apply_boundary(boundary_id):
                         event_kind = StaffWorkEventName.OFFER_DECLINED.value
                         event_actors = sorted({person.code, offer.offered_by.code})
                     else:
-                        commitment = selected.commitment
                         _, duty_state, _ = staff_duty_context(
                             person.staff_schedule_code, run.simulation_time,
                             staff_break_windows,
@@ -3387,6 +3737,7 @@ def _apply_boundary(boundary_id):
                                               if duty_state == StaffDutyStateName.OFF_SHIFT
                                               and STAFF_WORK_DEFINITIONS[selected.task_code].allow_off_shift_volunteer
                                               else None)
+                        commitment = selected.commitment or current_commitment
                         has_activity = Activity.objects.filter(
                             run=run, person=person, status__in=OPEN_ACTIVITY_STATUSES,
                         ).exists()
@@ -5068,95 +5419,27 @@ def _apply_boundary(boundary_id):
                     task.causal_event = task_event
                     task.save(update_fields=["causal_event"])
                 next_event_sequence += 1
+            elif isinstance(selected, DecisionOption):
+                applied = catalog.apply(
+                    f"activity:{selected.activity_code}", selected, {
+                        "run": run,
+                        "request": request,
+                        "packet": packet,
+                        "person": person,
+                        "graph": graph,
+                        "water_travel_route": water_travel_route,
+                        "option_payload": option_payload,
+                        "retry_person_codes": retry_person_codes,
+                        "next_event_sequence": next_event_sequence,
+                        "next_activity_sequence": next_activity_sequence,
+                        "created": created,
+                    },
+                )
+                next_event_sequence = applied["next_event_sequence"]
+                next_activity_sequence = applied["next_activity_sequence"]
+                created = applied["created"]
             else:
-                person.intention = selected.intention_code.value
-                pressure = ACTIVITY_DEFINITIONS[ActivityName(selected.activity_code)].pressure.value
-                if pressure in person.pressure_deferrals:
-                    person.pressure_deferrals = {
-                        key: value for key, value in person.pressure_deferrals.items() if key != pressure
-                    }
-                person.save(update_fields=["intention", "pressure_deferrals"])
-                deferred_task_ids = set()
-                for task_option in (option for option in packet.options
-                                    if isinstance(option, StaffWorkOption)
-                                    and option.action == StaffWorkActionName.ACCEPT):
-                    option_task_ids = (task_option.candidate_task_ids if task_option.candidate_task_ids
-                                       else [task_option.task_id])
-                    for option_task_id in option_task_ids:
-                        if option_task_id in deferred_task_ids:
-                            continue
-                        deferred_task_ids.add(option_task_id)
-                        if option_task_id != getattr(selected, "task_id", None):
-                            if task_option.commitment != StaffWorkCommitmentName.SHIFT_DUTY:
-                                continue
-                            if not isinstance(selected, DecisionOption):
-                                retry_person_codes.add(person.code)
-                                continue
-                            activity_definition = ACTIVITY_DEFINITIONS[ActivityName(selected.activity_code)]
-                            if not activity_definition.may_precede_due_work:
-                                raise DecisionError(
-                                    "duty_option_conflict",
-                                    "A personal activity cannot postpone suitable work during this shift",
-                                )
-                            task = StaffTask.objects.select_related("target").get(
-                                run=run, code=option_task_id)
-                            _validate_staff_task_scope(run, person, task)
-                            definition = STAFF_WORK_DEFINITIONS[task_option.task_code]
-                            target_code = selected.target_location_id or person.location.code
-                            route = route_between(graph, person.location.code, target_code)
-                            if route is None:
-                                raise DecisionError("infeasible_choice", "The selected activity is unreachable")
-                            elapsed_before_reconsideration = (
-                                sum(leg["seconds"] for leg in route) + selected.estimated_duration_seconds
-                            )
-                            review_at = min(run.simulation_time + max(1, elapsed_before_reconsideration),
-                                            task.expires_at)
-                            StaffTaskResponse.objects.update_or_create(
-                                task=task, person=person,
-                                defaults={"deferred_until": review_at, "causal_decision": request},
-                            )
-                            WorldEvent.objects.create(
-                                run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                                kind=StaffWorkEventName.DEFERRED.value, actors=[person.code],
-                                location=task.target,
-                                causal_event_sequence=(task.causal_event.sequence
-                                                       if task.causal_event_id else None),
-                                causal_decision=request,
-                                payload={"task_id": task.code, "task_code": task.template_code,
-                                         "task_action": StaffWorkActionName.DEFER.value,
-                                         "deferred_until": review_at,
-                                         "activity_code": selected.activity_code,
-                                         "activity_and_travel_seconds": elapsed_before_reconsideration},
-                            )
-                            next_event_sequence += 1
-                if selected.kind != "continue":
-                    target_code = selected.target_location_id or person.location.code
-                    target = Location.objects.get(run=run, code=target_code)
-                    route = route_between(graph, person.location.code, target.code)
-                    if route is None:
-                        raise DecisionError("infeasible_choice", "The frozen target is no longer reachable")
-                    if selected.interrupts_activity is not None:
-                        _interrupt_for_decision(
-                            run=run, person=person, request=request,
-                            context=selected.interrupts_activity, sequence=next_event_sequence,
-                        )
-                        next_event_sequence += 1
-                    stage = ActivityStageName.TRAVEL.value if route else ActivityStageName.SERVICE.value
-                    remaining = route[0]["seconds"] if route else selected.estimated_duration_seconds
-                    Activity.objects.create(
-                        run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
-                        activity_code=selected.activity_code,
-                        status=Activity.Status.RUNNING, origin=person.location, target=target,
-                        route=route, route_index=0, stage=stage, created_sequence=next_activity_sequence,
-                        started_at=run.simulation_time, due_at=run.simulation_time + remaining,
-                        duration_seconds=selected.estimated_duration_seconds, remaining_seconds=remaining,
-                        service_window_code=(selected.service_window.value if selected.service_window else ""),
-                        open_token=person.code, causal_decision=request,
-                    )
-                    next_activity_sequence += 1
-                    created += 1
-                option_payload.update({"intention": person.intention,
-                                       "activity_code": selected.activity_code})
+                raise DecisionError("unregistered_action", "Selected option has no domain action handler")
             if event_kind == DecisionEventName.APPLIED.value:
                 applied_event = WorldEvent.objects.create(
                     run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
@@ -5395,11 +5678,11 @@ def _apply_boundary(boundary_id):
             )
             retry_person_codes.update(reception_retry_codes)
         if retry_person_codes:
-            freeze_decisions(run, person_codes=retry_person_codes)
+            freeze_decisions(run, person_codes=retry_person_codes, domain_catalog=catalog)
         return created
 
 
-def resolve_decisions(run):
+def resolve_decisions(run, domain_catalog=None):
     run.refresh_from_db()
     _require_current_ruleset(run)
     boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
@@ -5415,7 +5698,7 @@ def resolve_decisions(run):
     if boundary.decisions.exclude(status=DecisionRequest.Status.ANSWERED).exclude(
             status=DecisionRequest.Status.APPLIED).exists():
         return {"applied": False, "waiting_for_provider": True, "activities_started": 0}
-    started = _apply_boundary(boundary.id)
+    started = _apply_boundary(boundary.id, domain_catalog=domain_catalog)
     if started < 0:
         if started == -1:
             raise DecisionError("room_use_conflict",
@@ -6085,7 +6368,41 @@ def _finalize_physical_candidate_coverage_cursor(run, result):
     ])
 
 
-def advance_run(run):
+def _selected_intentions_requiring_action(run, domain_catalog=None):
+    """Return owners whose latest same-time applied decision selected an intent.
+
+    A persisted intention by itself is not proof that the owner has just chosen
+    it at this boundary. Only an applied intention phase opens the follow-on
+    action phase; other owners with older/bootstrap intentions must not block
+    engine time while unrelated activity progresses.
+    """
+    catalog = domain_catalog or DOMAIN_CATALOG
+    decisions = DecisionRequest.objects.filter(
+        boundary__run=run,
+        boundary__simulation_time=run.simulation_time,
+        status=DecisionRequest.Status.APPLIED,
+    ).select_related("boundary").order_by("person_id", "-boundary__sequence", "-pk")
+    latest_by_person = {}
+    seen_person_ids = set()
+    for decision in decisions:
+        if decision.person_id in seen_person_ids:
+            continue
+        seen_person_ids.add(decision.person_id)
+        packet = decision.packet
+        envelope = packet.get("decision_envelope") or {}
+        if envelope.get("phase") != DecisionPhaseName.INTENTION.value:
+            continue
+        selected_id = (decision.answer or {}).get("option_id")
+        selected = next((item for item in packet.get("options", [])
+                         if item.get("id") == selected_id), None)
+        if (selected and selected.get("kind") == "intention"
+                and selected.get("intention_code") in catalog.intentions):
+            latest_by_person[decision.person_id] = selected.get("intention_code")
+    return latest_by_person
+
+
+def advance_run(run, domain_catalog=None):
+    catalog = domain_catalog or DOMAIN_CATALOG
     run.refresh_from_db()
     _require_current_ruleset(run)
     if run.status == Run.Status.PAUSED:
@@ -6093,6 +6410,25 @@ def advance_run(run):
     boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
     if boundary and boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
         raise DecisionError("decision_pending", "Resolve the frozen decision boundary before advancing")
+    selected_intentions = _selected_intentions_requiring_action(run, catalog)
+    open_person_ids = Activity.objects.filter(
+        run=run, status__in=OPEN_ACTIVITY_STATUSES,
+    ).values("person_id")
+    ready_codes = [person.code for person in run.people.filter(
+        pk__in=selected_intentions.keys(),
+    ).exclude(pk__in=open_person_ids).order_by("id")
+                   if person.intention == selected_intentions[person.pk]
+                   and person.intention in catalog.intentions]
+    if ready_codes:
+        phase_boundary = freeze_decisions(run, person_codes=ready_codes, domain_catalog=catalog)
+        if phase_boundary is not None and phase_boundary.decisions.exists():
+            return {
+                "simulation_time": run.simulation_time,
+                "event_count": 0,
+                "new_decisions": phase_boundary.decisions.count(),
+                "no_future_work": False,
+                "decision_phase": "action",
+            }
     source_revision = run.revision
     notice_watermark, notices_by_board = _guest_board_notices_before_advance(run)
     typed_notice_posts_before = _current_typed_notice_posts(run, notice_watermark)
@@ -6102,7 +6438,19 @@ def advance_run(run):
     }
     source_activity_snapshots = {item["id"]: item for item in engine_snapshot["activities"]}
     source_person_locations = {item["id"]: item["location_id"] for item in engine_snapshot["people"]}
-    result = advance_to_next_boundary(engine_snapshot)
+    def complete_registered_intention(intention_code, person_state, activity_state):
+        return catalog.complete_intention(intention_code, {
+            "person": person_state,
+            "activity": activity_state,
+            "action_code": f"activity:{activity_state['activity_code']}",
+            "run_id": str(run.pk),
+            "simulation_time": engine_snapshot["simulation_time"],
+            "base_revision": source_revision,
+        })
+
+    result = advance_to_next_boundary(
+        engine_snapshot, intention_completion_handler=complete_registered_intention,
+    )
     provider_work = None
     if _advance_has_notice_provider_work(run, result):
         provider_work, cached_result = _claim_advance_provider_work(run, source_revision)
@@ -7587,7 +7935,7 @@ def advance_run(run):
                                             str(item["activity_id"]): item
                                             for item in result["events"]
                                             if item["kind"] == MealServiceEventName.SEAT_QUEUE_JOINED.value
-                                        })
+                                        }, domain_catalog=catalog)
         # Empty output at this boundary is not proof that the engine has no future work.
         # advance_run marks completion only from advance_to_next_boundary's explicit signal.
         _advance_person_history_watermark(current_run)
