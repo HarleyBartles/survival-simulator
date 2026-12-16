@@ -469,7 +469,7 @@ class ManagerNoticeDistributionTests(TestCase):
         run.save(update_fields=["status"])
         return run, traveler, bystander, post
 
-    def _advance_with_candidate_arrival(self, run, traveler, bystander, location):
+    def _advance_with_candidate_arrival(self, run, traveler, bystanders, location):
         current_boundary = run.boundaries.order_by("-sequence").first()
         if current_boundary is not None and current_boundary.status not in (
                 Boundary.Status.APPLIED, Boundary.Status.STALE):
@@ -482,13 +482,16 @@ class ManagerNoticeDistributionTests(TestCase):
             if person["id"] == traveler.code:
                 person["location_id"] = location.code
                 break
+        if not isinstance(bystanders, (list, tuple)):
+            bystanders = [bystanders]
         result["events"] = [{
             "kind": "person_arrived", "time": arrival_time,
             "person_id": traveler.code, "actor_ids": [traveler.code],
             "location_id": location.code, "activity_id": "consumer-test-arrival",
         }]
         result[PHYSICAL_EXPOSURE_RECIPIENTS_KEY] = [{
-            "event_index": 0, "recipient_codes": [bystander.code],
+            "event_index": 0,
+            "recipient_codes": sorted(person.code for person in bystanders),
         }]
         with patch("world.services.advance_to_next_boundary", return_value=result):
             return advance_run(run)
@@ -516,6 +519,63 @@ class ManagerNoticeDistributionTests(TestCase):
             run=run, kind=NoticeEventName.OBSERVED.value,
             payload__semantic_operation_key=evidence.event.payload["semantic_operation_key"],
         ).count(), 1)
+
+    def test_advance_consumes_staffroom_candidate_only_for_staff_bystander(self):
+        run = create_storm_hotel_run(
+            person_count=20, seed=49018, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        manager = run.people.get(code="staff-manager")
+        traveler = run.people.get(code="guest-001")
+        staff_bystander = run.people.filter(role=Person.Role.STAFF).exclude(
+            pk=manager.pk,
+        ).order_by("code").first()
+        guest_bystander = run.people.filter(role=Person.Role.GUEST).exclude(
+            pk=traveler.pk,
+        ).order_by("code").first()
+        staff_room = run.locations.get(code="staff-room")
+        traveler.location = run.locations.get(code="lobby")
+        traveler.save(update_fields=["location"])
+        report = self._manager_report(run, manager)
+        post = self._choose_and_publish(
+            run, manager, report, [NoticeBoardId.STAFFROOM.value],
+        )[0]
+        run.refresh_from_db()
+        staff_bystander.refresh_from_db()
+        guest_bystander.refresh_from_db()
+        for person in (staff_bystander, guest_bystander):
+            person.location = staff_room
+            person.save(update_fields=["location"])
+        run.status = run.Status.RUNNING
+        run.save(update_fields=["status"])
+
+        self._advance_with_candidate_arrival(
+            run, traveler, [staff_bystander, guest_bystander], staff_room,
+        )
+
+        arrival = run.events.get(
+            kind="person_arrived", payload__activity_id="consumer-test-arrival",
+        )
+        candidates = PhysicalExposureCandidate.objects.filter(
+            run=run, source_event=arrival,
+        )
+        self.assertEqual(
+            set(candidates.values_list("recipient_id", flat=True)),
+            {staff_bystander.pk, guest_bystander.pk},
+        )
+        staff_evidence = Evidence.objects.get(
+            run=run, owner=staff_bystander,
+            predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(post.pk),
+        )
+        self.assertEqual(staff_evidence.event.causal_event_sequence, arrival.sequence)
+        self.assertEqual(staff_evidence.event.payload["trigger_key"],
+                         f"source-event:{arrival.pk}")
+        self.assertEqual(Evidence.objects.filter(
+            run=run, owner=guest_bystander,
+            predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(post.pk),
+        ).count(), 0)
 
     def test_candidate_observation_rolls_back_with_advance_and_retry_persists_once(self):
         run, traveler, bystander, post = self._candidate_arrival_fixture(49017)
