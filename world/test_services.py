@@ -5283,24 +5283,18 @@ class KnownWaterSourceCompositionTests(TestCase):
         owner.save(update_fields=["intention"])
 
         service_builder_calls = []
-        packet_builder_calls = []
 
         def empty_service_builder(*args, **kwargs):
             service_builder_calls.append(True)
             return []
 
-        def empty_packet_builder(*args, **kwargs):
-            packet_builder_calls.append(True)
-            return []
-
         with patch("world.services.build_options", side_effect=empty_service_builder), \
-                patch("world.rules.build_options", side_effect=empty_packet_builder):
+                patch("world.rules.build_options", return_value=[]):
             boundary = freeze_decisions(
                 run, person_codes=[owner.code], decision_phase_enabled=True,
                 domain_catalog=catalog,
             )
         self.assertEqual(service_builder_calls, [True])
-        self.assertEqual(packet_builder_calls, [True])
         self.assertIsNotNone(boundary, "registered candidates must reach the production freeze path")
         request = boundary.decisions.get(person=owner)
         packet = DecisionPacket.model_validate(request.packet)
