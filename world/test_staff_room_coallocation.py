@@ -18,14 +18,17 @@ from world.models import (
     WorldEvent,
 )
 from world.engine import advance_to_next_boundary
-from world.services import _apply_boundary, _snapshot, advance_run, freeze_decisions
+from world.services import _apply_boundary, _snapshot, advance_run
 from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                             RATIO_STAFFED_HOTEL_SCENARIO, create_storm_hotel_run)
 from world.test_staff_roster_coverage import roster_fixture
+from world.test_staff_fixtures import (LegacyJointChoiceServiceTests,
+                                       freeze_legacy_decisions as freeze_decisions)
 
 
-class StaffRoomCoallocationPacketTests(TestCase):
+class StaffRoomCoallocationPacketTests(LegacyJointChoiceServiceTests, TestCase):
     def setUp(self):
+        super().setUp()
         self.run = create_storm_hotel_run(
             person_count=112, seed=202612140, provider="scripted",
             scenario=MANAGEMENT_COVERAGE_CONTROL_SCENARIO,

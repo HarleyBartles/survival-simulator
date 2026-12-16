@@ -8,7 +8,8 @@ import time
 
 from pydantic import ValidationError
 
-from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, MealSeatWaitOption,
+from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, DecisionPhaseName,
+                         IntentionChoiceOption, MealSeatWaitOption,
                          NoticeReadOption, TraitName,
                          PressureDeferralOption,
                          RoomVisitAccessOption,
@@ -63,7 +64,13 @@ def build_decision_body(packet, model):
     packet = DecisionPacket.model_validate(packet)
     criteria = {}
     for option in packet.options:
-        if isinstance(option, MealSeatWaitOption):
+        if isinstance(option, IntentionChoiceOption):
+            definition = packet.intention_definitions[option.intention_code]
+            description = [f"Goal: {definition.label}.", definition.meaning,
+                           option.label, f"Eligible because: {option.reason}",
+                           f"There are {len(option.feasible_action_ids)} currently feasible paths. "
+                           "Choose the goal only; its concrete action choices follow in a fresh decision."]
+        elif isinstance(option, MealSeatWaitOption):
             wait = packet.meal_seat_wait
             patience_definition = packet.trait_definitions[TraitName.PATIENCE]
             patience = packet.person.traits[TraitName.PATIENCE.value]
@@ -186,12 +193,25 @@ def build_decision_body(packet, model):
             raise DecisionError("unsupported_option_contract",
                                 "This typed decision option has no provider criteria mapping")
         criteria[option.id] = ". ".join(description)
+    instructions = DECISION_INSTRUCTIONS
+    if packet.decision_envelope is not None:
+        if packet.decision_envelope.phase == DecisionPhaseName.INTENTION:
+            instructions = ("Choose one currently feasible goal for this person. These are distinct outcomes, "
+                            "not concrete actions or destinations. Choose only an offered option ID; the engine "
+                            "will freeze the selected goal's feasible actions in a fresh, causally linked decision.")
+        elif packet.decision_envelope.active_intention:
+            active = packet.intention_definitions[
+                next(key for key in packet.intention_definitions
+                     if key.value == packet.decision_envelope.active_intention)
+            ]
+            instructions = (f"Choose one currently feasible action for the active goal {active.label}. "
+                            "Choose only an offered action option ID. The engine has checked its eligibility and mechanics.")
     body = {
         "model": model,
         "state": packet.model_dump(mode="json", exclude={"options"}),
         "questions": {packet.request_id: {
             "type": "choice",
-            "instructions": DECISION_INSTRUCTIONS,
+            "instructions": instructions,
             "criteria": criteria,
         }},
     }
@@ -207,26 +227,38 @@ class ScriptedProvider:
         pressure_values = packet.person.needs
         pressure_order = sorted(pressure_values.items(), key=lambda item: (-item[1], item[0]))
         rank = {name: index for index, (name, _) in enumerate(pressure_order)}
-        activity_options = [option for option in packet.options if isinstance(option, DecisionOption)]
-        if activity_options:
+        if packet.decision_envelope and packet.decision_envelope.phase == DecisionPhaseName.INTENTION:
+            candidates = [option for option in packet.options if isinstance(option, IntentionChoiceOption)]
             selected = max(
-                activity_options,
+                candidates,
                 key=lambda item: (
-                    pressure_values.get(packet.intention_definitions[item.intention_code].pressure.value, 0),
-                    -rank.get(packet.intention_definitions[item.intention_code].pressure.value, 100),
+                    pressure_values.get(
+                        (packet.intention_definitions[item.intention_code].pressure.value
+                         if packet.intention_definitions[item.intention_code].pressure else ""), 0),
                     item.id,
                 ),
             )
         else:
-            selected = min(packet.options, key=lambda item: (
-                0 if isinstance(item, ReceptionServiceWaitOption)
-                and item.action == ReceptionServiceWaitActionName.WAIT else
-                0 if isinstance(item, StaffWorkOption) else
-                0 if isinstance(item, RoomVisitResponseOption) and item.action.value == "allow" else
-                0 if isinstance(item, RoomVisitAccessOption) and item.action.value == "leave" else
-                2 if isinstance(item, StaffRoomReleaseOption) else 1,
-                item.id,
-            ))
+            activity_options = [option for option in packet.options if isinstance(option, DecisionOption)]
+            if activity_options:
+                selected = max(
+                    activity_options,
+                    key=lambda item: (
+                        pressure_values.get(packet.intention_definitions[item.intention_code].pressure.value, 0),
+                        -rank.get(packet.intention_definitions[item.intention_code].pressure.value, 100),
+                        item.id,
+                    ),
+                )
+            else:
+                selected = min(packet.options, key=lambda item: (
+                    0 if isinstance(item, ReceptionServiceWaitOption)
+                    and item.action == ReceptionServiceWaitActionName.WAIT else
+                    0 if isinstance(item, StaffWorkOption) else
+                    0 if isinstance(item, RoomVisitResponseOption) and item.action.value == "allow" else
+                    0 if isinstance(item, RoomVisitAccessOption) and item.action.value == "leave" else
+                    2 if isinstance(item, StaffRoomReleaseOption) else 1,
+                    item.id,
+                ))
         evidence = {"provider": self.name, "model": "stable-pressure-policy", "attempts": 0,
                     "selected_option": selected.id}
         return ChoiceAnswer(request_id=packet.request_id, option_id=selected.id,

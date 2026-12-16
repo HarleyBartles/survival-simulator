@@ -174,7 +174,7 @@ def _staff_is_on_shift(person, simulation_time, staff_break_windows=None):
     return duty_state != StaffDutyStateName.OFF_SHIFT
 
 
-def advance_to_next_boundary(snapshot):
+def advance_to_next_boundary(snapshot, *, intention_completion_handler=None):
     """Rebuild a fresh SimPy environment and advance to its next meaningful event.
 
     The function mutates only its copy and returns serializable semantic state.
@@ -543,6 +543,26 @@ def advance_to_next_boundary(snapshot):
                     "time": env.now, "person_id": person["id"],
                     "activity_id": activity["id"],
                     "inquiry_id": activity["reception_inquiry_id"],
+                    "location_id": activity["target_location_id"],
+                })
+                completed_activities.append(activity)
+                return
+
+            if (not staff_task
+                    and activity["activity_code"] == ActivityName.TRAVEL_TO_WATER_SOURCE.value):
+                if (activity["route_index"] != len(route)
+                        or activity["stage"] != ActivityStageName.SERVICE.value):
+                    raise ValueError("A water-source travel goal can complete only at its final route arrival")
+                activity["status"] = ActivityStatusName.COMPLETE.value
+                activity["remaining_seconds"] = 0
+                activity["completed_at"] = env.now
+                activity["resource_requested_at"] = None
+                activity["wait_reason"] = ""
+                activity["open_token"] = None
+                state["events"].append({
+                    "kind": ActivityEventName.COMPLETED.value, "time": env.now,
+                    "person_id": person["id"], "activity_id": activity["id"],
+                    "activity_code": activity["activity_code"],
                     "location_id": activity["target_location_id"],
                 })
                 completed_activities.append(activity)
@@ -1295,9 +1315,27 @@ def advance_to_next_boundary(snapshot):
             person["needs"][need] = clamp_pressure(person["needs"].get(need, 0) + effect)
         intention_code = person.get("intention")
         if intention_code:
+            if intention_completion_handler is not None:
+                if intention_completion_handler(intention_code, person, activity):
+                    person["intention"] = None
+                    state["events"].append({
+                        "kind": "intention_completed", "time": next_time,
+                        "person_id": person["id"], "activity_id": activity["id"],
+                        "intention": intention_code,
+                        "completion_reason": "domain_completion_policy",
+                    })
+                continue
             definition = INTENTION_DEFINITIONS.get(intention_code)
             if definition is None:
                 raise ValueError(f"Person {person['id']} has undeclared intention {intention_code!r}")
+            if definition.pressure is None:
+                person["intention"] = None
+                state["events"].append({
+                    "kind": "intention_completed", "time": next_time,
+                    "person_id": person["id"], "activity_id": activity["id"],
+                    "intention": intention_code, "completion_reason": "action_completed",
+                })
+                continue
             pressure = definition.pressure.value
             threshold = PRESSURE_DEFINITIONS[definition.pressure].offers_at
             if person["needs"].get(pressure, 0) < threshold:

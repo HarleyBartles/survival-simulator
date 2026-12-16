@@ -180,6 +180,8 @@ class BedroomOccupancySnapshotTests(DjangoTestCase):
     def test_capacity_failure_persists_only_as_entrant_owned_source_linked_evidence(self):
         run = create_run(person_count=20, seed=2026121302, provider="scripted")
         resolve_decisions(run)
+        # Isolate the capacity failure from follow-on choices for other owners.
+        run.people.update(intention="")
         guests = list(run.people.filter(role="guest").order_by("code")[:3])
         occupant_a, occupant_b, entrant = guests
         room = run.locations.filter(sleeping_capacity__isnull=False).order_by("code").first()

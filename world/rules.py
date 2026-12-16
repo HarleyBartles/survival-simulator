@@ -6,7 +6,9 @@ from hashlib import sha256
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
-                         CONTRACT_VERSION, INTENTION_DEFINITIONS, INTENTION_FOR_PRESSURE,
+                         CONTRACT_VERSION, PREVIOUS_CONTRACT_VERSION,
+                         INTENTION_DEFINITIONS, INTENTION_FOR_PRESSURE,
+                         IntentionChoiceOption, DecisionEnvelope, DecisionPhaseName,
                          NOTICE_CLAIM_BUNDLES, NOTICE_INTENT_LABELS,
                          PRESSURE_DEFINITIONS, SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS,
                          meal_window_at, meal_service_windows_for,
@@ -14,7 +16,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          pressure_deferral_review_interval,
                          LIVE_START,
                          TRAIT_DEFINITIONS, ActivityInterruptionContext, ActivityName,
-                         ActivityWaitReasonName, MealSeatWaitContext, MealSeatWaitOption,
+                         ActivityWaitReasonName, IntentionName, MealSeatWaitContext, MealSeatWaitOption,
                          NoticeReadOption, NoticeReadReasonName, MealWindowName,
                          NoticeBoardId, NoticeBoardAssignment, NoticeDistributionMode,
                          NoticeDistributionOption,
@@ -34,7 +36,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          PartyMealResponseOption, PartyMealCancellationOption,
                          activity_is_interruptible,
                          DecisionOption, SettingName,
-                         DecisionPacket, PersonState, RoomVisitAccessActionName,
+                          DecisionPacket, PersonState, RoomVisitAccessActionName, WaterRouteLeg,
                          RoomVisitAccessOption, StaffJobName, StaffWorkActionName,
                           StaffWorkCommitmentName,
                           RoomVisitResponseActionName, RoomVisitResponseOption, StaffWorkName,
@@ -50,6 +52,276 @@ from world.knowledge import (CLAIM_POLICIES, ClaimPredicate, ClaimResolution, Ev
                              KnownEvidence, KnownUnderstanding, UnderstandingStatus,
                              NoticeInterpretationProjection, NoticeObservationProjection)
 from world.room_use import personal_room_use_allowed
+from world.decision_composition import (
+    ActionAdapter, ActionDefinition as DomainActionDefinition, CandidateContext,
+    DomainCatalog, IntentionDefinition as DomainIntentionDefinition,
+    LocationServiceDefinition, NeedDefinition, ThingDefinition,
+)
+
+
+def _pressure_intention_provider(need_code):
+    def provide(context):
+        need = DOMAIN_CATALOG.needs[need_code]
+        source = need.source_key.rsplit(".", 1)[-1]
+        value = context.owner_state.needs.get(source, 0)
+        if (value < need.threshold
+                or context.owner_state.pressure_deferrals.get(source) is not None):
+            return ()
+        return need.candidate_intentions
+    return provide
+
+
+def _water_offering_provider(context):
+    return context.water_source_contexts
+
+
+def _water_source_option_provider(context, offerings):
+    person = context.owner_state
+    thirst = PressureName.THIRST
+    if (person.needs.get(thirst.value, 0) < PRESSURE_DEFINITIONS[thirst].offers_at
+            or person.pressure_deferrals.get(thirst) is not None):
+        return ()
+    activity = ACTIVITY_DEFINITIONS[ActivityName.TRAVEL_TO_WATER_SOURCE]
+    current_activity = context.values.get("current_activity")
+    interruption = (ActivityInterruptionContext.model_validate(current_activity)
+                    if current_activity is not None else None)
+    if interruption is not None and not context.values.get("current_activity_interruptible", False):
+        return ()
+    if (context.values.get("active_role_work_obligation", False)
+            and not activity.may_precede_due_work):
+        return ()
+
+    locations = {item["id"]: item for item in context.visible_locations}
+    options = []
+    drink = ACTIVITY_DEFINITIONS[ActivityName.DRINK_WATER]
+    for source in offerings:
+        target_code = source["location_id"]
+        target = locations.get(target_code)
+        if (target is None or target_code == person.location_id
+                or target_code not in person.known_location_codes
+                or target_code not in context.reachable_location_codes
+                or ActivityName.DRINK_WATER.value not in target.get("activities", [])
+                or person.role not in target.get("access_roles", ["guest", "staff"])
+                or not personal_room_use_allowed(
+                    role=person.role, party_code=person.party_code,
+                    location=target, personal_room_code=person.personal_room_code)
+                or (person.role == "guest" and target.get("party_code")
+                    and target["party_code"] != person.party_code)
+                or (person.role == "staff" and target.get("sleeping_capacity") is not None)):
+            continue
+        setting = SettingName(target.get("setting"))
+        if not any(item.role == person.role and setting in item.settings
+                   for item in drink.eligible_contexts):
+            continue
+        route = source["route"]
+        route_seconds = sum(leg["travel_seconds"] for leg in route)
+        if (not route or route[-1]["destination_location_id"] != target_code
+                or route[0]["origin_location_id"] != person.location_id or route_seconds <= 0):
+            continue
+        options.append(DecisionOption(
+            id=f"travel-to-water:{target_code}:{source['evidence_id']}",
+            kind="travel_to_water", target_location_id=target_code,
+            activity_code=ActivityName.TRAVEL_TO_WATER_SOURCE.value,
+            interrupts_activity=interruption, intention_code=IntentionName.GET_WATER,
+            setting=setting.value,
+            water_source_evidence_id=source["evidence_id"],
+            water_source_event_sequence=source["event_sequence"],
+            water_route=[WaterRouteLeg.model_validate(leg) for leg in route],
+            reason=(f"Your thirst pressure is {person.needs[thirst.value]:.2f}; you personally experienced "
+                    f"water at {target['name']}, know the location, and can reach and access it. "
+                    "Travel will not reduce thirst; you will decide again there."),
+            label=f"Travel to {target['name']} for water",
+            estimated_duration_seconds=route_seconds,
+        ))
+    return tuple(options)
+
+
+def _active_role_work_obligation(person, staff_tasks, simulation_time, staff_break_windows=None):
+    staff_profile = person.staff_profile
+    return bool(
+        person.role == "staff" and staff_profile is not None
+        and staff_profile.duty_state == StaffDutyStateName.ON_SHIFT
+        and any(
+            task.get("status") == StaffWorkStatusName.AVAILABLE.value
+            and task.get("owner_person_id") is None
+            and StaffJobName(staff_profile.job_code) in STAFF_WORK_DEFINITIONS[
+                StaffWorkName(task["template_code"])
+            ].eligible_jobs
+            and staff_profile.schedule_code is not None
+            and staff_work_fits_shift(
+                staff_profile.schedule_code, simulation_time,
+                task.get("travel_seconds", 0),
+                task.get("service_seconds",
+                         STAFF_WORK_DEFINITIONS[StaffWorkName(task["template_code"])].duration_seconds),
+                staff_break_windows,
+            )
+            for task in staff_tasks or []
+        )
+    )
+
+
+def _water_source_option_eligible(option, context, offerings):
+    if not isinstance(option, DecisionOption) or option.kind != "travel_to_water":
+        return False
+    source = next((item for item in offerings
+                   if item["evidence_id"] == option.water_source_evidence_id
+                   and item["event_sequence"] == option.water_source_event_sequence
+                   and item["location_id"] == option.target_location_id), None)
+    return (source is not None and source["route"] == [
+        leg.model_dump(mode="json") for leg in option.water_route
+    ])
+
+
+def _build_domain_catalog():
+    catalog = DomainCatalog()
+    action_codes_by_intention = {code.value: [] for code in INTENTION_DEFINITIONS}
+    activity_action_codes = {}
+    for activity_name, definition in ACTIVITY_DEFINITIONS.items():
+        parent = INTENTION_FOR_PRESSURE[definition.pressure].value
+        code = f"activity:{activity_name.value}"
+        parents = [parent]
+        if activity_name == ActivityName.DRINK_WATER:
+            parents.append(IntentionName.QUENCH_THIRST.value)
+        activity_action_codes[activity_name] = code
+        for parent_code in parents:
+            action_codes_by_intention[parent_code].append(code)
+        required_things = {
+            ActivityName.EAT: ("food",),
+            ActivityName.DRINK_WATER: ("water",),
+            ActivityName.TRAVEL_TO_WATER_SOURCE: ("water",),
+            ActivityName.SLEEP: ("bed",),
+            ActivityName.READ: ("book",),
+            ActivityName.WATCH_TV: ("television",),
+        }.get(activity_name, ())
+        service_codes = {
+            ActivityName.EAT: ("restaurant_meal",),
+            ActivityName.DRINK_WATER: ("drinking_water",),
+            ActivityName.TRAVEL_TO_WATER_SOURCE: ("drinking_water",),
+            ActivityName.SLEEP: ("sleeping_place",),
+            ActivityName.READ: ("reading",),
+            ActivityName.WATCH_TV: ("television",),
+        }.get(activity_name, ())
+        catalog.register_action(DomainActionDefinition(
+            code=code, intention_codes=tuple(parents), payload_key="DecisionOption",
+            eligibility_key=("water_source_travel_eligibility"
+                             if activity_name == ActivityName.TRAVEL_TO_WATER_SOURCE
+                             else "registered_activity_eligibility"),
+            apply_key="activity_action_handler",
+            completion_key="activity_completion_policy", thing_codes=required_things,
+            service_codes=service_codes,
+            option_provider_key=("water_source_travel_options"
+                                 if activity_name == ActivityName.TRAVEL_TO_WATER_SOURCE else None),
+        ))
+    direct_adapters = (
+        (PressureDeferralOption, "pressure_deferral", IntentionName.DEFER_PRESSURE),
+        (MealSeatWaitOption, "meal_seat_wait", IntentionName.HANDLE_MEAL_WAIT),
+        (NoticeReadOption, "notice_read", IntentionName.HANDLE_NOTICE),
+        (NoticeDistributionOption, "notice_distribution", IntentionName.HANDLE_NOTICE),
+        (StaffNoticeCheckOption, "staff_notice_check", IntentionName.HANDLE_NOTICE),
+        (StaffWorkOption, "staff_work", IntentionName.DO_WORK),
+        (StaffTaskOfferOption, "staff_task_offer", IntentionName.RESPOND_TO_TASK),
+        (RoomVisitResponseOption, "room_visit_response", IntentionName.HANDLE_ROOM_VISIT),
+        (RoomVisitAccessOption, "room_visit_access", IntentionName.HANDLE_ROOM_VISIT),
+        (PartyMealProposalOption, "party_meal_proposal", IntentionName.COORDINATE_PARTY_MEAL),
+        (PartyMealResponseOption, "party_meal_response", IntentionName.COORDINATE_PARTY_MEAL),
+        (PartyMealCancellationOption, "party_meal_cancellation", IntentionName.COORDINATE_PARTY_MEAL),
+        (ReceptionInquiryOption, "reception_inquiry", IntentionName.SEEK_RECEPTION_SERVICE),
+        (ReceptionServiceWaitOption, "reception_service_wait", IntentionName.SEEK_RECEPTION_SERVICE),
+        (StaffRoomOfferOption, "staff_room_offer", IntentionName.ARRANGE_STAFF_ACCOMMODATION),
+        (StaffRoomReleaseOption, "staff_room_release", IntentionName.ARRANGE_STAFF_ACCOMMODATION),
+        (StaffRoomCoallocationOption, "staff_room_coallocation", IntentionName.ARRANGE_STAFF_ACCOMMODATION),
+        (StaffAccommodationRequestOption, "staff_accommodation_request",
+         IntentionName.ARRANGE_STAFF_ACCOMMODATION),
+        (StaffRoomTimeSharingOption, "staff_room_time_sharing",
+         IntentionName.ARRANGE_STAFF_ACCOMMODATION),
+        (StaffRoomTimeSharingRequestOption, "staff_room_time_sharing_request",
+         IntentionName.ARRANGE_STAFF_ACCOMMODATION),
+    )
+    for payload_type, code, parent in direct_adapters:
+        parent_code = parent.value
+        action_codes_by_intention[parent_code].append(code)
+        parent_codes = ((parent_code, IntentionName.REST.value)
+                        if payload_type in (StaffAccommodationRequestOption, StaffRoomOfferOption)
+                        else (parent_code,))
+        catalog.register_action(DomainActionDefinition(
+            code=code, intention_codes=parent_codes, payload_key=payload_type.__name__,
+            eligibility_key=f"{code}_eligibility", apply_key=None,
+            completion_key=f"{code}_completion", application_mode="compatibility",
+        ))
+        if IntentionName.REST.value in parent_codes and parent_code != IntentionName.REST.value:
+            action_codes_by_intention[IntentionName.REST.value].append(code)
+        catalog.register_adapter(ActionAdapter(payload_type, lambda _item, _context, value=code: value,
+                                               lambda _item, _context, value=parent_code: value))
+    for pressure, intention in INTENTION_FOR_PRESSURE.items():
+        catalog.register_need(NeedDefinition(
+            code=pressure.value, source_key=f"PersonState.needs.{pressure.value}",
+            threshold=PRESSURE_DEFINITIONS[pressure].offers_at,
+            candidate_intentions=(intention.value,),
+            candidate_provider_key=f"pressure_candidates:{pressure.value}",
+        ))
+    for code, definition in INTENTION_DEFINITIONS.items():
+        catalog.register_intention(DomainIntentionDefinition(
+            code=code.value, label=definition.label, desired_outcome=definition.meaning,
+            need_codes=(definition.pressure.value,) if definition.pressure is not None else (),
+            action_codes=tuple(sorted(set(action_codes_by_intention[code.value]))),
+            continuation_key=f"{code.value}_continuation",
+        ))
+        def continue_until_outcome(code=code):
+            def completed(context):
+                person = context["person"]
+                definition = INTENTION_DEFINITIONS[code]
+                if definition.pressure is None:
+                    return True
+                pressure = definition.pressure.value
+                return person["needs"].get(
+                    pressure, 0,
+                ) < PRESSURE_DEFINITIONS[definition.pressure].offers_at
+            return completed
+        catalog.register_handler(f"{code.value}_continuation", continue_until_outcome())
+    catalog.register_handler(
+        "activity_completion_policy",
+        lambda context: context["activity"].get("activity_code")
+        != ActivityName.TRAVEL_TO_WATER_SOURCE.value,
+    )
+    things = (
+        ThingDefinition("food", "Food offered through a typed meal service."),
+        ThingDefinition("water", "Non-alcoholic drinking water at a typed offering."),
+        ThingDefinition("bed", "A sleeping place that the owner is permitted to use."),
+        ThingDefinition("book", "A reading capability only where a typed activity is offered."),
+        ThingDefinition("television", "A television capability only where a typed activity is offered."),
+    )
+    for thing in things:
+        catalog.register_thing(thing)
+    for code, things_used, actions_used, offering in (
+        ("restaurant_meal", ("food",), (activity_action_codes[ActivityName.EAT],), "meal_service"),
+        ("drinking_water", ("water",),
+         (activity_action_codes[ActivityName.DRINK_WATER],
+          activity_action_codes[ActivityName.TRAVEL_TO_WATER_SOURCE]), "Location.activities"),
+        ("sleeping_place", ("bed",), (activity_action_codes[ActivityName.SLEEP],), "Location.activities"),
+        ("reading", ("book",), (activity_action_codes[ActivityName.READ],), "Location.activities"),
+        ("television", ("television",), (activity_action_codes[ActivityName.WATCH_TV],),
+         "Location.activities"),
+    ):
+        catalog.register_service(LocationServiceDefinition(
+            code, things_used, actions_used, offering,
+            "water_source_offerings" if code == "drinking_water" else None,
+        ))
+    for pressure in PRESSURE_DEFINITIONS:
+        catalog.register_handler(f"pressure_candidates:{pressure.value}",
+                                 _pressure_intention_provider(pressure.value))
+    catalog.register_handler("water_source_offerings", _water_offering_provider)
+    catalog.register_handler("water_source_travel_options", _water_source_option_provider)
+    catalog.register_handler("registered_activity_eligibility", lambda _payload, _context, _offerings: True)
+    catalog.register_handler("water_source_travel_eligibility", _water_source_option_eligible)
+    catalog.register_adapter(ActionAdapter(
+        DecisionOption, lambda item, _context: f"activity:{item.activity_code}",
+        lambda item, _context: item.intention_code.value,
+    ))
+    catalog.validate()
+    return catalog
+
+
+DOMAIN_CATALOG = _build_domain_catalog()
 
 
 def project_knowledge(owner_id, evidence, as_of):
@@ -477,26 +749,8 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                     f"Your patience gives you until simulated second {seat_wait.deadline_at} to wait."),
             label="Keep waiting for a meal seat", estimated_duration_seconds=0,
         ))
-    staff_profile = person.staff_profile
-    active_role_work_obligation = bool(
-        person.role == "staff" and staff_profile is not None
-        and staff_profile.duty_state == StaffDutyStateName.ON_SHIFT
-        and any(
-            task.get("status") == StaffWorkStatusName.AVAILABLE.value
-            and task.get("owner_person_id") is None
-            and StaffJobName(staff_profile.job_code) in STAFF_WORK_DEFINITIONS[
-                StaffWorkName(task["template_code"])
-            ].eligible_jobs
-            and staff_profile.schedule_code is not None
-            and staff_work_fits_shift(
-                staff_profile.schedule_code, simulation_time,
-                task.get("travel_seconds", 0),
-                task.get("service_seconds",
-                         STAFF_WORK_DEFINITIONS[StaffWorkName(task["template_code"])].duration_seconds),
-                staff_break_windows,
-            )
-            for task in staff_tasks or []
-        )
+    active_role_work_obligation = _active_role_work_obligation(
+        person, staff_tasks, simulation_time, staff_break_windows,
     )
     for location in sorted(locations, key=lambda item: item["id"]):
         try:
@@ -1115,11 +1369,14 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  notice_distribution_report_sequence=None,
                  notice_read_posted_event_sequence=None,
                  staff_notice_check_available=False,
+                 water_source_contexts=None,
                  party_meal_proposal=None, party_meal_invitations=None,
                  cancellable_party_meal_plans=None,
                  meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
                   meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
-                  meal_windows=None, staff_break_windows=None):
+                  meal_windows=None, staff_break_windows=None, decision_phase_enabled=False,
+                 predecessor_boundary_sequence=None, candidate_context=None, domain_catalog=None,
+                 composition=None):
     options = build_options(person, locations, reachable_location_codes=reachable_location_codes,
                             simulation_time=simulation_time,
                             staff_tasks=staff_tasks, direct_reports=direct_reports,
@@ -1130,7 +1387,7 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                             notice_distribution_report_sequence=notice_distribution_report_sequence,
                             notice_read_posted_event_sequence=notice_read_posted_event_sequence,
                             staff_notice_check_available=staff_notice_check_available,
-        reception_inquiry_need=reception_inquiry_need,
+                            reception_inquiry_need=reception_inquiry_need,
                             reception_service_wait=reception_service_wait,
                             staff_room_offer=staff_room_offer,
                             staff_room_coallocation=staff_room_coallocation,
@@ -1148,8 +1405,48 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                             party_meal_invitations=party_meal_invitations,
                             cancellable_party_meal_plans=cancellable_party_meal_plans,
                             run_seed=run_seed)
-    if not options:
+    if not options and not decision_phase_enabled:
         raise ValueError("a person without an eligible opportunity has no decision packet")
+    catalog = domain_catalog or DOMAIN_CATALOG
+    envelope = None
+    if decision_phase_enabled:
+        if candidate_context is None:
+            candidate_context = CandidateContext(
+                run_id="unpersisted", owner_id=person.id, simulation_time=simulation_time,
+                base_revision=0, owner_state=person, visible_locations=tuple(locations),
+                reachable_location_codes=frozenset(reachable_location_codes),
+                owner_evidence=tuple(evidence),
+                water_source_contexts=tuple(water_source_contexts or ()),
+                values={"current_activity": current_activity},
+            )
+        composition = composition or catalog.derive(
+            candidate_context, compatibility_options=options,
+            active_intention=(person.intention.value if person.intention in catalog.intentions
+                              else None),
+        )
+        if composition.phase == "intention":
+            options = [IntentionChoiceOption(
+                id=f"intention:{candidate.code}", kind="intention",
+                intention_code=IntentionName(candidate.code), label=candidate.label,
+                reason=(f"This outcome has {len(candidate.action_ids)} currently feasible action path(s). "
+                        "Choose the goal first; its concrete actions will be offered in a fresh decision."),
+                feasible_action_ids=list(candidate.action_ids),
+            ) for candidate in composition.intentions]
+            phase = DecisionPhaseName.INTENTION
+        else:
+            options = [candidate.payload for candidate in composition.actions]
+            if not options:
+                raise ValueError("active intention has no currently feasible action candidates")
+            phase = DecisionPhaseName.ACTION
+        envelope = DecisionEnvelope(
+            phase=phase, active_intention=composition.active_intention,
+            predecessor_boundary_sequence=predecessor_boundary_sequence,
+            candidate_ids=[option.id for option in options],
+            candidate_intentions={
+                candidate.payload.id: candidate.intention_code
+                for candidate in composition.actions
+            } if phase == DecisionPhaseName.ACTION else {},
+        )
     offered_reception_inquiry = any(isinstance(option, ReceptionInquiryOption) for option in options)
     offered_reception_wait = any(isinstance(option, ReceptionServiceWaitOption) for option in options)
     offered_report_ids = {
@@ -1159,17 +1456,26 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
     offered_reports = [{"id": _value(report, "id"), "name": _value(report, "name"),
                         "job_code": _value(report, "job_code")} for report in (direct_reports or [])
                        if _value(report, "id") in offered_report_ids]
-    return DecisionPacket(
+    phase_intentions = {option.intention_code for option in options
+                        if hasattr(option, "intention_code")}
+    if envelope is not None and envelope.active_intention is not None:
+        phase_intentions.add(IntentionName(envelope.active_intention))
+    packet = DecisionPacket(
         request_id=request_id,
         contract_id=CONTRACT_ID,
-        contract_version=CONTRACT_VERSION,
+        # Validate the complete legacy action projection before composing the
+        # versioned phase envelope and its owner-visible candidate set.
+        contract_version=CONTRACT_VERSION if decision_phase_enabled else PREVIOUS_CONTRACT_VERSION,
         simulation_time=simulation_time,
         terms=CODEX,
         person=person,
         active_activity=(ActivityInterruptionContext.model_validate(current_activity)
                          if current_activity is not None else None),
         meal_seat_wait=(MealSeatWaitContext.model_validate(meal_seat_wait)
-                        if meal_seat_wait is not None else None),
+                        if meal_seat_wait is not None and (
+                            not decision_phase_enabled
+                            or any(isinstance(option, MealSeatWaitOption) for option in options)
+                        ) else None),
         reception_inquiry_need=(ReceptionInquiryNeedContext.model_validate(reception_inquiry_need)
                                 if offered_reception_inquiry else None),
         reception_service_wait=(ReceptionServiceWaitContext.model_validate(reception_service_wait)
@@ -1193,8 +1499,7 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
         meal_slot_capacity=meal_slot_capacity,
         meal_preparation_seconds=meal_preparation_seconds,
         condition_definitions=CONDITION_DEFINITIONS,
-        intention_definitions={option.intention_code: INTENTION_DEFINITIONS[option.intention_code]
-                               for option in options if isinstance(option, DecisionOption)},
+        intention_definitions={code: INTENTION_DEFINITIONS[code] for code in phase_intentions},
         activity_definitions={
             activity: ACTIVITY_DEFINITIONS[activity]
             for activity in ({ActivityName(option.activity_code) for option in options
@@ -1223,4 +1528,8 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
             if person.role == "staff" else []
         ),
         options=options,
+        decision_envelope=envelope,
     )
+    if not decision_phase_enabled:
+        return packet
+    return packet

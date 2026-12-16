@@ -5,6 +5,7 @@ from unittest.mock import patch
 from world.codex import (NoticeAudience, NoticeBoardId, NoticeDistributionMode,
                          NoticeEventName, NoticeDistributionOption,
                          NoticeReadOption, ActivityEventName, ActivityName,
+                         DecisionPhaseName, IntentionName, ActivityStageName,
                          ScenarioEventName)
 from world.communication import NoticeCompositionResult, NoticeInterpretationResult
 from world.knowledge import EvidencePredicate
@@ -42,9 +43,34 @@ class ManagerNoticeDistributionTests(TestCase):
         )
         return report
 
+    def _action_decision(self, run, person):
+        boundary = freeze_decisions(run, person_codes=[person.code],
+                                    decision_phase_enabled=True)
+        decision = boundary.decisions.get(person=person)
+        envelope = decision.packet.get("decision_envelope") or {}
+        if envelope.get("phase") == DecisionPhaseName.INTENTION.value:
+            intention = next((item for item in decision.packet["options"]
+                              if item.get("kind") == "intention"
+                              and item.get("intention_code") == IntentionName.HANDLE_NOTICE.value), None)
+            if intention is None:
+                raise AssertionError("notice work must be offered as a feasible intention")
+            decision.answer = {"option_id": intention["id"]}
+            decision.status = DecisionRequest.Status.ANSWERED
+            decision.save(update_fields=["answer", "status"])
+            _apply_boundary(boundary.pk)
+            result = advance_run(run)
+            if result.get("decision_phase") != DecisionPhaseName.ACTION.value:
+                raise AssertionError("selected notice intention must open an action decision")
+            boundary = run.boundaries.order_by("-sequence").first()
+            decision = boundary.decisions.get(person=person)
+        self.assertEqual(
+            (decision.packet.get("decision_envelope") or {}).get("phase"),
+            DecisionPhaseName.ACTION.value,
+        )
+        return boundary, decision
+
     def _choose_and_publish(self, run, manager, report, board_ids):
-        boundary = freeze_decisions(run, person_codes=[manager.code])
-        decision = boundary.decisions.get(person=manager)
+        boundary, decision = self._action_decision(run, manager)
         options = [NoticeDistributionOption.model_validate(item)
                    for item in decision.packet["options"]
                    if item.get("kind") == "notice_distribution"]
@@ -120,8 +146,7 @@ class ManagerNoticeDistributionTests(TestCase):
         if current is not None and current.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
             current.status = Boundary.Status.STALE
             current.save(update_fields=["status"])
-        boundary = freeze_decisions(run, person_codes=[guest.code])
-        guest_decision = boundary.decisions.get(person=guest)
+        boundary, guest_decision = self._action_decision(run, guest)
         read_option = next(NoticeReadOption.model_validate(item)
                            for item in guest_decision.packet["options"]
                            if item.get("kind") == "notice_read")
@@ -139,8 +164,7 @@ class ManagerNoticeDistributionTests(TestCase):
         guest.save(update_fields=["location"])
         report = self._manager_report(run, manager)
 
-        boundary = freeze_decisions(run, person_codes=[manager.code])
-        decision = boundary.decisions.get(person=manager)
+        boundary, decision = self._action_decision(run, manager)
         option = next(
             NoticeDistributionOption.model_validate(item)
             for item in decision.packet["options"]
@@ -281,8 +305,7 @@ class ManagerNoticeDistributionTests(TestCase):
             current.status = Boundary.Status.STALE
             current.save(update_fields=["status"])
 
-        boundary = freeze_decisions(run, person_codes=[guest.code])
-        decision = boundary.decisions.get(person=guest)
+        boundary, decision = self._action_decision(run, guest)
         option = next(NoticeReadOption.model_validate(item)
                       for item in decision.packet["options"]
                       if item.get("kind") == "notice_read")
@@ -345,8 +368,7 @@ class ManagerNoticeDistributionTests(TestCase):
         if current is not None and current.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
             current.status = Boundary.Status.STALE
             current.save(update_fields=["status"])
-        boundary = freeze_decisions(run, person_codes=[staff.code])
-        decision = boundary.decisions.get(person=staff)
+        boundary, decision = self._action_decision(run, staff)
         packet = decision.packet
         self.assertEqual(packet["known_notice_board_locations"], [{
             "board_id": NoticeBoardId.STAFFROOM.value, "location_code": "staff-room",
@@ -370,6 +392,14 @@ class ManagerNoticeDistributionTests(TestCase):
             kind="person_arrived", actors=[staff.code], location=staff_room,
             payload={"activity_id": str(activity.pk)},
         )
+        activity.status = Activity.Status.COMPLETE
+        activity.stage = ActivityStageName.SERVICE.value
+        activity.completed_at = arrival.simulation_time
+        activity.remaining_seconds = 0
+        activity.open_token = None
+        activity.save(update_fields=["status", "stage", "completed_at", "remaining_seconds", "open_token"])
+        staff.location = staff_room
+        staff.save(update_fields=["location"])
         _record_typed_notice_observations(
             run,
             {"events": [{"kind": "person_arrived", "time": arrival.simulation_time,
@@ -382,9 +412,26 @@ class ManagerNoticeDistributionTests(TestCase):
             run=run, owner=staff, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
             subject_code=str(staff_post.pk),
         ).exists())
+        # Leave the board after observing it. This keeps the check otherwise
+        # reachable, so suppression must come from the owner's observation.
+        staff.refresh_from_db()
+        reception = run.locations.get(code="reception")
+        staff.location = reception
+        staff.intention = IntentionName.HANDLE_NOTICE.value
+        staff.thirst = staff.hunger = staff.fatigue = staff.recreation = staff.perceived_danger = 0
+        staff.save(update_fields=["location", "intention", "thirst", "hunger", "fatigue",
+                                  "recreation", "perceived_danger"])
         next_boundary = run.boundaries.order_by("-sequence").first()
         if next_boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
             next_boundary.status = Boundary.Status.STALE
             next_boundary.save(update_fields=["status"])
-        next_boundary = freeze_decisions(run, person_codes=[staff.code])
+        next_boundary = freeze_decisions(run, person_codes=[staff.code],
+                                         decision_phase_enabled=True)
         self.assertIsNone(next_boundary)
+        staff.refresh_from_db()
+        self.assertEqual(staff.intention, "")
+        abandoned = run.events.get(kind="intention_abandoned", actors__contains=[staff.code])
+        self.assertEqual(abandoned.payload, {
+            "intention_code": IntentionName.HANDLE_NOTICE.value,
+            "reason": "no_feasible_action",
+        })

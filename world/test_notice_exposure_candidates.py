@@ -92,8 +92,8 @@ class NoticeExposureCandidateBoundaryTests(TestCase):
         run, guest, reception, activity = self._arrival_fixture(2026121404)
         original_advance = advance_to_next_boundary
 
-        def advance_then_post(snapshot):
-            result = original_advance(snapshot)
+        def advance_then_post(snapshot, **kwargs):
+            result = original_advance(snapshot, **kwargs)
             WorldEvent.objects.create(
                 run=run,
                 sequence=run.events.aggregate(value=Max("sequence"))["value"] + 1,
@@ -142,8 +142,8 @@ class NoticeExposureCandidateBoundaryTests(TestCase):
         )
         original_advance = advance_to_next_boundary
 
-        def advance_with_arrival(snapshot):
-            result = original_advance(snapshot)
+        def advance_with_arrival(snapshot, **kwargs):
+            result = original_advance(snapshot, **kwargs)
             next(person for person in result["people"] if person["id"] == guest.code)["location_id"] = reception.code
             result["events"].append({
                 "kind": "person_arrived", "time": result["simulation_time"],
