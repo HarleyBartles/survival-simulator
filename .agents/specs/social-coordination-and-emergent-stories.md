@@ -1,6 +1,6 @@
 # Social coordination and emergent stories
 
-Status: approved provisional design, 8 December 2026. This records the agreed direction for work after `.agents/plans/people-routines-history/roadmap.md` is complete. It is not an implementation plan. Refresh against merged code, the completed current roadmap and run evidence before planning; detailed rules and spike outcomes remain open.
+Status: approved provisional design, 8 December 2026. This records provisional future direction. The earlier people-routines roadmap has been consolidated into the single current master roadmap; this is not an implementation plan. Refresh against merged code, current roadmap status and run evidence before planning; detailed rules and spike outcomes remain open.
 
 ## Purpose and boundaries
 

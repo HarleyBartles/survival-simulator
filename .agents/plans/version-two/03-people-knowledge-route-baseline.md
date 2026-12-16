@@ -10,7 +10,7 @@
 
 **Tech Stack:** Django/MySQL isolated worktree environment; local d1 System One provider; loopback run API; reviewed scratch-only controller; read-only MySQL aggregate query.
 
-**Spec:** `docs/v2/roadmap.md` Stage 3; `docs/v2/simulation-invariants.md`; `docs/v2/codex-and-personal-knowledge-design.md`; `docs/v2/feature-map.md`. The prior source-only JIT27 plan is preserved in its separate dirty worktree and is not an execution source.
+**Spec:** `.agents/roadmaps/version-two/roadmap.md` Stage 3; `docs/v2/simulation-invariants.md`; `docs/v2/codex-and-personal-knowledge-design.md`; `.agents/roadmaps/version-two/feature-map.md`. The prior source-only JIT27 plan is preserved in its separate dirty worktree and is not an execution source.
 
 **Execution Strategy:** `manual` - environment, provider, long-run and source-integrity gates are coupled operational steps. The controller and exact query each require fresh independent review; there are no independent implementation tasks to delegate.
 
@@ -130,7 +130,7 @@ At planning base `adca6b0fd41be62782d20355ce799464caa28aca`, `world/engine.py` r
 
 **Files:**
 - Update: this plan and `Z:/_agent-scratch/survival-simulator/roadmap-coordination/sessions/stage3-people-knowledge-communication.md`.
-- Update `docs/v2/roadmap.md` and `docs/v2/feature-map.md` only if this evidence changes their current disposition.
+- Update `.agents/roadmaps/version-two/roadmap.md` and `.agents/roadmaps/version-two/feature-map.md` only if this evidence changes their current disposition.
 
 **Interfaces:**
 - Consumes: independently reviewed controller, run receipt, SQL/output hashes, identity and integrity receipts, and aggregate rows.

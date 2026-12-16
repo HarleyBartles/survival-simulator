@@ -134,7 +134,7 @@
 - Modify: `backend/tests/test_versioned_rules.py`
 - Modify: `README.md`
 - Modify: `.agents/specs/families-children-and-identity.md` and `.agents/specs/jev-evolving-relationship-weights.md`
-- Modify: `.agents/plans/people-routines-history/roadmap.md`
+- Modify: `.agents/roadmaps/version-two/roadmap.md`
 - Create: `docs/decisions/0006-age-aware-child-agency-and-guardian-travel.md`
 - Modify: `docs/decisions/0005-seeded-family-identities-and-background.md`, `docs/decisions/README.md` and `docs/decisions/template.md`
 - Create: `.agents/skills/adr-workflow/SKILL.md` and root `REVIEW.md`

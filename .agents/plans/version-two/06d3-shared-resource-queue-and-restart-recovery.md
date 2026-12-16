@@ -70,8 +70,8 @@ The engine remains responsible for deterministic time, resource ownership and ac
 
 **Files:**
 - Update: `.agents/runbooks/local-simulation-schema-and-runs.md`
-- Update: `docs/v2/roadmap.md`
-- Update: `docs/v2/feature-map.md`
+- Update: `.agents/roadmaps/version-two/roadmap.md`
+- Update: `.agents/roadmaps/version-two/feature-map.md`
 
 - [x] Confirm migration plan and current schema, apply the real migration and restart the local backend using the linked runbook. Do not edit an active user run during the restart proof.
 - [x] With a disposable scripted run and saved resource waiter/holder state, restart only Django while MySQL stays up. Resume through the API/UI and verify correct queue order, remaining duration and one completion event.

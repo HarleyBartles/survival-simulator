@@ -68,7 +68,7 @@ The descriptor explains meanings and consequences once in the fixed decision env
 
 ## Task 4: Refresh docs and close the semantics handoff
 
-**Files:** Update `README.md`, `.agents/specs/jev-grouped-decision-efficiency.md`, `.agents/plans/people-routines-history/roadmap.md`, and this plan.
+**Files:** Update `README.md`, `.agents/specs/jev-grouped-decision-efficiency.md`, `.agents/roadmaps/version-two/roadmap.md`, and this plan.
 
 - [x] Document simulation v5, normalized person-state scales and their mechanical meanings. Keep the runtime descriptor as the actual source used to construct Jev packets.
 - [x] Confirm the live individual decision path uses v5 semantics and no batching behavior changed.

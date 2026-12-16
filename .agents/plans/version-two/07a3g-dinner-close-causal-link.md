@@ -17,7 +17,7 @@ Implementation scope is limited to the event-persistence portion of `world/servi
 - `advance_run` assigns persisted event sequences and constructs rows inside a run-locked atomic transaction (`world/services.py:5267-5274`, `5430-5440`). The persistence loop resolves the source activity for each row (`5425`); its `service_window_code` can be checked against the close row's `service_window` payload. Existing `WorldEvent.causal_event_sequence` is nullable (`world/models.py:1144`), while `(run, sequence)` is unique (`1148-1149`).
 - After event insertion, `_record_activity_experiences` records terminal outcome Evidence from each person's own terminal event (`world/services.py:6436-6446`; helper at `661-706`). This link must remain unchanged.
 - The current engine test checks close precedence and the failure reason, but not the persisted causal edge (`world/test_engine.py:1485-1518`). The service-path test belongs beside existing `advance_run` persistence and activity-outcome Evidence coverage (`world/test_services.py`, including its `advance_run` and Evidence tests).
-- The Stage 1 follow-up JIT records this exact traceability gap and says to link the existing failure without duplicating the shared close (`.agents/plans/version-two/07a3f-candidate-a-dinner-followup.md:74`). The roadmap carries the same narrow gap (`docs/v2/roadmap.md:23`).
+- The Stage 1 follow-up JIT records this exact traceability gap and says to link the existing failure without duplicating the shared close (`.agents/plans/version-two/07a3f-candidate-a-dinner-followup.md:74`). The roadmap carries the same narrow gap (`.agents/roadmaps/version-two/roadmap.md:23`).
 
 ## Persistence contract and validation
 

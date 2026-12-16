@@ -23,7 +23,7 @@ When the configured local System One provider reaches the Jev provider stage, or
 - `world/provider_catalog.py` supplies typed provider/outcome evidence. `error_code` is free-form and is intentionally omitted. Diagnostic outcome categories derive only from typed `ProviderAttemptOutcome` values; unknown or malformed outcomes normalize to `unavailable`.
 - `world/services.py::_resolve_one` stores evidence with the disposable decision row. The new file is deliberately outside run/database cleanup so the provider-chain record survives deletion.
 - `world/test_decision.py` already uses `SimpleTestCase` and exercises the wrapper with mocked providers. Add focused tests at the provider boundary and for the diagnostic formatter/writer without creating a simulation run or database.
-- `docs/v2/decision-loop-observability.md` concerns durable loop alerts and pause policy. This JIT does not implement or imply either.
+- `.agents/research/version-two/decision-loop-observability.md` concerns durable loop alerts and pause policy. This JIT does not implement or imply either.
 
 ## Diagnostic record contract
 
@@ -99,5 +99,5 @@ The writer is best-effort: filesystem, serialization, permission, or rotation er
 - Worktree: `C:\Users\hbart\.codex\worktrees\stage-7b2-fallback-diagnostics\survival-simulator`.
 - Branch: `codex/stage-7b2-fallback-diagnostics`.
 - Base: `main@7af92928f2d4547bc2d1d9a64d8630bbc2a6151f`.
-- Do not edit `docs/v2/roadmap.md` or `docs/v2/feature-map.md` until the Stage 7 roadmap owner confirms the exact insertion and sequencing wording. The final PR should include only coordinated documentation deltas.
+- Do not edit `.agents/roadmaps/version-two/roadmap.md` or `.agents/roadmaps/version-two/feature-map.md` until the Stage 7 roadmap owner confirms the exact insertion and sequencing wording. The final PR should include only coordinated documentation deltas.
 - No access to Session 1's worktree, runs, databases, containers, or inference lease.

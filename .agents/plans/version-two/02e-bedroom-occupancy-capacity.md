@@ -5,7 +5,7 @@
 **Branch:** `codex/stage2-bedroom-occupancy`.
 **Base:** `main@4c4043b9a228846d9e0b4b0800947fe3c88e8c5d`.
 **Scope:** Enforce `Location.occupant_capacity` for bedroom entry. Keep room allocation, personal permission, sleeping capacity and activity resources separate. Do not add room sharing, time-sharing, reservations, an arrival queue, or wake behavior.
-**Governing sources:** [V2 invariants](../../../docs/v2/simulation-invariants.md), [Stage 2 roadmap](../../../docs/v2/roadmap.md), [feature map](../../../docs/v2/feature-map.md), [accommodation design](../../../docs/v2/hotel-accommodation-sleep-and-coverage.md), ADR-0009, ADR-0023, ADR-0035, ADR-0036, ADR-0042 and ADR-0044.
+**Governing sources:** [V2 invariants](../../../docs/v2/simulation-invariants.md), [Stage 2 roadmap](../../roadmaps/version-two/roadmap.md), [feature map](../../roadmaps/version-two/feature-map.md), [accommodation design](../../../docs/v2/hotel-accommodation-sleep-and-coverage.md), ADR-0009, ADR-0023, ADR-0035, ADR-0036, ADR-0042 and ADR-0044.
 
 ## Goal and proposed contract
 
@@ -48,7 +48,7 @@ Tests must exercise the real `advance_to_next_boundary` path and the service per
 - Run focused migration autodetection if source/schema edits warrant it, Python checks, and `git diff --check` against the base. Do not run the full gate locally; the pre-commit hook owns it.
 - Update the Stage 2 design and roadmap only with the implemented contract and observed test limits. Keep unimplemented wake, sharing, time-sharing, handover, management coverage and calibration pending.
 - State the evidence limit: current generated guest parties are at most three while production bedroom `occupant_capacity` is six, and staff allocations are exclusive. The failing full-room case therefore proves mechanics only in a constrained-capacity fixture; it is not evidence of natural full-room arrivals or calibrated capacity pressure.
-- Correct the stale Stage 2 row 82 in `docs/v2/feature-map.md`: accepted ADR-0044 and voluntary owner release are implemented by PR #160 (`0b6f380`), while remaining Stage 2 items stay pending. Record this occupancy slice separately from that release behavior.
+- Correct the stale Stage 2 row 82 in `.agents/roadmaps/version-two/feature-map.md`: accepted ADR-0044 and voluntary owner release are implemented by PR #160 (`0b6f380`), while remaining Stage 2 items stay pending. Record this occupancy slice separately from that release behavior.
 - Obtain fresh independent exact-head review of the full PR diff and satisfy configured checks. Send the exact head, review, validation and conflict status to the Session Manager; wait for its merge slot. After merge, refresh main and reconcile the Stage 2 row before further work.
 - No live database, API, model, inference or Docker resource is required. If test setup creates an owned disposable project, record its exact identity and remove it through the ownership-verified worktree helper immediately after the focused test cycle; never retain a zero-run test DB for PR closeout.
 

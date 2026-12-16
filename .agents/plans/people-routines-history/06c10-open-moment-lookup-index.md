@@ -8,7 +8,7 @@
 
 **Tech Stack:** Django ORM, Django migrations, MySQL, pytest.
 
-**Spec:** `.agents/plans/people-routines-history/roadmap.md`, stage 6c.10 and stage 6g query follow-ups.
+**Spec:** `.agents/roadmaps/version-two/roadmap.md`, stage 6c.10 and stage 6g query follow-ups.
 
 **Execution Strategy:** `executing-plans` - this is a single, tightly coupled model/migration change whose correctness is validated by applying the real MySQL migration and inspecting the application query plan.
 

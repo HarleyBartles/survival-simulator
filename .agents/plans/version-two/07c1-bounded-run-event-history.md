@@ -8,7 +8,7 @@
 
 **Tech Stack:** Django view, ORM queryset slicing, existing `WorldEvent` sequence and JSON payload, React run detail UI.
 
-**Spec:** Stage 7 in `docs/v2/roadmap.md`; invariants 7, 9, 10, 11 and 13 in `docs/v2/simulation-invariants.md`; event/history dispositions in `docs/v2/feature-map.md`.
+**Spec:** Stage 7 in `.agents/roadmaps/version-two/roadmap.md`; invariants 7, 9, 10, 11 and 13 in `docs/v2/simulation-invariants.md`; event/history dispositions in `.agents/roadmaps/version-two/feature-map.md`.
 
 **Execution Strategy:** `manual` (the endpoint, UI and contract tests are one additive slice with a narrow interface).
 

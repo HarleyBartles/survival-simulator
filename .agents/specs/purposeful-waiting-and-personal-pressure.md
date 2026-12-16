@@ -4,7 +4,7 @@
 
 Make waiting an understandable activity connected to what a person is trying to accomplish. People continue activities mechanically until something relevant occurs or it is time to reconsider; Jev makes the actual choices from feasible typed options and receives enough information to act as that person. Show the hotel clock starting at 18:00, give people patience and composure, model changing panic and uncertainty, and establish a structured history and decision-summary foundation.
 
-This is stage 1 of `.agents/plans/people-routines-history/roadmap.md` and extends PR #5, which already fixes the one-second wait loop. It supersedes the generic wait and fixed wait-duration behaviour in the earlier event-driven design. The existing seven-day scenario, individual intentions, frozen decision barrier, perception boundaries, interruption mechanics and replay contract continue except where changed below. Staff shifts and duties, families, detailed background generation, and a simulated lead-up are later stages.
+This was stage 1 of the retired people-routines roadmap (its historical sequence is preserved in Git history) and extends PR #5, which already fixes the one-second wait loop. It supersedes the generic wait and fixed wait-duration behaviour in the earlier event-driven design. The existing seven-day scenario, individual intentions, frozen decision barrier, perception boundaries, interruption mechanics and replay contract continue except where changed below. Staff shifts and duties, families, detailed background generation, and a simulated lead-up are later stages.
 
 ## Clock
 

@@ -139,7 +139,7 @@ git commit -m "feat: benchmark grouped decisions at boundaries"
 
 **Files:**
 - Modify: `.agents/specs/jev-grouped-decision-efficiency.md`
-- Modify: `.agents/plans/people-routines-history/roadmap.md`
+- Modify: `.agents/roadmaps/version-two/roadmap.md`
 - Modify: this plan
 - Modify: `README.md` only if the evaluation command or data contract is user-facing
 

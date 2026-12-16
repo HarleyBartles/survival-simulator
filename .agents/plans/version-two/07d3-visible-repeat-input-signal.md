@@ -4,7 +4,7 @@
 
 **Base:** `origin/main@4315f5277370ad245db18e388117c61e42492415` (includes Stage 7 bounded event/person-history, fallback diagnostics, constructed-only offline decision-loop study and read-only recorded-event playback PR #148; Stage 2 offer-expiry closeout PR #147, reception-accessibility plan PR #150 and proposed staff-room release ADR/JIT PR #152; Stage 3 route-baseline JIT/review closeouts #144/#151 and route-baseline evidence PR #154).
 
-**Roadmap:** Stage 7 in [the v2 roadmap](../../../docs/v2/roadmap.md). Related signal semantics are in [decision-loop observability](../../../docs/v2/decision-loop-observability.md); preserve the [simulation invariants](../../../docs/v2/simulation-invariants.md), especially frozen-decision and causal-history requirements.
+**Roadmap:** Stage 7 in [the v2 roadmap](../../roadmaps/version-two/roadmap.md). Related signal semantics are in [decision-loop observability](../../research/version-two/decision-loop-observability.md); preserve the [simulation invariants](../../../docs/v2/simulation-invariants.md), especially frozen-decision and causal-history requirements.
 
 ## Current source evidence
 

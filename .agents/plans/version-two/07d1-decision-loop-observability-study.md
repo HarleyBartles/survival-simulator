@@ -6,7 +6,7 @@
 
 **Upstream refresh:** This branch was merged with current main after PR #139. PR #134 introduced persisted run schedules and observation windows in `world/services.py`/`world/engine.py`; PRs #135-#139 updated roadmap/JIT status and Stage 1 provider-call gates only. These later updates do not alter the study's source boundary. A read-only check confirms `_decision_packet_fingerprint` and its warning call remain semantically unchanged. This study remains provider-free and does not touch those simulation paths.
 
-**Design:** [Decision-loop observability study](../../../docs/v2/decision-loop-observability.md). This plan turns its bounded scripted evaluation into an executable, offline-only study. It is not a runtime alert, pause, retry, suppression or tuning change.
+**Design:** [Decision-loop observability study](../../research/version-two/decision-loop-observability.md). This plan turns its bounded scripted evaluation into an executable, offline-only study. It is not a runtime alert, pause, retry, suppression or tuning change.
 
 ## Question and scope
 
@@ -32,7 +32,7 @@ Compare exact packet repeat candidates with typed repeated-failure and bounded s
 - `freeze_decisions` currently emits a warning for an identical same-person/same-logical-time packet after an applied decision. It does not prove an outcome or suppress the new decision.
 - `DecisionRequest` stores the frozen packet, answer, provider evidence and boundary; `WorldEvent` carries typed causal event links and opaque payloads. A study input may contain only explicitly selected fields needed for the declared comparison, not unrestricted packets/person details.
 - The read-only audit found action effects distributed across decision status/answer, typed domain records, activities, world events and person/task state; no real runtime action family currently has an established exhaustive relevant-effect projection in this study. Therefore the completeness registry in this slice contains only an explicitly constructed closed-world test contract. No real-run or real-action case may be classified `no_progress_supported` by this analyzer.
-- `docs/v2/decision-loop-observability.md` defines presentation, choice meaning, outcome/wakeup and uncertainty as separate layers. Preserve those distinctions.
+- `.agents/research/version-two/decision-loop-observability.md` defines presentation, choice meaning, outcome/wakeup and uncertainty as separate layers. Preserve those distinctions.
 
 ## Files and responsibilities
 

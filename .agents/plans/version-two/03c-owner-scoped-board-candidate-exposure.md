@@ -10,7 +10,7 @@
 
 **Tech Stack:** Django ORM, MySQL, existing `WorldEvent` and `Evidence` provenance, current typed notice catalog and engine boundary transaction.
 
-**Spec:** `docs/v2/codex-and-personal-knowledge-design.md`, `docs/v2/simulation-invariants.md`, Stage 3 in `docs/v2/roadmap.md`.
+**Spec:** `docs/v2/codex-and-personal-knowledge-design.md`, `docs/v2/simulation-invariants.md`, Stage 3 in `.agents/roadmaps/version-two/roadmap.md`.
 
 **Execution Strategy:** `executing-plans` because candidate extraction, persistence and boundary ordering are one transactionally coupled path.
 
@@ -75,7 +75,7 @@ The durable representation is a dedicated `NoticeExposureCandidate` row with run
 - `world/services.py` in the existing `advance_run` transaction, after boundary events are persisted and before decision freezing.
 - Focused service and API/history tests as required to prove candidate provenance, no packet leakage and no decision wakeup.
 - `docs/decisions/0046-owner-scoped-board-candidate-opportunities.md` and its index row in `docs/decisions/README.md` because the separate durable candidate representation constrains future knowledge and replay behavior.
-- `docs/v2/codex-and-personal-knowledge-design.md`, `docs/v2/roadmap.md` (only the Stage 3 row), and the relevant personal-knowledge/observation row in `docs/v2/feature-map.md` in the same substantive implementation PR.
+- `docs/v2/codex-and-personal-knowledge-design.md`, `.agents/roadmaps/version-two/roadmap.md` (only the Stage 3 row), and the relevant personal-knowledge/observation row in `.agents/roadmaps/version-two/feature-map.md` in the same substantive implementation PR.
 - No changes to `world/knowledge.py`, `world/rules.py`, decision prompts, notice generation, frontend or run-creation UI unless review discovers a necessary contract change; send any shared-interface change to the manager first.
 
 **Out of scope:** attention budgeting/selection, visual line-of-sight, sound, actual exposure/observation, reading, interpretation quality, belief updates, stale-claim correction, reports, board relocation, notice writing/generation, user-interface changes, local-model calls, new run creation and route remeasurement.

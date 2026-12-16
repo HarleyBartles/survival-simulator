@@ -8,7 +8,7 @@
 
 **Tech stack:** Existing Django scenario/API, `profile_longitudinal_run` management command, MySQL run data and scratch-only JSONL/summary outputs. Scripted decisions only; no provider inference is part of the capacity comparison.
 
-**Spec:** [Stage 6 roadmap](../../../docs/v2/roadmap.md#current-sequence), [scenario and scale feature map](../../../docs/v2/feature-map.md), [V2 simulation invariants](../../../docs/v2/simulation-invariants.md), and the [Stage 6d.4 profiler and baseline](06d4-early-longitudinal-performance-baseline.md).
+**Spec:** [Stage 6 roadmap](../../roadmaps/version-two/roadmap.md#current-sequence), [scenario and scale feature map](../../roadmaps/version-two/feature-map.md), [V2 simulation invariants](../../../docs/v2/simulation-invariants.md), and the [Stage 6d.4 profiler and baseline](06d4-early-longitudinal-performance-baseline.md).
 
 **Execution Strategy:** `manual` - the runs share one controlled matrix, sequential run ownership and a single evidence interpretation; splitting each arm among implementers would increase configuration and evidence reconciliation without useful parallelism.
 

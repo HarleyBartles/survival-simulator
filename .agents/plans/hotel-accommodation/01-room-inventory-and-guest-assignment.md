@@ -8,7 +8,7 @@
 
 **Tech Stack:** Django/MySQL, SimPy bootstrap, Pydantic decision packets, React/Vite, existing typed scenario and room-visit rules.
 
-**Spec:** [Accommodation design](../../../docs/v2/hotel-accommodation-sleep-and-coverage.md), [accommodation roadmap](roadmap.md), [v2 invariants](../../../docs/v2/simulation-invariants.md), [feature map](../../../docs/v2/feature-map.md), [v2 roadmap](../../../docs/v2/roadmap.md), [ADR-0009](../../../docs/decisions/0009-separate-room-knowledge-and-entry-permission.md), [ADR-0010](../../../docs/decisions/0010-shared-staff-tasks-and-housekeeping-entry.md), [ADR-0023](../../../docs/decisions/0023-persist-scoped-room-visit-requests.md), [ADR-0024](../../../docs/decisions/0024-shared-spatial-geometry-for-simulation-and-display.md).
+**Spec:** [Accommodation design](../../../docs/v2/hotel-accommodation-sleep-and-coverage.md), [accommodation roadmap](../../roadmaps/version-two/roadmap.md), [v2 invariants](../../../docs/v2/simulation-invariants.md), [feature map](../../roadmaps/version-two/feature-map.md), [v2 roadmap](../../roadmaps/version-two/roadmap.md), [ADR-0009](../../../docs/decisions/0009-separate-room-knowledge-and-entry-permission.md), [ADR-0010](../../../docs/decisions/0010-shared-staff-tasks-and-housekeeping-entry.md), [ADR-0023](../../../docs/decisions/0023-persist-scoped-room-visit-requests.md), [ADR-0024](../../../docs/decisions/0024-shared-spatial-geometry-for-simulation-and-display.md).
 
 **Execution Strategy:** `executing-plans`. Inventory generation, room authorization, bootstrap and geometry share one causal contract; maintaining one implementation context is more useful than independent parallel tasks. Request fresh independent exact-head review before integration.
 

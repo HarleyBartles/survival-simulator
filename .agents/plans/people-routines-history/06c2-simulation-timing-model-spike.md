@@ -108,7 +108,7 @@
 **Files:**
 
 - Modify: `.agents/plans/people-routines-history/06c2-simulation-timing-model-spike.md`
-- Modify: `.agents/plans/people-routines-history/roadmap.md`
+- Modify: `.agents/roadmaps/version-two/roadmap.md`
 - Modify: `.agents/specs/event-driven-simulation.md` to preserve the processing-pass/work-queue distinction and separate it from clock choice.
 - Add or amend an ADR only if the user accepts a durable clock-ownership change.
 

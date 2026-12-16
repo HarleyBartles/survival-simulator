@@ -8,7 +8,7 @@
 
 **Stack:** Django, MySQL, Pydantic codex, SimPy 4.1.2, React, local System One with hosted Jev fallback.
 
-**Spec:** [Meal-service design](../../../docs/v2/meal-service-design.md), [simulation invariants](../../../docs/v2/simulation-invariants.md), [roadmap](../../../docs/v2/roadmap.md), [feature map](../../../docs/v2/feature-map.md), [ADR-0029](../../../docs/decisions/0029-durable-demand-backed-meal-service.md), [ADR-0031](../../../docs/decisions/0031-purposeful-meal-seat-waiting.md).
+**Spec:** [Meal-service design](../../../docs/v2/meal-service-design.md), [simulation invariants](../../../docs/v2/simulation-invariants.md), [roadmap](../../roadmaps/version-two/roadmap.md), [feature map](../../roadmaps/version-two/feature-map.md), [ADR-0029](../../../docs/decisions/0029-durable-demand-backed-meal-service.md), [ADR-0031](../../../docs/decisions/0031-purposeful-meal-seat-waiting.md).
 
 **Execution Strategy:** `executing-plans`. The typed packet, SimPy ordering, durable activity transitions, provider behavior and UI projection share one frozen-choice contract and should be reviewed as one connected implementation. Obtain a fresh independent Luna review of the exact PR head.
 
@@ -70,8 +70,8 @@ JIT refresh for the v2 baseline after PR #79. SimPy resources and FIFO requests 
 ### Task 7: Validate recovery, replay and variation
 
 - [x] Add behavior tests for wait choice, alternative cancellation, patience expiry, seat release, simultaneous request ordering, close/tie semantics, persisted-answer recovery, recorded-choice reuse, and owner-only event projection.
-- [x] Run three scripted 100-person dinner traces with fixed seeds. Their repeated choices are heuristic-provider diagnostics rather than calibrated behavior; breakfast/lunch/staff-break close precedence is covered by deterministic tests. Full-day multi-window sensitivity remains in the later cutover gate, not this plan. See the [meal-service design](../../../docs/v2/meal-service-design.md) and [feature map](../../../docs/v2/feature-map.md) for the bounded findings and their limits.
-- [x] Complete a bounded real local-System-One run through patience expiry and verify that the later owner packet contains the source reason, elapsed wait and service window. See the [meal-service design](../../../docs/v2/meal-service-design.md) and [feature map](../../../docs/v2/feature-map.md) for provider results and limitations.
+- [x] Run three scripted 100-person dinner traces with fixed seeds. Their repeated choices are heuristic-provider diagnostics rather than calibrated behavior; breakfast/lunch/staff-break close precedence is covered by deterministic tests. Full-day multi-window sensitivity remains in the later cutover gate, not this plan. See the [meal-service design](../../../docs/v2/meal-service-design.md) and [feature map](../../roadmaps/version-two/feature-map.md) for the bounded findings and their limits.
+- [x] Complete a bounded real local-System-One run through patience expiry and verify that the later owner packet contains the source reason, elapsed wait and service window. See the [meal-service design](../../../docs/v2/meal-service-design.md) and [feature map](../../roadmaps/version-two/feature-map.md) for provider results and limitations.
 - [x] Inspect the frozen owner packet, source event, decision outcome, state transition and API projections for causal consistency.
 - [x] Run the planned backend, migration, Django, frontend and diff validations.
 

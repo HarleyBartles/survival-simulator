@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.12, Django simulation domain v13 with shared v4 scheduling and perception, pytest.
 
-**Spec:** ADR-0012 (`docs/decisions/0012-record-visible-co-presence-as-person-specific-event-observations.md`), `.agents/specs/event-driven-simulation.md` sections `Decision eligibility and activities` and `Perception and interruptions`, `.agents/plans/people-routines-history/roadmap.md` stage 6c.5.
+**Spec:** ADR-0012 (`docs/decisions/0012-record-visible-co-presence-as-person-specific-event-observations.md`), `.agents/specs/event-driven-simulation.md` sections `Decision eligibility and activities` and `Perception and interruptions`, `.agents/roadmaps/version-two/roadmap.md` stage 6c.5.
 
 **Execution Strategy:** `executing-plans` - the event-capture classifier, queue semantics, and interruption effects are one tightly coupled boundary. A single sequential implementation keeps the event table and the behavior tests aligned; separate implementer handoffs would duplicate context without creating an independently shippable seam.
 
@@ -92,7 +92,7 @@
 **Files:**
 
 - Modify: `.agents/specs/event-driven-simulation.md`
-- Modify: `.agents/plans/people-routines-history/roadmap.md`
+- Modify: `.agents/roadmaps/version-two/roadmap.md`
 - Modify: this plan
 
 **Interfaces:**

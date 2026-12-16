@@ -12,7 +12,7 @@ This is only the two-staff/two-task housekeeping case. It does not implement cap
 
 ## Current source contract and integration gate
 
-The source audit is refreshed against `main@35b491d2c9386265308f7743e749dad510ccbbc6`. PR #218 changed only one Stage1 row in `docs/v2/roadmap.md`; the 04c source seams and test files are unchanged from the reviewed e314 base:
+The source audit is refreshed against `main@35b491d2c9386265308f7743e749dad510ccbbc6`. PR #218 changed only one Stage1 row in `.agents/roadmaps/version-two/roadmap.md`; the 04c source seams and test files are unchanged from the reviewed e314 base:
 
 - `world/rules.py::build_options` (definition at line 171; room-cleaning candidate construction around lines 827-855) emits one `StaffWorkOption` with stable sorted `candidate_task_ids` and no provider-visible concrete target.
 - `world/services.py::_select_room_cleaning_task` (line 2230) re-queries only that frozen candidate set, filters current status, owner, availability, expiry, worker eligibility, knowledge, access, route, deferral and shift constraints, and locks eligible task rows with `select_for_update()` before deterministic target/code ordering.
@@ -55,9 +55,9 @@ Decision rule: retain the existing category plus deterministic claim if both fro
 
 ## References
 
-- [Stage 4 roadmap row](../../../docs/v2/roadmap.md)
+- [Stage 4 roadmap row](../../roadmaps/version-two/roadmap.md)
 - [Action selection candidate C](../../../docs/v2/spatial-interaction-and-action-selection.md#c-purpose-affordances-and-work-selection)
-- [Feature map, housekeeping and room access](../../../docs/v2/feature-map.md)
+- [Feature map, housekeeping and room access](../../roadmaps/version-two/feature-map.md)
 - [V2 simulation invariants](../../../docs/v2/simulation-invariants.md)
 - [ADR-0010, shared staff tasks and housekeeping entry](../../../docs/decisions/0010-shared-staff-tasks-and-housekeeping-entry.md)
 - [ADR-0040, category-level housekeeping work](../../../docs/decisions/0040-category-level-housekeeping-work.md)

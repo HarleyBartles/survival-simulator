@@ -8,7 +8,7 @@
 
 **Tech Stack:** Django, Python, MySQL, React, Phaser, Jev Choice, pytest.
 
-**Spec:** `.agents/specs/staff-duties-and-tasks.md` section `Needs and location offerings`; `.agents/plans/people-routines-history/roadmap.md` stage 6b; ADR-0002, ADR-0008, ADR-0011 and ADR-0012.
+**Spec:** `.agents/specs/staff-duties-and-tasks.md` section `Needs and location offerings`; `.agents/roadmaps/version-two/roadmap.md` stage 6b; ADR-0002, ADR-0008, ADR-0011 and ADR-0012.
 
 **Execution Strategy:** `executing-plans` inline. Snapshot generation, decisions, time advancement and resource effects share a replay boundary; keeping them in one implementation context reduces state-contract drift. Request a fresh exact-head subagent review before merge.
 
@@ -138,7 +138,7 @@ The merged main checkout is snapshot v11. `v11.intentions` extends v9 recreation
 - Create: `frontend/src/components/HotelPlaybackDetails.tsx`
 - Test: `frontend/src/HotelPlaybackDetails.test.tsx`
 - Modify: `backend/simulation/api.py` only if the playback payload lacks offering activity or need data.
-- Modify: `.agents/plans/people-routines-history/roadmap.md`
+- Modify: `.agents/roadmaps/version-two/roadmap.md`
 - Modify: `.agents/plans/people-routines-history/06a-grounded-choices-and-conversation.md`
 - Modify: `README.md` only if current snapshot/run instructions need an update.
 - Modify: `docs/decisions/README.md`, `docs/decisions/0011-location-offerings-as-data.md`, `docs/decisions/0012-record-observed-co-presence-as-causal-events.md` (record the observable event-link decision)

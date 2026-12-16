@@ -4,7 +4,7 @@
 
 **Status:** Complete; PR #38 merged to `main` as merge commit `a692e83` after a fresh exact-head review of `2a174bb`.
 
-**Design:** `.agents/plans/people-routines-history/roadmap.md`, section `Finite closure for 6c`; `.agents/specs/intentions-activities-and-travel.md`.
+**Design:** `.agents/roadmaps/version-two/roadmap.md`, section `Finite closure for 6c`; `.agents/specs/intentions-activities-and-travel.md`.
 
 **Related decisions:** ADR-0002, ADR-0010 and ADR-0011. This is a bounded behavior and throughput assessment using existing mechanics; it does not choose a new architecture or require a new ADR.
 

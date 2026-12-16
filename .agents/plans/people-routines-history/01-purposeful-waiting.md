@@ -8,7 +8,7 @@
 
 **Tech Stack:** Django, MySQL, Python, Jev typed-choice API, React, TypeScript, Phaser, pytest and Vitest.
 
-**Spec:** `.agents/specs/purposeful-waiting-and-personal-pressure.md`; roadmap `.agents/plans/people-routines-history/roadmap.md`; preserve applicable contracts in `.agents/specs/event-driven-simulation.md`.
+**Spec:** `.agents/specs/purposeful-waiting-and-personal-pressure.md`; roadmap `.agents/roadmaps/version-two/roadmap.md`; preserve applicable contracts in `.agents/specs/event-driven-simulation.md`.
 
 **Execution Strategy:** `executing-plans` - the clock, activity ownership, knowledge, concern updates and frozen decision barrier share a snapshot and must be integrated in order; inline execution avoids repeated state-contract handoffs. Obtain fresh whole-branch review before updating PR #5.
 

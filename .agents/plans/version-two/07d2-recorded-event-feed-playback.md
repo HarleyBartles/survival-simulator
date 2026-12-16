@@ -4,7 +4,7 @@
 
 **Base:** `origin/main@39914209ea727eba183f6636b5edc72b82b00924` (includes Stage 7 bounded run-event history PR #129, bounded person-history PR #132, offline constructed decision-loop study PR #141 and roadmap/feature-map closeout PR #142, Stage 3 d1 profile integration PR #143, and Stage 2 staff-room offer expiry PR #146).
 
-**Design:** [Decision-loop observability study](../../../docs/v2/decision-loop-observability.md) is adjacent evidence; this JIT is a narrow UI playback slice under [roadmap Stage 7](../../../docs/v2/roadmap.md) and [simulation invariants](../../../docs/v2/simulation-invariants.md), especially invariant 13.
+**Design:** [Decision-loop observability study](../../research/version-two/decision-loop-observability.md) is adjacent evidence; this JIT is a narrow UI playback slice under [roadmap Stage 7](../../roadmaps/version-two/roadmap.md) and [simulation invariants](../../../docs/v2/simulation-invariants.md), especially invariant 13.
 
 ## Current source evidence
 

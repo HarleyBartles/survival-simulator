@@ -130,7 +130,7 @@ The currently implemented Jev worker already runs independent choice requests co
 **Files:**
 
 - Modify: `.agents/plans/people-routines-history/06c3-work-queue-and-state-updates.md`
-- Modify: `.agents/plans/people-routines-history/roadmap.md`
+- Modify: `.agents/roadmaps/version-two/roadmap.md`
 - Modify: `.agents/specs/event-driven-simulation.md` only to record measured constraints or a specific next evaluation question; do not record an unaccepted architecture as decided.
 
 - [x] Compare implemented variants, include measurement limits, and recommend defer/refine/adopt without allowing runtime alone to outweigh behavior, atomicity, privacy, recovery or replay differences.

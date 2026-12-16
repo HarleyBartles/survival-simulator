@@ -8,7 +8,7 @@
 
 **Tech Stack:** Django, Python, MySQL, React, Jev Choice, pytest.
 
-**Spec:** `.agents/specs/staff-duties-and-tasks.md` (Road closure and grounded intentions; Conversation and repeated information); `.agents/plans/people-routines-history/roadmap.md` stage 6a; ADR-0002, ADR-0003 and ADR-0004.
+**Spec:** `.agents/specs/staff-duties-and-tasks.md` (Road closure and grounded intentions; Conversation and repeated information); `.agents/roadmaps/version-two/roadmap.md` stage 6a; ADR-0002, ADR-0003 and ADR-0004.
 
 **Execution Strategy:** `executing-plans` inline. Choice generation, approach resolution, family wrapping and state versioning share boundaries and should be implemented sequentially; request a fresh whole-branch subagent review before merge, as previously authorized.
 

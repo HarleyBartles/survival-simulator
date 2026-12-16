@@ -5,7 +5,7 @@ description: Use when designing, implementing, reviewing, profiling, or explaini
 
 # Simulation modeling
 
-Read [V2 simulation invariants](../../../docs/v2/simulation-invariants.md) first. They are the governing design constraints. Then inspect the current [feature map](../../../docs/v2/feature-map.md), roadmap stage and JIT plan, and relevant code. Use [ADR workflow](../adr-workflow/SKILL.md) for durable architecture choices.
+Read [V2 simulation invariants](../../../docs/v2/simulation-invariants.md) first. They are the governing design constraints. Then inspect the current [feature map](../../roadmaps/version-two/feature-map.md), roadmap stage and JIT plan, and relevant code. Use [ADR workflow](../adr-workflow/SKILL.md) for durable architecture choices.
 
 ## Model a behavior change
 
@@ -20,24 +20,17 @@ Read [V2 simulation invariants](../../../docs/v2/simulation-invariants.md) first
 
 Do not use arbitrary random choice as a substitute for a missing profile or cause. Do not add options through scattered special cases when a shared typed definition can express their requirements, effects and outcomes. Keep unknown distinct from false, neutral, stale and disputed.
 
-## Model shared scarce resources and service queues
+## Check state, activity and resources
 
-- Declare a shared resource only when an activity competes for a concrete scarce facility or object. Its name and requirements belong in the typed activity/scenario contract, not a magic string or generic default.
-- A missing required capacity is invalid scenario configuration. Never infer capacity one from an absent field. Activities without a declared resource do not acquire a shared queue; reading is not scarce unless the scenario models a limited reading object.
-- Keep physical location occupancy, seats, staff service capacity and inventory separate. If a physical occupancy limit affects entry, define how entry claims it, what happens when full, when it releases on departure, and how the claim survives boundary reconstruction, restart and replay. Do not use a seat count as the room's occupancy limit.
-- For demand-backed meal service, travel is not demand. Create the order only when service entry and seat claim commit atomically. A person queued for a seat has no order or portion. Keep the seat through preparation and eating, and let the person's recorded location determine room occupancy until actual departure. At a half-open service-window close, close before seat assignment; already seated orders can finish afterward.
-- Test arrival order separately from creation order, same-time close and release, simultaneous requests, capacity, interruption/cancellation and process reconstruction. Distinguish mechanical queue state from what a person has observed; do not wake everyone merely because a queue changes.
-- Give queue observations only to people who experience or are deliberately notified about that queue. A count-ahead must come from a modeled observation; any wait estimate needs an explicit grounded information source, never hidden queue state. Omit identities and other people's private pressures. A new arrival, departure or passive notice does not automatically wake all existing waiters.
-- Make every stay or leave choice name the activity and condition being awaited, the person's own timeout/patience rule, and what event ends the wait. If no decision-relevant alternative exists, let the engine carry the wait without a provider call. Rebuild timeout and FIFO state from durable facts, and define exact-tie ordering against service close and resource release.
-- Keep the accepted service boundary explicit. For meals, reconsideration before seat claim can cancel the temporary SimPy seat-resource request; it cannot cancel a durable meal order, which does not exist until seat and order commit together. After seating, the order is committed through preparation and eating. Post-order cancellation requires its own food/work disposition design.
+Use the relevant contract in [simulation invariants](../../../docs/v2/simulation-invariants.md), the domain design documents, and accepted ADRs rather than copying their rules into this skill. For each behavior, check:
 
-## Model an ongoing life
+- The option's person-specific reason, concrete prerequisites, and the source that establishes them.
+- The activity's duration, effects, resource claims, interruption and terminal outcomes.
+- The same-time ordering, affected actors, causal links, replay path and resource release.
+- Which people actually experienced or learned each fact, and what should remain unknown.
+- Whether the behavior belongs in live simulation, bootstrap, or both.
 
-- Describe the routine, role, intention or personal need that gives an activity its present purpose. A schedule supplies context and responsibilities; it does not alone establish observed knowledge, force a choice, or erase competing needs and perceived danger. Apply the existing active-duty eligibility rules.
-- Describe duration, intermediate effects and resource claims. Distinguish choosing, attempting and completing an activity. Specify consequences of completion, partial progress, interruption, failure and cancellation, including other participants and any unfinished work or resource release.
-- Identify meaningful changes that cause reconsideration and what the person actually perceives. Distinguish passive observation from a decision wakeup. Specify whether and how the person can continue, resume, revise, hand over or abandon work, with bounded review and replayable causal links.
-- Record experienced outcomes and changes to the person's own state or knowledge only when supported by source events. Do not equate a failed attempt with fulfilling the original need or infer another person's private experience. When history should affect later choices, describe the bounded owner-specific summary and when it is relevant; do not imply a general learning mechanism or a fixed ban on repeating an action.
-- Check how the same activity can affect people differently given their initial pressures and circumstances. Inspect representative trajectories and population patterns across seeds without forcing uniform behavior.
+For staff duties and reporting, follow the typed job catalog and [AGENTS.md](../../../AGENTS.md), plus the applicable staff ADRs. Do not copy job, access, authority, duty, or task-acceptance rules into a new per-role loop.
 
 ## Run meaningful long simulations
 

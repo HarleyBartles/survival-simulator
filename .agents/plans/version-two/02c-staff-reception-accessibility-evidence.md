@@ -39,7 +39,7 @@ The investigation must determine whether an existing person-owned event can supp
 - `world/engine.py`: travel activity outcomes and any existing attributable route-failure event.
 - `world/test_rules.py`: `StaffAccommodationAndSleepEligibilityTests`.
 - `world/test_reception_service.py`: inquiry arrival and travel persistence coverage.
-- `docs/v2/simulation-invariants.md`, Stage 2 in `docs/v2/roadmap.md`, the Stage 2 row in `docs/v2/feature-map.md`, ADR-0042 and the Stage 2 accommodation design.
+- `docs/v2/simulation-invariants.md`, Stage 2 in `.agents/roadmaps/version-two/roadmap.md`, the Stage 2 row in `.agents/roadmaps/version-two/feature-map.md`, ADR-0042 and the Stage 2 accommodation design.
 
 ## Procedure and exit
 

@@ -18,8 +18,7 @@ class RoadmapDashboardTests(unittest.TestCase):
 | 1. Restaurant | Study tables. | Active: paused study. |
 | 2. Staff | Complete accommodation. | Pending: coordinated work. |
 """
-        plans = [{"stage": "1", "status": "complete", "title": "Old stage 1"}]
-        rows = roadmap_records(roadmap, plans)
+        rows = roadmap_records(roadmap)
         self.assertEqual([(row["stage_id"], row["status"]) for row in rows],
                          [("1", "active"), ("2", "pending")])
 
@@ -29,6 +28,8 @@ class RoadmapDashboardTests(unittest.TestCase):
             self.assertIsNone(session_cards(root))
             (root / "sessions").mkdir()
             card = root / "sessions" / "owner.md"
+            (root / "current-sessions.txt").write_text(
+                "Session 1 | owner.md\n", encoding="utf-8")
             card.write_text("first handoff", encoding="utf-8")
             self.assertEqual(session_cards(root)[0]["body"], "first handoff")
             card.write_text("updated handoff", encoding="utf-8")
@@ -43,7 +44,7 @@ class RoadmapDashboardTests(unittest.TestCase):
             git("init")
             git("config", "user.name", "Dashboard test")
             git("config", "user.email", "dashboard@example.invalid")
-            roadmap = root / "docs" / "v2" / "roadmap.md"
+            roadmap = root / ".agents" / "roadmaps" / "version-two" / "roadmap.md"
             roadmap.parent.mkdir(parents=True)
             roadmap.write_text("committed main first", encoding="utf-8")
             git("add", ".")
@@ -63,7 +64,7 @@ class RoadmapDashboardTests(unittest.TestCase):
                 self.assertEqual(body, "second main")
                 self.assertIn(second, source)
 
-    def test_http_refresh_reads_shared_card_and_canonical_status(self):
+    def test_http_refresh_reads_shared_register_and_canonical_status(self):
         roadmap = """## Current sequence
 | Stage | Scope | Status |
 | --- | --- | --- |
@@ -72,8 +73,17 @@ class RoadmapDashboardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "sessions").mkdir()
+            (root / "current-sessions.txt").write_text(
+                "Session 3 | other-worktree.md\n", encoding="utf-8")
             card = root / "sessions" / "other-worktree.md"
             card.write_text("checkpoint one", encoding="utf-8")
+            register = root / "work-slices.md"
+            register.write_text(
+                "## Work slice register\n"
+                "| Slice ID | Stage | Sub-slice | Slice status | Current goal | Goal status | Assigned session | Owner card | Evidence | Blocker / clears when | Verified at (UTC) |\n"
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
+                "| test-slice | 1 | Seating | active | checkpoint one | active | Session 3 | other-worktree.md | checked | | 2026-12-16T12:00Z |\n",
+                encoding="utf-8")
             with patch.object(dashboard, "COORDINATION", root), \
                     patch.object(dashboard, "canonical_roadmap", return_value=(roadmap, "main revision")):
                 server = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.DashboardHandler)
@@ -85,21 +95,18 @@ class RoadmapDashboardTests(unittest.TestCase):
                         first = response.read().decode("utf-8")
                     self.assertIn("checkpoint one", first)
                     self.assertIn("main revision", first)
-                    self.assertIn("1 paused", first)
-                    card.write_text("checkpoint two", encoding="utf-8")
+                    self.assertIn("1 active", first)
+                    register.write_text(register.read_text(encoding="utf-8").replace(
+                        "checkpoint one", "checkpoint two"), encoding="utf-8")
                     with urlopen(url) as response:
                         second = response.read().decode("utf-8")
                     self.assertIn("checkpoint two", second)
                     self.assertNotIn("checkpoint one", second)
-                    card.write_bytes(b"\xff")
-                    with urlopen(url) as response:
-                        invalid = response.read().decode("utf-8")
-                    self.assertIn("Unable to read", invalid)
                     card.unlink()
                     (root / "sessions").rmdir()
                     with urlopen(url) as response:
                         missing = response.read().decode("utf-8")
-                    self.assertIn("Shared coordination board unavailable", missing)
+                    self.assertIn("Session roster unavailable", missing)
                 finally:
                     server.shutdown()
                     thread.join()

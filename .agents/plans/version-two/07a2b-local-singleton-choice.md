@@ -8,7 +8,7 @@
 
 **Tech Stack:** Django, MySQL, Pydantic codex, SimPy, React, local Ollama System One with the existing hosted Jev fallback.
 
-**Spec:** [Singleton pressure decisions](../../../docs/v2/singleton-pressure-decisions.md), [simulation invariants](../../../docs/v2/simulation-invariants.md), [roadmap](../../../docs/v2/roadmap.md), [feature map](../../../docs/v2/feature-map.md), [ADR-0026](../../../docs/decisions/0026-local-system-one-with-hosted-jev-fallback.md), and [ADR-0028](../../../docs/decisions/0028-purposeful-pressure-deferral-for-singleton-choices.md).
+**Spec:** [Singleton pressure decisions](../../../docs/v2/singleton-pressure-decisions.md), [simulation invariants](../../../docs/v2/simulation-invariants.md), [roadmap](../../roadmaps/version-two/roadmap.md), [feature map](../../roadmaps/version-two/feature-map.md), [ADR-0026](../../../docs/decisions/0026-local-system-one-with-hosted-jev-fallback.md), and [ADR-0028](../../../docs/decisions/0028-purposeful-pressure-deferral-for-singleton-choices.md).
 
 **Execution Strategy:** `executing-plans` - the schema, codex, engine and boundary lifecycle are tightly coupled and should be reviewed as one implementation slice.
 
@@ -40,7 +40,7 @@
 - `world/test_rules.py`, `world/test_engine.py`, `world/test_services.py`, `world/test_decision.py`: falsifiable eligibility, timing, provider and recovery tests.
 - `frontend/src/App.jsx`: show the chosen option's label and distinguish decision outcome from review trigger.
 - `docs/decisions/0028-purposeful-pressure-deferral-for-singleton-choices.md` and `docs/decisions/README.md`: durable decision and index.
-- `docs/v2/roadmap.md`, `docs/v2/feature-map.md`, and this plan: stage sequencing and evidence.
+- `.agents/roadmaps/version-two/roadmap.md`, `.agents/roadmaps/version-two/feature-map.md`, and this plan: stage sequencing and evidence.
 
 ## Tasks
 

@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.12, Django timing-evaluation command, owned v13 state, existing deterministic scenario and `WorkQueue`; no Jev or database calls.
 
-**Spec:** `.agents/specs/event-driven-simulation.md`, sections `Simulation processing`, `Time and scheduled events`, `Decision eligibility and activities`; ADR-0013; `.agents/plans/people-routines-history/roadmap.md` stage 6c.7; 6c.6 measurement findings.
+**Spec:** `.agents/specs/event-driven-simulation.md`, sections `Simulation processing`, `Time and scheduled events`, `Decision eligibility and activities`; ADR-0013; `.agents/roadmaps/version-two/roadmap.md` stage 6c.7; 6c.6 measurement findings.
 
 **Execution Strategy:** `executing-plans` - implement the evaluator index, boundary delta feed, parity oracle and measurements as one bounded prototype. The code path remains explicit and opt-in; the live worker continues using the current scan.
 
@@ -103,7 +103,7 @@
 **Files:**
 
 - Modify: this plan with concise measurement findings.
-- Modify: `.agents/plans/people-routines-history/roadmap.md` with the recommendation and next dependency.
+- Modify: `.agents/roadmaps/version-two/roadmap.md` with the recommendation and next dependency.
 
 - [x] Compare current scan and incremental-index modes on the same seed-61308, 100-person, 1,800-second event-driven scenario with identical scripted choices; run at least three unprofiled repeats per mode.
 - [x] Record candidate people presented to targeted preparation, actual decision packets, index update time, due-item selection time, next-boundary discovery time, full-run wall time, boundary and event counts, queue size, memory/copy metrics and serialized bytes.

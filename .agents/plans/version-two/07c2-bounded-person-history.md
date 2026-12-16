@@ -15,7 +15,7 @@ This slice is an inspection contract, not a state-reconstruction feature. A deci
 
 ## Invariants and references
 
-- Read `docs/v2/simulation-invariants.md`, Stage 7 of `docs/v2/roadmap.md`, the person-history and recording rows in `docs/v2/feature-map.md`, ADR-0003, ADR-0012, ADR-0019, ADR-0020 and ADR-0027.
+- Read `docs/v2/simulation-invariants.md`, Stage 7 of `.agents/roadmaps/version-two/roadmap.md`, the person-history and recording rows in `.agents/roadmaps/version-two/feature-map.md`, ADR-0003, ADR-0012, ADR-0019, ADR-0020 and ADR-0027.
 - Preserve run/person ownership. Every query is constrained by both the selected run and person; a cursor is never authorization to inspect another owner.
 - Preserve the existing default `person-detail` response for callers that do not request bounded history.
 - Use persisted decisions, activities and actor-linked events only. Do not infer that a person noticed, understood or believed a world event from its actor list.

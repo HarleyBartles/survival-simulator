@@ -6,7 +6,7 @@
 
 **Scope:** Merge the exact current v2 head into the accommodation side branch, preserve accommodation work, verify the expired-offer fix and the notice-task lifecycle together, and update branch-local records to the fetched source. No simulation runs or stored run data are to be cleared or migrated.
 
-**Design authority:** [Hotel accommodation, sleep and management coverage](../../../docs/v2/hotel-accommodation-sleep-and-coverage.md), [accommodation roadmap](roadmap.md), [v2 simulation invariants](../../../docs/v2/simulation-invariants.md), and accepted staff-task decisions ADR-0010, ADR-0015 and ADR-0030.
+**Design authority:** [Hotel accommodation, sleep and management coverage](../../../docs/v2/hotel-accommodation-sleep-and-coverage.md), [accommodation roadmap](../../roadmaps/version-two/roadmap.md), [v2 simulation invariants](../../../docs/v2/simulation-invariants.md), and accepted staff-task decisions ADR-0010, ADR-0015 and ADR-0030.
 
 ## Observed upstream change and reconciliation seam
 

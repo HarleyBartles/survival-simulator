@@ -4,7 +4,7 @@
 **Branch:** `codex/stage2-staff-room-offer-expiry`.
 **Base:** `main@19583942d4ae8dc704213c266b58c0ccd1c7565c` (refreshed after Stage 1 PRs #138-#140 and Session 4 PRs #131, #141, #142 and #143 merged).
 **Scope:** Close only the unanswered delivered staff-room offer lifecycle. This plan does not add room sharing, time-sharing, allocation release, alarms, new communication channels, manager/deputy coverage, room-service charges, or calibration.
-**Design and constraints:** [Stage 2 design](../../../docs/v2/hotel-accommodation-sleep-and-coverage.md), [V2 invariants](../../../docs/v2/simulation-invariants.md), [roadmap](../../../docs/v2/roadmap.md), [feature map](../../../docs/v2/feature-map.md), ADR-0037/0038/0042/0043 and the merged [staff accommodation JIT](02-staff-accommodation-and-sleep.md).
+**Design and constraints:** [Stage 2 design](../../../docs/v2/hotel-accommodation-sleep-and-coverage.md), [V2 invariants](../../../docs/v2/simulation-invariants.md), [roadmap](../../roadmaps/version-two/roadmap.md), [feature map](../../roadmaps/version-two/feature-map.md), ADR-0037/0038/0042/0043 and the merged [staff accommodation JIT](02-staff-accommodation-and-sleep.md).
 
 ## Problem and exit
 

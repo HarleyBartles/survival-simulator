@@ -10,7 +10,7 @@ Status: complete, merged in PR #52 at `3726d0b` after fresh independent review.
 
 **Tech Stack:** Django, MySQL, SimPy, React, existing SVG floor map; no new package or database migration.
 
-**Spec:** [V2 invariants](../../docs/v2/simulation-invariants.md), [feature map](../../docs/v2/feature-map.md), [roadmap stage 4](../../docs/v2/roadmap.md), [v1 topology/playback evidence](../../docs/v2/first-version-audit.md).
+**Spec:** [V2 invariants](../../../docs/v2/simulation-invariants.md), [feature map](../../roadmaps/version-two/feature-map.md), [roadmap stage 4](../../roadmaps/version-two/roadmap.md), [v1 topology/playback evidence](../../research/version-two/first-version-audit.md).
 
 **Execution Strategy:** Inline execution on `codex/v2-hotel-topology`, with the plan committed before implementation, one PR into `codex/version-2-simpy`, fresh independent review of the exact final head, and merge only after review is clean and available checks are green.
 
@@ -41,7 +41,7 @@ Status: complete, merged in PR #52 at `3726d0b` after fresh independent review.
 - `world/services.py`: expose per-location `marker_grid` and active activity route fields (`origin_id`, `target_id`, route, current segment, stage and remaining duration) from already stored state.
 - `frontend/src/App.jsx` and `frontend/src/index.css`: place dots from API-provided grid geometry; show current floor route through connected doors, final destination, and route/activity facts in the tooltip and person panel. Keep the marker at current recorded location.
 - `world/test_api.py`: extend physical geometry and serialized activity assertions using observable run data. Add focused tests for grid capacity and fitted marker bounds through the existing run-creation/API path.
-- `docs/v2/feature-map.md` and `docs/v2/roadmap.md`: close stage 4 only after review/merge, and record remaining non-claims.
+- `.agents/roadmaps/version-two/feature-map.md` and `.agents/roadmaps/version-two/roadmap.md`: close stage 4 only after review/merge, and record remaining non-claims.
 
 ## Acceptance
 

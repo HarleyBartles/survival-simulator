@@ -164,7 +164,7 @@ Each relationship row resolves from the same checkpoint:
 - Modify: `docs/decisions/README.md`
 - Create: `docs/decisions/0005-seeded-family-identities-and-background.md`
 - Modify: `.agents/specs/families-children-and-identity.md`
-- Modify: `.agents/plans/people-routines-history/roadmap.md`
+- Modify: `.agents/roadmaps/version-two/roadmap.md`
 
 **Interfaces:**
 - Only version 7 is accepted by new run creation, replay, worker heartbeat and the Jev packet validator.

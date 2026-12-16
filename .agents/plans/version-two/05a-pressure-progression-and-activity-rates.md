@@ -34,7 +34,7 @@ Make normalized needs advance consistently as simulation time passes, regardless
 - `world/engine.py`: use the shared arithmetic, derive service rates from activity definitions, integrate the interval's start-of-interval phase before applying its due effects, and schedule only reachable positive-rate pressure thresholds.
 - `world/services.py`: retain precision when projecting and persisting pressure values; continue freezing choices only for people affected at the boundary.
 - `world/test_pressure.py`, `world/test_engine.py`, `world/test_bootstrap.py`, and `world/test_api.py`: prove partition behavior, activity timing, threshold behavior, bootstrap reproducibility and packet semantics through observable contracts.
-- `docs/v2/feature-map.md` and `docs/v2/roadmap.md`: record the verified pressure behavior and split remaining Stage 5 lifecycle work into a later slice.
+- `.agents/roadmaps/version-two/feature-map.md` and `.agents/roadmaps/version-two/roadmap.md`: record the verified pressure behavior and split remaining Stage 5 lifecycle work into a later slice.
 
 ## Acceptance
 

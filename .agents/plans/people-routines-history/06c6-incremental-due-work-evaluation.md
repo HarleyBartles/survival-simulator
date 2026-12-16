@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.12, Django management command, pytest, existing v13 timing evaluator and cProfile; no Jev or database calls.
 
-**Spec:** `.agents/specs/event-driven-simulation.md`, sections `Simulation processing`, `Time and scheduled events`, and `Decision eligibility and activities`; ADR-0012; `.agents/plans/people-routines-history/roadmap.md` stage 6c.6.
+**Spec:** `.agents/specs/event-driven-simulation.md`, sections `Simulation processing`, `Time and scheduled events`, and `Decision eligibility and activities`; ADR-0012; `.agents/roadmaps/version-two/roadmap.md` stage 6c.6.
 
 **Execution Strategy:** `executing-plans` - the command mode, measurement fields, and comparison all share one evaluator interface and deterministic scenario. Inline sequential work lets the snapshot and owned measurements use the same path and reviewable outputs without handoff overhead.
 
@@ -75,7 +75,7 @@
 **Files:**
 
 - Modify: `.agents/plans/people-routines-history/06c6-incremental-due-work-evaluation.md`
-- Modify: `.agents/plans/people-routines-history/roadmap.md`
+- Modify: `.agents/roadmaps/version-two/roadmap.md`
 
 **Interfaces:**
 
@@ -103,7 +103,7 @@ These are scripted choices, not Jev provider calls; they do not measure network 
 
 **Files:**
 
-- Modify: `.agents/plans/people-routines-history/roadmap.md`
+- Modify: `.agents/roadmaps/version-two/roadmap.md`
 - Modify: this plan
 
 **Interfaces:**

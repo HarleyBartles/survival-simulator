@@ -8,7 +8,7 @@
 
 **Tech Stack:** Django, MySQL, React, SimPy, Pydantic codex, existing Jev adapter.
 
-**Spec:** [Version-two roadmap, Stage 6c](../../../docs/v2/roadmap.md); [simulation invariants](../../../docs/v2/simulation-invariants.md); [feature map](../../../docs/v2/feature-map.md).
+**Spec:** [Version-two roadmap, Stage 6c](../../roadmaps/version-two/roadmap.md); [simulation invariants](../../../docs/v2/simulation-invariants.md); [feature map](../../roadmaps/version-two/feature-map.md).
 
 **Execution Strategy:** `executing-plans` - bootstrap and catalog changes are tightly coupled through activity eligibility, state derivation and run setup; an inline executor can keep these semantics aligned and use one integrated evidence sequence. The nearest alternative, subagent-driven development, would add handoff cost without independently releasable code tracks.
 
@@ -109,7 +109,7 @@
 
 ### Task 5: Bounded live checkpoint and UI inspection
 
-**Files:** `docs/v2/feature-map.md`, `docs/v2/roadmap.md`, this plan.
+**Files:** `.agents/roadmaps/version-two/feature-map.md`, `.agents/roadmaps/version-two/roadmap.md`, this plan.
 
 - [x] Confirm local health and migration state before running. `/api/health/` reported `status: ok`, MySQL, SimPy, `schema: current`; `manage.py migrate` reported no pending migrations. Existing API/UI instances were used; no application code changed during live inspection.
 - [x] Run a fresh 100-person scripted v7 sample (Run 124, seed 61308) to 18:15:02. It persisted 12 boundaries, 118 decisions, 5,242 events and 118 activities. The API-driven sample used 155 advance requests and about 50 wall seconds; this includes per-request overhead and is not an engine-only performance benchmark.

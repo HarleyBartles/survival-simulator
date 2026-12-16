@@ -4,7 +4,7 @@
 - Roadmap: Stage 1, restaurant seating and meal service
 - Base: `main@3e37be51b74d11131f2eb020ef6433aa9f41bbaa`
 - Scope: define supported meal and staff-break schedules per run, keep the normal schedule as the default, bound an observation interval with an automatic resumable pause, and use an explicit study schedule to test opt-in same-dinner seating without a 24-hour run
-- Related: [Stage 1 roadmap](../../../docs/v2/roadmap.md), [feature map](../../../docs/v2/feature-map.md), [simulation invariants](../../../docs/v2/simulation-invariants.md), [integrated dinner study JIT](07a3d-integrated-dinner-table-study.md), [shared-party allocation JIT](07a3d-shared-party-table-allocation.md), [ADR workflow](../../skills/adr-workflow/SKILL.md), [simulation-modeling skill](../../skills/simulation-modeling/SKILL.md)
+- Related: [Stage 1 roadmap](../../roadmaps/version-two/roadmap.md), [feature map](../../roadmaps/version-two/feature-map.md), [simulation invariants](../../../docs/v2/simulation-invariants.md), [integrated dinner study JIT](07a3d-integrated-dinner-table-study.md), [shared-party allocation JIT](07a3d-shared-party-table-allocation.md), [ADR workflow](../../skills/adr-workflow/SKILL.md), [simulation-modeling skill](../../skills/simulation-modeling/SKILL.md)
 
 ## Decision and rationale
 

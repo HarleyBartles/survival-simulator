@@ -14,11 +14,11 @@ This is a read-only consumer of the Stage 7 contract. It does not add another hi
 
 ## Source contract and current seams
 
-- The Stage 4 roadmap entry in `docs/v2/roadmap.md` says to add route/activity history consumers after Stage 7's source-complete history writer and as-of projection integrate. That prerequisite is present on this base.
+- The Stage 4 roadmap entry in `.agents/roadmaps/version-two/roadmap.md` says to add route/activity history consumers after Stage 7's source-complete history writer and as-of projection integrate. That prerequisite is present on this base.
 - `world/history_views.py::person_state_at` validates the supported run contract and coverage interval, applies the optional `through_sequence` only at the requested timestamp, reduces normalized source-linked person events in `(simulation_time, sequence)` order, and returns unknown for legacy/out-of-coverage/invalid history. It never reads current `Person.location` or mutable `Activity` as history evidence.
 - `config/urls.py` exposes `/api/runs/{run_id}/people/{person_code}/state-at/` as `person-state-at`.
 - The existing recorded playback in `frontend/src/App.jsx` freezes a window of persisted run events and advances its cursor by sequence. Its current copy correctly says the map and person panel remain at current run state. The cursor event already carries the exact logical `time` and durable `sequence` needed by `person_state_at`.
-- `docs/v2/feature-map.md` currently describes Stage 7's endpoint as an API, not historical playback UI. This slice adds only a selected-person historical state inspector attached to the existing event cursor; it does not render the map or all people as of the cursor.
+- `.agents/roadmaps/version-two/feature-map.md` currently describes Stage 7's endpoint as an API, not historical playback UI. This slice adds only a selected-person historical state inspector attached to the existing event cursor; it does not render the map or all people as of the cursor.
 - ADR-0003 requires replay to use committed recorded inputs/order without new Jev calls. ADR-0048 and the Stage 7 07e5 plan keep current mutable rows non-authoritative for history and require unknown outside declared complete coverage.
 
 ## Observable behavior
@@ -40,7 +40,7 @@ Expected implementation files:
 - `frontend/src/index.css`: style the compact historical-state result using existing panel tokens and accessible unknown/loading/error states.
 - `frontend/src/personStatePlayback.js`: pure URL/response presentation helpers used by the React consumer, if needed for meaningful dependency-free tests.
 - `frontend/src/personStatePlayback.test.js` and `frontend/package.json`: Node's built-in test runner for the actual helper consumed by the UI, if the helpers are introduced. Do not add a dependency solely for this slice.
-- `docs/v2/feature-map.md`: revise only the UI playback row to record the implemented selected-person-at-cursor inspector and retain the explicit non-claim that this is not whole-map historical reconstruction.
+- `.agents/roadmaps/version-two/feature-map.md`: revise only the UI playback row to record the implemented selected-person-at-cursor inspector and retain the explicit non-claim that this is not whole-map historical reconstruction.
 - This JIT file.
 
 Do not change `world/history_views.py`, `config/urls.py`, event writers, models, migrations, run revision, current person serialization, Stage 7 source contract, or the event playback event feed unless exact-main review finds the existing API cannot satisfy the contract. If the API must change, stop and refresh this JIT before altering backend scope.

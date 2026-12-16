@@ -8,7 +8,7 @@
 
 **Architecture:** Separate exposure, attention, observation and decision relevance. For low-salience arrivals and departures, a deterministic seeded attention check divides scenario-configured event salience across the people present, so crowd density lowers each person's chance to notice. Active work also lowers available attention. Record selected observers on the event and in their source-linked histories. Noticing alone does not enqueue a decision or interrupt active work. A noticed guardian/dependent departure can establish a new separation concern; an arrival prompts only when it resolves a separation recorded before that arrival or matches another active concern. Family relationship alone does not make an arrival decision-worthy. Resolve all same-boundary observer sets and relevance from one frozen pre-capture state before applying any observation or interruption. The engine still decides feasibility and physical state; Jev is called when the person has a meaningful decision to make.
 
-**Specification:** ADR-0012, `.agents/specs/staff-duties-and-tasks.md`, and stage 6c of `.agents/plans/people-routines-history/roadmap.md`.
+**Specification:** ADR-0012, `.agents/specs/staff-duties-and-tasks.md`, and stage 6c of `.agents/roadmaps/version-two/roadmap.md`.
 
 ## Evidence and root cause
 

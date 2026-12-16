@@ -8,7 +8,7 @@
 
 **Tech Stack:** Django, Python, MySQL, React, Phaser, Jev Choice, pytest.
 
-**Spec:** `.agents/specs/staff-duties-and-tasks.md` sections `Shared task model`, `Housekeeping`, and `Inspection and acceptance`; `.agents/plans/people-routines-history/roadmap.md` stage 6c; ADR-0002, ADR-0006, ADR-0009 and ADR-0010.
+**Spec:** `.agents/specs/staff-duties-and-tasks.md` sections `Shared task model`, `Housekeeping`, and `Inspection and acceptance`; `.agents/roadmaps/version-two/roadmap.md` stage 6c; ADR-0002, ADR-0006, ADR-0009 and ADR-0010.
 
 **Execution Strategy:** `executing-plans` inline. Task state, decision choices, room-access flow, timed activity and replay versioning are tightly coupled at one simulation boundary; a single implementation context minimizes contract drift. Request a fresh exact-head subagent review before merge.
 
@@ -114,7 +114,7 @@ Merged main is snapshot v12. `backend/simulation/domain/v12/intentions.py` offer
 - Modify: playback API serializers/selectors under `backend/simulation/`
 - Modify: `frontend/src/components/HotelPlayback.tsx` and the relevant Phaser person/task view
 - Test: focused backend replay/API and frontend playback tests
-- Modify: `.agents/plans/people-routines-history/roadmap.md`
+- Modify: `.agents/roadmaps/version-two/roadmap.md`
 
 **Consumes:** persisted task and causal event state from v13. **Produces:** selected-moment task ownership/progress/outcome inspection and a completed stage checkpoint.
 

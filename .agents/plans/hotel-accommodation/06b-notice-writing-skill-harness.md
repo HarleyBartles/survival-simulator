@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python, Django, existing `httpx`, Ollama Qwen3.5:4b, OpenRouter Qwen3.5:9b, local d1:3b, existing MySQL test setup.
 
-**Spec:** [Notice-writing skill harness experiment](../../../docs/v2/notice-writing-skill-harness-experiment.md) and [hotel accommodation/communication design](../../../docs/v2/hotel-accommodation-sleep-and-coverage.md).
+**Spec:** [Notice-writing skill harness experiment](../../research/version-two/notice-writing-skill-harness-experiment.md) and [hotel accommodation/communication design](../../../docs/v2/hotel-accommodation-sleep-and-coverage.md).
 
 **Execution Strategy:** `executing-plans` - tasks are sequential because later comparisons use the exact frozen skill text, provider request snapshots and adjudication rubric from earlier tasks. Parallel prompt authorship would contaminate condition independence and label custody.
 
@@ -76,7 +76,7 @@
 
 **Files:**
 - Create scratch-only masked adjudication worksheet and separate condition/provider key in the Stage 6b scratch directory.
-- Update: `docs/v2/notice-writing-skill-harness-experiment.md` only after labels and scores are recorded.
+- Update: `.agents/research/version-two/notice-writing-skill-harness-experiment.md` only after labels and scores are recorded.
 
 - [x] **Step 1: Prepare the fixed human-review sample.** Masked 76 first-repeat outputs were prepared; exact duplicates were collapsed for adjudication while preserving all references, and structural failures were retained separately.
 - [x] **Step 2: Adjudicate against source facts and intended reader messages.** Assistant-proposed judgments covered 63 unique wordings / 71 valid references. The user approved the recommendations. Labels permit compression and provenance omission, and preserve ambiguity, scope changes, unsupported additions and plausible misunderstandings.
@@ -106,8 +106,8 @@
 ## Task 5: Close the slice and reconcile the roadmap
 
 **Files:**
-- Update: `docs/v2/notice-writing-skill-harness-experiment.md`, `docs/v2/feature-map.md`, `.agents/plans/hotel-accommodation/roadmap.md`, this plan.
-- No change to `docs/v2/roadmap.md` unless evidence supports a separate v2 disposition.
+- Update: `.agents/research/version-two/notice-writing-skill-harness-experiment.md`, `.agents/roadmaps/version-two/feature-map.md`, and this plan. The stage roadmap was retired after its durable scope was consolidated into the master roadmap.
+- No change to `.agents/roadmaps/version-two/roadmap.md` unless evidence supports a separate v2 disposition.
 
 - [x] Update evidence with exact case counts, adjudication coverage, score mismatches, cost/latency, model/settings and limits. All calls completed; five over-limit outputs are structural failures. Raw outputs remain in scratch, and synthetic labels are identified as assistant-proposed/user-approved rather than independent truth.
 - [x] Run `git diff --check`; run applicable repository hooks through normal commit. `git diff --check` passed for the final PR range. Commits completed without invoking a blocking local full gate; the plan does not authorize running the full gate locally.

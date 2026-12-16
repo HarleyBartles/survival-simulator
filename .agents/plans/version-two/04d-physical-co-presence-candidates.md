@@ -47,7 +47,7 @@ Candidate rows are not `WorldEvent`, `Evidence`, `NoticeExposureCandidate`, deci
 - `world/test_services.py`: drive a real `advance_run` result through persistence; verify exact source, recipient, location, event time/sequence, marker interval and duplicate-safe retry. Exercise the exact `AdvanceProviderWork.result` cache-reuse path and prove the cached recipient association still creates the intended candidates while remaining absent from provider inputs and public event/history serialization. Inject a candidate write failure and prove source event, run advancement and candidates roll back together. Verify legacy arrivals before coverage start remain without inferred rows.
 - `world/test_api.py` or existing history endpoint tests: verify candidate metadata and recipient identities are absent from generic event payloads and person-facing packets; no candidate read API is introduced.
 - `docs/decisions/0050-physical-exposure-candidates.md` and `docs/decisions/README.md`: record the complementary durable choice to persist generic event-time physical candidates separately from events, personal Evidence and actual observation, with exact source identity, replay, privacy, and no-attention boundaries. ADR-0049 is reserved for composable intention/action decisions.
-- `docs/v2/feature-map.md`: update the person-specific exposure disposition only after behavior and exact review pass, explicitly limiting it to event-time co-presence candidates, not perception.
+- `.agents/roadmaps/version-two/feature-map.md`: update the person-specific exposure disposition only after behavior and exact review pass, explicitly limiting it to event-time co-presence candidates, not perception.
 
 ## Falsifiable acceptance
 

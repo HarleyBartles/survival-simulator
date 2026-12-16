@@ -1,6 +1,19 @@
 # V2 simulation invariants
 
-Status: governing design constraints for v2, adopted 9 December 2026. These describe what the system must protect; they do not claim the current prototype satisfies them. Review them before designing, implementing or reviewing simulation behavior. See the root [AGENTS.md](../../AGENTS.md), [feature map](feature-map.md), and [roadmap](roadmap.md).
+Status: governing design constraints for v2, adopted 9 December 2026. These describe what the system must protect; they do not claim the current prototype satisfies them. Review them before designing, implementing or reviewing simulation behavior. See the root [AGENTS.md](../../AGENTS.md), [feature map](../../.agents/roadmaps/version-two/feature-map.md), and [roadmap](../../.agents/roadmaps/version-two/roadmap.md).
+
+## Design steers
+
+Use these as first principles when a design choice is not already settled by a specific invariant or accepted ADR:
+
+- **Keep the first version simple.** Prefer the fewest moving parts that represent the real behavior. Add features in later slices when evidence or a clear user need calls for them.
+- **Model a believable hotel.** Ground every state change and information source in how people, staff, rooms, doors and services could work in a hotel.
+- **Put each responsibility in the right part.** The engine owns deterministic feasibility, time, state and consequences. D1/Jev chooses among feasible person-specific options. Qwen handles language; it does not author world facts or mechanics.
+- **Ask whether it is a decision.** If a clock, resource rule or physical state determines the result, the engine handles it. Use a person decision when needs, context, knowledge and alternatives call for judgment.
+- **Build reusable primitives.** Needs, decisions, actions, locations, services and things should compose through shared typed contracts. Add special behavior only when its semantics differ.
+- **Preserve what the person could know.** World truth, exposure, observation, knowledge and belief are distinct. Co-presence alone proves none of the latter.
+
+The numbered invariants below define the detailed constraints and take precedence over this summary.
 
 ## Model behavior
 
