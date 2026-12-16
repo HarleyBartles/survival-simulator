@@ -1,3 +1,4 @@
+from django.db import IntegrityError
 from django.db.models import Max
 from django.test import TestCase
 from unittest.mock import patch
@@ -14,6 +15,7 @@ from world.models import (Activity, Boundary, DecisionRequest, Evidence,
 from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO,
                             create_storm_hotel_run)
 from world.services import (_apply_boundary, _notice_observations_for_people,
+                            _record_candidate_notice_observations,
                             _record_typed_notice_observations, advance_run,
                             _notice_interpretations_for_people, _snapshot,
                             freeze_decisions)
@@ -435,3 +437,313 @@ class ManagerNoticeDistributionTests(TestCase):
             "intention_code": IntentionName.HANDLE_NOTICE.value,
             "reason": "no_feasible_action",
         })
+
+
+    def test_advance_consumes_candidate_source_event_inside_run_locked_path(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=49007, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        manager = run.people.get(code="staff-manager")
+        guest = run.people.get(code="guest-001")
+        guest.location = run.locations.get(code="corridor-f0")
+        guest.save(update_fields=["location"])
+        report = self._manager_report(run, manager)
+        posts = self._choose_and_publish(run, manager, report, [NoticeBoardId.RECEPTION.value])
+        post = posts[0]
+
+        run.refresh_from_db()
+        guest.refresh_from_db()
+        reception = run.locations.get(code="reception")
+        guest.location = reception
+        guest.save(update_fields=["location"])
+        trigger = WorldEvent.objects.create(
+            run=run,
+            sequence=run.events.aggregate(value=Max("sequence"))["value"] + 1,
+            simulation_time=run.simulation_time,
+            kind="person_arrived",
+            actors=[guest.code],
+            location=reception,
+            payload={"activity_id": "candidate-arrival-1"},
+        )
+        candidate = {
+            "candidate_id": "stage4-candidate-1", "run_id": run.pk,
+            "owner_id": guest.pk, "source_event_id": trigger.pk,
+            "location_code": "reception", "simulation_time": trigger.simulation_time,
+        }
+        no_future_result = {
+            "simulation_time": run.simulation_time,
+            "events": [],
+            "no_future_work": True,
+        }
+        boundary = run.boundaries.order_by("-sequence").first()
+        if boundary is not None and boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+            boundary.status = Boundary.Status.STALE
+            boundary.save(update_fields=["status"])
+        with patch("world.services.advance_to_next_boundary", return_value=no_future_result), \
+                patch("world.services._physical_exposure_candidate_inputs_for_run",
+                      return_value=[candidate, candidate]):
+            advance_run(run)
+
+        observed = Evidence.objects.get(
+            run=run, owner=guest, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(post.pk),
+        )
+        self.assertEqual(observed.event.kind, NoticeEventName.OBSERVED.value)
+        self.assertEqual(observed.event.causal_event_sequence, trigger.sequence)
+        self.assertEqual(observed.value["posted_event_sequence"], post.posted_event.sequence)
+        self._advance_with_exposure_candidates(run, [candidate])
+        self.assertEqual(WorldEvent.objects.filter(
+            run=run, kind=NoticeEventName.OBSERVED.value,
+            payload__semantic_operation_key=observed.event.payload["semantic_operation_key"],
+        ).count(), 1)
+
+    def test_candidate_observation_rolls_back_with_evidence_and_retries_once(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=49013, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        manager = run.people.get(code="staff-manager")
+        guest = run.people.get(code="guest-001")
+        guest.location = run.locations.get(code="corridor-f0")
+        guest.save(update_fields=["location"])
+        report = self._manager_report(run, manager)
+        post = self._choose_and_publish(run, manager, report, [NoticeBoardId.RECEPTION.value])[0]
+        run.refresh_from_db()
+        guest.refresh_from_db()
+        guest.location = run.locations.get(code="reception")
+        guest.save(update_fields=["location"])
+        trigger = self._arrival_trigger(run, guest, "reception", "rollback-arrival")
+        candidate = self._candidate_input(run, guest, trigger, candidate_id="rollback-candidate")
+        semantic_key = (
+            f"notice-observation:{guest.pk}:{post.pk}:reception_presence:activity:rollback-arrival"
+        )
+
+        with patch("world.services.Evidence.objects.create",
+                   side_effect=IntegrityError("injected observation evidence failure")):
+            with self.assertRaises(IntegrityError):
+                self._advance_with_exposure_candidates(run, [candidate])
+
+        observations = WorldEvent.objects.filter(
+            run=run, kind=NoticeEventName.OBSERVED.value,
+            payload__semantic_operation_key=semantic_key,
+        )
+        evidence = Evidence.objects.filter(
+            run=run, owner=guest, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(post.pk), event__causal_event_sequence=trigger.sequence,
+        )
+        self.assertFalse(observations.exists())
+        self.assertFalse(evidence.exists())
+
+        self._advance_with_exposure_candidates(run, [candidate])
+
+        self.assertEqual(observations.count(), 1)
+        self.assertEqual(evidence.count(), 1)
+
+    def _advance_with_exposure_candidates(self, run, candidates):
+        current = run.boundaries.order_by("-sequence").first()
+        if current is not None and current.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+            current.status = Boundary.Status.STALE
+            current.save(update_fields=["status"])
+        no_future_result = {
+            "simulation_time": run.simulation_time,
+            "events": [],
+            "no_future_work": True,
+        }
+        with patch("world.services.advance_to_next_boundary", return_value=no_future_result), \
+                patch("world.services._physical_exposure_candidate_inputs_for_run",
+                      return_value=candidates):
+            return advance_run(run)
+
+    def _arrival_trigger(self, run, person, location_code, activity_id):
+        location = run.locations.get(code=location_code)
+        return WorldEvent.objects.create(
+            run=run,
+            sequence=run.events.aggregate(value=Max("sequence"))["value"] + 1,
+            simulation_time=run.simulation_time,
+            kind="person_arrived",
+            actors=[person.code],
+            location=location,
+            payload={"activity_id": activity_id},
+        )
+
+    def _candidate_input(self, run, owner, trigger, *, candidate_id="candidate-1",
+                         location_code=None, simulation_time=None):
+        return {
+            "candidate_id": candidate_id,
+            "run_id": run.pk,
+            "owner_id": owner.pk,
+            "source_event_id": trigger.pk,
+            "location_code": location_code or trigger.location.code,
+            "simulation_time": (trigger.simulation_time if simulation_time is None
+                                else simulation_time),
+        }
+
+    def test_candidate_rejects_wrong_owner_run_location_time_and_unmapped_source(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=49008, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        manager = run.people.get(code="staff-manager")
+        guest = run.people.get(code="guest-001")
+        report = self._manager_report(run, manager)
+        post = self._choose_and_publish(run, manager, report, [NoticeBoardId.RECEPTION.value])[0]
+        run.refresh_from_db()
+        guest.refresh_from_db()
+        trigger = self._arrival_trigger(run, guest, "reception", "arrival-validation")
+        other_guest = run.people.exclude(pk=guest.pk).first()
+        other_run = create_storm_hotel_run(person_count=12, seed=49009, provider="scripted")
+        other_trigger = self._arrival_trigger(other_run, other_run.people.first(),
+                                              "reception", "other-run-arrival")
+        unsupported = WorldEvent.objects.create(
+            run=run,
+            sequence=run.events.aggregate(value=Max("sequence"))["value"] + 1,
+            simulation_time=run.simulation_time,
+            kind="person_arrived",
+            actors=[guest.code],
+            location=run.locations.get(code="corridor-f0"),
+            payload={"activity_id": "unsupported-arrival"},
+        )
+        staff = run.people.filter(role=Person.Role.STAFF).order_by("code").first()
+        no_post_trigger = self._arrival_trigger(run, staff, "staff-room", "no-staff-post")
+        unsupported_kind = WorldEvent.objects.create(
+            run=run,
+            sequence=run.events.aggregate(value=Max("sequence"))["value"] + 1,
+            simulation_time=run.simulation_time,
+            kind="unrelated_event",
+            actors=[guest.code],
+            location=run.locations.get(code="reception"),
+            payload={"activity_id": "unrelated-event"},
+        )
+        candidates = [
+            self._candidate_input(run, guest, trigger, candidate_id="wrong-run") | {
+                "run_id": run.pk + 1,
+            },
+            self._candidate_input(run, other_guest, trigger, candidate_id="wrong-owner"),
+            self._candidate_input(run, guest, trigger, candidate_id="wrong-location",
+                                  location_code="staff-room"),
+            self._candidate_input(run, guest, trigger, candidate_id="wrong-time",
+                                  simulation_time=trigger.simulation_time + 1),
+            self._candidate_input(run, guest, other_trigger, candidate_id="cross-run-trigger"),
+            self._candidate_input(run, guest, unsupported, candidate_id="unsupported-location"),
+            self._candidate_input(run, staff, no_post_trigger, candidate_id="no-eligible-post"),
+            self._candidate_input(run, guest, unsupported_kind, candidate_id="unsupported-kind"),
+        ]
+
+        _record_candidate_notice_observations(run, candidates)
+
+        self.assertFalse(Evidence.objects.filter(
+            run=run, owner=guest, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(post.pk),
+        ).exists())
+        self.assertFalse(Evidence.objects.filter(
+            run=run, owner=other_guest, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(post.pk),
+        ).exists())
+        self.assertFalse(WorldEvent.objects.filter(
+            run=run, kind=NoticeEventName.OBSERVED.value,
+            actors=[guest.code], causal_event_sequence=trigger.sequence,
+        ).exists())
+
+    def test_staffroom_candidate_projects_only_to_staff_owner(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=49010, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        manager = run.people.get(code="staff-manager")
+        staff = run.people.exclude(pk=manager.pk).filter(role=Person.Role.STAFF).order_by("code").first()
+        guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        report = self._manager_report(run, manager)
+        post = self._choose_and_publish(run, manager, report, [NoticeBoardId.STAFFROOM.value])[0]
+        run.refresh_from_db()
+        staff.refresh_from_db()
+        staff_room = run.locations.get(code="staff-room")
+        staff.location = staff_room
+        staff.save(update_fields=["location"])
+        guest.location = staff_room
+        guest.save(update_fields=["location"])
+        trigger = self._arrival_trigger(run, staff, "staff-room", "staff-arrival")
+        guest_trigger = self._arrival_trigger(run, guest, "staff-room", "guest-arrival")
+
+        self._advance_with_exposure_candidates(
+            run,
+            [self._candidate_input(run, staff, trigger),
+             self._candidate_input(run, guest, guest_trigger, candidate_id="guest-candidate")],
+        )
+
+        self.assertEqual(Evidence.objects.filter(
+            run=run, owner=staff, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(post.pk),
+        ).count(), 1)
+        self.assertFalse(Evidence.objects.filter(
+            run=run, owner=guest, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(post.pk),
+        ).exists())
+        self.assertEqual(
+            _notice_observations_for_people(run, [guest], run.simulation_time)[guest.code].items,
+            [],
+        )
+
+    def test_post_publication_presence_candidate_and_direct_path_share_one_key(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=49011, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        manager = run.people.get(code="staff-manager")
+        guest = run.people.get(code="guest-001")
+        guest.location = run.locations.get(code="corridor-f0")
+        guest.save(update_fields=["location"])
+        report = self._manager_report(run, manager)
+        post = self._choose_and_publish(run, manager, report, [NoticeBoardId.RECEPTION.value])[0]
+        run.refresh_from_db()
+        guest.refresh_from_db()
+        reception = run.locations.get(code="reception")
+        guest.location = reception
+        guest.save(update_fields=["location"])
+        self.assertNotIn(guest.code, post.posted_event.actors)
+        candidate = {
+            "candidate_id": "post-presence-candidate", "run_id": run.pk,
+            "owner_id": guest.pk, "source_event_id": post.posted_event_id,
+            "location_code": "reception", "simulation_time": post.posted_event.simulation_time,
+        }
+
+        self._advance_with_exposure_candidates(run, [candidate])
+        _record_typed_notice_observations(run, {"events": []}, [], {}, [post])
+
+        self.assertEqual(Evidence.objects.filter(
+            run=run, owner=guest, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(post.pk),
+        ).count(), 1)
+        self.assertEqual(WorldEvent.objects.filter(
+            run=run, kind=NoticeEventName.OBSERVED.value,
+            payload__semantic_operation_key=(
+                f"notice-observation:{guest.pk}:{post.pk}:reception_presence:post:{post.pk}"
+            ),
+        ).count(), 1)
+
+    def test_candidate_does_not_expose_a_post_created_after_its_trigger(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=49012, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        manager = run.people.get(code="staff-manager")
+        guest = run.people.get(code="guest-001")
+        guest.location = run.locations.get(code="corridor-f0")
+        guest.save(update_fields=["location"])
+        trigger = self._arrival_trigger(run, guest, "reception", "before-post-arrival")
+        report = self._manager_report(run, manager)
+        post = self._choose_and_publish(run, manager, report, [NoticeBoardId.RECEPTION.value])[0]
+        self.assertGreater(post.posted_event.sequence, trigger.sequence)
+
+        _record_candidate_notice_observations(
+            run, [self._candidate_input(run, guest, trigger, candidate_id="future-post")],
+        )
+
+        self.assertFalse(WorldEvent.objects.filter(
+            run=run, kind=NoticeEventName.OBSERVED.value,
+            actors=[guest.code], causal_event_sequence=trigger.sequence,
+        ).exists())
+        self.assertFalse(Evidence.objects.filter(
+            run=run, owner=guest, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(post.pk), event__causal_event_sequence=trigger.sequence,
+        ).exists())
