@@ -23,6 +23,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          ActivityInterruptionReasonName,
                          ActivityInterruptionContext,
                          ActivityKindName, ActivityStageName, ActivityStatusName, ActivityName,
+                         PersonHistoryEventName,
                          ActivityWaitReasonName,
                          TraitName,
                          MealPreparationStatusName, MealRequestStatusName,
@@ -936,7 +937,8 @@ def _interrupt_for_decision(*, run, person, request, context, sequence):
     activity.save(update_fields=["status", "interrupted_at", "due_at", "open_token",
                                  "resource_requested_at"])
     event = WorldEvent.objects.create(
-        run=run, sequence=sequence, simulation_time=run.simulation_time,
+        run=run, person=person, activity_pk=activity.pk,
+        sequence=sequence, simulation_time=run.simulation_time,
         kind=ActivityEventName.INTERRUPTED.value, actors=[person.code], location=person.location,
         causal_decision=request,
         payload={"activity_id": str(activity.pk), "activity_code": activity.activity_code,
@@ -1289,6 +1291,19 @@ def create_run(*, person_count=12, seed=None, provider=None,
     return run
 
 
+def _advance_person_history_watermark(run):
+    """Advance the source-event coverage cursor inside the caller's transaction."""
+    if run.history_contract_version != 1:
+        return
+    run.history_coverage_from = run.history_coverage_from or run.simulation_time
+    run.history_coverage_through = run.simulation_time
+    run.history_coverage_through_sequence = run.events.filter(
+        simulation_time=run.simulation_time,
+    ).aggregate(value=Max("sequence"))["value"] or 0
+    run.save(update_fields=["history_coverage_from", "history_coverage_through",
+                            "history_coverage_through_sequence"])
+
+
 def _next_event_sequence(run):
     return (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
 
@@ -1386,6 +1401,21 @@ def create_room_visit_request(*, run, requester, task, activity, requested_at, a
         activity.save(update_fields=["status", "stage", "remaining_seconds", "due_at"])
         WorldEvent.objects.create(
             run=run,
+            person=requester, activity_pk=activity.pk,
+            sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=requested_at, kind=ActivityEventName.RESUMED.value,
+            actors=[requester.code], location=task.target,
+            causal_event_sequence=arrival_event.sequence, causal_decision=activity.causal_decision,
+            payload={"activity_id": activity.pk, "from_status": Activity.Status.WAITING_ACCESS,
+                     "to_status": Activity.Status.RUNNING,
+                     "from_stage": ActivityStageName.ACCESS_CHECK.value,
+                     "to_stage": ActivityStageName.SERVICE.value,
+                     "from_wait_reason": "", "to_wait_reason": "",
+                     "activity_code": activity.activity_code, "activity_kind": activity.kind},
+        )
+        WorldEvent.objects.create(
+            run=run,
+            person=requester, activity_pk=activity.pk,
             sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
             simulation_time=requested_at, kind=RoomVisitEventName.CLEANING_STARTED.value,
             actors=[requester.code], location=task.target,
@@ -1436,7 +1466,7 @@ def create_room_visit_request(*, run, requester, task, activity, requested_at, a
         run=run, person__in=occupants, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
         status__in=OPEN_ACTIVITY_STATUSES, stage=ActivityStageName.SERVICE.value,
         origin=task.target, target=task.target,
-    ).select_related("causal_decision").order_by("created_sequence", "id"))
+    ).select_related("causal_decision", "person").order_by("created_sequence", "id"))
     interruption_events = []
     for item in active_activities:
         item.remaining_seconds = max(0, item.due_at - requested_at)
@@ -1444,7 +1474,8 @@ def create_room_visit_request(*, run, requester, task, activity, requested_at, a
         item.interrupted_at = requested_at
         item.open_token = None
         interruption_events.append(WorldEvent(
-            run=run, sequence=next_sequence + len(interruption_events) + 1,
+            run=run, person=item.person, activity_pk=item.pk,
+            sequence=next_sequence + len(interruption_events) + 1,
             simulation_time=requested_at, kind=ActivityEventName.INTERRUPTED.value,
             actors=[item.person.code], location=task.target,
             causal_event_sequence=event.sequence, causal_decision=item.causal_decision,
@@ -2322,6 +2353,7 @@ def _snapshot(run):
                         "target_location_id": item.target.code,
                         "staff_task_id": item.staff_task.code if item.staff_task_id else None,
                         "route": item.route, "route_index": item.route_index,
+                        "departure_recorded_route_index": item.departure_recorded_route_index,
                         "stage": item.stage, "status": item.status,
                         "resource_requested_at": item.resource_requested_at,
                         "remaining_seconds": item.remaining_seconds,
@@ -2936,7 +2968,8 @@ def _apply_meal_preparation_boundary(run, result, tasks, activities, persisted_e
                          and candidate.status == Activity.Status.RUNNING), None)
         if activity is None:
             raise DecisionError("missing_cook_activity", "An empty cook commitment must have its active work activity")
-        cook_code = task.owner.code
+        cook_person = task.owner
+        cook_code = cook_person.code
         completed_cook_codes.add(cook_code)
         activity.status = Activity.Status.COMPLETE
         activity.completed_at = result["simulation_time"]
@@ -2950,7 +2983,8 @@ def _apply_meal_preparation_boundary(run, result, tasks, activities, persisted_e
         task.save(update_fields=["status", "owner", "completed_at"])
         event_sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
         completion = WorldEvent.objects.create(
-            run=run, sequence=event_sequence, simulation_time=result["simulation_time"],
+            run=run, person=cook_person, activity_pk=activity.pk,
+            sequence=event_sequence, simulation_time=result["simulation_time"],
             kind=StaffWorkEventName.COMPLETED.value, actors=[cook_code],
             location=task.target, causal_event_sequence=source_event.sequence,
             causal_decision=task.causal_decision,
@@ -2958,7 +2992,8 @@ def _apply_meal_preparation_boundary(run, result, tasks, activities, persisted_e
                      "outcome": STAFF_WORK_DEFINITIONS[StaffWorkName(task.template_code)].completion_outcome},
         )
         activity_event = WorldEvent.objects.create(
-            run=run, sequence=event_sequence + 1, simulation_time=result["simulation_time"],
+            run=run, person=cook_person, activity_pk=activity.pk,
+            sequence=event_sequence + 1, simulation_time=result["simulation_time"],
             kind=ActivityEventName.COMPLETED.value, actors=[cook_code],
             location=task.target, causal_event_sequence=completion.sequence,
             causal_decision=task.causal_decision,
@@ -3179,7 +3214,13 @@ def _apply_boundary(boundary_id):
             return -2
         graph = _adjacency(run)
         next_activity_sequence = (run.activities.aggregate(value=Max("created_sequence"))["value"] or 0) + 1
+        first_new_activity_sequence = next_activity_sequence
         next_event_sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
+        activity_state_before = {
+            item.pk: {"status": item.status, "stage": item.stage, "wait_reason": item.wait_reason}
+            for item in run.activities.only("id", "status", "stage", "wait_reason")
+        }
+        activity_history_causes = {}
         created = 0
         retry_person_codes = set()
         touched_room_visits = set()
@@ -4171,6 +4212,7 @@ def _apply_boundary(boundary_id):
                 event_kind = (ReceptionServiceEventName.WAIT_SELECTED.value
                               if selected.action == ReceptionServiceWaitActionName.WAIT
                               else ReceptionServiceEventName.REQUEST_ABANDONED.value)
+                cancelled_activity_for_choice = None
                 if selected.action == ReceptionServiceWaitActionName.LEAVE:
                     if request_record.service_task_id:
                         service_task = StaffTask.objects.select_for_update().get(
@@ -4188,6 +4230,7 @@ def _apply_boundary(boundary_id):
                                     active_staff_activity.open_token = None
                                     active_staff_activity.save(update_fields=["status", "remaining_seconds",
                                                                               "open_token"])
+                                    cancelled_activity_for_choice = active_staff_activity
                             service_task.status = StaffTask.Status.EXPIRED
                             service_task.owner = None
                             service_task.offered_by = None
@@ -4221,6 +4264,10 @@ def _apply_boundary(boundary_id):
                         learned_at=run.simulation_time, effective_at=run.simulation_time,
                     )
                 next_event_sequence += 1
+                if cancelled_activity_for_choice is not None:
+                    activity_history_causes[cancelled_activity_for_choice.pk] = (
+                        request, service_choice_event.sequence, "reception_service_abandoned",
+                    )
                 option_payload.update({"request_id": request_record.code,
                                        "reception_service_action": selected.action.value})
             elif isinstance(selected, NoticeDistributionOption):
@@ -4707,6 +4754,16 @@ def _apply_boundary(boundary_id):
                     causal_event_sequence=visit.causal_event.sequence, causal_decision=request,
                     payload=event_payload,
                 )
+                before_access_activity = activity_state_before.get(visit.activity.pk)
+                after_access_activity = {
+                    "status": visit.activity.status, "stage": visit.activity.stage,
+                    "wait_reason": visit.activity.wait_reason,
+                }
+                if before_access_activity is not None and before_access_activity != after_access_activity:
+                    activity_history_causes[visit.activity.pk] = (
+                        request, outcome_event.sequence,
+                        event_payload.get("outcome", event_kind),
+                    )
                 if occupancy_observed:
                     Evidence.objects.create(
                         run=run, owner=person, subject_kind=EvidenceSubjectKind.WORLD.value,
@@ -5215,6 +5272,9 @@ def _apply_boundary(boundary_id):
                     value={"request_id": visit.code,
                            "outcome": RoomVisitExperienceOutcome.PERMISSION_NOT_GRANTED.value},
                 )
+                activity_history_causes[visit.activity.pk] = (
+                    outcome_event.causal_decision, outcome_event.sequence, "access_refused",
+                )
                 next_event_sequence += 1
                 retry_person_codes.add(visit.requester.code)
             elif responses and all(item.status == RoomVisitResponse.Status.ALLOWED for item in responses):
@@ -5243,12 +5303,92 @@ def _apply_boundary(boundary_id):
                     value={"request_id": visit.code,
                            "outcome": RoomVisitExperienceOutcome.ALL_OCCUPANTS_ALLOWED.value},
                 )
+                activity_history_causes[visit.activity.pk] = (
+                    outcome_event.causal_decision, outcome_event.sequence, "all_occupants_allowed",
+                )
                 next_event_sequence += 1
         boundary.status = Boundary.Status.APPLIED
         boundary.save(update_fields=["status"])
+        for activity in run.activities.select_related("person").filter(
+                created_sequence__gte=first_new_activity_sequence).order_by("created_sequence", "id"):
+            WorldEvent.objects.create(
+                run=run, person=activity.person, activity_pk=activity.pk,
+                sequence=next_event_sequence, simulation_time=run.simulation_time,
+                kind=ActivityEventName.STARTED.value, actors=[activity.person.code],
+                location=activity.person.location, causal_decision=activity.causal_decision,
+                payload={"activity_id": activity.pk, "to_status": activity.status,
+                         "to_stage": activity.stage, "to_wait_reason": activity.wait_reason,
+                         "activity_code": activity.activity_code, "activity_kind": activity.kind},
+            )
+            next_event_sequence += 1
+        applied_decision_ids = [item.pk for item in decisions]
+        directly_interrupted_activity_ids = set(run.events.filter(
+            simulation_time=run.simulation_time,
+            kind=ActivityEventName.INTERRUPTED.value,
+            causal_decision_id__in=applied_decision_ids,
+            activity_pk__in=activity_state_before.keys(),
+        ).values_list("activity_pk", flat=True))
+        for activity in run.activities.select_related("person").filter(
+                pk__in=activity_state_before.keys()).order_by("created_sequence", "id"):
+            before = activity_state_before[activity.pk]
+            after = {"status": activity.status, "stage": activity.stage,
+                     "wait_reason": activity.wait_reason}
+            if before == after:
+                continue
+            if (after["status"] == Activity.Status.INTERRUPTED
+                    and activity.pk in directly_interrupted_activity_ids):
+                # _interrupt_for_decision persists this typed event at the point
+                # where the accepted choice changes the activity. Do not emit
+                # the same transition again from the snapshot diff below.
+                continue
+            if after["status"] == Activity.Status.COMPLETE:
+                event_kind = ActivityEventName.COMPLETED.value
+            elif after["status"] == Activity.Status.FAILED:
+                event_kind = ActivityEventName.FAILED.value
+            elif after["status"] == Activity.Status.CANCELLED:
+                event_kind = ActivityEventName.CANCELLED.value
+            elif after["status"] == Activity.Status.INTERRUPTED:
+                event_kind = ActivityEventName.INTERRUPTED.value
+            elif (before["status"] != Activity.Status.RUNNING
+                  and after["status"] == Activity.Status.RUNNING):
+                event_kind = ActivityEventName.RESUMED.value
+            else:
+                event_kind = ActivityEventName.STATE_CHANGED.value
+            history_cause = activity_history_causes.get(activity.pk)
+            history_payload = {
+                "activity_id": activity.pk,
+                "from_status": before["status"], "to_status": after["status"],
+                "from_stage": before["stage"], "to_stage": after["stage"],
+                "from_wait_reason": before["wait_reason"],
+                "to_wait_reason": after["wait_reason"],
+                "activity_code": activity.activity_code, "activity_kind": activity.kind,
+            }
+            if history_cause is not None and history_cause[2]:
+                history_payload["reason_code"] = history_cause[2]
+            WorldEvent.objects.create(
+                run=run, person=activity.person, activity_pk=activity.pk,
+                sequence=next_event_sequence, simulation_time=run.simulation_time,
+                kind=event_kind, actors=[activity.person.code], location=activity.person.location,
+                causal_decision=(history_cause[0] if history_cause is not None
+                                 else activity.causal_decision),
+                causal_event_sequence=(history_cause[1] if history_cause is not None else None),
+                payload=history_payload,
+            )
+            next_event_sequence += 1
+        if run.history_contract_version == 1:
+            max_history_sequence = run.events.filter(
+                simulation_time=run.simulation_time,
+            ).aggregate(value=Max("sequence"))["value"] or 0
+            run.history_coverage_from = run.history_coverage_from or run.simulation_time
+            run.history_coverage_through = run.simulation_time
+            run.history_coverage_through_sequence = max_history_sequence
         run.revision += 1
         run.status = Run.Status.RUNNING
-        run.save(update_fields=["revision", "status"])
+        updates = ["revision", "status"]
+        if run.history_contract_version == 1:
+            updates.extend(["history_coverage_from", "history_coverage_through",
+                            "history_coverage_through_sequence"])
+        run.save(update_fields=updates)
         if reception_queue_changed:
             reception_retry_codes = _ensure_front_reception_service_task(
                 run, Location.objects.get(run=run, code="reception"),
@@ -5951,16 +6091,23 @@ def advance_run(run):
             item["activity_id"]: item["time"] for item in result.get("events", [])
             if item.get("kind") in (ActivityEventName.COMPLETED.value,
                                      ActivityEventName.INTERRUPTED.value,
-                                     ActivityEventName.FAILED.value)
+                                     ActivityEventName.FAILED.value,
+                                     ActivityEventName.CANCELLED.value)
             and item.get("activity_id") is not None and item.get("time") is not None
         }
         activities = {item.id: item for item in current_run.activities.filter(pk__in=snapshot_activities)
                       .select_related("causal_decision", "target", "staff_task", "reception_inquiry")}
+        activity_states_before_advance = {
+            activity_id: {"status": activity.status, "stage": activity.stage,
+                          "wait_reason": activity.wait_reason}
+            for activity_id, activity in activities.items()
+        }
         for activity_id, item in snapshot_activities.items():
             activity = activities[activity_id]
             activity.status = item["status"]
             activity.stage = item["stage"]
             activity.route_index = item["route_index"]
+            activity.departure_recorded_route_index = item.get("departure_recorded_route_index")
             activity.remaining_seconds = item["remaining_seconds"]
             activity.resource_requested_at = item.get("resource_requested_at")
             activity.wait_reason = item.get("wait_reason", "")
@@ -5977,7 +6124,8 @@ def advance_run(run):
                 activity.open_token = None
         Activity.objects.bulk_update(
             activities.values(),
-            ["status", "stage", "route_index", "resource_requested_at", "wait_reason", "remaining_seconds",
+            ["status", "stage", "route_index", "departure_recorded_route_index",
+             "resource_requested_at", "wait_reason", "remaining_seconds",
              "due_at", "completed_at", "interrupted_at", "open_token"],
         )
         update_fields = ["simulation_time", "revision"]
@@ -6082,13 +6230,53 @@ def advance_run(run):
                 eligible_codes = _eligible_staff_codes(current_run, definition)
                 affected.update(eligible_codes)
                 independently_affected.update(eligible_codes)
-            activity = activities.get(item.get("activity_id"))
+            activity_key = item.get("activity_id")
+            activity = activities.get(activity_key)
+            if activity is None and activity_key is not None:
+                try:
+                    activity = activities.get(int(activity_key))
+                except (TypeError, ValueError):
+                    activity = None
             location = locations_by_code.get(item.get("location_id"))
+            event_person = people_by_code.get(item.get("person_id"))
+            typed_person_event = item["kind"] in {
+                PersonHistoryEventName.INITIALIZED.value,
+                PersonHistoryEventName.DEPARTED.value,
+                PersonHistoryEventName.ARRIVED.value,
+                ActivityEventName.STARTED.value,
+                ActivityEventName.RESUMED.value,
+                ActivityEventName.STATE_CHANGED.value,
+            }
+            typed_activity_event = item["kind"] in {
+                ActivityEventName.STARTED.value,
+                ActivityEventName.RESUMED.value,
+                ActivityEventName.STATE_CHANGED.value,
+                ActivityEventName.COMPLETED.value,
+                ActivityEventName.INTERRUPTED.value,
+                ActivityEventName.FAILED.value,
+                ActivityEventName.CANCELLED.value,
+            }
+            if typed_person_event and event_person is None:
+                raise DecisionError(
+                    "history_event_missing_person",
+                    "A typed person history event must reference its run person",
+                )
+            if (typed_activity_event
+                    and (activity is None or event_person is None
+                         or activity.run_id != current_run.pk
+                         or activity.person_id != event_person.pk)):
+                raise DecisionError(
+                    "history_event_activity_identity_mismatch",
+                    "A typed activity event must identify its persisted owner and activity",
+                )
             actor_codes = item.get("actor_ids") or ([person.code] if person else [])
             if item["kind"] == MealServiceEventName.ORDER_READY.value:
                 actor_codes = sorted({item.get("person_id"), item.get("cook_person_id")} - {None})
+            primary_sequence = next_event_sequence
             event_rows.append(WorldEvent(
                 run=current_run, sequence=next_event_sequence, simulation_time=item["time"], kind=item["kind"],
+                person=event_person if typed_person_event or activity is not None else None,
+                activity_pk=activity.pk if activity is not None else None,
                 actors=actor_codes, location=location,
                 causal_event_sequence=item.get("causal_event_sequence"),
                          causal_decision_id=(item.get("causal_decision_id") or item.get("offer_decision_id")
@@ -6098,6 +6286,28 @@ def advance_run(run):
                                         "causal_event_sequence", "offer_decision_id", "notice_result",
                                         "notice_read_result")},
             ))
+            if (item["kind"] == StaffWorkEventName.COMPLETED.value
+                    and activity is not None
+                    and activity.status == Activity.Status.COMPLETE):
+                before_activity = activity_states_before_advance.get(activity.pk, {})
+                event_rows.append(WorldEvent(
+                    run=current_run, person=activity.person, activity_pk=activity.pk,
+                    sequence=primary_sequence + 1, simulation_time=item["time"],
+                    kind=ActivityEventName.COMPLETED.value, actors=[activity.person.code],
+                    location=location, causal_event_sequence=primary_sequence,
+                    causal_decision_id=(item.get("causal_decision_id")
+                                        or (activity.causal_decision_id if activity else None)),
+                    payload={"activity_id": activity.pk,
+                             "from_status": before_activity.get("status", Activity.Status.RUNNING),
+                             "to_status": Activity.Status.COMPLETE,
+                             "from_stage": before_activity.get("stage", activity.stage),
+                             "to_stage": activity.stage,
+                             "from_wait_reason": before_activity.get("wait_reason", ""),
+                             "to_wait_reason": activity.wait_reason,
+                             "activity_code": activity.activity_code,
+                             "activity_kind": activity.kind},
+                ))
+                next_event_sequence += 1
             if item["kind"] == StaffWorkEventName.AVAILABLE.value:
                 available_event_sequences[item["task_id"]] = next_event_sequence
             elif item["kind"] == StaffAccommodationEventName.ROOM_EXPIRED.value:
@@ -6295,6 +6505,7 @@ def advance_run(run):
         if result.get("observation_window_ended"):
             current_run.status = Run.Status.PAUSED
             current_run.save(update_fields=["status"])
+            _advance_person_history_watermark(current_run)
             persisted_engine_event_count = sum(not item.get("_skip_persist") for item in result["events"])
             return {"simulation_time": result["simulation_time"],
                     "event_count": persisted_engine_event_count,
@@ -6598,16 +6809,42 @@ def advance_run(run):
             if request.service_task_id:
                 timed_out_task = tasks.get(request.service_task.code)
                 if timed_out_task is not None:
-                    travelling_activity = Activity.objects.select_for_update().filter(
+                    travelling_activity = Activity.objects.select_for_update().select_related(
+                        "person", "person__location",
+                    ).filter(
                         run=current_run, staff_task=timed_out_task,
                         status__in=OPEN_ACTIVITY_STATUSES,
                     ).order_by("-created_sequence").first()
                     if travelling_activity is not None:
+                        prior_status = travelling_activity.status
+                        prior_stage = travelling_activity.stage
+                        prior_wait_reason = travelling_activity.wait_reason
                         travelling_activity.status = Activity.Status.CANCELLED
                         travelling_activity.remaining_seconds = 0
                         travelling_activity.open_token = None
                         travelling_activity.save(update_fields=["status", "remaining_seconds",
                                                                 "open_token"])
+                        history_sequence = (current_run.events.aggregate(
+                            value=Max("sequence"))["value"] or 0) + 1
+                        WorldEvent.objects.create(
+                            run=current_run, person=travelling_activity.person,
+                            activity_pk=travelling_activity.pk, sequence=history_sequence,
+                            simulation_time=item["time"],
+                            kind=ActivityEventName.CANCELLED.value,
+                            actors=[travelling_activity.person.code],
+                            location=travelling_activity.person.location,
+                            causal_event_sequence=timeout_event.sequence,
+                            payload={"activity_id": travelling_activity.pk,
+                                     "from_status": prior_status,
+                                     "to_status": Activity.Status.CANCELLED,
+                                     "from_stage": prior_stage,
+                                     "to_stage": travelling_activity.stage,
+                                     "from_wait_reason": prior_wait_reason,
+                                     "to_wait_reason": travelling_activity.wait_reason,
+                                     "activity_code": travelling_activity.activity_code,
+                                     "activity_kind": travelling_activity.kind,
+                                     "reason_code": "reception_service_deadline"},
+                        )
                     timed_out_task.status = StaffTask.Status.EXPIRED
                     timed_out_task.owner = None
                     timed_out_task.offered_by = None
@@ -7130,6 +7367,22 @@ def advance_run(run):
                 deadline_event = deadline_events.get(visit.code)
                 if deadline_event is None:
                     raise ValueError("A room-visit deadline must have its persisted source event")
+                history_sequence = (current_run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
+                WorldEvent.objects.create(
+                    run=current_run, person=visit.requester, activity_pk=visit.activity.pk,
+                    sequence=history_sequence, simulation_time=current_run.simulation_time,
+                    kind=ActivityEventName.INTERRUPTED.value,
+                    actors=[visit.requester.code], location=visit.requester.location,
+                    causal_event_sequence=deadline_event.sequence,
+                    payload={"activity_id": visit.activity.pk,
+                             "from_status": Activity.Status.WAITING_ACCESS,
+                             "to_status": Activity.Status.INTERRUPTED,
+                             "from_stage": visit.activity.stage, "to_stage": visit.activity.stage,
+                             "from_wait_reason": visit.activity.wait_reason,
+                             "to_wait_reason": visit.activity.wait_reason,
+                             "activity_code": visit.activity.activity_code,
+                             "activity_kind": visit.activity.kind},
+                )
                 _record_room_visit_experience(
                     event=deadline_event, owner=visit.requester, visit=visit,
                     predicate=EvidencePredicate.ROOM_VISIT_RESULT,
@@ -7192,6 +7445,7 @@ def advance_run(run):
                                         })
         # Empty output at this boundary is not proof that the engine has no future work.
         # advance_run marks completion only from advance_to_next_boundary's explicit signal.
+        _advance_person_history_watermark(current_run)
     persisted_engine_event_count = sum(not item.get("_skip_persist") for item in result["events"])
     return {"simulation_time": result["simulation_time"], "event_count": persisted_engine_event_count,
             "new_decisions": new_boundary.decisions.count() if new_boundary else 0,

@@ -21,6 +21,24 @@ from world.services import _apply_boundary, _ensure_meal_work, advance_run, free
 from world.test_staff_fixtures import add_kitchen_work_fixture
 
 
+def _set_fixture_time(run, simulation_time):
+    """Keep backdated pre-start fixtures from claiming covered history."""
+    update_fields = ["simulation_time"]
+    if (run.history_contract_version is not None
+            and run.history_coverage_from is not None
+            and simulation_time < run.history_coverage_from):
+        run.history_contract_version = None
+        run.history_coverage_from = None
+        run.history_coverage_through = None
+        run.history_coverage_through_sequence = None
+        update_fields.extend([
+            "history_contract_version", "history_coverage_from",
+            "history_coverage_through", "history_coverage_through_sequence",
+        ])
+    run.simulation_time = simulation_time
+    run.save(update_fields=update_fields)
+
+
 def httpx_transport(handler):
     def send(request):
         status, payload = handler(str(request.url), json.loads(request.content), request.headers, 30)
@@ -69,8 +87,7 @@ class StaffTaskOfferConstraintTests(TestCase):
 class StaffTaskOfferPacketTests(TestCase):
     def setUp(self):
         self.run = create_storm_hotel_run(person_count=20, seed=20261211, provider="scripted")
-        self.run.simulation_time = 17 * 3_600
-        self.run.save(update_fields=["simulation_time"])
+        _set_fixture_time(self.run, 17 * 3_600)
         add_kitchen_work_fixture(self.run)
         self.run.staff_tasks.filter(status=StaffTask.Status.AVAILABLE).update(
             available_at=self.run.simulation_time,
@@ -105,8 +122,7 @@ class StaffTaskOfferPacketTests(TestCase):
                 for _ in range(2)]
         packets = []
         for index, run in enumerate(runs):
-            run.simulation_time = 17 * 3_600
-            run.save(update_fields=["simulation_time"])
+            _set_fixture_time(run, 17 * 3_600)
             add_kitchen_work_fixture(run)
             run.staff_tasks.filter(status=StaffTask.Status.AVAILABLE).update(
                 available_at=run.simulation_time,
@@ -144,8 +160,7 @@ class StaffTaskOfferPacketTests(TestCase):
 
     def test_manager_packet_only_names_reports_eligible_for_offered_room_tasks(self):
         run = create_storm_hotel_run(person_count=100, seed=20261219, provider="scripted")
-        run.simulation_time = 17 * 3_600
-        run.save(update_fields=["simulation_time"])
+        _set_fixture_time(run, 17 * 3_600)
         manager = run.people.get(code="staff-manager")
         manager.hunger = 0.9
         manager.save(update_fields=["hunger"])
@@ -290,8 +305,7 @@ class StaffTaskOfferPacketTests(TestCase):
 
     def test_supervisor_accepted_meal_task_claims_fifo_orders_for_the_selected_cook(self):
         run = create_storm_hotel_run(person_count=20, seed=20261212, provider="scripted")
-        run.simulation_time = 17 * 3_600
-        run.save(update_fields=["simulation_time"])
+        _set_fixture_time(run, 17 * 3_600)
         guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
         restaurant = run.locations.get(code="restaurant")
         guest.location = restaurant
@@ -352,8 +366,7 @@ class StaffTaskOfferPacketTests(TestCase):
 
     def test_offered_meal_task_without_remaining_demand_expires_and_releases_offer(self):
         run = create_storm_hotel_run(person_count=20, seed=202612121, provider="scripted")
-        run.simulation_time = 17 * 3_600
-        run.save(update_fields=["simulation_time"])
+        _set_fixture_time(run, 17 * 3_600)
         guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
         restaurant = run.locations.get(code="restaurant")
         guest.location = restaurant
@@ -648,8 +661,7 @@ class StaffTaskOfferPacketTests(TestCase):
         self.assertNotEqual(repeated_decision.packet, changed_decision.packet)
 
     def test_offer_acceptance_frozen_before_shift_end_conflicts_after_shift_ends(self):
-        self.run.simulation_time = 18 * 3_600 - 1
-        self.run.save(update_fields=["simulation_time"])
+        _set_fixture_time(self.run, 18 * 3_600 - 1)
         chef = self.run.people.get(code="staff-head-chef")
         cook = self.run.people.get(code="staff-cook-1")
         task = self.run.staff_tasks.get(code="kitchen_preparation:001")
@@ -679,8 +691,7 @@ class StaffTaskOfferPacketTests(TestCase):
         decision.packet = frozen_packet
         decision.save(update_fields=["packet"])
         self._answer(decision, accept)
-        self.run.simulation_time = 18 * 3_600
-        self.run.save(update_fields=["simulation_time"])
+        _set_fixture_time(self.run, 18 * 3_600)
 
         _apply_boundary(boundary.pk)
 

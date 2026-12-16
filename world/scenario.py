@@ -13,7 +13,7 @@ from faker import Faker
 from world.bootstrap import EVENT as BOOTSTRAP_EVENT, simulate_bootstrap_day
 from world.codex import (ActivityName, DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
                          DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
-                         ScenarioEventName,
+                         ScenarioEventName, PersonHistoryEventName,
                          StaffDutyStateName, StaffJobName, StaffScheduleName,
                          PartyMealEventName,
                          TraitName,
@@ -267,6 +267,8 @@ def _event(run, spec, sequence_by_key, locations):
             payload[sequence_name] = [sequence_by_key[event_key] for event_key in event_keys]
     return WorldEvent(
         run=run,
+        person=spec.get("person"),
+        activity_pk=spec.get("activity_pk"),
         sequence=sequence_by_key[spec["key"]],
         simulation_time=spec["time"],
         kind=spec["kind"],
@@ -860,10 +862,26 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                         "kind": "simulation_started", "actors": [], "location": None,
                         "payload": {"clock": "18:00:00", "storm_shelter": True,
                                     "bootstrap_ruleset": BOOTSTRAP_RULESET_ID}})
+    for person in people_by_code.values():
+        event_specs.append({
+            "key": f"person-state-init:{person.code}", "time": START_TIME, "priority": 8,
+            "kind": PersonHistoryEventName.INITIALIZED.value, "actors": [person.code],
+            "location": person.location.code, "person": person,
+            "payload": {"activity_state": "none"},
+        })
 
     event_specs = _ordered_event_specs(event_specs)
     sequence_by_key = {item["key"]: sequence for sequence, item in enumerate(event_specs, start=1)}
     WorldEvent.objects.bulk_create([_event(run, item, sequence_by_key, locations) for item in event_specs])
+    coverage_sequence = max(
+        item.sequence for item in run.events.filter(simulation_time=START_TIME)
+    )
+    run.history_contract_version = 1
+    run.history_coverage_from = START_TIME
+    run.history_coverage_through = START_TIME
+    run.history_coverage_through_sequence = coverage_sequence
+    run.save(update_fields=["history_contract_version", "history_coverage_from",
+                            "history_coverage_through", "history_coverage_through_sequence"])
     persisted_events = {event.sequence: event for event in run.events.all()}
     event_by_key = {key: persisted_events[sequence] for key, sequence in sequence_by_key.items()}
     StaffTask.objects.bulk_create([

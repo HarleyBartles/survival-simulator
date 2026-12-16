@@ -28,6 +28,7 @@ from world.models import (Activity, AdvanceProviderWork, Boundary, DecisionReque
                           StaffTask, WorldEvent)
 from world.knowledge import EvidenceKind, EvidencePredicate
 from world.decision import DecisionError
+from world.services import _snapshot
 from world.services import (_apply_boundary, _current_evidence_for_people, _knowledge_for_people,
                             _notice_interpretations_for_people,
                             _prepare_completed_notice_generation,
@@ -238,6 +239,26 @@ class NoticeInterpretationProjectionTests(TestCase):
 
 
 class HotelRunApiTests(TestCase):
+    def test_new_run_persists_one_personal_live_start_baseline_with_coverage_cursor(self):
+        run = create_storm_hotel_run(person_count=12, seed=2205, provider="scripted")
+
+        self.assertEqual(run.history_contract_version, 1)
+        self.assertEqual(run.history_coverage_from, run.simulation_time)
+        self.assertEqual(run.history_coverage_through, run.simulation_time)
+        baselines = list(run.events.filter(kind="person_state_initialized").select_related(
+            "person", "location",
+        ).order_by("person__code"))
+        self.assertEqual(len(baselines), run.people.count())
+        self.assertEqual({event.person_id for event in baselines},
+                         set(run.people.values_list("id", flat=True)))
+        self.assertTrue(all(event.simulation_time == run.history_coverage_from
+                            and event.payload == {"activity_state": "none"}
+                            and event.location_id == event.person.location_id
+                            for event in baselines))
+        self.assertEqual(run.history_coverage_through_sequence,
+                         run.events.filter(simulation_time=run.history_coverage_through)
+                         .order_by("-sequence").values_list("sequence", flat=True).first())
+
     def test_ratio_scenario_creates_and_reloads_125_person_party_room_snapshot(self):
         response = self.client.post(
             reverse("run-list"),
@@ -2535,7 +2556,12 @@ class HotelRunApiTests(TestCase):
             route_index=0, stage="travel", created_sequence=1, started_at=run.simulation_time,
             due_at=run.simulation_time + route[0]["seconds"], duration_seconds=1200,
             remaining_seconds=route[0]["seconds"], open_token=person.code,
+            departure_recorded_route_index=0,
         )
+
+        saved_snapshot = _snapshot(run)
+        saved_activity, = [item for item in saved_snapshot["activities"] if item["person_id"] == person.code]
+        self.assertEqual(saved_activity["departure_recorded_route_index"], 0)
 
         detail = self.client.get(reverse("run-detail", args=[run.id])).json()
         projected = next(item for item in detail["people"] if item["id"] == person.code)
@@ -2588,6 +2614,15 @@ class HotelRunApiTests(TestCase):
                                     content_type="application/json")
         self.assertEqual(resolved.status_code, 200)
         self.assertGreater(resolved.json()["activities_started"], 0)
+        run = Run.objects.get(pk=run_id)
+        started = list(run.events.filter(kind=ActivityEventName.STARTED.value).order_by("activity_pk"))
+        self.assertEqual(len(started), resolved.json()["activities_started"])
+        self.assertTrue(all(event.person_id == Activity.objects.get(pk=event.activity_pk).person_id
+                            and event.payload["activity_code"]
+                            == Activity.objects.get(pk=event.activity_pk).activity_code
+                            for event in started))
+        self.assertGreaterEqual(run.history_coverage_through_sequence,
+                                max(event.sequence for event in started))
         detail = self.client.get(reverse("run-detail", args=[run_id])).json()
         self.assertTrue(any(person["intention_label"] for person in detail["people"]))
         codex = self.client.get(reverse("codex")).json()

@@ -7,6 +7,7 @@ import simpy
 
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityEventName, ActivityName, ActivityFailureReason,
+                         PersonHistoryEventName,
                          ActivityKindName, ReceptionServiceEventName,
                          ActivityInterruptionReasonName, ActivityStageName,
                          ActivityStatusName, ActivityWaitReasonName, MealRequestStatusName,
@@ -197,6 +198,76 @@ def advance_to_next_boundary(snapshot):
     meal_preparations = state.setdefault("meal_preparations", [])
     state["events"] = []
 
+    def record_activity_change(activity, *, status=None, stage=None, wait_reason=None):
+        old_status = activity.get("status")
+        old_stage = activity.get("stage")
+        old_wait_reason = activity.get("wait_reason", "")
+        if status is not None:
+            activity["status"] = status
+        if stage is not None:
+            activity["stage"] = stage
+        if wait_reason is not None:
+            activity["wait_reason"] = wait_reason
+        new_status = activity.get("status")
+        new_stage = activity.get("stage")
+        new_wait_reason = activity.get("wait_reason", "")
+        if (old_status, old_stage, old_wait_reason) == (new_status, new_stage, new_wait_reason):
+            return
+        # Terminal states have their own typed events below, with outcome-specific
+        # fields. Avoid emitting a second generic transition for the same change.
+        if new_status in {
+                ActivityStatusName.COMPLETE.value,
+                ActivityStatusName.FAILED.value,
+                ActivityStatusName.CANCELLED.value,
+        }:
+            return
+        person = people.get(activity.get("person_id"))
+        transition_kind = (
+            ActivityEventName.RESUMED.value
+            if old_status != ActivityStatusName.RUNNING.value
+            and new_status == ActivityStatusName.RUNNING.value
+            else ActivityEventName.STATE_CHANGED.value
+        )
+        state["events"].append({
+            "kind": transition_kind,
+            "time": env.now,
+            "person_id": person["id"] if person else activity.get("person_id"),
+            "activity_id": activity.get("id"),
+            "from_status": old_status,
+            "to_status": new_status,
+            "from_stage": old_stage,
+            "to_stage": new_stage,
+            "from_wait_reason": old_wait_reason,
+            "to_wait_reason": new_wait_reason,
+            "activity_kind": activity.get("kind"),
+            "activity_code": activity.get("activity_code"),
+            "location_id": person.get("location_id") if person else None,
+        })
+
+    def set_person_location(person, destination, activity, *, departure_recorded=False):
+        origin = person.get("location_id")
+        if origin == destination:
+            return
+        if not departure_recorded:
+            state["events"].append({
+                "kind": PersonHistoryEventName.DEPARTED.value,
+                "time": env.now,
+                "person_id": person["id"],
+                "activity_id": activity.get("id"),
+                "location_id": origin,
+                "from_location_code": origin,
+                "to_location_code": destination,
+                "route_index": activity.get("route_index", 0),
+            })
+        person["location_id"] = destination
+        state["events"].append({
+            "kind": PersonHistoryEventName.ARRIVED.value,
+            "time": env.now,
+            "person_id": person["id"],
+            "activity_id": activity.get("id"),
+            "location_id": destination,
+        })
+
     def inject_scenario_event(event_spec):
         yield env.timeout(max(0, event_spec["time"] - now))
         state["events"].append({
@@ -297,7 +368,7 @@ def advance_to_next_boundary(snapshot):
             location = candidate["location"]
             occupants = personal_room_occupants[location["id"]]
             if len(occupants) >= location["occupant_capacity"]:
-                activity["status"] = ActivityStatusName.FAILED.value
+                record_activity_change(activity, status=ActivityStatusName.FAILED.value)
                 activity["remaining_seconds"] = 0
                 activity["resource_requested_at"] = None
                 activity["open_token"] = None
@@ -368,16 +439,32 @@ def advance_to_next_boundary(snapshot):
                 if current_location is not None:
                     personal_room_occupants[current_location["id"]].discard(person["id"])
                 segment = route[activity["route_index"]]
-                if {segment.get("from"), segment.get("to")} == {"corridor-f0", "restaurant"}:
+                segment_origin = segment.get("from") or segment.get("origin") or person.get("location_id")
+                segment_destination = segment.get("to") or segment.get("destination")
+                if not segment_destination:
+                    raise ValueError("A persisted route leg must identify its destination")
+                if activity.get("departure_recorded_route_index") != activity["route_index"]:
+                    state["events"].append({
+                        "kind": PersonHistoryEventName.DEPARTED.value,
+                        "time": env.now,
+                        "person_id": person["id"],
+                        "activity_id": activity["id"],
+                        "location_id": person.get("location_id"),
+                        "from_location_code": segment_origin,
+                        "to_location_code": segment_destination,
+                        "route_index": activity["route_index"],
+                    })
+                    activity["departure_recorded_route_index"] = activity["route_index"]
+                if {segment_origin, segment_destination} == {"corridor-f0", "restaurant"}:
                     state["events"].append({
                         "kind": NoticeEventName.PASSAGE_ATTEMPTED.value,
                         "time": env.now, "person_id": person["id"],
                         "activity_id": str(activity["id"]),
                         "route_index": activity["route_index"],
-                        "from_location_code": segment["from"],
-                        "to_location_code": segment["to"],
+                        "from_location_code": segment_origin,
+                        "to_location_code": segment_destination,
                         "attempt_key": (f"{activity['id']}:{activity['route_index']}"
-                                        f":{segment['from']}:{segment['to']}"),
+                                        f":{segment_origin}:{segment_destination}"),
                     })
                 remaining = activity.get("remaining_seconds")
                 duration = (remaining if remaining is not None and (remaining > 0 or process_current_deadlines)
@@ -386,15 +473,15 @@ def advance_to_next_boundary(snapshot):
                 activity["_stage_started_at"] = env.now
                 activity["_stage_due_at"] = env.now + duration
                 yield env.timeout(duration)
-                destination = locations.get(segment["to"])
-                if (not staff_task and segment["to"] == activity["target_location_id"]
+                destination = locations.get(segment_destination)
+                if (not staff_task and segment_destination == activity["target_location_id"]
                         and destination is not None
                         and destination.get("sleeping_capacity") is not None
                         and not personal_room_use_allowed(
                             role=person["role"], party_code=person.get("party_code"),
                             location=destination,
                             personal_room_code=person.get("personal_room_code"))):
-                    activity["status"] = ActivityStatusName.FAILED.value
+                    record_activity_change(activity, status=ActivityStatusName.FAILED.value)
                     activity["remaining_seconds"] = 0
                     activity["resource_requested_at"] = None
                     activity["open_token"] = None
@@ -402,7 +489,7 @@ def advance_to_next_boundary(snapshot):
                         "kind": ActivityEventName.FAILED.value, "time": env.now,
                         "person_id": person["id"], "activity_id": activity["id"],
                         "activity_code": activity["activity_code"],
-                        "location_id": segment["to"],
+                        "location_id": segment_destination,
                         "reason_code": ActivityFailureReason.ROOM_ASSIGNMENT_CHANGED.value,
                     })
                     return
@@ -410,14 +497,14 @@ def advance_to_next_boundary(snapshot):
                         and destination is not None
                         and destination.get("sleeping_capacity") is not None
                         and activity["activity_code"] != ActivityName.SLEEP.value):
-                    activity["status"] = ActivityStatusName.FAILED.value
+                    record_activity_change(activity, status=ActivityStatusName.FAILED.value)
                     activity["remaining_seconds"] = 0
                     activity["open_token"] = None
                     state["events"].append({
                         "kind": ActivityEventName.FAILED.value, "time": env.now,
                         "person_id": person["id"], "activity_id": activity["id"],
                         "activity_code": activity["activity_code"],
-                        "location_id": segment["to"],
+                        "location_id": segment_destination,
                         "reason_code": ActivityFailureReason.ROOM_ASSIGNMENT_CHANGED.value,
                     })
                     return
@@ -428,20 +515,17 @@ def advance_to_next_boundary(snapshot):
                     admitted = yield from queue_bedroom_admission(person, activity, destination)
                     if not admitted:
                         return
-                person["location_id"] = segment["to"]
+                set_person_location(person, segment_destination, activity, departure_recorded=True)
                 person["room_entry_activity_kind"] = (
                     activity.get("kind") if destination is not None
                     and destination.get("sleeping_capacity") is not None else None
                 )
                 activity["route_index"] += 1
                 activity["remaining_seconds"] = 0
-                state["events"].append({"kind": "person_arrived", "time": env.now,
-                                        "person_id": person["id"], "location_id": segment["to"],
-                                        "activity_id": activity["id"]})
                 if activity["route_index"] < len(route):
                     activity["remaining_seconds"] = route[activity["route_index"]]["seconds"]
                 else:
-                    activity["stage"] = (ActivityStageName.ACCESS_CHECK.value
+                    record_activity_change(activity, stage=(ActivityStageName.ACCESS_CHECK.value)
                                           if (staff_task
                                               and staff_task["template_code"]
                                               == StaffWorkName.GUEST_ROOM_CLEANING.value
@@ -450,8 +534,8 @@ def advance_to_next_boundary(snapshot):
 
 
             if activity.get("kind") == ActivityKindName.RECEPTION_INQUIRY.value:
-                activity["status"] = ActivityStatusName.COMPLETE.value
-                activity["stage"] = ActivityStageName.SERVICE.value
+                record_activity_change(activity, status=ActivityStatusName.COMPLETE.value)
+                record_activity_change(activity, stage=ActivityStageName.SERVICE.value)
                 activity["remaining_seconds"] = 0
                 activity["open_token"] = None
                 state["events"].append({
@@ -466,7 +550,7 @@ def advance_to_next_boundary(snapshot):
 
             if (staff_task and staff_task["template_code"] == StaffWorkName.GUEST_ROOM_CLEANING.value
                     and activity["stage"] == ActivityStageName.ACCESS_CHECK.value):
-                activity["status"] = ActivityStatusName.WAITING_ACCESS.value
+                record_activity_change(activity, status=ActivityStatusName.WAITING_ACCESS.value)
                 activity["remaining_seconds"] = activity["duration_seconds"]
                 state["events"].append({
                     "kind": RoomVisitEventName.ARRIVED.value, "time": env.now,
@@ -478,15 +562,34 @@ def advance_to_next_boundary(snapshot):
             if (staff_task and staff_task["template_code"] == StaffWorkName.RECEPTION_SERVICE.value
                     and staff_task.get("reception_request_deadline_at") is not None
                     and staff_task["reception_request_deadline_at"] <= env.now):
-                activity["status"] = ActivityStatusName.CANCELLED.value
+                from_status = activity["status"]
+                record_activity_change(activity, status=ActivityStatusName.CANCELLED.value)
                 activity["remaining_seconds"] = 0
                 activity["open_token"] = None
                 staff_task["status"] = StaffWorkStatusName.EXPIRED.value
                 staff_task["owner_person_id"] = None
+                state["events"].append({
+                    "kind": ActivityEventName.CANCELLED.value,
+                    "time": env.now,
+                    "person_id": person["id"],
+                    "activity_id": activity["id"],
+                    "activity_code": activity["activity_code"],
+                    "activity_kind": activity["kind"],
+                    "request_id": staff_task.get("reception_request_id"),
+                    "deadline_at": staff_task["reception_request_deadline_at"],
+                    "from_status": from_status,
+                    "to_status": ActivityStatusName.CANCELLED.value,
+                    "from_stage": activity["stage"],
+                    "to_stage": activity["stage"],
+                    "from_wait_reason": activity.get("wait_reason", ""),
+                    "to_wait_reason": activity.get("wait_reason", ""),
+                    "reason_code": "reception_service_deadline",
+                    "location_id": person["location_id"],
+                })
                 return
 
             if not staff_task and activity["activity_code"] not in target.get("activities", []):
-                activity["status"] = ActivityStatusName.FAILED.value
+                record_activity_change(activity, status=ActivityStatusName.FAILED.value)
                 activity["remaining_seconds"] = 0
                 activity["resource_requested_at"] = None
                 state["events"].append({
@@ -505,10 +608,10 @@ def advance_to_next_boundary(snapshot):
                     and person.get("role") == "guest"
                     and activity["target_location_id"] == "restaurant"
                     and outage_at is not None and env.now >= outage_at):
-                activity["status"] = ActivityStatusName.FAILED.value
+                record_activity_change(activity, status=ActivityStatusName.FAILED.value)
                 activity["remaining_seconds"] = 0
                 activity["resource_requested_at"] = None
-                activity["wait_reason"] = ""
+                record_activity_change(activity, wait_reason="")
                 state["events"].append({
                     "kind": ActivityEventName.FAILED.value, "time": env.now,
                     "person_id": person["id"], "activity_id": activity["id"],
@@ -519,10 +622,10 @@ def advance_to_next_boundary(snapshot):
                 return
             if meal_request is None and activity["id"] in meal_window_closes:
                 if env.now >= meal_window_closes[activity["id"]]:
-                    activity["status"] = ActivityStatusName.FAILED.value
+                    record_activity_change(activity, status=ActivityStatusName.FAILED.value)
                     activity["remaining_seconds"] = 0
                     activity["resource_requested_at"] = None
-                    activity["wait_reason"] = ""
+                    record_activity_change(activity, wait_reason="")
                     state["events"].append({
                         "kind": ActivityEventName.FAILED.value, "time": env.now,
                         "person_id": person["id"], "activity_id": activity["id"],
@@ -555,8 +658,8 @@ def advance_to_next_boundary(snapshot):
                     people_ahead = len(restaurant_allocator.queue)
                     request = restaurant_allocator.request(activity)
                     if not request.triggered:
-                        activity["status"] = ActivityStatusName.WAITING_RESOURCE.value
-                        activity["wait_reason"] = ActivityWaitReasonName.SEATING.value
+                        record_activity_change(activity, status=ActivityStatusName.WAITING_RESOURCE.value)
+                        record_activity_change(activity, wait_reason=ActivityWaitReasonName.SEATING.value)
                         if newly_queued_for_seat:
                             activity["_seat_queue_observation"] = {"people_ahead": people_ahead}
                         patience_deadline = (activity["resource_requested_at"] + meal_seat_wait_seconds(
@@ -569,10 +672,10 @@ def advance_to_next_boundary(snapshot):
                                 restaurant_allocator.cancel(request)
                                 request = None
                                 requested_at = activity["resource_requested_at"]
-                                activity["status"] = ActivityStatusName.INTERRUPTED.value
+                                record_activity_change(activity, status=ActivityStatusName.INTERRUPTED.value)
                                 activity["interrupted_at"] = env.now
                                 activity["resource_requested_at"] = None
-                                activity["wait_reason"] = ""
+                                record_activity_change(activity, wait_reason="")
                                 activity["remaining_seconds"] = activity["duration_seconds"]
                                 state["events"].append(_seat_wait_expired_event(
                                     person, activity, requested_at, patience_deadline, env.now))
@@ -592,9 +695,9 @@ def advance_to_next_boundary(snapshot):
                     request = (resource.get(lambda item: item["seat_capacity"] >= 1)
                                if table_store else resource.request())
                     if not request.triggered:
-                        activity["status"] = ActivityStatusName.WAITING_RESOURCE.value
+                        record_activity_change(activity, status=ActivityStatusName.WAITING_RESOURCE.value)
                         if activity["activity_code"] == ActivityName.EAT.value:
-                            activity["wait_reason"] = ActivityWaitReasonName.SEATING.value
+                            record_activity_change(activity, wait_reason=ActivityWaitReasonName.SEATING.value)
                             if newly_queued_for_seat:
                                 activity["_seat_queue_observation"] = {"people_ahead": people_ahead}
                             patience_deadline = (activity["resource_requested_at"] + meal_seat_wait_seconds(
@@ -606,10 +709,10 @@ def advance_to_next_boundary(snapshot):
                                     requested_at = activity["resource_requested_at"]
                                     request.cancel()
                                     request = None
-                                    activity["status"] = ActivityStatusName.INTERRUPTED.value
+                                    record_activity_change(activity, status=ActivityStatusName.INTERRUPTED.value)
                                     activity["interrupted_at"] = env.now
                                     activity["resource_requested_at"] = None
-                                    activity["wait_reason"] = ""
+                                    record_activity_change(activity, wait_reason="")
                                     state["events"].append(_seat_wait_expired_event(
                                         person, activity, requested_at, patience_deadline, env.now))
                                     return
@@ -626,10 +729,10 @@ def advance_to_next_boundary(snapshot):
                                     request.cancel()
                                     request = None
                                     requested_at = activity["resource_requested_at"]
-                                    activity["status"] = ActivityStatusName.INTERRUPTED.value
+                                    record_activity_change(activity, status=ActivityStatusName.INTERRUPTED.value)
                                     activity["interrupted_at"] = env.now
                                     activity["resource_requested_at"] = None
-                                    activity["wait_reason"] = ""
+                                    record_activity_change(activity, wait_reason="")
                                     activity["remaining_seconds"] = activity["duration_seconds"]
                                     state["events"].append(_seat_wait_expired_event(
                                         person, activity, requested_at, patience_deadline, env.now))
@@ -642,10 +745,10 @@ def advance_to_next_boundary(snapshot):
             if (meal_request is None and not staff_task
                     and activity["activity_code"] == ActivityName.EAT.value):
                 if env.now >= meal_window_closes[activity["id"]]:
-                    activity["status"] = ActivityStatusName.FAILED.value
+                    record_activity_change(activity, status=ActivityStatusName.FAILED.value)
                     activity["remaining_seconds"] = 0
                     activity["resource_requested_at"] = None
-                    activity["wait_reason"] = ""
+                    record_activity_change(activity, wait_reason="")
                     state["events"].append({
                         "kind": ActivityEventName.FAILED.value, "time": env.now,
                         "person_id": person["id"], "activity_id": activity["id"],
@@ -659,8 +762,8 @@ def advance_to_next_boundary(snapshot):
                     raise ValueError("an eating activity must retain its selected meal service window")
                 queue_entered_at = activity.get("resource_requested_at")
                 activity["resource_requested_at"] = env.now
-                activity["status"] = ActivityStatusName.WAITING_RESOURCE.value
-                activity["wait_reason"] = ActivityWaitReasonName.MEAL_PREPARATION.value
+                record_activity_change(activity, status=ActivityStatusName.WAITING_RESOURCE.value)
+                record_activity_change(activity, wait_reason=ActivityWaitReasonName.MEAL_PREPARATION.value)
                 activity["remaining_seconds"] = activity["duration_seconds"]
                 order_event = {
                     "kind": MealServiceEventName.ORDER_PLACED.value,
@@ -693,8 +796,8 @@ def advance_to_next_boundary(snapshot):
                 meal_ready_events[str(activity["id"])] = ready_event
 
             if meal_request is not None and meal_request["status"] != MealRequestStatusName.READY.value:
-                activity["status"] = ActivityStatusName.WAITING_RESOURCE.value
-                activity["wait_reason"] = ActivityWaitReasonName.MEAL_PREPARATION.value
+                record_activity_change(activity, status=ActivityStatusName.WAITING_RESOURCE.value)
+                record_activity_change(activity, wait_reason=ActivityWaitReasonName.MEAL_PREPARATION.value)
                 activity["remaining_seconds"] = (activity.get("remaining_seconds")
                                                   or activity["duration_seconds"])
                 ready_event = meal_ready_events.get(str(activity["id"]))
@@ -703,8 +806,8 @@ def advance_to_next_boundary(snapshot):
                 yield ready_event
                 meal_request["status"] = MealRequestStatusName.READY.value
 
-            activity["status"] = ActivityStatusName.RUNNING.value
-            activity["wait_reason"] = ""
+            record_activity_change(activity, status=ActivityStatusName.RUNNING.value)
+            record_activity_change(activity, wait_reason="")
             if (staff_task
                     and staff_task["template_code"] == StaffWorkName.KITCHEN_PREPARATION.value
                     and staff_task.get("meal_service_location_id") is not None):
@@ -748,14 +851,14 @@ def advance_to_next_boundary(snapshot):
             activity["_stage_started_at"] = env.now
             activity["_stage_due_at"] = env.now + duration
             yield env.timeout(duration)
-            activity["status"] = ActivityStatusName.COMPLETE.value
+            record_activity_change(activity, status=ActivityStatusName.COMPLETE.value)
             activity["remaining_seconds"] = 0
             activity["completed_at"] = env.now
             activity["resource_requested_at"] = None
-            activity["wait_reason"] = ""
+            record_activity_change(activity, wait_reason="")
             if meal_request is not None:
                 meal_request["activity_status"] = ActivityStatusName.COMPLETE.value
-            person["location_id"] = activity["target_location_id"]
+            set_person_location(person, activity["target_location_id"], activity)
             completed_activities.append(activity)
             if table_store and table_token is not None:
                 if meal_request is None:
@@ -825,9 +928,9 @@ def advance_to_next_boundary(snapshot):
                         })
         except simpy.Interrupt as interrupted:
             activity["resource_requested_at"] = None
-            activity["wait_reason"] = ""
+            record_activity_change(activity, wait_reason="")
             if interrupted.cause == ActivityFailureReason.MEAL_WINDOW_CLOSED.value:
-                activity["status"] = ActivityStatusName.FAILED.value
+                record_activity_change(activity, status=ActivityStatusName.FAILED.value)
                 activity["remaining_seconds"] = 0
                 state["events"].append({
                     "kind": ActivityEventName.FAILED.value, "time": env.now,
@@ -838,7 +941,7 @@ def advance_to_next_boundary(snapshot):
                 })
             elif activity["status"] == ActivityStatusName.WAITING_RESOURCE.value:
                 activity["remaining_seconds"] = activity["duration_seconds"]
-                activity["status"] = ActivityStatusName.INTERRUPTED.value
+                record_activity_change(activity, status=ActivityStatusName.INTERRUPTED.value)
                 activity["interrupted_at"] = env.now
                 state["events"].append({"kind": ActivityEventName.INTERRUPTED.value, "time": env.now,
                                         "person_id": person["id"], "activity_id": activity["id"],
@@ -846,7 +949,7 @@ def advance_to_next_boundary(snapshot):
             else:
                 due_at = activity.get("_stage_due_at", env.now)
                 activity["remaining_seconds"] = max(0, due_at - env.now)
-                activity["status"] = ActivityStatusName.INTERRUPTED.value
+                record_activity_change(activity, status=ActivityStatusName.INTERRUPTED.value)
                 activity["interrupted_at"] = env.now
                 state["events"].append({"kind": ActivityEventName.INTERRUPTED.value, "time": env.now,
                                         "person_id": person["id"], "activity_id": activity["id"],
