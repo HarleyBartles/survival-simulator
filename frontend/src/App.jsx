@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { advancePlayback, freezeEventWindow, movePlaybackCursor } from './eventPlayback.js'
 import { floorOptions, floorView } from './floorUtils.js'
+import {
+  createPlaybackRequestFence,
+  historicalPersonStateView,
+  personHistoryCode,
+  personStateAtUrl,
+  personStatePlaybackKey,
+  requestHistoricalPersonState,
+} from './personStatePlayback.js'
 import { buildRunCreationRequest, scenarioPopulationForDisplay } from './scenarioSelection.js'
 
 async function api(path, options = {}) {
@@ -197,6 +205,49 @@ function HotelMap({ run, floor, onSelectPerson, selectedId }) {
       </div>
     </>
   )
+}
+
+function PlaybackPersonState({ runId, person, event, isPlaying, locations }) {
+  const [projection, setProjection] = useState(null)
+  const requestFence = useMemo(() => createPlaybackRequestFence(), [])
+  const personCode = personHistoryCode(person)
+  const requestKey = personStatePlaybackKey(runId, personCode, event, isPlaying)
+  const requestUrl = personStateAtUrl(runId, personCode, event)
+
+  useEffect(() => {
+    return requestHistoricalPersonState({
+      requestUrl, requestKey, isPlaying, api, requestFence, onProjection: setProjection,
+    })
+  }, [event, isPlaying, requestFence, requestKey, requestUrl])
+
+  if (!event) return null
+  const currentProjection = projection?.key === requestKey ? projection : null
+  const view = currentProjection?.status === 'loaded'
+    ? historicalPersonStateView(currentProjection.value, locations) : null
+
+  return <section className="historical-person-state" aria-label="Historical person state">
+    <div className="historical-person-state-head">
+      <strong>Selected person at this event</strong>
+      <small>{formatClock(event.time)} · through sequence {event.sequence}</small>
+    </div>
+    {!personCode ? <p>Select a person to inspect their covered historical state.</p>
+              : isPlaying ? <p>Pause playback to inspect the selected person at this cursor.</p>
+                : !requestUrl ? <p role="status">The selected event has no valid history cursor.</p>
+                : currentProjection?.status === 'error' ? <p role="status">Historical state unavailable: {currentProjection.message}</p>
+                  : !currentProjection ? <p role="status">Loading covered history…</p>
+                    : !view.known ? <p role="status">Historical state unknown: {view.reason}.</p>
+                      : <div className="historical-person-state-facts" aria-live="polite">
+                        <span><small>LOCATION</small><strong>{view.location}</strong></span>
+                        <span><small>ACTIVITY</small><strong>{view.activity}</strong></span>
+                        {view.coverage && <small className="historical-person-state-coverage">
+                          Contract {view.coverage.contract_version}; covered simulation seconds {view.coverage.from}
+                          {' through '}{view.coverage.through}.
+                        </small>}
+                      </div>}
+    <p className="historical-person-state-boundary">
+      This projection uses source-linked history at the selected cursor. The map and person panel remain on current run state.
+    </p>
+  </section>
 }
 
 function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }) {
@@ -1104,6 +1155,10 @@ export default function App() {
                   {selectedPlaybackEvent.causal_decision_id
                     && <small>From decision #{selectedPlaybackEvent.causal_decision_id}</small>}
                 </div>}
+                {selectedPlaybackEvent && <PlaybackPersonState
+                  key={`${run.id}:${selectedId || 'none'}:${selectedPlaybackEvent.sequence}:${eventPlaybackActive}`}
+                  runId={run.id} person={selectedPerson} event={selectedPlaybackEvent}
+                  isPlaying={eventPlaybackActive} locations={run.locations} />}
                 {hasOlderEvents && <p className="recorded-playback-note">
                   Earlier events are outside this loaded window. Load older events, then start a new playback window to include them.
                 </p>}
