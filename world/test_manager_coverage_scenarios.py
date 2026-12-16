@@ -4,7 +4,7 @@ from django.test import SimpleTestCase, TestCase
 from unittest.mock import patch
 from django.urls import reverse
 
-from world.codex import (StaffDutyStateName, StaffScheduleName,
+from world.codex import (IntentionName, StaffDutyStateName, StaffScheduleName,
                          STAFF_JOB_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS,
                          StaffJobName, StaffScheduleEventName, next_staff_shift_start,
                          staff_duty_context)
@@ -383,12 +383,16 @@ class ManagementCoverageApiTests(TestCase):
         manager.location = run.locations.get(code="reception")
         manager.known_location_codes = ["reception"]
         manager.fatigue = 0.8
-        manager.save(update_fields=["location", "known_location_codes", "fatigue"])
+        manager.intention = IntentionName.ARRANGE_STAFF_ACCOMMODATION.value
+        manager.save(update_fields=["location", "known_location_codes", "fatigue", "intention"])
+        run.boundaries.filter(status="frozen").update(status="stale")
 
-        boundary = freeze_decisions(run, person_codes=[manager.code])
+        boundary = freeze_decisions(run, person_codes=[manager.code],
+                                    decision_phase_enabled=True)
+        manager_decision = boundary.decisions.get(person=manager)
 
         self.assertIsNotNone(boundary)
-        packet = boundary.decisions.get(person=manager).packet
+        packet = manager_decision.packet
         option = next(item for item in packet["options"]
                       if item["kind"] == "staff_accommodation_request")
         self.assertIn("each current holder", option["reason"])

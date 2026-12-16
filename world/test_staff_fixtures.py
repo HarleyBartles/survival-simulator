@@ -1,6 +1,7 @@
 """Explicit staff-task fixtures for tests of the shared task lifecycle."""
 
 from django.db.models import Max
+from unittest.mock import patch
 
 from world.codex import (ActivityKindName, ActivityName, ActivityStageName, ActivityWaitReasonName,
                          MealRequestStatusName, MealServiceEventName, MealWindowName,
@@ -9,6 +10,22 @@ from world.codex import (ActivityKindName, ActivityName, ActivityStageName, Acti
 from world.models import Activity, MealRequest, Person, StaffTask, WorldEvent
 from world.scenario import create_storm_hotel_run
 from world.services import freeze_decisions
+
+
+def freeze_legacy_decisions(*args, **kwargs):
+    """Use the v39 joint packet for tests of established domain handlers."""
+    kwargs["decision_phase_enabled"] = False
+    return freeze_decisions(*args, **kwargs)
+
+
+class LegacyJointChoiceServiceTests:
+    """Keep service-triggered follow-up packets on the explicit v39 contract."""
+
+    def setUp(self):
+        super().setUp()
+        service_patch = patch("world.services.freeze_decisions", new=freeze_legacy_decisions)
+        service_patch.start()
+        self.addCleanup(service_patch.stop)
 
 
 def add_kitchen_work_fixture(run, *, code="kitchen_preparation:001"):

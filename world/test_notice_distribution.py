@@ -5,6 +5,7 @@ from unittest.mock import patch
 from world.codex import (NoticeAudience, NoticeBoardId, NoticeDistributionMode,
                          NoticeEventName, NoticeDistributionOption,
                          NoticeReadOption, ActivityEventName, ActivityName,
+                         DecisionPhaseName, IntentionName,
                          ScenarioEventName)
 from world.communication import NoticeCompositionResult, NoticeInterpretationResult
 from world.knowledge import EvidencePredicate
@@ -42,9 +43,34 @@ class ManagerNoticeDistributionTests(TestCase):
         )
         return report
 
+    def _action_decision(self, run, person):
+        boundary = freeze_decisions(run, person_codes=[person.code],
+                                    decision_phase_enabled=True)
+        decision = boundary.decisions.get(person=person)
+        envelope = decision.packet.get("decision_envelope") or {}
+        if envelope.get("phase") == DecisionPhaseName.INTENTION.value:
+            intention = next((item for item in decision.packet["options"]
+                              if item.get("kind") == "intention"
+                              and item.get("intention_code") == IntentionName.HANDLE_NOTICE.value), None)
+            if intention is None:
+                raise AssertionError("notice work must be offered as a feasible intention")
+            decision.answer = {"option_id": intention["id"]}
+            decision.status = DecisionRequest.Status.ANSWERED
+            decision.save(update_fields=["answer", "status"])
+            _apply_boundary(boundary.pk)
+            result = advance_run(run)
+            if result.get("decision_phase") != DecisionPhaseName.ACTION.value:
+                raise AssertionError("selected notice intention must open an action decision")
+            boundary = run.boundaries.order_by("-sequence").first()
+            decision = boundary.decisions.get(person=person)
+        self.assertEqual(
+            (decision.packet.get("decision_envelope") or {}).get("phase"),
+            DecisionPhaseName.ACTION.value,
+        )
+        return boundary, decision
+
     def _choose_and_publish(self, run, manager, report, board_ids):
-        boundary = freeze_decisions(run, person_codes=[manager.code])
-        decision = boundary.decisions.get(person=manager)
+        boundary, decision = self._action_decision(run, manager)
         options = [NoticeDistributionOption.model_validate(item)
                    for item in decision.packet["options"]
                    if item.get("kind") == "notice_distribution"]
@@ -120,8 +146,7 @@ class ManagerNoticeDistributionTests(TestCase):
         if current is not None and current.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
             current.status = Boundary.Status.STALE
             current.save(update_fields=["status"])
-        boundary = freeze_decisions(run, person_codes=[guest.code])
-        guest_decision = boundary.decisions.get(person=guest)
+        boundary, guest_decision = self._action_decision(run, guest)
         read_option = next(NoticeReadOption.model_validate(item)
                            for item in guest_decision.packet["options"]
                            if item.get("kind") == "notice_read")
@@ -139,8 +164,7 @@ class ManagerNoticeDistributionTests(TestCase):
         guest.save(update_fields=["location"])
         report = self._manager_report(run, manager)
 
-        boundary = freeze_decisions(run, person_codes=[manager.code])
-        decision = boundary.decisions.get(person=manager)
+        boundary, decision = self._action_decision(run, manager)
         option = next(
             NoticeDistributionOption.model_validate(item)
             for item in decision.packet["options"]
@@ -281,8 +305,7 @@ class ManagerNoticeDistributionTests(TestCase):
             current.status = Boundary.Status.STALE
             current.save(update_fields=["status"])
 
-        boundary = freeze_decisions(run, person_codes=[guest.code])
-        decision = boundary.decisions.get(person=guest)
+        boundary, decision = self._action_decision(run, guest)
         option = next(NoticeReadOption.model_validate(item)
                       for item in decision.packet["options"]
                       if item.get("kind") == "notice_read")
@@ -345,8 +368,7 @@ class ManagerNoticeDistributionTests(TestCase):
         if current is not None and current.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
             current.status = Boundary.Status.STALE
             current.save(update_fields=["status"])
-        boundary = freeze_decisions(run, person_codes=[staff.code])
-        decision = boundary.decisions.get(person=staff)
+        boundary, decision = self._action_decision(run, staff)
         packet = decision.packet
         self.assertEqual(packet["known_notice_board_locations"], [{
             "board_id": NoticeBoardId.STAFFROOM.value, "location_code": "staff-room",
@@ -386,5 +408,9 @@ class ManagerNoticeDistributionTests(TestCase):
         if next_boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
             next_boundary.status = Boundary.Status.STALE
             next_boundary.save(update_fields=["status"])
-        next_boundary = freeze_decisions(run, person_codes=[staff.code])
-        self.assertIsNone(next_boundary)
+        next_boundary = freeze_decisions(run, person_codes=[staff.code],
+                                         decision_phase_enabled=True)
+        if next_boundary is not None:
+            self.assertFalse(any(item.get("kind") == "staff_notice_check"
+                                 for request in next_boundary.decisions.all()
+                                 for item in request.packet["options"]))

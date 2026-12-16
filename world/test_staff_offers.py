@@ -17,8 +17,10 @@ from world.codex import (PREVIOUS_CONTRACT_VERSION, STAFF_WORK_DEFINITIONS, Acti
 from world.decision import MAX_JEV_REQUEST_BYTES, DecisionError, JevProvider
 from world.models import Activity, Boundary, DecisionRequest, MealPreparation, MealRequest, Person, StaffTask, WorldEvent
 from world.scenario import create_storm_hotel_run
-from world.services import _apply_boundary, _ensure_meal_work, advance_run, freeze_decisions
-from world.test_staff_fixtures import add_kitchen_work_fixture
+from world.services import _apply_boundary, _ensure_meal_work, advance_run
+from world.test_staff_fixtures import (add_kitchen_work_fixture,
+                                       LegacyJointChoiceServiceTests,
+                                       freeze_legacy_decisions as freeze_decisions)
 
 
 def _set_fixture_time(run, simulation_time):
@@ -84,8 +86,9 @@ class StaffTaskOfferConstraintTests(TestCase):
                 self.task.save(update_fields=["offered_by"])
 
 
-class StaffTaskOfferPacketTests(TestCase):
+class StaffTaskOfferPacketTests(LegacyJointChoiceServiceTests, TestCase):
     def setUp(self):
+        super().setUp()
         self.run = create_storm_hotel_run(person_count=20, seed=20261211, provider="scripted")
         _set_fixture_time(self.run, 17 * 3_600)
         add_kitchen_work_fixture(self.run)
@@ -552,7 +555,7 @@ class StaffTaskOfferPacketTests(TestCase):
         )
         self.assertEqual(accepted_event.payload["commitment"], StaffWorkCommitmentName.VOLUNTARY.value)
 
-    def test_previous_contract_off_shift_acceptance_uses_frozen_commitment(self):
+    def test_pre_commitment_contract_off_shift_acceptance_uses_legacy_shape(self):
         cook = self.run.people.get(code="staff-cook-1")
         chef = self.run.people.get(code="staff-head-chef")
         task = self.run.staff_tasks.get(code="kitchen_preparation:001")
@@ -573,7 +576,7 @@ class StaffTaskOfferPacketTests(TestCase):
         boundary = freeze_decisions(self.run, person_codes=[cook.code])
         decision = boundary.decisions.get(person=cook)
         packet = json.loads(json.dumps(decision.packet))
-        packet["contract_version"] = PREVIOUS_CONTRACT_VERSION
+        packet["contract_version"] = PREVIOUS_CONTRACT_VERSION - 1
         packet["terms"].pop("staff_task_offer_commitment")
         for option in packet["options"]:
             if option["kind"] == "staff_task_offer":
