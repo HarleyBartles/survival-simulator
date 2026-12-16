@@ -109,6 +109,43 @@ class RoadmapDashboardTests(unittest.TestCase):
         self.assertEqual(percentage(284, 285), 99)
         self.assertEqual(percentage(285, 285), 100)
 
+    def test_manager_queue_separates_next_action_from_clearing_condition(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "manager-queue.md").write_text(
+                "## Manager queue\n"
+                "| ID | Status | Work item | Why it matters | Next action | Clears when | Verified at (UTC) |\n"
+                "| --- | --- | --- | --- | --- | --- | --- |\n"
+                "| ci | active | Set test workers | Saves CI time | Update required workflow | Required check passes | 2026-12-16T11:30Z |\n",
+                encoding="utf-8",
+            )
+
+            rows, _, errors = dashboard.manager_queue(root)
+
+            self.assertEqual(errors, [])
+            self.assertEqual(rows[0]["next action"], "Update required workflow")
+            self.assertEqual(rows[0]["clears when"], "Required check passes")
+            card = dashboard.manager_queue_card(rows, "queue", errors)
+            self.assertIn("<strong>Next:</strong> Update required workflow", card)
+            self.assertIn("<strong>Clears when:</strong> Required check passes", card)
+
+    def test_manager_queue_keeps_reading_legacy_combined_column(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "manager-queue.md").write_text(
+                "## Manager queue\n"
+                "| ID | Status | Work item | Why it matters | Next action / clears when | Verified at (UTC) |\n"
+                "| --- | --- | --- | --- | --- | --- |\n"
+                "| ci | active | Set test workers | Saves CI time | Update workflow, clear after required check passes | 2026-12-16T11:30Z |\n",
+                encoding="utf-8",
+            )
+
+            rows, _, errors = dashboard.manager_queue(root)
+
+            self.assertEqual(errors, [])
+            self.assertEqual(rows[0]["next action"], "Update workflow, clear after required check passes")
+            self.assertEqual(rows[0]["clears when"], "Not separately recorded in this legacy row.")
+
 
 if __name__ == "__main__":
     unittest.main()
