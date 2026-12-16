@@ -31,6 +31,9 @@ SLICE_HEADERS = ("slice id", "stage", "sub-slice", "slice status", "current goal
                  "blocker / clears when", "verified at (utc)")
 SLICE_STATUSES = {"todo", "active", "blocked", "handed off", "merged"}
 GOAL_STATUSES = {"unassigned", "assigned", "active", "blocked", "complete", "idle"}
+MANAGER_QUEUE_HEADERS = ("id", "status", "work item", "why it matters",
+                         "next action / clears when", "verified at (utc)")
+MANAGER_QUEUE_STATUSES = {"active", "queued", "blocked", "done"}
 
 
 def roadmap_records(markdown):
@@ -155,6 +158,107 @@ def current_work_slice_register(directory):
     except (OSError, UnicodeError) as error:
         return None, f"Shared work-slice register unavailable at {path}: {error}"
     return text, f"Shared coordination register {path}; file modified {modified}"
+
+
+def manager_queue(directory):
+    """Read manager-owned ad hoc work that must survive session/context changes."""
+    path = directory / "manager-queue.md"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        modified = datetime.fromtimestamp(path.stat().st_mtime).astimezone().strftime(
+            "%Y-%m-%d %H:%M:%S %Z"
+        )
+    except (OSError, UnicodeError) as error:
+        return None, f"Manager queue unavailable at {path}: {error}", ["queue file could not be read"]
+
+    rows = []
+    in_queue = False
+    seen_headers = False
+    errors = []
+    for line_number, line in enumerate(lines, start=1):
+        if line.startswith("## "):
+            if in_queue:
+                break
+            in_queue = line.strip().lower() == "## manager queue"
+            continue
+        if not in_queue or not line.strip().startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        lowered = tuple(cell.casefold() for cell in cells)
+        if lowered == MANAGER_QUEUE_HEADERS:
+            seen_headers = True
+            continue
+        if all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
+            continue
+        if len(cells) != len(MANAGER_QUEUE_HEADERS):
+            errors.append(f"line {line_number}: expected 6 cells, found {len(cells)}")
+            continue
+        row = dict(zip(MANAGER_QUEUE_HEADERS, cells))
+        row["status"] = row["status"].casefold()
+        missing = [field for field in ("id", "status", "work item", "verified at (utc)")
+                   if not row[field]]
+        if missing:
+            errors.append(f"line {line_number}: missing {', '.join(missing)}")
+        elif row["status"] not in MANAGER_QUEUE_STATUSES:
+            errors.append(f"line {line_number}: invalid status {row['status']}")
+        else:
+            rows.append(row)
+    if not in_queue or not seen_headers:
+        errors.append("manager queue section or table header is missing")
+    return rows, f"Manager queue {path}; file modified {modified}", errors
+
+
+def manager_queue_card(rows, source, errors):
+    """Render durable manager tasks without presenting them as worker goals."""
+    if rows is None or errors:
+        reason = "; ".join(errors) if errors else "source unavailable"
+        label, badge_class = "Needs check", "goal-blocked"
+        items = f'<p class="session-warning">Manager queue needs attention: {escape(reason)}</p>'
+        done = []
+    else:
+        active = [row for row in rows if row["status"] == "active"]
+        blocked = [row for row in rows if row["status"] == "blocked"]
+        queued = [row for row in rows if row["status"] == "queued"]
+        done = [row for row in rows if row["status"] == "done"]
+        if active:
+            label, badge_class = "Working", "goal-active"
+        elif blocked:
+            label, badge_class = "Blocked", "goal-blocked"
+        elif queued:
+            label, badge_class = "Queued", "goal-assigned"
+        else:
+            label, badge_class = "Idle", "goal-idle"
+        open_rows = [row for row in rows if row["status"] != "done"]
+        if open_rows:
+            task_items = []
+            for row in open_rows:
+                task_items.append(
+                    '<li class="manager-task"><div class="manager-task-head">'
+                    f'<strong>{escape(row["work item"])}</strong>{badge(row["status"])}</div>'
+                    '<details><summary>Why and next step</summary>'
+                    f'<p>{escape(row["why it matters"])}</p>'
+                    f'<p><strong>Next:</strong> {escape(row["next action / clears when"])}</p>'
+                    '</details></li>'
+                )
+            items = '<ul class="manager-task-list">' + "".join(task_items) + '</ul>'
+        else:
+            items = '<p class="session-empty">No queued manager work</p>'
+    completed = (
+        '<details class="manager-completed"><summary>Completed manager work '
+        f'({len(done)})</summary><ul>' + "".join(
+            f'<li>{escape(row["work item"])} <span>{escape(row["verified at (utc)"])}</span></li>'
+            for row in done
+        ) + '</ul></details>'
+        if done else ""
+    )
+    freshness = f'<small class="manager-source">{escape(source)}</small>'
+    return (
+        '<article class="session-card manager-card"><div class="session-head">'
+        '<h3>Session Manager</h3>'
+        f'<span class="badge {badge_class}">{label}</span></div>'
+        '<p class="manager-label">Ad hoc queue, separate from worker goals</p>'
+        f'{items}{completed}{freshness}</article>'
+    )
 
 
 def canonical_roadmap():
@@ -304,6 +408,8 @@ def render_dashboard(view="stages"):
     cross_stage_slices = [item for item in slices
                           if not re.search(r"\d+", item["stage"])]
     sessions = session_cards(COORDINATION)
+    manager_work, manager_queue_source, manager_queue_errors = manager_queue(COORDINATION)
+    manager_card_html = manager_queue_card(manager_work, manager_queue_source, manager_queue_errors)
     questions = design_question_table(design_questions(COORDINATION))
     resources = current_resource_snapshot(COORDINATION)
     generated = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
@@ -620,6 +726,18 @@ def render_dashboard(view="stages"):
     .session-card {{ padding:18px; min-height:116px; }}
     .session-head {{ margin-bottom:10px; }}
     .session-head h3 {{ margin:0; font-size:16px; }}
+    .manager-card {{ border-color:#9db5c4; background:#fbfdfe; }}
+    .manager-label,.manager-source {{ display:block; margin:0 0 8px; color:var(--muted); font-size:11px; }}
+    .manager-task-list {{ display:grid; gap:7px; margin:8px 0; padding:0; list-style:none; }}
+    .manager-task {{ border-top:1px solid var(--line); padding-top:7px; }}
+    .manager-task-head {{ display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:13px; }}
+    .manager-task details {{ margin-top:3px; }}
+    .manager-task summary,.manager-completed summary {{ cursor:pointer; color:var(--muted); font-size:12px; }}
+    .manager-task p {{ margin:5px 0; font-size:12px; }}
+    .manager-completed {{ border-top:1px solid var(--line); margin-top:8px; padding-top:7px; }}
+    .manager-completed ul {{ margin:6px 0 0; padding-left:18px; color:var(--muted); font-size:11px; }}
+    .manager-completed li span {{ float:right; }}
+    .manager-source {{ margin:8px 0 0; overflow-wrap:anywhere; }}
     .session-focus-list {{ min-width:0; }}
     .session-focus {{ margin:0; color:var(--ink); font-size:14px; overflow-wrap:anywhere; }}
     .session-focus span {{ display:block; margin-bottom:3px; color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.04em; }}
@@ -648,7 +766,9 @@ def render_dashboard(view="stages"):
     .badge {{ display:inline-flex; border-radius:20px; padding:2px 9px; font-size:11px; font-weight:700;
       text-transform:capitalize; background:#edf1f4; color:#586773; white-space:nowrap; }}
     .badge.complete {{ background:#e4f4ed; color:#176849; }}
+    .badge.done {{ background:#e4f4ed; color:#176849; }}
     .badge.in-progress,.badge.active {{ background:#e5f2fa; color:#175f89; }}
+    .badge.queued {{ background:#f4f0e5; color:#796018; }}
     .badge.todo,.badge.pending {{ background:#f4f0e5; color:#796018; }}
     .badge.future {{ background:#f0ebf6; color:#685085; }}
     .badge.blocked {{ background:#fae9e8; color:#8a3030; }}
@@ -700,7 +820,7 @@ def render_dashboard(view="stages"):
   <section id="panel-sessions" class="panel" aria-labelledby="tab-sessions" {'hidden' if view != "sessions" else ""}>
     <p class="session-summary">{escape(session_summary)}</p>
     {session_warnings}
-    <div class="session-grid">{session_html}</div>
+    <div class="session-grid">{manager_card_html}{session_html}</div>
   </section>
   {'<section class="panel" aria-labelledby="open-design-questions"><div class="panel-head"><h2 id="open-design-questions">Open design questions</h2><p>The recommendation becomes a revisable working default after the response window.</p></div>' + questions + '</section>' if view in ("stages", "sessions") else ''}
 </main>
