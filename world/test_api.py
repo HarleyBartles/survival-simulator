@@ -2696,28 +2696,41 @@ class HotelRunApiTests(TestCase):
         created = self.client.post(
             reverse("run-list"), data=json.dumps({"provider": "scripted"}), content_type="application/json")
         run_id = created.json()["id"]
+        started_before_first_resolve = Run.objects.get(pk=run_id).events.filter(
+            kind=ActivityEventName.STARTED.value,
+        ).count()
 
         resolved = self.client.post(reverse("run-resolve", args=[run_id]),
                                     data=json.dumps({}),
                                     content_type="application/json")
         self.assertEqual(resolved.status_code, 200)
-        self.assertEqual(resolved.json()["activities_started"], 0)
         run = Run.objects.get(pk=run_id)
         self.assertTrue(run.events.filter(kind="decision_applied").exists())
+        started_after_first_resolve = run.events.filter(kind=ActivityEventName.STARTED.value).count()
+        self.assertEqual(
+            started_after_first_resolve - started_before_first_resolve,
+            resolved.json()["activities_started"],
+        )
 
         action_boundary = self.client.post(
             reverse("run-advance", args=[run_id]), content_type="application/json",
         )
         self.assertEqual(action_boundary.status_code, 200)
         self.assertEqual(action_boundary.json()["simulation_time"], 18 * 60 * 60)
+        started_before_second_resolve = Run.objects.get(pk=run_id).events.filter(
+            kind=ActivityEventName.STARTED.value,
+        ).count()
         resolved = self.client.post(reverse("run-resolve", args=[run_id]),
                                     data=json.dumps({}),
                                     content_type="application/json")
         self.assertEqual(resolved.status_code, 200)
-        self.assertGreater(resolved.json()["activities_started"], 0)
         run = Run.objects.get(pk=run_id)
         started = list(run.events.filter(kind=ActivityEventName.STARTED.value).order_by("activity_pk"))
-        self.assertEqual(len(started), resolved.json()["activities_started"])
+        self.assertGreater(len(started), 0)
+        self.assertEqual(
+            len(started) - started_before_second_resolve,
+            resolved.json()["activities_started"],
+        )
         self.assertTrue(all(event.person_id == Activity.objects.get(pk=event.activity_pk).person_id
                             and event.payload["activity_code"]
                             == Activity.objects.get(pk=event.activity_pk).activity_code

@@ -828,7 +828,7 @@ def _notice_observations_for_people(run, people, as_of):
                     trigger_key = (f"activity:{trigger.payload.get('activity_id')}"
                                    if trigger.kind == "person_arrived" else f"post:{post.pk}")
                 elif (trigger_kind == "staff-room_presence"
-                      and owner.role == Person.Role.STAFF
+                      and _notice_audience_allows_owner(owner, NoticeAudience.STAFF.value)
                       and ((trigger.kind == "person_arrived" and trigger.location is not None
                             and trigger.location.code == "staff-room")
                            or (trigger.kind == NoticeEventName.BOARD_POSTED.value
@@ -870,7 +870,7 @@ def _notice_observations_for_people(run, people, as_of):
                     or not valid_trigger
                     or (trigger.kind != NoticeEventName.BOARD_POSTED.value
                         and owner.code not in trigger.actors)
-                    or (post.audience == NoticeAudience.STAFF.value and owner.role != Person.Role.STAFF)
+                    or not _notice_audience_allows_owner(owner, post.audience)
                     or value.get("board_id") != post.board_id
                     or value.get("audience") != post.audience
                     or value.get("posted_event_sequence") != post.posted_event.sequence
@@ -5901,6 +5901,14 @@ def _current_typed_notice_posts(run, watermark):
     return latest
 
 
+def _notice_audience_allows_owner(owner, audience):
+    if audience == NoticeAudience.PUBLIC.value:
+        return True
+    if audience == NoticeAudience.STAFF.value:
+        return owner.role == Person.Role.STAFF
+    return False
+
+
 def _record_notice_observation(run, owner, post, trigger_event, trigger_kind, trigger_key):
     try:
         board = NoticeBoardId(post.board_id)
@@ -5913,7 +5921,7 @@ def _record_notice_observation(run, owner, post, trigger_event, trigger_kind, tr
             or (post.posted_event.sequence > trigger_event.sequence
                 or (post.posted_event.sequence == trigger_event.sequence
                     and trigger_kind not in ("reception_presence", "staff-room_presence")))
-            or (expected_audience == NoticeAudience.STAFF.value and owner.role != Person.Role.STAFF)
+            or not _notice_audience_allows_owner(owner, expected_audience)
             or owner.run_id != run.pk):
         return None
     semantic_key = (f"notice-observation:{owner.pk}:{post.pk}:{trigger_kind}:{trigger_key}")
@@ -5950,7 +5958,89 @@ def _record_notice_observation(run, owner, post, trigger_event, trigger_kind, tr
     return event
 
 
+def _physical_exposure_candidate_inputs_for_run(run, engine_event_rows):
+    """Return persisted Stage4 candidates sourced by this advance's events."""
+    source_event_ids = {event.pk for event in engine_event_rows if event.pk is not None}
+    source_sequences = {event.sequence for event in engine_event_rows if event.sequence is not None}
+    if source_sequences:
+        # Some supported databases do not populate bulk-created model PKs.
+        # Resolve the same persisted event rows by their unique Run sequence.
+        source_event_ids.update(WorldEvent.objects.filter(
+            run=run, sequence__in=source_sequences,
+        ).values_list("pk", flat=True))
+    if not source_event_ids:
+        return PhysicalExposureCandidate.objects.none()
+    return PhysicalExposureCandidate.objects.filter(
+        run=run, source_event_id__in=source_event_ids,
+    ).select_related("source_event__location", "source_event__person", "recipient", "location")
+
+
+def _record_candidate_notice_observations(run, candidates):
+    """Adapt validated Stage4 physical triggers into existing notice observations."""
+    candidates = list(candidates or ())
+    if not candidates:
+        return
+
+    supported_boards_by_location = {
+        definition["location_code"]: board_id.value
+        for board_id, definition in NOTICE_BOARD_DEFINITIONS.items()
+        if board_id in (NoticeBoardId.RECEPTION, NoticeBoardId.STAFFROOM)
+    }
+
+    validated = []
+    for candidate in candidates:
+        trigger = candidate.source_event
+        owner = candidate.recipient
+        location = candidate.location
+        arrival_person = trigger.person
+        if (candidate.run_id != run.pk or trigger.run_id != run.pk
+                or owner.run_id != run.pk or location.run_id != run.pk
+                or trigger.kind != PersonHistoryEventName.ARRIVED.value
+                or arrival_person is None or arrival_person.run_id != run.pk
+                or arrival_person.code not in set(trigger.actors or ())
+                or owner.code in set(trigger.actors or ())):
+            continue
+        trigger_location = trigger.location
+        location_code = getattr(trigger_location, "code", None)
+        if (trigger_location is None or trigger_location.run_id != run.pk
+                or trigger.location_id != candidate.location_id
+                or trigger_location.pk != location.pk
+                or trigger.simulation_time != candidate.candidate_at
+                or location_code not in supported_boards_by_location):
+            continue
+        board_id = supported_boards_by_location[location_code]
+        audience = NOTICE_BOARD_DEFINITIONS[NoticeBoardId(board_id)]["audience"].value
+        if not _notice_audience_allows_owner(owner, audience):
+            continue
+        trigger_key = f"source-event:{trigger.pk}"
+        validated.append((owner, trigger, board_id, trigger_key))
+
+    if not validated:
+        return
+    board_ids = {row[2] for row in validated}
+    max_sequence = max(row[1].sequence for row in validated)
+    posts_by_board = {}
+    for post in NoticeBoardPost.objects.filter(
+        run=run, board_id__in=board_ids, posted_event__sequence__lte=max_sequence,
+    ).select_related("posted_event").order_by("board_id", "posted_event__sequence", "id"):
+        posts_by_board.setdefault(post.board_id, []).append(post)
+
+    for owner, trigger, board_id, trigger_key in validated:
+        audience = NOTICE_BOARD_DEFINITIONS[NoticeBoardId(board_id)]["audience"].value
+        board_posts = posts_by_board.get(board_id, ())
+        post = next((item for item in reversed(board_posts)
+                     if item.audience == audience
+                     and item.posted_event.sequence < trigger.sequence), None)
+        if post is None:
+            continue
+        _record_notice_observation(
+            run, owner, post, trigger, f"{trigger.location.code}_presence", trigger_key,
+        )
+
+
 def _record_typed_notice_observations(run, result, engine_event_rows, old_posts, new_posts):
+    candidate_inputs = _physical_exposure_candidate_inputs_for_run(run, engine_event_rows)
+    _record_candidate_notice_observations(run, candidate_inputs)
     for item in result.get("events", []):
         if item.get("kind") == NoticeEventName.PASSAGE_ATTEMPTED.value:
             attempt = next((row for row in engine_event_rows
@@ -5999,7 +6089,7 @@ def _record_typed_notice_observations(run, result, engine_event_rows, old_posts,
             continue
         occupants = Person.objects.filter(run=run, location=location).select_related("location").order_by("code")
         for owner in occupants:
-            if post.audience == NoticeAudience.STAFF.value and owner.role != Person.Role.STAFF:
+            if not _notice_audience_allows_owner(owner, post.audience):
                 continue
             _record_notice_observation(run, owner, post, post.posted_event,
                                        f"{location_code}_presence", f"post:{post.pk}")
