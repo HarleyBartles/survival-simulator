@@ -3,6 +3,7 @@ from datetime import timedelta
 from unittest.mock import Mock, patch
 
 from django.db.models import Max
+from django.db.models.deletion import RestrictedError
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
@@ -1541,6 +1542,44 @@ class PhysicalExposureCandidatePersistenceTests(TestCase):
                 location=self.destination, candidate_at=source.simulation_time,
             )
 
+    def test_candidate_restricts_source_and_location_but_allows_run_cascade(self):
+        source_run = Run.objects.create(seed=202612161)
+        recipient_run = Run.objects.create(seed=202612162)
+        location = Location.objects.create(
+            run=source_run, code="candidate-cleanup-target", name="Candidate cleanup target",
+            x=0, y=0,
+        )
+        recipient_location = Location.objects.create(
+            run=recipient_run, code="candidate-cleanup-recipient", name="Recipient location",
+            x=1, y=1,
+        )
+        recipient = Person.objects.create(
+            run=recipient_run, code="candidate-cleanup-recipient", name="Cleanup recipient",
+            role=Person.Role.GUEST, age=30, gender="unspecified", location=recipient_location,
+        )
+        source = WorldEvent.objects.create(
+            run=source_run, sequence=1, simulation_time=source_run.simulation_time,
+            kind="person_arrived", location=location,
+        )
+        candidate = PhysicalExposureCandidate.objects.create(
+            run=source_run, source_event=source, recipient=recipient,
+            location=location, candidate_at=source_run.simulation_time,
+        )
+
+        with self.assertRaises(RestrictedError):
+            source.delete()
+        with self.assertRaises(RestrictedError):
+            location.delete()
+        self.assertTrue(WorldEvent.objects.filter(pk=source.pk).exists())
+        self.assertTrue(Location.objects.filter(pk=location.pk).exists())
+
+        source_run.delete()
+
+        self.assertFalse(Run.objects.filter(pk=source_run.pk).exists())
+        self.assertFalse(WorldEvent.objects.filter(pk=source.pk).exists())
+        self.assertFalse(Location.objects.filter(pk=location.pk).exists())
+        self.assertFalse(PhysicalExposureCandidate.objects.filter(pk=candidate.pk).exists())
+        self.assertTrue(Person.objects.filter(pk=recipient.pk).exists())
     def test_completed_provider_work_replays_private_recipients_without_public_payload(self):
         result = self._arrival_result()
         AdvanceProviderWork.objects.create(
