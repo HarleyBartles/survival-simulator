@@ -4636,6 +4636,40 @@ class SharedIntentActionPhaseTests(TestCase):
         self.assertEqual(special_action.application_mode, "compatibility")
         self.assertIsNone(special_action.apply_key)
 
+    def test_pressureless_intention_survives_direct_action_that_starts_work(self):
+        run = create_storm_hotel_run(person_count=12, seed=202612161, provider="scripted")
+        task = add_kitchen_work_fixture(run, code="kitchen_preparation:intention-continuation")
+        available = run.events.get(
+            kind=StaffWorkEventName.AVAILABLE.value,
+            payload__task_id=task.code,
+        )
+        owner = run.people.get(code=available.actors[0])
+        owner.intention = IntentionName.DO_WORK.value
+        owner.save(update_fields=["intention"])
+
+        boundary = freeze_decisions(run, person_codes=[owner.code], decision_phase_enabled=True)
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        self.assertEqual(packet.decision_envelope.phase.value, "action")
+        self.assertEqual(packet.decision_envelope.active_intention, IntentionName.DO_WORK.value)
+        accept = next(option for option in packet.options
+                      if isinstance(option, StaffWorkOption) and option.task_id == task.code
+                      and option.action == StaffWorkActionName.ACCEPT)
+        request.answer = {"option_id": accept.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        owner.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(task.activities.count(), 1)
+        self.assertEqual(owner.intention, IntentionName.DO_WORK.value)
+        self.assertFalse(run.events.filter(
+            kind="intention_completed", actors__contains=[owner.code],
+        ).exists())
+
     def test_selected_intention_reopens_action_phase_from_persisted_rows_after_reload(self):
         run = create_storm_hotel_run(person_count=12, seed=202612155, provider="scripted")
         person = run.people.filter(role=Person.Role.GUEST).order_by("code").first()

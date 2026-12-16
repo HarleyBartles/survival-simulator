@@ -5198,14 +5198,6 @@ def _apply_boundary(boundary_id, domain_catalog=None):
                         next_event_sequence += 1
                         request.status = DecisionRequest.Status.APPLIED
                         request.save(update_fields=["status"])
-                        if (packet.decision_envelope is not None
-                                and packet.decision_envelope.phase == DecisionPhaseName.ACTION
-                                and packet.decision_envelope.active_intention is not None
-                                and INTENTION_DEFINITIONS[
-                                    packet.decision_envelope.active_intention
-                                ].pressure is None):
-                            person.intention = ""
-                            person.save(update_fields=["intention"])
                         # Resolve this stale frozen choice once. An immediate retry would
                         # present the same category before any new engine event can change eligibility.
                         continue
@@ -5522,14 +5514,6 @@ def _apply_boundary(boundary_id, domain_catalog=None):
                     StaffRoomTimeShareReservation.objects.filter(request=proposal).delete()
             elif event_kind == StaffWorkEventName.CLAIM_CONFLICT.value:
                 retry_person_codes.add(person.code)
-            if (packet.decision_envelope is not None
-                    and packet.decision_envelope.phase == DecisionPhaseName.ACTION
-                    and packet.decision_envelope.active_intention is not None
-                    and INTENTION_DEFINITIONS[
-                        packet.decision_envelope.active_intention
-                    ].pressure is None):
-                person.intention = ""
-                person.save(update_fields=["intention"])
             request.status = DecisionRequest.Status.APPLIED
             request.save(update_fields=["status"])
         for visit_code in sorted(touched_room_visits):

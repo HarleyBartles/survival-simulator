@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 from django.test import SimpleTestCase
 
+import world.codex as codex
 from world.codex import DecisionOption, IntentionName
 from world.decision_composition import (
     ActionAdapter,
@@ -50,8 +51,31 @@ class DomainCatalogCompositionTests(SimpleTestCase):
 
     def test_all_typed_compatibility_families_survive_mixed_phase_composition(self):
         catalog = DOMAIN_CATALOG
-        option_types = [payload_type for payload_type in catalog.adapters
-                        if payload_type is not DecisionOption]
+        expected_compatibility_payload_types = {
+            codex.PressureDeferralOption,
+            codex.MealSeatWaitOption,
+            codex.NoticeReadOption,
+            codex.NoticeDistributionOption,
+            codex.StaffNoticeCheckOption,
+            codex.StaffWorkOption,
+            codex.StaffTaskOfferOption,
+            codex.RoomVisitResponseOption,
+            codex.RoomVisitAccessOption,
+            codex.PartyMealProposalOption,
+            codex.PartyMealResponseOption,
+            codex.PartyMealCancellationOption,
+            codex.ReceptionInquiryOption,
+            codex.ReceptionServiceWaitOption,
+            codex.StaffRoomOfferOption,
+            codex.StaffRoomReleaseOption,
+            codex.StaffRoomCoallocationOption,
+            codex.StaffAccommodationRequestOption,
+            codex.StaffRoomTimeSharingOption,
+            codex.StaffRoomTimeSharingRequestOption,
+        }
+        self.assertEqual(set(catalog.adapters) - {DecisionOption}, expected_compatibility_payload_types)
+        self.assertIn(DecisionOption, catalog.adapters)
+        option_types = sorted(expected_compatibility_payload_types, key=lambda item: item.__name__)
         payloads = [payload_type.model_construct(id=f"compatibility:{index}")
                     for index, payload_type in enumerate(option_types)]
         ordinary = DecisionOption.model_construct(
