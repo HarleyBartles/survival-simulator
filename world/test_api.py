@@ -28,6 +28,7 @@ from world.models import (Activity, AdvanceProviderWork, Boundary, DecisionReque
                           StaffTask, WorldEvent)
 from world.knowledge import EvidenceKind, EvidencePredicate
 from world.decision import DecisionError
+from world.services import _snapshot
 from world.services import (_apply_boundary, _current_evidence_for_people, _knowledge_for_people,
                             _notice_interpretations_for_people,
                             _prepare_completed_notice_generation,
@@ -2555,7 +2556,12 @@ class HotelRunApiTests(TestCase):
             route_index=0, stage="travel", created_sequence=1, started_at=run.simulation_time,
             due_at=run.simulation_time + route[0]["seconds"], duration_seconds=1200,
             remaining_seconds=route[0]["seconds"], open_token=person.code,
+            departure_recorded_route_index=0,
         )
+
+        saved_snapshot = _snapshot(run)
+        saved_activity, = [item for item in saved_snapshot["activities"] if item["person_id"] == person.code]
+        self.assertEqual(saved_activity["departure_recorded_route_index"], 0)
 
         detail = self.client.get(reverse("run-detail", args=[run.id])).json()
         projected = next(item for item in detail["people"] if item["id"] == person.code)

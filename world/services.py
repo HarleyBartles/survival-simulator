@@ -2353,6 +2353,7 @@ def _snapshot(run):
                         "target_location_id": item.target.code,
                         "staff_task_id": item.staff_task.code if item.staff_task_id else None,
                         "route": item.route, "route_index": item.route_index,
+                        "departure_recorded_route_index": item.departure_recorded_route_index,
                         "stage": item.stage, "status": item.status,
                         "resource_requested_at": item.resource_requested_at,
                         "remaining_seconds": item.remaining_seconds,
@@ -6106,6 +6107,7 @@ def advance_run(run):
             activity.status = item["status"]
             activity.stage = item["stage"]
             activity.route_index = item["route_index"]
+            activity.departure_recorded_route_index = item.get("departure_recorded_route_index")
             activity.remaining_seconds = item["remaining_seconds"]
             activity.resource_requested_at = item.get("resource_requested_at")
             activity.wait_reason = item.get("wait_reason", "")
@@ -6122,7 +6124,8 @@ def advance_run(run):
                 activity.open_token = None
         Activity.objects.bulk_update(
             activities.values(),
-            ["status", "stage", "route_index", "resource_requested_at", "wait_reason", "remaining_seconds",
+            ["status", "stage", "route_index", "departure_recorded_route_index",
+             "resource_requested_at", "wait_reason", "remaining_seconds",
              "due_at", "completed_at", "interrupted_at", "open_token"],
         )
         update_fields = ["simulation_time", "revision"]

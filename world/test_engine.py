@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import simpy
@@ -13,6 +14,7 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInter
                          MEAL_SERVICE_WINDOWS, ScenarioEventName, PressureName,
                          PRESSURE_DEFINITIONS, meal_seat_wait_seconds)
 from world.engine import NEED_RATES_PER_HOUR, advance_to_next_boundary
+from world.history_views import reduce_person_state_events
 
 
 def shared_resource_snapshot():
@@ -1997,6 +1999,60 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertTrue(any(event["kind"] == "person_arrived" and event["location_id"] == "corridor"
                             for event in first["events"]))
         self.assertEqual(state["simulation_time"], 100)
+
+    def test_split_route_leg_records_one_departure_and_projects_arrival(self):
+        state = {
+            "simulation_time": 0,
+            "people": [
+                {"id": "p1", "location_id": "room", "needs": {
+                    "hunger": 0.1, "thirst": 0.1, "fatigue": 0.1, "recreation": 0.1}},
+                {"id": "p2", "location_id": "lobby", "needs": {
+                    "hunger": 0.1, "thirst": 0.1, "fatigue": 0.1, "recreation": 0.1}},
+            ],
+            "locations": [
+                {"id": "room", "activities": [], "capacities": {}},
+                {"id": "lounge", "activities": ["watch_tv"], "capacities": {"watch_tv": 2}},
+                {"id": "lobby", "activities": ["watch_tv"], "capacities": {"watch_tv": 2}},
+            ],
+            "connections": [],
+            "activities": [
+                {"id": 1, "person_id": "p1", "activity_code": "watch_tv", "target_location_id": "lounge",
+                 "route": [{"from": "room", "to": "lounge", "seconds": 10}], "route_index": 0,
+                 "departure_recorded_route_index": None, "stage": "travel", "status": "running",
+                 "remaining_seconds": 10, "duration_seconds": 600, "created_sequence": 1},
+                {"id": 2, "person_id": "p2", "activity_code": "watch_tv", "target_location_id": "lobby",
+                 "route": [], "route_index": 0, "stage": "service", "status": "running",
+                 "remaining_seconds": 5, "duration_seconds": 5, "created_sequence": 2},
+            ],
+        }
+
+        first = advance_to_next_boundary(state)
+        second = advance_to_next_boundary(first)
+        departure_events = [event for result in (first, second) for event in result["events"]
+                            if event["kind"] == "person_departed"]
+        arrival_events = [event for result in (first, second) for event in result["events"]
+                          if event["kind"] == "person_arrived"]
+
+        self.assertEqual(first["simulation_time"], 5)
+        self.assertEqual(second["simulation_time"], 10)
+        self.assertEqual(len(departure_events), 1)
+        self.assertEqual(len(arrival_events), 1)
+        self.assertEqual(second["activities"][0]["departure_recorded_route_index"], 0)
+        normalized = [SimpleNamespace(
+            kind="person_state_initialized", person_id="p1", location=SimpleNamespace(code="room"),
+            payload={"activity_state": "none"}, activity_pk=None,
+        )]
+        normalized.extend(SimpleNamespace(
+            kind=event["kind"], person_id=event["person_id"],
+            location=SimpleNamespace(code=event["location_id"]),
+            payload={key: event[key] for key in ("from_location_code", "to_location_code")
+                     if key in event},
+            activity_pk=event["activity_id"],
+        ) for event in (departure_events[0], arrival_events[0]))
+        location, activity, error = reduce_person_state_events(normalized)
+        self.assertIsNone(error)
+        self.assertEqual(location, {"state": "at_location", "value": "lounge"})
+        self.assertEqual(activity, {"state": "none", "value": None})
 
     def test_same_time_events_keep_simpy_queue_order(self):
         state = {

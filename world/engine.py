@@ -443,16 +443,18 @@ def advance_to_next_boundary(snapshot):
                 segment_destination = segment.get("to") or segment.get("destination")
                 if not segment_destination:
                     raise ValueError("A persisted route leg must identify its destination")
-                state["events"].append({
-                    "kind": PersonHistoryEventName.DEPARTED.value,
-                    "time": env.now,
-                    "person_id": person["id"],
-                    "activity_id": activity["id"],
-                    "location_id": person.get("location_id"),
-                    "from_location_code": segment_origin,
-                    "to_location_code": segment_destination,
-                    "route_index": activity["route_index"],
-                })
+                if activity.get("departure_recorded_route_index") != activity["route_index"]:
+                    state["events"].append({
+                        "kind": PersonHistoryEventName.DEPARTED.value,
+                        "time": env.now,
+                        "person_id": person["id"],
+                        "activity_id": activity["id"],
+                        "location_id": person.get("location_id"),
+                        "from_location_code": segment_origin,
+                        "to_location_code": segment_destination,
+                        "route_index": activity["route_index"],
+                    })
+                    activity["departure_recorded_route_index"] = activity["route_index"]
                 if {segment_origin, segment_destination} == {"corridor-f0", "restaurant"}:
                     state["events"].append({
                         "kind": NoticeEventName.PASSAGE_ATTEMPTED.value,

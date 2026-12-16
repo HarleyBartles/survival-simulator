@@ -595,6 +595,7 @@ class Activity(models.Model):
     target = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="activities_to")
     route = models.JSONField(default=list)
     route_index = models.PositiveSmallIntegerField(default=0)
+    departure_recorded_route_index = models.PositiveSmallIntegerField(null=True, blank=True)
     stage = models.CharField(max_length=24, default=ActivityStageName.TRAVEL.value)
     created_sequence = models.PositiveIntegerField()
     resource_requested_at = models.PositiveBigIntegerField(null=True, blank=True)
