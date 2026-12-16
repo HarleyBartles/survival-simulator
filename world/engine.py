@@ -209,6 +209,11 @@ def advance_to_next_boundary(snapshot, *, intention_completion_handler=None):
             for activity in state.get("activities", [])
         )
 
+    connections_by_direction = {
+        (item["origin"], item["destination"]): item
+        for item in state.get("connections", [])
+    }
+
     def record_activity_change(activity, *, status=None, stage=None, wait_reason=None):
         old_status = activity.get("status")
         old_stage = activity.get("stage")
@@ -292,6 +297,22 @@ def advance_to_next_boundary(snapshot, *, intention_completion_handler=None):
 
     def inject_scenario_event(event_spec):
         yield env.timeout(max(0, event_spec["time"] - now))
+        if event_spec["kind"] in (
+                ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
+                ScenarioEventName.RESTAURANT_ENTRANCE_REOPENED.value):
+            payload = event_spec.get("payload", {})
+            origin = event_spec.get("origin_code", payload.get("origin_code"))
+            destination = event_spec.get("destination_code", payload.get("destination_code"))
+            pair = [connections_by_direction.get((origin, destination)),
+                    connections_by_direction.get((destination, origin))]
+            if any(edge is None for edge in pair):
+                raise ValueError("Restaurant entrance state requires exactly two reciprocal connections")
+            locked = event_spec["kind"] == ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value
+            event_key = event_spec.get("event_key", payload.get("event_key"))
+            for edge in pair:
+                edge["is_locked"] = locked
+                edge["lock_source_sequence"] = None
+                edge["lock_source_event_key"] = event_key if locked else None
         state["events"].append({
             "kind": event_spec["kind"], "time": event_spec["time"],
             "actor_ids": event_spec.get("actor_ids", []),
@@ -465,6 +486,39 @@ def advance_to_next_boundary(snapshot, *, intention_completion_handler=None):
                 segment_destination = segment.get("to") or segment.get("destination")
                 if not segment_destination:
                     raise ValueError("A persisted route leg must identify its destination")
+                if {segment_origin, segment_destination} == {"corridor-f0", "restaurant"}:
+                    attempt_key = (f"{activity['id']}:{activity['route_index']}"
+                                   f":{segment_origin}:{segment_destination}")
+                    state["events"].append({
+                        "kind": NoticeEventName.PASSAGE_ATTEMPTED.value,
+                        "time": env.now, "person_id": person["id"],
+                        "activity_id": str(activity["id"]),
+                        "route_index": activity["route_index"],
+                        "from_location_code": segment_origin,
+                        "to_location_code": segment_destination,
+                        "attempt_key": attempt_key,
+                    })
+                    connection = connections_by_direction.get((segment_origin, segment_destination))
+                    if connection is not None and connection.get("is_locked"):
+                        record_activity_change(activity, status=ActivityStatusName.FAILED.value)
+                        activity["remaining_seconds"] = 0
+                        activity["resource_requested_at"] = None
+                        activity["open_token"] = None
+                        if current_location is not None and _is_personal_room_occupant(person, current_location):
+                            personal_room_occupants[current_location["id"]].add(person["id"])
+                        state["events"].append({
+                            "kind": ActivityEventName.FAILED.value, "time": env.now,
+                            "person_id": person["id"], "activity_id": activity["id"],
+                            "activity_code": activity["activity_code"],
+                            "location_id": segment_origin,
+                            "reason_code": ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value,
+                            "from_location_code": segment_origin,
+                            "to_location_code": segment_destination,
+                            "door_id": "restaurant-entrance:corridor-f0:restaurant",
+                            "lock_source_sequence": connection.get("lock_source_sequence"),
+                            "lock_source_event_key": connection.get("lock_source_event_key"),
+                        })
+                        return
                 if activity.get("departure_recorded_route_index") != activity["route_index"]:
                     state["events"].append({
                         "kind": PersonHistoryEventName.DEPARTED.value,
@@ -477,17 +531,6 @@ def advance_to_next_boundary(snapshot, *, intention_completion_handler=None):
                         "route_index": activity["route_index"],
                     })
                     activity["departure_recorded_route_index"] = activity["route_index"]
-                if {segment_origin, segment_destination} == {"corridor-f0", "restaurant"}:
-                    state["events"].append({
-                        "kind": NoticeEventName.PASSAGE_ATTEMPTED.value,
-                        "time": env.now, "person_id": person["id"],
-                        "activity_id": str(activity["id"]),
-                        "route_index": activity["route_index"],
-                        "from_location_code": segment_origin,
-                        "to_location_code": segment_destination,
-                        "attempt_key": (f"{activity['id']}:{activity['route_index']}"
-                                        f":{segment_origin}:{segment_destination}"),
-                    })
                 remaining = activity.get("remaining_seconds")
                 duration = (remaining if remaining is not None and (remaining > 0 or process_current_deadlines)
                             else segment["seconds"])

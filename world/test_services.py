@@ -24,7 +24,7 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInter
                          StaffWorkActionName, StaffWorkName, StaffTaskOfferConflictName,
                          StaffTaskOfferActionName, StaffTaskOfferOption, StaffWorkOfferStatusName,
                          StaffScheduleEventName, StaffWorkEventName, StaffWorkOption,
-                         StaffWorkStatusName,
+                         StaffWorkStatusName, NoticeEventName, ScenarioEventName,
                          STAFF_WORK_DEFINITIONS)
 from world.codex import staff_duty_context
 from world.decision import (DecisionError, ScriptedProvider, SystemOneWithJevFallback,
@@ -46,10 +46,12 @@ from world.services import (_apply_boundary, _assign_meal_preparations, _person_
                              DECISION_CLAIM_LEASE, OPEN_ACTIVITY_STATUSES,
                              route_between, serialize_person, _adjacency,
                              _eligible_staff_codes, _record_activity_experiences, _resolve_one,
-                             _validate_staff_task_scope)
-from world.scenario import (RATIO_STAFFED_HOTEL_SCENARIO, STORM_HOTEL_SCENARIO,
+                             _scenario_event_schedule, _validate_staff_task_scope)
+from world.scenario import (INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO,
+                            RATIO_STAFFED_HOTEL_SCENARIO, STORM_HOTEL_SCENARIO,
                             create_storm_hotel_run, staff_roster_for_scenario)
-from world.scenario_contract import LIVE_START, ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY
+from world.scenario_contract import (INJECTED_RESTAURANT_ENTRANCE_SECURED_AT, LIVE_START,
+                                     ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY)
 from world.test_staff_fixtures import add_kitchen_work_fixture, create_staff_work_run
 
 
@@ -1758,6 +1760,266 @@ class EventEvidenceIdentityTests(TestCase):
         first_generated = Evidence.objects.create(**source_less)
         second_generated = Evidence.objects.create(**source_less)
         self.assertNotEqual(first_generated.pk, second_generated.pk)
+
+
+class LockedDoorPersistenceTests(TestCase):
+    def test_persisted_entrance_lock_is_not_scheduled_again(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=20261219, provider="scripted",
+            scenario=INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO,
+        )
+        restaurant = run.locations.get(code="restaurant")
+        source_time = INJECTED_RESTAURANT_ENTRANCE_SECURED_AT
+        WorldEvent.objects.create(
+            run=run,
+            sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=source_time,
+            kind=ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
+            location=restaurant,
+            payload={"source": "scenario_injection",
+                     "event_key": f"scenario:restaurant-entrance:secured:{source_time}",
+                     "door_id": "restaurant-entrance:corridor-f0:restaurant"},
+        )
+
+        scheduled, _ = _scenario_event_schedule(run)
+
+        self.assertFalse(any(item["kind"] == ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value
+                             for item in scheduled))
+        self.assertEqual(sum(item["kind"] == ScenarioEventName.RESTAURANT_ENTRANCE_REOPENED.value
+                             for item in scheduled), 1)
+
+    def test_explicit_sign_read_is_owner_scoped_and_does_not_start_the_trip(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=20261217, provider="scripted",
+            scenario=INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO,
+        )
+        owner = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        approach = run.locations.get(code="corridor-f0")
+        restaurant = run.locations.get(code="restaurant")
+        run.simulation_time = INJECTED_RESTAURANT_ENTRANCE_SECURED_AT + 1
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["simulation_time", "status"])
+        owner.location = approach
+        owner.hunger = 0.8
+        owner.known_location_codes = sorted(set(owner.known_location_codes) | {approach.code,
+                                                                                restaurant.code})
+        owner.save(update_fields=["location", "hunger", "known_location_codes"])
+        for edge in (run.connections.get(origin=approach, destination=restaurant),
+                     run.connections.get(origin=restaurant, destination=approach)):
+            edge.is_locked = True
+            edge.save(update_fields=["is_locked"])
+        source_sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
+        source = WorldEvent.objects.create(
+            run=run, sequence=source_sequence,
+            simulation_time=INJECTED_RESTAURANT_ENTRANCE_SECURED_AT,
+            kind=ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
+            location=restaurant, payload={
+                "source": "scenario_injection",
+                "event_key": "scenario:restaurant-entrance:secured:test",
+                "door_id": "restaurant-entrance:corridor-f0:restaurant",
+            },
+        )
+        sign = WorldEvent.objects.create(
+            run=run, sequence=source_sequence + 1,
+            simulation_time=INJECTED_RESTAURANT_ENTRANCE_SECURED_AT,
+            kind=NoticeEventName.RESTAURANT_ENTRANCE_SIGN_POSTED.value,
+            location=approach, causal_event_sequence=source.sequence,
+            payload={"board_id": "restaurant-public-entrance-board", "audience": "public",
+                     "sign_id": "restaurant-entrance-sign", "sign_version": 1,
+                     "door_state": "closed", "text": "Restaurant entrance closed"},
+        )
+        boundary = freeze_decisions(run, person_codes=[owner.code])
+        self.assertIsNotNone(boundary)
+        packet = boundary.decisions.get(person=owner).packet
+        sign_read = next(option for option in packet["options"]
+                         if option["kind"] == "restaurant_entrance_sign_read")
+        self.assertTrue(any(option.get("activity_code") == ActivityName.EAT.value
+                            and option.get("target_location_id") == restaurant.code
+                            for option in packet["options"]))
+
+        class ReadingProvider:
+            name = "scripted"
+
+            def choose(self, frozen_packet):
+                option = next(option for option in frozen_packet.options
+                              if option.kind == "restaurant_entrance_sign_read")
+                return ChoiceAnswer(request_id=frozen_packet.request_id, option_id=option.id,
+                                    provider=self.name), {"selected_option": option.id}
+
+        with patch("world.services.provider_for", return_value=ReadingProvider()):
+            outcome = resolve_decisions(run)
+
+        self.assertTrue(outcome["applied"])
+        read = run.events.get(
+            kind=NoticeEventName.RESTAURANT_ENTRANCE_SIGN_READ.value,
+            person=owner,
+            causal_event_sequence=sign.sequence,
+        )
+        evidence = Evidence.objects.get(
+            run=run, owner=owner, event=read,
+            predicate=EvidencePredicate.RESTAURANT_ENTRANCE_SIGN_READ.value,
+        )
+        next_boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
+        next_packet = next_boundary.decisions.get(person=owner).packet
+        owner.refresh_from_db()
+        self.assertEqual(sign_read["sign_event_sequence"], sign.sequence)
+        self.assertEqual(read.payload["door_state"], "closed")
+        self.assertEqual(read.payload["text"], "Restaurant entrance closed")
+        self.assertEqual(evidence.value["sign_event_sequence"], sign.sequence)
+        self.assertEqual(owner.location, approach)
+        self.assertFalse(owner.activities.filter(status__in=OPEN_ACTIVITY_STATUSES).exists())
+        self.assertTrue(any(option.get("activity_code") == ActivityName.EAT.value
+                            and option.get("target_location_id") == restaurant.code
+                            for option in next_packet["options"]))
+        self.assertEqual(run.events.filter(
+            kind=NoticeEventName.RESTAURANT_ENTRANCE_SIGN_READ.value,
+        ).count(), 1)
+
+    def test_scenario_lock_sign_and_owner_failure_persist_as_separate_causal_facts(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=20261216, provider="scripted",
+            scenario=INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO,
+        )
+        owner = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        bystander = run.people.filter(role=Person.Role.STAFF).order_by("code").first()
+        lobby = run.locations.get(code="lobby")
+        approach = run.locations.get(code="corridor-f0")
+        restaurant = run.locations.get(code="restaurant")
+        boundary = INJECTED_RESTAURANT_ENTRANCE_SECURED_AT
+        run.simulation_time = boundary - 5
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["simulation_time", "status"])
+        owner.location = lobby
+        owner.save(update_fields=["location"])
+        bystander.location = approach
+        bystander.save(update_fields=["location"])
+        activity = Activity.objects.create(
+            run=run, person=owner, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.RUNNING,
+            origin=lobby, target=restaurant,
+            route=[{"from": "lobby", "to": "corridor-f0", "seconds": 5},
+                   {"from": "corridor-f0", "to": "restaurant", "seconds": 10}],
+            route_index=0, stage=ActivityStageName.TRAVEL.value,
+            created_sequence=900, started_at=boundary - 5, due_at=boundary,
+            duration_seconds=15, remaining_seconds=5, open_token=owner.code,
+            service_window_code=MealWindowName.DINNER.value,
+        )
+
+        advance_run(run)
+
+        run.refresh_from_db()
+        owner.refresh_from_db()
+        activity.refresh_from_db()
+        secured = run.events.get(
+            kind=ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
+            simulation_time=boundary,
+        )
+        sign = run.events.get(
+            kind=NoticeEventName.RESTAURANT_ENTRANCE_SIGN_POSTED.value,
+            causal_event_sequence=secured.sequence,
+        )
+        blocked = run.events.get(
+            kind=ActivityEventName.FAILED.value,
+            activity_pk=activity.pk,
+            simulation_time=boundary,
+            payload__reason_code=ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value,
+        )
+
+        self.assertEqual(secured.actors, [])
+        self.assertEqual(secured.payload["source"], "scenario_injection")
+        self.assertEqual(sign.payload["door_state"], "closed")
+        self.assertEqual(sign.payload["text"], "Restaurant entrance closed")
+        self.assertEqual(sign.actors, [])
+        self.assertEqual(sign.location, approach)
+        self.assertEqual(blocked.causal_event_sequence, secured.sequence)
+        self.assertLess(secured.sequence, sign.sequence)
+        self.assertLess(sign.sequence, blocked.sequence)
+        self.assertEqual(blocked.actors, [owner.code])
+        self.assertEqual(blocked.location, approach)
+        self.assertEqual(blocked.payload["from_location_code"], "corridor-f0")
+        self.assertEqual(blocked.payload["to_location_code"], "restaurant")
+        self.assertEqual(owner.location, approach)
+        self.assertEqual(activity.status, Activity.Status.FAILED)
+        self.assertEqual(list(run.events.filter(
+            kind=ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
+            simulation_time=boundary,
+        ).values_list("pk", flat=True)), [secured.pk])
+        self.assertEqual(list(run.events.filter(
+            kind__in=(NoticeEventName.RESTAURANT_ENTRANCE_SIGN_POSTED.value,
+                      NoticeEventName.RESTAURANT_ENTRANCE_SIGN_UPDATED.value),
+            causal_event_sequence=secured.sequence,
+        ).values_list("pk", flat=True)), [sign.pk])
+        doorway = [run.connections.get(origin=approach, destination=restaurant),
+                   run.connections.get(origin=restaurant, destination=approach)]
+        self.assertTrue(all(edge.is_locked for edge in doorway))
+        evidence = Evidence.objects.get(
+            run=run, owner=owner, event=blocked,
+            predicate=EvidencePredicate.ACTIVITY_OUTCOME.value,
+        )
+        self.assertEqual(evidence.value["reason_code"],
+                         ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value)
+        self.assertEqual(evidence.subject_code, str(activity.pk))
+        self.assertFalse(Evidence.objects.filter(run=run, event=blocked).exclude(owner=owner).exists())
+        self.assertFalse(run.events.filter(kind__in=(
+            ScenarioEventName.RESTAURANT_MEAL_SERVICE_CLOSED.value,
+            ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
+        ), simulation_time=boundary).exists())
+        self.assertFalse(Evidence.objects.filter(run=run, owner=bystander, event=blocked).exists())
+
+    def test_same_time_lock_source_after_failure_sequence_is_rejected(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=20261218, provider="scripted",
+            scenario=INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO,
+        )
+        owner = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        lobby = run.locations.get(code="lobby")
+        restaurant = run.locations.get(code="restaurant")
+        boundary = INJECTED_RESTAURANT_ENTRANCE_SECURED_AT
+        run.simulation_time = boundary - 5
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["simulation_time", "status"])
+        owner.location = lobby
+        owner.save(update_fields=["location"])
+        activity = Activity.objects.create(
+            run=run, person=owner, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.RUNNING,
+            origin=lobby, target=restaurant,
+            route=[{"from": "lobby", "to": "corridor-f0", "seconds": 5},
+                   {"from": "corridor-f0", "to": "restaurant", "seconds": 10}],
+            route_index=0, stage=ActivityStageName.TRAVEL.value,
+            created_sequence=901, started_at=boundary - 5, due_at=boundary,
+            duration_seconds=15, remaining_seconds=5, open_token=owner.code,
+            service_window_code=MealWindowName.DINNER.value,
+        )
+        original_events = run.events.count()
+        original_advance = advance_to_next_boundary
+
+        def reverse_lock_and_failure(snapshot):
+            result = original_advance(snapshot)
+            events = result["events"]
+            locked_index = next(index for index, item in enumerate(events)
+                                if item["kind"] == ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value)
+            failure_index = next(index for index, item in enumerate(events)
+                                 if item["kind"] == ActivityEventName.FAILED.value
+                                 and item.get("reason_code")
+                                 == ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value)
+            events[locked_index], events[failure_index] = events[failure_index], events[locked_index]
+            return result
+
+        with patch("world.services.advance_to_next_boundary", side_effect=reverse_lock_and_failure):
+            with self.assertRaises(DecisionError) as raised:
+                advance_run(run)
+
+        self.assertEqual(raised.exception.code, "invalid_locked_door_activity_failure")
+        self.assertEqual(run.events.count(), original_events)
+        self.assertFalse(run.events.filter(
+            kind=ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
+            simulation_time=boundary,
+        ).exists())
+        run.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(run.simulation_time, boundary - 5)
+        self.assertEqual(activity.status, Activity.Status.RUNNING)
 
 
 class BoundaryRecoveryTests(LegacyJointChoiceServiceTests, TestCase):

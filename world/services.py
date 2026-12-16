@@ -64,6 +64,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          reception_wait_seconds,
                          NoticeIntentName, NoticeReadReasonName, NOTICE_BOARD_ID,
                          NOTICE_READING_SECONDS, NoticeReadOption, NoticeDistributionOption,
+                         RestaurantEntranceSignReadOption,
                          NoticeDistributionMode, NoticeBoardId, NoticeAudience,
                          StaffNoticeCheckOption,
                          NOTICE_BOARD_DEFINITIONS, PressureName,
@@ -107,11 +108,14 @@ from world.room_use import personal_room_use_allowed
 from world.decision_composition import CandidateContext
 from world.run_schedule import run_schedule_for
 from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO,
-                            INJECTED_RECEPTION_INQUIRY_SCENARIO, MANAGEMENT_COVERAGE_SCENARIOS,
+                            INJECTED_RECEPTION_INQUIRY_SCENARIO,
+                            INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO, MANAGEMENT_COVERAGE_SCENARIOS,
                             STORM_HOTEL_SCENARIO,
                             create_storm_hotel_run)
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START,
                                      INJECTED_BREAKFAST_REPORT_AT, INJECTED_BREAKFAST_STOCKOUT_AT,
+                                     INJECTED_RESTAURANT_ENTRANCE_REOPENED_AT,
+                                     INJECTED_RESTAURANT_ENTRANCE_SECURED_AT,
                                      INJECTED_RECEPTION_INQUIRY_AT,
                                      ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY)
 
@@ -1159,6 +1163,39 @@ def _scenario_event_schedule(run):
                 "source": "scenario_injection",
             },
         }], None
+    if run.scenario == INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO:
+        persisted = list(run.events.filter(kind__in=(
+            ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
+            ScenarioEventName.RESTAURANT_ENTRANCE_REOPENED.value,
+        )).order_by("simulation_time", "sequence"))
+        secured = any(event.kind == ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value
+                      for event in persisted)
+        reopened = any(event.kind == ScenarioEventName.RESTAURANT_ENTRANCE_REOPENED.value
+                       for event in persisted)
+        scheduled = []
+        for time_at, kind, action in (
+            (INJECTED_RESTAURANT_ENTRANCE_SECURED_AT,
+             ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value, "secured"),
+            (INJECTED_RESTAURANT_ENTRANCE_REOPENED_AT,
+             ScenarioEventName.RESTAURANT_ENTRANCE_REOPENED.value, "reopened"),
+        ):
+            exists = secured if action == "secured" else reopened
+            if exists:
+                continue
+            if run.simulation_time > time_at:
+                raise DecisionError("missing_scenario_event",
+                                    f"The scenario passed its restaurant entrance {action} event")
+            scheduled.append({
+                "time": time_at, "kind": kind, "actor_ids": [],
+                "location_id": "restaurant", "causal_event_sequence": None,
+                "payload": {
+                    "source": "scenario_injection",
+                    "event_key": f"scenario:restaurant-entrance:{action}:{time_at}",
+                    "door_id": "restaurant-entrance:corridor-f0:restaurant",
+                    "origin_code": "corridor-f0", "destination_code": "restaurant",
+                },
+            })
+        return scheduled, None
     if run.scenario != INJECTED_BREAKFAST_REPORT_SCENARIO:
         return [], None
 
@@ -1216,6 +1253,25 @@ def _scenario_event_schedule(run):
             },
         })
     return scheduled, active_outage_at
+
+
+def _latest_restaurant_entrance_lock_sequence(run):
+    event = run.events.filter(kind__in=(
+        ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
+        ScenarioEventName.RESTAURANT_ENTRANCE_REOPENED.value,
+    )).order_by("-sequence").first()
+    if (event is None or event.kind != ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value
+            or event.payload.get("door_id") != "restaurant-entrance:corridor-f0:restaurant"):
+        return None
+    return event.sequence
+
+
+def _latest_restaurant_entrance_sign_event(run):
+    return run.events.filter(kind__in=(
+        NoticeEventName.RESTAURANT_ENTRANCE_SIGN_POSTED.value,
+        NoticeEventName.RESTAURANT_ENTRANCE_SIGN_UPDATED.value,
+    ), payload__board_id=NoticeBoardId.RESTAURANT_ENTRANCE.value,
+       payload__audience=NoticeAudience.PUBLIC.value).order_by("-sequence").first()
 
 
 def _latest_reception_notice_event(run):
@@ -1589,6 +1645,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         return current
 
     latest_guest_notice = _latest_reception_notice_event(run)
+    latest_restaurant_sign = _latest_restaurant_entrance_sign_event(run)
     locations = list(run.locations.order_by("id"))
     graph = _adjacency(run)
     open_activities_by_person = {
@@ -2022,6 +2079,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                                     notice_report_sequences_by_owner.get(person.pk)),
                                 notice_read_posted_event_sequence=(
                                     latest_guest_notice.sequence if latest_guest_notice is not None else None),
+                                restaurant_sign_event_sequence=(
+                                    latest_restaurant_sign.sequence if latest_restaurant_sign is not None else None),
                                 staff_notice_check_available=(
                                     latest_staff_notice_post is not None
                                     and person.role == Person.Role.STAFF
@@ -2157,6 +2216,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
             latest_guest_notice.sequence if latest_guest_notice is not None else None),
         water_source_contexts=water_source_contexts_by_person[person.code],
         candidate_context=candidate_context, domain_catalog=catalog, composition=composition,
+        restaurant_sign_event_sequence=(
+            latest_restaurant_sign.sequence if latest_restaurant_sign is not None else None),
         staff_notice_check_available=(
             latest_staff_notice_post is not None
             and person.role == Person.Role.STAFF
@@ -2494,7 +2555,11 @@ def _snapshot(run):
                                          released_at__isnull=True,
                                      ).select_related("table").order_by("table__code")],
         "connections": [{"origin": edge.origin.code, "destination": edge.destination.code,
-                         "travel_seconds": edge.travel_seconds}
+                         "travel_seconds": edge.travel_seconds, "is_locked": edge.is_locked,
+                         "lock_source_sequence": _latest_restaurant_entrance_lock_sequence(run)
+                         if edge.is_locked and {edge.origin.code, edge.destination.code}
+                         == {"corridor-f0", "restaurant"} else None,
+                         "lock_source_event_key": None}
                         for edge in run.connections.select_related("origin", "destination").order_by("id")],
         "activities": [{"id": item.id, "person_id": item.person.code,
                         "kind": item.kind,
@@ -4690,6 +4755,46 @@ def _apply_boundary(boundary_id, domain_catalog=None):
                                        "activity_id": str(activity.pk),
                                        "posted_event_sequence": selected.posted_event_sequence,
                                        "reason_code": selected.reason_code.value})
+            elif isinstance(selected, RestaurantEntranceSignReadOption):
+                sign = _latest_restaurant_entrance_sign_event(run)
+                if (person.role not in {Person.Role.GUEST, Person.Role.STAFF}
+                        or person.location.code != "corridor-f0"
+                        or sign is None or sign.sequence != selected.sign_event_sequence
+                        or sign.run_id != run.pk
+                        or sign.payload.get("board_id") != NoticeBoardId.RESTAURANT_ENTRANCE.value
+                        or sign.payload.get("audience") != NoticeAudience.PUBLIC.value
+                        or sign.payload.get("door_state") not in ("closed", "open")):
+                    raise DecisionError("stale_restaurant_sign_read",
+                                        "The public restaurant entrance sign changed before the read")
+                sign_read = WorldEvent.objects.create(
+                    run=run, person=person, sequence=next_event_sequence,
+                    simulation_time=run.simulation_time,
+                    kind=NoticeEventName.RESTAURANT_ENTRANCE_SIGN_READ.value,
+                    actors=[person.code], location=person.location,
+                    causal_event_sequence=sign.sequence, causal_decision=request,
+                    payload={"board_id": NoticeBoardId.RESTAURANT_ENTRANCE.value,
+                             "audience": NoticeAudience.PUBLIC.value,
+                             "reader_code": person.code,
+                             "sign_event_sequence": sign.sequence,
+                             "door_state": sign.payload["door_state"],
+                             "text": sign.payload["text"]},
+                )
+                next_event_sequence += 1
+                Evidence.objects.create(
+                    run=run, owner=person, event=sign_read,
+                    subject_kind=EvidenceSubjectKind.EVENT.value,
+                    subject_code=str(sign.sequence),
+                    predicate=EvidencePredicate.RESTAURANT_ENTRANCE_SIGN_READ.value,
+                    value={"sign_event_sequence": sign.sequence,
+                           "door_state": sign.payload["door_state"],
+                           "text": sign.payload["text"]},
+                    kind=EvidenceKind.OBSERVED.value,
+                    source="explicit_restaurant_entrance_sign_read",
+                    learned_at=run.simulation_time, effective_at=run.simulation_time,
+                )
+                option_payload.update({"sign_event_sequence": sign.sequence,
+                                       "door_state": sign.payload["door_state"]})
+                retry_person_codes.add(person.code)
             elif isinstance(selected, StaffNoticeCheckOption):
                 target = Location.objects.filter(run=run, code="staff-room").first()
                 latest_staff_post = NoticeBoardPost.objects.filter(
@@ -6649,6 +6754,13 @@ def advance_run(run, domain_catalog=None):
             entry.get("event_index") for entry in candidate_metadata_entries if isinstance(entry, dict)
         } if isinstance(candidate_metadata_entries, list) else set()
         candidate_source_sequences = {}
+        scenario_event_sequences = {}
+        blocked_attempt_sources = {}
+        prior_entrance_sign = _latest_restaurant_entrance_sign_event(current_run)
+        entrance_sign_version = (
+            prior_entrance_sign.payload.get("sign_version", 0)
+            if prior_entrance_sign is not None else 0
+        )
         for engine_event_index, item in enumerate(result["events"]):
             if item.get("_skip_persist"):
                 if engine_event_index in candidate_event_indices:
@@ -6761,7 +6873,7 @@ def advance_run(run, domain_catalog=None):
                     raise DecisionError("physical_candidate_source_event_invalid",
                                         "Candidate metadata can only reference a person-arrived event")
                 candidate_source_sequences[engine_event_index] = primary_sequence
-            event_rows.append(WorldEvent(
+            primary_event_row = WorldEvent(
                 run=current_run, sequence=next_event_sequence, simulation_time=item["time"], kind=item["kind"],
                 person=event_person if typed_person_event or activity is not None else None,
                 activity_pk=activity.pk if activity is not None else None,
@@ -6772,8 +6884,47 @@ def advance_run(run, domain_catalog=None):
                 payload={key: value for key, value in item.items()
                          if key not in ("kind", "time", "person_id", "actor_ids", "location_id",
                                         "causal_event_sequence", "offer_decision_id", "notice_result",
-                                        "notice_read_result")},
-            ))
+                                        "notice_read_result", "lock_source_sequence",
+                                        "lock_source_event_key")},
+            )
+            event_rows.append(primary_event_row)
+            if item.get("event_key"):
+                scenario_event_sequences[item["event_key"]] = primary_sequence
+            if item["kind"] in (
+                    ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
+                    ScenarioEventName.RESTAURANT_ENTRANCE_REOPENED.value):
+                closed = item["kind"] == ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value
+                entrance_sign_version += 1
+                event_rows.append(WorldEvent(
+                    run=current_run, sequence=primary_sequence + 1,
+                    simulation_time=item["time"],
+                    kind=(NoticeEventName.RESTAURANT_ENTRANCE_SIGN_POSTED.value
+                          if prior_entrance_sign is None
+                          else NoticeEventName.RESTAURANT_ENTRANCE_SIGN_UPDATED.value),
+                    actors=[], location=locations_by_code["corridor-f0"],
+                    causal_event_sequence=primary_sequence,
+                    payload={
+                        "semantic_operation_key": f"restaurant-entrance-sign:{item['event_key']}",
+                        "board_id": NoticeBoardId.RESTAURANT_ENTRANCE.value,
+                        "audience": NoticeAudience.PUBLIC.value,
+                        "sign_id": "restaurant-entrance-sign",
+                        "sign_version": entrance_sign_version,
+                        "door_state": "closed" if closed else "open",
+                        "text": ("Restaurant entrance closed" if closed
+                                 else "Restaurant entrance open"),
+                    },
+                ))
+                next_event_sequence += 1
+                prior_entrance_sign = True
+            if (item["kind"] == ActivityEventName.FAILED.value
+                    and item.get("reason_code") == ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value):
+                blocked_attempt_sources[primary_sequence] = {
+                    "source_sequence": item.get("lock_source_sequence"),
+                    "source_event_key": item.get("lock_source_event_key"),
+                    "door_id": item.get("door_id"),
+                    "from_location_code": item.get("from_location_code"),
+                    "to_location_code": item.get("to_location_code"),
+                }
             if (item["kind"] == StaffWorkEventName.COMPLETED.value
                     and activity is not None
                     and activity.status == Activity.Status.COMPLETE):
@@ -6891,6 +7042,53 @@ def advance_run(run, domain_catalog=None):
                     "A meal-window failure has a conflicting shared close event reference",
                 )
             event_row.causal_event_sequence = close_row.sequence
+
+        for event_row in event_rows:
+            source_spec = blocked_attempt_sources.get(event_row.sequence)
+            if source_spec is None:
+                continue
+            activity = activities.get(event_row.activity_pk)
+            owner = people_by_id.get(activity.person_id) if activity is not None else None
+            source_sequence = (source_spec["source_sequence"] or
+                               scenario_event_sequences.get(source_spec["source_event_key"]))
+            source_event = next((row for row in event_rows if row.sequence == source_sequence), None)
+            if source_event is None and source_sequence is not None:
+                source_event = current_run.events.filter(sequence=source_sequence).first()
+            expected_door = "restaurant-entrance:corridor-f0:restaurant"
+            if (activity is None or owner is None or activity.run_id != current_run.pk
+                    or owner.run_id != current_run.pk or owner.code not in event_row.actors
+                    or source_spec["door_id"] != expected_door
+                    or {source_spec["from_location_code"], source_spec["to_location_code"]}
+                    != {"corridor-f0", "restaurant"}
+                    or source_event is None or source_event.run_id != current_run.pk
+                    or source_event.kind != ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value
+                    or source_event.payload.get("door_id") != expected_door
+                    or (source_event.simulation_time, source_event.sequence)
+                    >= (event_row.simulation_time, event_row.sequence)):
+                raise DecisionError("invalid_locked_door_activity_failure",
+                                    "A blocked crossing must identify its same-run locked doorway source")
+            event_row.causal_event_sequence = source_event.sequence
+
+        connection_rows = list(current_run.connections.select_for_update().select_related(
+            "origin", "destination",
+        ))
+        connections_by_direction = {
+            (edge.origin.code, edge.destination.code): edge for edge in connection_rows
+        }
+        for item in result.get("connections", []):
+            if {item["origin"], item["destination"]} != {"corridor-f0", "restaurant"}:
+                continue
+            edge = connections_by_direction.get((item["origin"], item["destination"]))
+            reciprocal = connections_by_direction.get((item["destination"], item["origin"]))
+            if edge is None or reciprocal is None or bool(item.get("is_locked")) != bool(
+                    next((row.get("is_locked") for row in result.get("connections", [])
+                          if row.get("origin") == item["destination"]
+                          and row.get("destination") == item["origin"]), False)):
+                raise DecisionError("invalid_restaurant_entrance_state",
+                                    "Both directed doorway connections must share one lock state")
+            edge.is_locked = bool(item.get("is_locked"))
+            reciprocal.is_locked = bool(item.get("is_locked"))
+        Connection.objects.bulk_update(connection_rows, ["is_locked"])
 
         WorldEvent.objects.bulk_create(event_rows)
         _persist_physical_exposure_candidates(
@@ -8201,7 +8399,11 @@ def serialize_run(run):
                                                          occupants_by_location.get(location.code, 0))}
                       for location in locations],
         "connections": [{"origin": edge.origin.code, "destination": edge.destination.code,
-                         "travel_seconds": edge.travel_seconds, "door": edge.door}
+                         "travel_seconds": edge.travel_seconds, "door": edge.door,
+                         "is_locked": edge.is_locked,
+                         "lock_source_sequence": _latest_restaurant_entrance_lock_sequence(run)
+                         if edge.is_locked and {edge.origin.code, edge.destination.code}
+                         == {"corridor-f0", "restaurant"} else None}
                         for edge in run.connections.select_related("origin", "destination").order_by("id")],
         "pending_decisions": pending,
         "decision_input_signals": decision_input_signals,

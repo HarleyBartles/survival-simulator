@@ -18,6 +18,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          TRAIT_DEFINITIONS, ActivityInterruptionContext, ActivityName,
                          ActivityWaitReasonName, IntentionName, MealSeatWaitContext, MealSeatWaitOption,
                          NoticeReadOption, NoticeReadReasonName, MealWindowName,
+                         RestaurantEntranceSignReadOption,
                          NoticeBoardId, NoticeBoardAssignment, NoticeDistributionMode,
                          NoticeDistributionOption,
                          StaffNoticeCheckOption, NoticeBoardLocationFact,
@@ -554,10 +555,12 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                   cancellable_party_meal_plans=None,
                   notice_distribution_report_sequence=None,
                   notice_read_posted_event_sequence=None,
+                  restaurant_sign_event_sequence=None,
                   staff_notice_check_available=False,
                   ) -> list[DecisionOption | StaffWorkOption | StaffTaskOfferOption |
                             RoomVisitResponseOption | RoomVisitAccessOption | MealSeatWaitOption |
-                            NoticeReadOption | NoticeDistributionOption | StaffNoticeCheckOption | ReceptionInquiryOption | PartyMealProposalOption |
+                            NoticeReadOption | RestaurantEntranceSignReadOption |
+                            NoticeDistributionOption | StaffNoticeCheckOption | ReceptionInquiryOption | PartyMealProposalOption |
                             PartyMealResponseOption | PartyMealCancellationOption |
                             StaffRoomOfferOption | StaffRoomCoallocationOption |
                             StaffAccommodationRequestOption | StaffRoomTimeSharingOption |
@@ -1027,6 +1030,15 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                 interrupts_activity=interruption if interruption is not None else None,
                 reason=labels[reason_code], label="Check the reception information board",
             ))
+    if (person.role in {"guest", "staff"} and person.location_id == "corridor-f0"
+            and restaurant_sign_event_sequence is not None and current_activity is None):
+        options.append(RestaurantEntranceSignReadOption(
+            id=f"restaurant-sign-read:{person.id}:{simulation_time}:{restaurant_sign_event_sequence}",
+            kind="restaurant_entrance_sign_read",
+            sign_event_sequence=restaurant_sign_event_sequence,
+            reason="You are at the restaurant entrance and can choose to read its posted sign.",
+            label="Read the restaurant entrance sign",
+        ))
     staff_board = next((location for location in locations if location["id"] == "staff-room"), None)
     if (person.role == "staff" and staff_notice_check_available and staff_board is not None
             and "staff-room" in reachable_location_codes and person.location_id != "staff-room"
@@ -1425,6 +1437,7 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  notice_observations=None,
                  notice_distribution_report_sequence=None,
                  notice_read_posted_event_sequence=None,
+                 restaurant_sign_event_sequence=None,
                  staff_notice_check_available=False,
                  water_source_contexts=None,
                  party_meal_proposal=None, party_meal_invitations=None,
@@ -1443,6 +1456,7 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                             meal_seat_wait=meal_seat_wait, notice_read_reason=notice_read_reason,
                             notice_distribution_report_sequence=notice_distribution_report_sequence,
                             notice_read_posted_event_sequence=notice_read_posted_event_sequence,
+                            restaurant_sign_event_sequence=restaurant_sign_event_sequence,
                             staff_notice_check_available=staff_notice_check_available,
                             reception_inquiry_need=reception_inquiry_need,
                             reception_service_wait=reception_service_wait,

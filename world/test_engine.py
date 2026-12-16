@@ -754,6 +754,119 @@ class ReconstructedSimPyTests(SimpleTestCase):
                             for activity in result["activities"]))
         self.assertEqual(result["activities"][1]["remaining_seconds"], 10)
 
+    def test_locked_entrance_blocks_at_attempt_after_a_valid_route_was_started(self):
+        state = {
+            "simulation_time": 0,
+            "people": [{"id": "guest-1", "role": "guest", "location_id": "lobby",
+                        "traits": {"patience": 0.5},
+                        "needs": {"hunger": 0.8, "thirst": 0, "fatigue": 0,
+                                  "recreation": 0, "danger": 0}}],
+            "locations": [{"id": "lobby", "activities": [], "capacities": {}},
+                          {"id": "corridor-f0", "activities": [], "capacities": {}},
+                          {"id": "restaurant", "activities": ["eat"], "capacities": {"eat": 1}}],
+            "connections": [
+                {"origin": "lobby", "destination": "corridor-f0", "travel_seconds": 5,
+                 "is_locked": False},
+                {"origin": "corridor-f0", "destination": "lobby", "travel_seconds": 5,
+                 "is_locked": False},
+                {"origin": "corridor-f0", "destination": "restaurant", "travel_seconds": 10,
+                 "is_locked": True, "lock_source_sequence": 2,
+                 "lock_source_event_key": "scenario:restaurant-entrance:secured:0"},
+                {"origin": "restaurant", "destination": "corridor-f0", "travel_seconds": 10,
+                 "is_locked": True, "lock_source_sequence": 2,
+                 "lock_source_event_key": "scenario:restaurant-entrance:secured:0"},
+            ],
+            "activities": [{"id": 7, "person_id": "guest-1", "activity_code": "eat",
+                            "target_location_id": "restaurant",
+                            "route": [{"from": "lobby", "to": "corridor-f0", "seconds": 5},
+                                      {"from": "corridor-f0", "to": "restaurant", "seconds": 10}],
+                            "route_index": 0, "stage": "travel", "status": "running",
+                            "remaining_seconds": 5, "duration_seconds": 10,
+                            "created_sequence": 1, "started_at": 0,
+                            "service_window_code": "dinner"}],
+            "scenario_events": [{
+                "time": 5, "kind": ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
+                "actor_ids": [], "location_id": "restaurant", "causal_event_sequence": None,
+                "event_key": "scenario:restaurant-entrance:secured:5",
+                "door_id": "restaurant-entrance:corridor-f0:restaurant",
+                "origin_code": "corridor-f0", "destination_code": "restaurant",
+            }],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 5)
+        self.assertEqual(result["people"][0]["location_id"], "corridor-f0")
+        activity = result["activities"][0]
+        self.assertEqual(activity["status"], "failed")
+        self.assertEqual(activity["route_index"], 1)
+        failure = next(event for event in result["events"]
+                       if event["kind"] == ActivityEventName.FAILED.value)
+        self.assertEqual(failure["reason_code"], ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value)
+        self.assertEqual(failure["location_id"], "corridor-f0")
+        self.assertEqual(failure["from_location_code"], "corridor-f0")
+        self.assertEqual(failure["to_location_code"], "restaurant")
+        self.assertEqual(failure["lock_source_event_key"], "scenario:restaurant-entrance:secured:5")
+        self.assertFalse(any(event["kind"] == "person_arrived"
+                             and event.get("location_id") == "restaurant"
+                             for event in result["events"]))
+        entrance = [edge for edge in result["connections"]
+                    if {edge["origin"], edge["destination"]} == {"corridor-f0", "restaurant"}]
+        self.assertEqual(len(entrance), 2)
+        self.assertTrue(all(edge["is_locked"] for edge in entrance))
+
+    def test_reopened_entrance_allows_the_same_valid_route_to_continue(self):
+        state = {
+            "simulation_time": 4,
+            "people": [{"id": "guest-1", "role": "guest", "location_id": "lobby",
+                        "traits": {"patience": 0.5},
+                        "needs": {"hunger": 0.8, "thirst": 0, "fatigue": 0,
+                                  "recreation": 0, "danger": 0}}],
+            "locations": [{"id": "lobby", "activities": [], "capacities": {}},
+                          {"id": "corridor-f0", "activities": [], "capacities": {}},
+                          {"id": "restaurant", "activities": ["eat"], "capacities": {"eat": 1}}],
+            "connections": [
+                {"origin": "lobby", "destination": "corridor-f0", "travel_seconds": 5,
+                 "is_locked": False},
+                {"origin": "corridor-f0", "destination": "lobby", "travel_seconds": 5,
+                 "is_locked": False},
+                {"origin": "corridor-f0", "destination": "restaurant", "travel_seconds": 10,
+                 "is_locked": True, "lock_source_sequence": 2,
+                 "lock_source_event_key": "scenario:restaurant-entrance:secured:0"},
+                {"origin": "restaurant", "destination": "corridor-f0", "travel_seconds": 10,
+                 "is_locked": True, "lock_source_sequence": 2,
+                 "lock_source_event_key": "scenario:restaurant-entrance:secured:0"},
+            ],
+            "activities": [{"id": 8, "person_id": "guest-1", "activity_code": "eat",
+                            "target_location_id": "restaurant",
+                            "route": [{"from": "lobby", "to": "corridor-f0", "seconds": 5},
+                                      {"from": "corridor-f0", "to": "restaurant", "seconds": 10}],
+                            "route_index": 0, "stage": "travel", "status": "running",
+                            "remaining_seconds": 1, "duration_seconds": 15,
+                            "created_sequence": 1, "started_at": 0,
+                            "service_window_code": "dinner"}],
+            "scenario_events": [
+                {"time": 5, "kind": ScenarioEventName.RESTAURANT_ENTRANCE_REOPENED.value,
+                 "actor_ids": [], "location_id": "restaurant", "causal_event_sequence": None,
+                 "payload": {"event_key": "scenario:restaurant-entrance:reopened:5",
+                             "door_id": "restaurant-entrance:corridor-f0:restaurant",
+                             "origin_code": "corridor-f0", "destination_code": "restaurant"}},
+            ],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 5)
+        self.assertEqual(result["people"][0]["location_id"], "corridor-f0")
+        self.assertEqual(result["activities"][0]["status"], "running")
+        self.assertEqual(result["activities"][0]["route_index"], 1)
+        self.assertFalse(any(event["kind"] == ActivityEventName.FAILED.value
+                             for event in result["events"]))
+        entrance = [edge for edge in result["connections"]
+                    if {edge["origin"], edge["destination"]} == {"corridor-f0", "restaurant"}]
+        self.assertEqual(len(entrance), 2)
+        self.assertTrue(all(not edge["is_locked"] for edge in entrance))
+
     def test_current_time_scenario_event_keeps_same_time_task_publication_boundary_work(self):
         task = {"id": "notice-1", "template_code": StaffWorkName.GUEST_NOTICE_POSTING.value,
                 "status": "scheduled", "target_location_id": "reception", "available_at": 0,

@@ -18,7 +18,7 @@ from world.codex import (ActivityName, DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT
                          PartyMealEventName,
                          TraitName,
                          STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
-                         StaffWorkEventName, StaffWorkName,
+                         StaffWorkEventName,
                          StaffWorkCreationModeName,
                          STAFF_JOB_DEFINITIONS, STAFF_WORK_DEFINITIONS, StaffWorkStatusName,
                          StaffWorkTargetScopeName, staff_duty_context)
@@ -35,7 +35,6 @@ from world.room_inventory import (STAFF_ROOM_COUNT_VALUES, ROOMS_PER_FLOOR as RO
 from world.restaurant_tables import (DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                                      restaurant_table_definitions)
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START, STAFF_SERVICE_COVERAGE_WINDOWS,
-                                    INJECTED_RECEPTION_INQUIRY_AT,
                                     STORM_START, STORM_START_EVENT_KEY, ScenarioName)
 from world.run_schedule import resolve_run_schedule
 from world.roster_validation import StaffRosterEntry, analyze_staff_roster
@@ -50,6 +49,7 @@ BEDROOM_OCCUPANT_CAPACITY = 6
 STORM_HOTEL_SCENARIO = ScenarioName.STORM_HOTEL.value
 INJECTED_BREAKFAST_REPORT_SCENARIO = ScenarioName.INJECTED_BREAKFAST_REPORT.value
 INJECTED_RECEPTION_INQUIRY_SCENARIO = ScenarioName.INJECTED_RECEPTION_INQUIRY.value
+INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO = ScenarioName.INJECTED_LOCKED_RESTAURANT_ENTRANCE.value
 MANAGEMENT_COVERAGE_CONTROL_SCENARIO = ScenarioName.MANAGEMENT_COVERAGE_CONTROL.value
 MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO = ScenarioName.MANAGEMENT_COVERAGE_EXPERIMENTAL.value
 MANAGEMENT_COVERAGE_SCENARIOS = frozenset({MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
