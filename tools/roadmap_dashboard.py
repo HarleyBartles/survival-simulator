@@ -195,8 +195,10 @@ def manager_queue(directory):
             continue
         row = dict(zip(MANAGER_QUEUE_HEADERS, cells))
         row["status"] = row["status"].casefold()
-        missing = [field for field in ("id", "status", "work item", "verified at (utc)")
-                   if not row[field]]
+        missing = [field for field in (
+            "id", "status", "work item", "why it matters",
+            "next action / clears when", "verified at (utc)",
+        ) if not row[field]]
         if missing:
             errors.append(f"line {line_number}: missing {', '.join(missing)}")
         elif row["status"] not in MANAGER_QUEUE_STATUSES:
