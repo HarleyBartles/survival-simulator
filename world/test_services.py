@@ -1920,6 +1920,11 @@ class LockedDoorPersistenceTests(TestCase):
             payload__door_id="connection-door:lobby:reception",
         )
         self.assertEqual(source.actors, [])
+        scheduled, _ = _scenario_event_schedule(run)
+        self.assertFalse(any(item["kind"] == ScenarioEventName.CONNECTION_DOOR_SECURED.value
+                             for item in scheduled))
+        self.assertEqual(sum(item["kind"] == ScenarioEventName.CONNECTION_DOOR_REOPENED.value
+                             for item in scheduled), 1)
         self.assertFalse(run.events.filter(
             kind__in=(NoticeEventName.RESTAURANT_ENTRANCE_SIGN_POSTED.value,
                       NoticeEventName.RESTAURANT_ENTRANCE_SIGN_UPDATED.value,
@@ -2055,6 +2060,112 @@ class LockedDoorPersistenceTests(TestCase):
         self.assertFalse(Evidence.objects.filter(
             run=run, owner=owner, predicate=EvidencePredicate.ACTIVITY_OUTCOME.value,
         ).exists())
+
+    def test_reception_lock_source_endpoint_mismatch_rolls_back(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=202612223, provider="scripted",
+            scenario=INJECTED_LOCKED_RECEPTION_DOOR_SCENARIO,
+        )
+        boundary = INJECTED_RECEPTION_DOOR_SECURED_AT
+        run.simulation_time = boundary - 1
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["simulation_time", "status"])
+        before_event_count = run.events.count()
+        original_advance = advance_to_next_boundary
+
+        def corrupt_reception_source(snapshot, **kwargs):
+            result = original_advance(snapshot, **kwargs)
+            source = next(item for item in result["events"]
+                          if item["kind"] == ScenarioEventName.CONNECTION_DOOR_SECURED.value)
+            source["destination_code"] = "corridor-f0"
+            return result
+
+        with patch("world.services.advance_to_next_boundary",
+                   side_effect=corrupt_reception_source):
+            with self.assertRaises(DecisionError) as raised:
+                advance_run(run)
+
+        self.assertEqual(raised.exception.code, "invalid_connection_door_transition")
+        run.refresh_from_db()
+        self.assertEqual(run.simulation_time, boundary - 1)
+        self.assertEqual(run.events.count(), before_event_count)
+        self.assertFalse(run.events.filter(
+            kind=ScenarioEventName.CONNECTION_DOOR_SECURED.value,
+        ).exists())
+        pair = run.connections.filter(
+            origin__code__in=("lobby", "reception"),
+            destination__code__in=("lobby", "reception"),
+        )
+        self.assertEqual(pair.count(), 2)
+        self.assertTrue(all(not edge.is_locked for edge in pair))
+
+    def test_reception_lock_source_after_failure_sequence_rolls_back(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=202612224, provider="scripted",
+            scenario=STORM_HOTEL_SCENARIO,
+        )
+        boundary = INJECTED_RECEPTION_DOOR_SECURED_AT
+        run.simulation_time = boundary
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["simulation_time", "status"])
+        owner = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        lobby = run.locations.get(code="lobby")
+        reception = run.locations.get(code="reception")
+        source = WorldEvent.objects.create(
+            run=run,
+            sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=boundary + 1,
+            kind=ScenarioEventName.CONNECTION_DOOR_SECURED.value,
+            location=lobby,
+            payload={
+                "source": "scenario_injection",
+                "event_key": "scenario:connection-door:lobby:reception:secured:future",
+                "door_id": "connection-door:lobby:reception",
+                "origin_code": "lobby",
+                "destination_code": "reception",
+            },
+        )
+        pair = list(run.connections.filter(
+            origin__code__in=("lobby", "reception"),
+            destination__code__in=("lobby", "reception"),
+        ))
+        self.assertEqual(len(pair), 2)
+        for edge in pair:
+            edge.is_locked = True
+            edge.save(update_fields=["is_locked"])
+        owner.location = lobby
+        owner.save(update_fields=["location"])
+        activity = Activity.objects.create(
+            run=run, person=owner, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.READ.value, status=Activity.Status.RUNNING,
+            origin=lobby, target=reception,
+            route=[{"from": "lobby", "to": "reception", "seconds": 5}],
+            route_index=0, stage=ActivityStageName.TRAVEL.value,
+            created_sequence=9022, started_at=boundary, due_at=boundary + 5,
+            duration_seconds=5, remaining_seconds=5, open_token=owner.code,
+        )
+        before_event_count = run.events.count()
+        with self.assertRaises(DecisionError) as raised:
+            advance_run(run)
+
+        self.assertEqual(raised.exception.code, "invalid_locked_door_activity_failure")
+        run.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(run.simulation_time, boundary)
+        self.assertEqual(run.events.count(), before_event_count)
+        self.assertEqual(activity.status, Activity.Status.RUNNING)
+        self.assertFalse(run.events.filter(
+            kind=ActivityEventName.FAILED.value,
+            payload__reason_code=ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value,
+        ).exists())
+        source.refresh_from_db()
+        self.assertEqual(source.simulation_time, boundary + 1)
+        pair = list(run.connections.filter(
+            origin__code__in=("lobby", "reception"),
+            destination__code__in=("lobby", "reception"),
+        ))
+        self.assertEqual(len(pair), 2)
+        self.assertTrue(all(edge.is_locked for edge in pair))
 
     def test_explicit_sign_read_is_owner_scoped_and_does_not_start_the_trip(self):
         run = create_storm_hotel_run(
