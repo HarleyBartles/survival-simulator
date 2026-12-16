@@ -1,6 +1,6 @@
 # JIT: Measure Django CI parallelism and sharding
 
-**Base:** `main@dfb3dbe9c96d1068aae8910ebe3576f864f94ade`.
+**Base:** `main@8eb3bc2eeab254f480559fbfec90445064fb1b6e`.
 **PR:** #248, existing OPEN/DRAFT benchmark PR. Refresh its branch to this base before implementation or measurement.
 **Purpose:** Compare repeated serial execution, repeated single-job `--parallel=4`, and two-job CI sharding against a single `--parallel=4` job. This is a measurement-only study. Keep the required Django gate serial and unchanged.
 
@@ -8,7 +8,7 @@
 
 - `config/settings.py:51-60` installs `world` plus Django contrib apps. The ordinary `manage.py test` default suite is discovered from installed apps; the `tools.test_ci_parallelism_benchmark` harness tests are run separately by the opt-in workflow and are not part of the full-suite test count.
 - `.github/workflows/pull-request-tests.yml:108-109` runs `python manage.py test --timing --durations=20` as the required serial check. Do not edit this job, its selection, name, or event conditions.
-- The PR #248 workflow, harness and earlier JIT are isolated in this PR branch. The current-main delta from the former base `bbbea4dec1d023be29ec9d732e43da875d91867e` includes PRs #249-#253 and #251's room test fixture adjustment. PR #253 changes only coordination guidance, and none of these changes alters the required test command or benchmark harness interface. The new run must still use one fixed current PR head and base throughout.
+- The PR #248 workflow, harness and earlier JIT are isolated in this PR branch. The current-main delta from the former base `bbbea4dec1d023be29ec9d732e43da875d91867e` includes PRs #249-#254 and #251's room test fixture adjustment. PR #253 changes only coordination guidance. PR #254 adds history projection tests and changes `world/test_room_inventory.py`, so default-suite membership/count and timings must be rediscovered on this exact base; no old campaign count is reusable as current evidence. The required test command and benchmark harness interface remain unchanged. The next campaign must use one fixed current PR head and base throughout.
 - Historical evidence is exploratory only and is not pooled with the new samples. On old PR #248 head `70c916e2` / base `bbbea4de`, run `49676303808` reported 695 tests per arm: serial command wall 352.391s, 2 workers 266.528s, 4 workers 251.435s, and a 4-worker repeat 163.354s. The large within-setting variation is why this JIT requires repeated samples on one exact new source head.
 
 ## Experiment contract
@@ -50,7 +50,7 @@ Compare medians and run-to-run ranges for command wall time, pair wall interval 
 
 The shard preflight invokes the harness as `python tools/benchmark_django_parallelism.py`; discovery must explicitly make the repository root importable just as `manage.py` does, and must be exercised through this script invocation. Preflight/aggregate CLI failures that have no `--results-dir` must report the original failure without a secondary reporting exception. Fetch workflow job timestamps using a supported Actions endpoint for the current run attempt; do not interpolate an absent attempt value into the URL. The first refreshed campaign on base `dfb3dbe9` / head `a2cd6ea6` exposed all three issues: shard discovery could not import `config`, its error handler masked that failure, and the timestamp lookup requested `/attempts//jobs`. Those samples are partial only and cannot select a strategy; rerun a complete campaign after fixing and reviewing the harness/workflow.
 
-## Completed campaign on the refreshed head
+## Completed prior campaign, superseded by the main advance
 
 Campaign [49773071360](https://github.com/HarleyBartles/survival-simulator/actions/runs/49773071360) completed valid on base `dfb3dbe9c96d1068aae8910ebe3576f864f94ade` and head `e11898ce3eac1e74a8581217b007ab6151a9f5ec`. Live refs were unchanged at completion. All arms ran on `ubuntu-26.04` / Ubuntu 26.04.1 image `ubuntu26 20261129.15.1`, Python 3.13.18, MySQL 8.4.13, and each full-suite equivalent passed 695 tests. Shard manifest SHA256 was `56ad307344ef266c9659a7e734fe780a09ed4bcf79463acff8f5288a66f64ce6`; its two exact disjoint shards contained 352 and 343 tests.
 
@@ -64,7 +64,7 @@ Initial repeated medians and ranges:
 
 By the JIT's CI elapsed metric, sharding's median initial pair was 5s (about 2%) below the full `--parallel 4` job median, so the workflow selected sharding for its repeat. The confirmatory two-shard pair passed with 352+343=695 tests, the same manifest SHA and environment, a 176s pair interval and 5.150 combined runner-minutes. Its command times were 129.796s and 80.718s, setup 13.725s and 16.691s, and teardown windows 0.856s and 1.074s.
 
-Interpret this as a small, noisy wall-time edge for sharding, not a reliable win: the initial `--parallel 4` and sharded-pair elapsed ranges overlap, the selected repeat has no same-run `--parallel 4` control, and each initial sharded pair used more runner-minutes than one four-worker job (median 6.300 versus 4.150). Keep the required serial check unchanged. Treat the workflow as optional evidence collection; this sample does not justify changing a required gate or asserting a stable CI improvement. The older, incomplete run `49769673611` and all pre-refresh samples remain excluded.
+Interpret this as a small, noisy wall-time edge for sharding, not a reliable win: the initial `--parallel 4` and sharded-pair elapsed ranges overlap, the selected repeat has no same-run `--parallel 4` control, and each initial sharded pair used more runner-minutes than one four-worker job (median 6.300 versus 4.150). Keep the required serial check unchanged. Treat the workflow as optional evidence collection; this sample does not justify changing a required gate or asserting a stable CI improvement. The older, incomplete run `49769673611` and all pre-refresh samples remain excluded. This campaign is tied to its recorded dfb3/e118 refs and is superseded for the refreshed 8eb3 base because PR #254 changes the suite; run a new complete campaign before making the final recommendation.
 
 ## Workflow and implementation scope
 
