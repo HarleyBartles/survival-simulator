@@ -5951,14 +5951,20 @@ def _record_notice_observation(run, owner, post, trigger_event, trigger_kind, tr
 
 
 def _physical_exposure_candidate_inputs_for_run(run, engine_event_rows):
-    """Stage4 query seam; current main has no persisted PhysicalExposureCandidate model."""
-    return ()
-
-
-def _candidate_input_value(candidate, field):
-    if isinstance(candidate, dict):
-        return candidate.get(field)
-    return getattr(candidate, field, None)
+    """Return persisted Stage4 candidates sourced by this advance's events."""
+    source_event_ids = {event.pk for event in engine_event_rows if event.pk is not None}
+    source_sequences = {event.sequence for event in engine_event_rows if event.sequence is not None}
+    if source_sequences:
+        # Some supported databases do not populate bulk-created model PKs.
+        # Resolve the same persisted event rows by their unique Run sequence.
+        source_event_ids.update(WorldEvent.objects.filter(
+            run=run, sequence__in=source_sequences,
+        ).values_list("pk", flat=True))
+    if not source_event_ids:
+        return PhysicalExposureCandidate.objects.none()
+    return PhysicalExposureCandidate.objects.filter(
+        run=run, source_event_id__in=source_event_ids,
+    ).select_related("source_event__location", "source_event__person", "recipient", "location")
 
 
 def _record_candidate_notice_observations(run, candidates):
@@ -5967,30 +5973,6 @@ def _record_candidate_notice_observations(run, candidates):
     if not candidates:
         return
 
-    candidate_rows = []
-    for candidate in candidates:
-        candidate_id = _candidate_input_value(candidate, "candidate_id")
-        candidate_run_id = _candidate_input_value(candidate, "run_id")
-        owner_id = _candidate_input_value(candidate, "owner_id")
-        source_event_id = _candidate_input_value(candidate, "source_event_id")
-        location_hint = _candidate_input_value(candidate, "location_code")
-        time_hint = _candidate_input_value(candidate, "simulation_time")
-        if (candidate_id is None or candidate_run_id != run.pk or owner_id is None
-                or source_event_id is None or not isinstance(location_hint, str)
-                or type(time_hint) is not int):
-            continue
-        candidate_rows.append((candidate_id, owner_id, source_event_id, location_hint, time_hint))
-    if not candidate_rows:
-        return
-
-    event_ids = {row[2] for row in candidate_rows}
-    owner_ids = {row[1] for row in candidate_rows}
-    triggers = {event.pk: event for event in WorldEvent.objects.filter(
-        run=run, pk__in=event_ids,
-    ).select_related("location")}
-    owners = {person.pk: person for person in Person.objects.filter(
-        run=run, pk__in=owner_ids,
-    ).select_related("location")}
     supported_boards_by_location = {
         definition["location_code"]: board_id.value
         for board_id, definition in NOTICE_BOARD_DEFINITIONS.items()
@@ -5998,62 +5980,50 @@ def _record_candidate_notice_observations(run, candidates):
     }
 
     validated = []
-    for candidate_id, owner_id, trigger_id, location_hint, time_hint in candidate_rows:
-        trigger = triggers.get(trigger_id)
-        owner = owners.get(owner_id)
-        if trigger is None or owner is None or owner.run_id != run.pk:
+    for candidate in candidates:
+        trigger = candidate.source_event
+        owner = candidate.recipient
+        location = candidate.location
+        arrival_person = trigger.person
+        if (candidate.run_id != run.pk or trigger.run_id != run.pk
+                or owner.run_id != run.pk or location.run_id != run.pk
+                or trigger.kind != PersonHistoryEventName.ARRIVED.value
+                or arrival_person is None or arrival_person.run_id != run.pk
+                or arrival_person.code not in set(trigger.actors or ())
+                or owner.code in set(trigger.actors or ())):
             continue
-        location = trigger.location
-        location_code = getattr(location, "code", None)
-        if (location is None or location.run_id != run.pk
-                or location_code != location_hint
-                or trigger.simulation_time != time_hint
+        trigger_location = trigger.location
+        location_code = getattr(trigger_location, "code", None)
+        if (trigger_location is None or trigger_location.run_id != run.pk
+                or trigger.location_id != candidate.location_id
+                or trigger_location.pk != location.pk
+                or trigger.simulation_time != candidate.candidate_at
                 or location_code not in supported_boards_by_location):
             continue
-
-        if trigger.kind == PersonHistoryEventName.ARRIVED.value:
-            if owner.code not in set(trigger.actors or ()):
-                continue
-            activity_id = trigger.payload.get("activity_id")
-            if activity_id is None:
-                continue
-            trigger_key = f"activity:{activity_id}"
-        elif trigger.kind == NoticeEventName.BOARD_POSTED.value:
-            # The source-linked producer candidate proves which observer was
-            # present when this exact post event served as the trigger. The
-            # event actors identify the publisher, not the observer.
-            trigger_key = None
-        else:
-            continue
-
         board_id = supported_boards_by_location[location_code]
         if board_id == NoticeBoardId.STAFFROOM.value and owner.role != Person.Role.STAFF:
             continue
-        validated.append((candidate_id, owner, trigger, board_id, trigger_key))
+        trigger_key = f"source-event:{trigger.pk}"
+        validated.append((owner, trigger, board_id, trigger_key))
 
     if not validated:
         return
-    board_ids = {row[3] for row in validated}
-    max_sequence = max(row[2].sequence for row in validated)
+    board_ids = {row[2] for row in validated}
+    max_sequence = max(row[1].sequence for row in validated)
     posts_by_board = {}
     for post in NoticeBoardPost.objects.filter(
         run=run, board_id__in=board_ids, posted_event__sequence__lte=max_sequence,
     ).select_related("posted_event").order_by("board_id", "posted_event__sequence", "id"):
         posts_by_board.setdefault(post.board_id, []).append(post)
 
-    for _candidate_id, owner, trigger, board_id, trigger_key in validated:
+    for owner, trigger, board_id, trigger_key in validated:
+        audience = NOTICE_BOARD_DEFINITIONS[NoticeBoardId(board_id)]["audience"].value
         board_posts = posts_by_board.get(board_id, ())
-        if trigger.kind == NoticeEventName.BOARD_POSTED.value:
-            post = next((item for item in reversed(board_posts)
-                         if item.posted_event_id == trigger.pk), None)
-            if post is None:
-                continue
-            trigger_key = f"post:{post.pk}"
-        else:
-            post = next((item for item in reversed(board_posts)
-                         if item.posted_event.sequence < trigger.sequence), None)
-            if post is None:
-                continue
+        post = next((item for item in reversed(board_posts)
+                     if item.audience == audience
+                     and item.posted_event.sequence < trigger.sequence), None)
+        if post is None:
+            continue
         _record_notice_observation(
             run, owner, post, trigger, f"{trigger.location.code}_presence", trigger_key,
         )
