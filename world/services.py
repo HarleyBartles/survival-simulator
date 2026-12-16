@@ -30,6 +30,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          MealServiceEventName, MealWindowName,
                          DecisionEventName,
                          DecisionOption, DecisionPacket, DecisionPhaseName, IntentionChoiceOption,
+                         IntentionName,
                          NEED_MODEL_FIELDS, PersonState,
                          MealSeatWaitContext, MealSeatWaitOption, meal_seat_wait_seconds,
                          activity_is_interruptible,
@@ -1659,6 +1660,15 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
     if person_codes is not None:
         people_query = people_query.filter(code__in=person_codes)
     boundary_people = list(people_query)
+    restaurant_sign_read_owner_ids = set()
+    if latest_restaurant_sign is not None and boundary_people:
+        restaurant_sign_read_owner_ids = set(Evidence.objects.filter(
+            run=run, owner__in=boundary_people,
+            predicate=EvidencePredicate.RESTAURANT_ENTRANCE_SIGN_READ.value,
+            subject_kind=EvidenceSubjectKind.EVENT.value,
+            subject_code=str(latest_restaurant_sign.sequence),
+            learned_at__lte=run.simulation_time,
+        ).values_list("owner_id", flat=True))
     water_source_contexts_by_person = _water_source_contexts_for_people(
         run, boundary_people, locations, graph, run.simulation_time,
     )
@@ -2081,6 +2091,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                                     latest_guest_notice.sequence if latest_guest_notice is not None else None),
                                 restaurant_sign_event_sequence=(
                                     latest_restaurant_sign.sequence if latest_restaurant_sign is not None else None),
+                                restaurant_sign_already_read=person.pk in restaurant_sign_read_owner_ids,
                                 staff_notice_check_available=(
                                     latest_staff_notice_post is not None
                                     and person.role == Person.Role.STAFF
@@ -2218,6 +2229,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         candidate_context=candidate_context, domain_catalog=catalog, composition=composition,
         restaurant_sign_event_sequence=(
             latest_restaurant_sign.sequence if latest_restaurant_sign is not None else None),
+        restaurant_sign_already_read=person.pk in restaurant_sign_read_owner_ids,
         staff_notice_check_available=(
             latest_staff_notice_post is not None
             and person.role == Person.Role.STAFF
@@ -4796,6 +4808,9 @@ def _apply_boundary(boundary_id, domain_catalog=None):
                 )
                 option_payload.update({"sign_event_sequence": sign.sequence,
                                        "door_state": sign.payload["door_state"]})
+                if person.intention == IntentionName.HANDLE_NOTICE.value:
+                    person.intention = ""
+                    person.save(update_fields=["intention"])
                 retry_person_codes.add(person.code)
             elif isinstance(selected, StaffNoticeCheckOption):
                 target = Location.objects.filter(run=run, code="staff-room").first()

@@ -12,7 +12,7 @@ from django.utils import timezone
 from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInterruptionReasonName,
                          ActivityKindName, ActivityName,
                          ActivityStageName, ActivityWaitReasonName, ChoiceAnswer,
-                         DecisionPacket, IntentionChoiceOption, IntentionName,
+                         DecisionEventName, DecisionPacket, IntentionChoiceOption, IntentionName,
                          MealRequestStatusName, MealServiceEventName, MealWindowName,
                          TraitName,
                          DecisionOption, MealSeatWaitOption, PressureDeferralOption,
@@ -1868,7 +1868,20 @@ class LockedDoorPersistenceTests(TestCase):
         self.assertEqual(read.payload["text"], "Restaurant entrance closed")
         self.assertEqual(evidence.value["sign_event_sequence"], sign.sequence)
         self.assertEqual(owner.location, approach)
+        self.assertEqual(owner.intention, "")
         self.assertFalse(owner.activities.filter(status__in=OPEN_ACTIVITY_STATUSES).exists())
+        self.assertFalse(run.events.filter(
+            kind=DecisionEventName.INTENTION_ABANDONED.value,
+            payload__intention_code=IntentionName.HANDLE_NOTICE.value,
+        ).exists())
+        self.assertFalse(any(option["kind"] == "restaurant_entrance_sign_read"
+                             for option in next_packet["options"]))
+        self.assertTrue(any(option["kind"] == "intention"
+                            and option["intention_code"] == IntentionName.OBTAIN_FOOD.value
+                            for option in next_packet["options"]))
+        self.assertFalse(any(option["kind"] == "intention"
+                             and option["intention_code"] == IntentionName.HANDLE_NOTICE.value
+                             for option in next_packet["options"]))
         self.assertFalse(any(option.get("activity_code") == ActivityName.EAT.value
                              and option.get("target_location_id") == restaurant.code
                              for option in next_packet["options"]))

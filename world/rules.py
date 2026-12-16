@@ -558,6 +558,7 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                   notice_distribution_report_sequence=None,
                   notice_read_posted_event_sequence=None,
                   restaurant_sign_event_sequence=None,
+                  restaurant_sign_already_read=False,
                   staff_notice_check_available=False,
                   ) -> list[DecisionOption | StaffWorkOption | StaffTaskOfferOption |
                             RoomVisitResponseOption | RoomVisitAccessOption | MealSeatWaitOption |
@@ -1033,7 +1034,8 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                 reason=labels[reason_code], label="Check the reception information board",
             ))
     if (person.role in {"guest", "staff"} and person.location_id == "corridor-f0"
-            and restaurant_sign_event_sequence is not None and current_activity is None):
+            and restaurant_sign_event_sequence is not None and current_activity is None
+            and not restaurant_sign_already_read):
         options.append(RestaurantEntranceSignReadOption(
             id=f"restaurant-sign-read:{person.id}:{simulation_time}:{restaurant_sign_event_sequence}",
             kind="restaurant_entrance_sign_read",
@@ -1440,6 +1442,7 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  notice_distribution_report_sequence=None,
                  notice_read_posted_event_sequence=None,
                  restaurant_sign_event_sequence=None,
+                 restaurant_sign_already_read=False,
                  staff_notice_check_available=False,
                  water_source_contexts=None,
                  party_meal_proposal=None, party_meal_invitations=None,
@@ -1459,6 +1462,7 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                             notice_distribution_report_sequence=notice_distribution_report_sequence,
                             notice_read_posted_event_sequence=notice_read_posted_event_sequence,
                             restaurant_sign_event_sequence=restaurant_sign_event_sequence,
+                            restaurant_sign_already_read=restaurant_sign_already_read,
                             staff_notice_check_available=staff_notice_check_available,
                             reception_inquiry_need=reception_inquiry_need,
                             reception_service_wait=reception_service_wait,
