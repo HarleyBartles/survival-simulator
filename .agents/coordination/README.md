@@ -42,6 +42,14 @@ For manager duties, follow the [manager loop skill](../skills/manager-loop/SKILL
 
 ## Start or join work
 
+### Activate the owner goal before task work
+
+An assignment or active chat does not create a Codex goal. Before creating or using a task worktree, inspecting task-specific source, or beginning implementation, the owner calls `goals__get_goal` in their own thread. If it returns no goal and the assignment is authorized, the owner calls `goals__create_goal` in that thread. Verify the returned goal is `active` and its objective matches the assigned work, then report the actual tool result and mirror it on the owner card. Only after that verification may the owner create/use the task worktree and begin task-specific investigation.
+
+If an unfinished goal already exists, do not create a second goal. Confirm its status and objective; continue only when the active objective covers the assignment, otherwise report the mismatch to the manager for resolution. If creation fails, returns a non-active goal, or produces a mismatched objective, do not begin task-specific investigation or create its worktree. Report the exact tool result and resolve the goal state first. Reading this guide and checking the goal tool are coordination preflight, not task-specific investigation.
+
+Example: `get_goal -> null`, followed by `create_goal -> active` with the assigned objective, permits the owner to record the result and then create the isolated task worktree. If `create_goal` instead returns an error, the owner stops before worktree creation and source inspection and reports that error. An active thread or owner-card heading cannot turn that negative result into an active goal.
+
 ### Shared Git stash ownership and recovery
 
 Linked worktrees share repository refs, including the stash stack; `stash@{N}` is a moving list position, not a worktree-private identity. Prefer an owner branch or commit for handoff. A session may stash only its own changes from its own verified worktree, and must record the source worktree, branch, exact base/HEAD, purpose and file scope. Record the full stash object ID immediately on the owning card or resource entry. Do not infer ownership from a stash message, branch name, author, list position or file paths.
