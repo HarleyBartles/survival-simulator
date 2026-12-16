@@ -13,7 +13,7 @@ When a question remains open, first look for a current user decision, a relevant
 5. **Keep causes and time traceable.** A surprising choice or outcome should be explainable through its trigger, person's situation, eligible options, selected action, mechanical result and relevant follow-on events. Preserve stable event order and enough recorded input for deterministic replay. Do not claim more historical coverage or certainty than the recorded evidence supports.
 6. **Start simple and grow from evidence.** Prefer the smallest design that preserves the needed behavior and leaves a clear extension seam. Add complexity when a concrete case requires it, not just because it might be useful later. Simplicity does not excuse breaking a core invariant or omitting a necessary causal link.
 7. **Use matching precedent, not cargo-culted shape.** Search for an existing feature with the same semantics and inspect its code, tests, ADR and observed behavior. Reuse its contract when it fits; do not copy a workflow just because its file or class looks similar. Tests should protect observable behavior and fail for the reason they exist, not freeze incidental implementation shape.
-8. **Judge the model by behavior and evidence.** Validate the causal path and meaningful negative cases. Use representative runs and multiple seeds for population claims; measure performance before proposing optimization. Label results as measured, constructed or extrapolated and state their limits.
+8. **Treat interesting mutants as candidates, not automatic defects.** Unexpected emergent behavior can make a simulation unpredictable and interesting. Trace what produced it and ask whether it is a plausible outcome of this hotel and its people, consistent with accepted invariants and causally supported. Preserve coherent variation that fits the simulation; correct outcomes that lack a real cause or violate the model's rules. Validate the causal path and meaningful negative cases. Use representative runs and multiple seeds for population claims; measure performance before proposing optimization. Label results as measured, constructed or extrapolated and state their limits.
 
 ## Quick design check
 
@@ -22,4 +22,5 @@ When a question remains open, first look for a current user decision, a relevant
 - Which parts are engine mechanics, a person's decision, language expression or explicit seeded variation?
 - What can each affected person know, and what event supports that knowledge?
 - Can we trace and replay the cause and outcome? What behavior would prove the design works, including when its premise is absent?
+- Is this unexpected behavior an interesting, causally supported mutant that fits the simulation, or does it expose a real defect?
 - Is this the simplest coherent version, and what evidence would justify adding more complexity?
