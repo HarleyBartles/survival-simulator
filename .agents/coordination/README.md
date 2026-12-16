@@ -68,6 +68,8 @@ At closeout, record the delivered PR and merge SHA or remaining branch/patch, te
 
 Preserve user-owned runs and artifacts. A new session must establish its own scoped authorization and use the repository's local simulation operations runbook before modifying or cleaning data. When the board and live state disagree, reconcile them before using the shared resource.
 
+For a linked-worktree lease, derive the project, database, user and ports from the exact worktree's generated `.env` or ownership marker; never copy identifiers from another checkout or an earlier lease. Record the bootstrap result and verify the matching live Compose project, container, volume and network before any tests, API use or cleanup. If the observed identity differs from the lease, stop and correct the shared resource record before using or removing anything.
+
 A roadmap stage may require several independent slices, but do not split one authorized, dependency-ready implementation slice into goals for plan refresh, implementation, publication, or ordinary review fixes. Normally one owner goal spans exact-main JIT refresh, implementation, relevant validation, owner-owned independent subagent review/fix/re-review until the final head is green, and a draft PR handoff. The manager owns serialized PR admission and merge. Planning-only or audit-only goals remain valid when explicitly requested or when a real external decision/dependency prevents implementation; record its owner and clearing event and do not report routine review work as blocked. A goal is complete at its stated end-to-end handoff, not at an intermediate document or PR creation step. A merged slice does not by itself close an unfinished roadmap stage.
 
 ## Design Q&A while the user is away
