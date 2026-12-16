@@ -8,10 +8,10 @@ from django.urls import reverse
 from faker import Faker
 
 from world import scenario
+from world.codex import ActivityEventName
 from world.decision import DecisionError
 from world.map_layout import grid_capacity
 from world.models import Activity, Boundary, Connection, DecisionRequest, Location, Person, Run, StaffTask
-from world.codex import ActivityEventName
 from world.room_inventory import (
     RoomSlot,
     make_exact_room_slots,
