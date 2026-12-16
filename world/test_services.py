@@ -5264,14 +5264,22 @@ class KnownWaterSourceCompositionTests(TestCase):
         boundary = freeze_decisions(
             run, person_codes=[owner.code], decision_phase_enabled=True,
         )
-        if boundary is None:
-            return
+        self.assertIsNotNone(boundary)
+        owner.refresh_from_db()
         request = boundary.decisions.get(person=owner)
         packet = DecisionPacket.model_validate(request.packet)
         self.assertFalse(any(
             isinstance(option, DecisionOption) and option.kind == "travel_to_water"
             for option in packet.options
         ))
+        self.assertFalse(any(
+            isinstance(option, IntentionChoiceOption)
+            and option.intention_code == IntentionName.GET_WATER
+            for option in packet.options
+        ))
+        self.assertFalse(owner.activities.filter(
+            activity_code=ActivityName.TRAVEL_TO_WATER_SOURCE.value,
+        ).exists())
 
     def test_multiple_known_sources_still_create_one_water_intention_candidate(self):
         run, owner, source, _departure, _evidence = self._run_with_completed_owner_drink(
