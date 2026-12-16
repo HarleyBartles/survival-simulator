@@ -1,46 +1,60 @@
-# JIT: Measure Django test parallelism in hosted CI
+# JIT: Measure Django CI parallelism and sharding
 
-**Base:** `main@bbbea4dec1d023be29ec9d732e43da875d91867e` (PR #245 merge, after PR #246).
+**Base:** `main@dfb3dbe9c96d1068aae8910ebe3576f864f94ade`.
+**PR:** #248, existing OPEN/DRAFT benchmark PR. Refresh its branch to this base before implementation or measurement.
+**Purpose:** Compare repeated serial execution, repeated single-job `--parallel=4`, and two-job CI sharding against a single `--parallel=4` job. This is a measurement-only study. Keep the required Django gate serial and unchanged.
 
-## Goal
+## Current source and prior evidence
 
-Add an opt-in, reproducible hosted benchmark for the full Django suite at serial, two-worker and four-worker settings. Measure on the same exact PR-head source revision, runner label/image class (`ubuntu-26.04`) and MySQL service version (`mysql:8.4`). Repeat the parallel setting that appears faster once. Preserve the normal Django test database create/clone/destroy lifecycle. Report measured timings and worker database setup/count. The benchmark is evidence for a later gate decision; it does not change the required PR test gate from serial.
+- `config/settings.py:51-60` installs `world` plus Django contrib apps. The ordinary `manage.py test` default suite is discovered from installed apps; the `tools.test_ci_parallelism_benchmark` harness tests are run separately by the opt-in workflow and are not part of the full-suite test count.
+- `.github/workflows/pull-request-tests.yml:108-109` runs `python manage.py test --timing --durations=20` as the required serial check. Do not edit this job, its selection, name, or event conditions.
+- The PR #248 workflow, harness and earlier JIT are isolated in this PR branch. The current-main delta from the former base `bbbea4dec1d023be29ec9d732e43da875d91867e` includes PRs #249-#253 and #251's room test fixture adjustment. PR #253 changes only coordination guidance, and none of these changes alters the required test command or benchmark harness interface. The new run must still use one fixed current PR head and base throughout.
+- Historical evidence is exploratory only and is not pooled with the new samples. On old PR #248 head `70c916e2` / base `bbbea4de`, run `49676303808` reported 695 tests per arm: serial command wall 352.391s, 2 workers 266.528s, 4 workers 251.435s, and a 4-worker repeat 163.354s. The large within-setting variation is why this JIT requires repeated samples on one exact new source head.
 
-## Baseline and scope
+## Experiment contract
 
-- First green serial hosted baseline: PR #246 head `7928cc7e0540d26a4de7c0008d1256b73987e213`; 695 tests, test command duration 402.437 seconds, database setup 12.765 seconds, Django job 7m54s, Ubuntu 26.04 and MySQL 8.4.
-- Current main includes PR #246's required CI workflow and PR #245's worktree-only credential forwarding. PR #245 changed no workflow path; its integration is recorded here so the benchmark branch stays on the exact latest main.
-- Keep the normal required `Django tests` job serial and unchanged in behavior. Add only the explicit-label opt-in benchmark path, isolated in a separate workflow from pull-request and merge-group required gates.
-- Use the same full `manage.py test` suite and standard Django runner for each measurement. Serial means omitting `--parallel`; parallel arms pass `--parallel 2` and `--parallel 4`. Do not use `--keepdb`, a custom test database lifecycle, test skipping, or altered test selection.
-- All three arms in the first measurement use the same PR head SHA and hosted runner label, with identical Python/dependency setup, MySQL 8.4 service, environment, and test command apart from `--parallel`. The repeat checks out the same PR head SHA and uses the same runner/service configuration.
+Use one opt-in GitHub Actions workflow run triggered by an explicit `django-benchmark-study` PR label. At trigger time, freeze the event's PR head SHA and base SHA. Every arm checks out that exact head, runs the same benchmark code and `requirements.txt`, and records the same `ubuntu-26.04` runner label/image, Python version, and MySQL 8.4 version. Query the live PR head and base before the campaign and after all jobs complete; if either changed, report the campaign as non-comparable and do not recommend a winner. Include the study label in the `synchronize` event condition while the label remains present, so a head update starts a fresh full campaign. A base update without a head update requires removing and reapplying the study label to start a new campaign. Keep this workflow separate from required checks.
 
-## Measurement design
+The optional workflow needs `actions: read` to retrieve job `started_at` and `completed_at` values for measured runner-minutes and shard-pair intervals. Keep that permission scoped to `.github/workflows/django-parallelism-benchmark.yml`; do not add it to or otherwise change the required serial workflow.
 
-- Add a separate benchmark workflow with two explicit labels: `django-benchmark-compare` starts serial/2/4 and automatically repeats the faster parallel arm; `django-benchmark-diagnose-serial` runs serial after a parallel-only failure. A `pull_request` head-synchronize event automatically starts a fresh compare when the compare label remains present. GitHub `workflow_dispatch` is not suitable before merge because its workflow file must exist on default branch. Keep the existing required PR/merge-group workflow and check names/conditions unchanged.
-- Check out the event's `pull_request.head.sha`, not the event merge SHA. Record both PR head SHA and base SHA. All three compare arms and any repeat must report identical head and base SHAs. Immediately before the repeat, query the PR through the read-only pull-request API and require both current `head.sha` and current `base.sha` to equal the event's `pull_request.head.sha` and `pull_request.base.sha`; otherwise fail with a rerun instruction. Query again after the repeat and apply the same two equality checks so either a head or base update during the test cannot be reported as comparable. A head-synchronize trigger starts a fresh comparison at the current head; a base update requires a fresh compare-label event.
-- Each compare arm runs in a clean hosted job with the same explicit runner class and a fresh MySQL 8.4 service. Let Django create, clone and destroy its own test schemas with the ordinary runner. The repeat job downloads the three compare summaries, verifies their head/base SHAs, runner label, actual OS image/version, Python version, MySQL version, positive test count and success agree, chooses the faster successful parallel arm, verifies the checkout and actual repeat environment against those summaries before testing, then repeats it. Afterward, verify the PR head stayed fixed and the repeat test count equals the compared count; fail without treating the result as comparable on any mismatch. Use labels only as the opt-in selector; do not make the benchmark a required check.
-- Preserve full command output and a structured summary per arm. Record exact source SHA, OS image/version, MySQL version, Python version, test count, exit status, total command wall time, Django's native `--timing` database-setup and total-run durations, base test DB creation message count, worker clone message count, and the observed create/clone message total. Label these as observed Django lifecycle messages, not a live database inventory. Parse Django's native setup timing; if absent, report unknown rather than estimate from unrelated output markers.
-- Use the same timing flags across arms (including current CI `--timing --durations=20`). Upload raw logs and machine-readable summaries even when an arm fails. A failure is recorded as a failed comparison, not a speed result.
-- Compare full test-command time and separately report setup time. State run-to-run variability and test count. Repeat the fastest parallel arm once under the same source/runner/service configuration. Do not claim a general speedup from one result; report the measured sample and limits.
+Run three independent hosted samples for each strategy:
 
-## Acceptance
+1. **Serial:** full `python manage.py test --timing --durations=20`, with no `--parallel` flag.
+2. **Single four-worker job:** the same full command with `--parallel 4`.
+3. **Two-job sharding:** three paired repetitions. Each pair runs two disjoint test-class partitions in independent hosted jobs, each using the standard Django runner with `--parallel 2`. The union must equal the default full suite exactly. Compare each pair's elapsed interval with the three single-four-worker samples. Report the pair's elapsed wall interval and the sum of both shard jobs' runner time; do not claim sharding is faster from one shard's individual duration.
 
-1. Normal PR and merge-group events still run the required serial Django job unchanged. The separate benchmark workflow runs only after one of its documented labels is added and never becomes a required check.
-2. Adding the compare label produces exactly three full-suite arms, all reporting the same PR head/base SHA, Ubuntu 26.04 runner image class/version, Python version, MySQL 8.4, positive test count, and timing fields. A compare-labeled PR head update automatically starts a new comparison. The serial command omits `--parallel`; parallel commands use exactly 2 and 4.
-3. Django runs the standard create/clone/destroy lifecycle. The report counts create/clone messages observed in Django output and does not mislabel them as a database inventory. No app DB, `--keepdb`, shared DB, or live simulation run is used.
-4. Raw output and structured summaries are downloadable for successful and failed arms. Missing timing markers produce an explicit unknown setup duration.
-5. After three successful and metadata-consistent compare arms, the workflow chooses the lower wall-time successful parallel arm, confirms its checkout SHA equals all compare SHAs, verifies its base and actual runner/Python/MySQL metadata, verifies the PR still has that head and base before and after the repeat, and runs exactly one repeat. The repeat count must match the comparison. A changed head or base fails the repeat as non-comparable; a head synchronize trigger starts a new comparison, while a base update requires a fresh compare-label event. If any parallel-only failure occurs, the repeat is skipped; adding the serial-diagnosis label reruns the same PR head serially before treating the parallel result as benchmark evidence.
-6. Keep the required serial gate unchanged in this slice. Any proposal to change the required gate needs repeated evidence and a separately reviewed decision/change.
+Use `max-parallel: 4` or another explicitly recorded concurrency cap. Matrix jobs must have unique artifact names and share the same frozen head/base. Capture each job's `started_at` and `completed_at` from GitHub Actions to calculate measured runner-minutes by strategy. Report both command wall-time and runner-minutes because sharding spends two runners per paired sample.
 
-## Validation and review
+### Shard partition proof
 
-- Unit-test the benchmark summary/DB-lifecycle log parsing with representative serial and parallel output, including missing markers and failed commands; prove the clone-count assertion detects a changed/missing clone event rather than only reflecting the requested worker input.
-- Validate workflow syntax and dispatch conditions. Run only focused harness tests locally; full Django benchmark execution is hosted so runner class and database service match the target.
-- Add the compare label to the draft PR on the frozen implementation head. Preserve links to all three hosted job runs, the automatic repeat job and their artifact summaries. If a parallel arm fails, use the serial-diagnosis label on the unchanged head.
-- Obtain a fresh independent GPT-6 Luna/medium exact-head review. Fix and re-review any findings. Keep the PR draft until the manager sequences integration.
+Before enabling any shard test jobs, add a no-database preflight using Django's `DiscoverRunner` on the exact source. Enumerate the full default suite's canonical test IDs, group IDs by fully qualified test-class label (do not split methods within a class), and deterministically assign sorted classes to the currently smaller shard, breaking ties by shard A. Write a manifest containing the source SHA, sorted class labels, sorted test IDs per shard, counts and a SHA256 over canonical JSON.
 
-## Boundaries
+The preflight must rebuild each shard through Django's normal label loader and prove:
 
-- No changes to required test selection or gate mode unless separately justified and reviewed.
-- No production simulation behavior, database migrations, live Run, provider/model use, or other session resources.
-- Keep baseline and benchmark observations separate; a benchmark does not assert capacity, functional correctness beyond the suite, or future runner performance.
+- every default-suite test ID appears exactly once across the two shards;
+- shard ID sets are disjoint and their union exactly equals the full default-suite IDs;
+- each class label resolves back to the same test IDs and the same manifest hash is generated on repeated preflight at that source SHA;
+- both shards are nonempty and their discovered test counts differ by no more than 10% of the full suite count.
+
+If the runner cannot resolve a test class label, IDs are duplicated/unmappable, the exact-set checks fail, or the balance threshold is missed, fail closed and do not run or report a sharding speed result. Do not use hand-maintained module lists or assume that a path glob proves default discovery. In every shard job, regenerate/verify the manifest against the frozen source SHA before passing its exact class labels to `manage.py test`. Keep normal test selection, assertions and Django database create/clone/destroy lifecycle unchanged.
+
+## Measurements and analysis
+
+For each individual command, retain raw output and a machine-readable summary with exact head/base, strategy, repetition, shard manifest/hash where applicable, exit status, discovered/passed test count, command wall seconds, Django-native database setup and total-run seconds, observed create/clone/destroy messages, runner label/image/version, Python and MySQL versions. Extend the benchmark parser to report the elapsed window from the first Django `Destroying test database` message to process exit as a teardown-window measure; label it as an observed lifecycle interval, not pure MySQL server execution time. Missing Django timing or teardown markers are `unknown`, not estimates.
+
+For each strategy report all three samples, median and range. For the sharded strategy, report both per-shard timings and pair wall interval (earliest shard start to latest shard completion), plus combined runner-minutes and setup/teardown totals. Use GitHub job timestamps for runner-minutes and pair intervals; do not infer them from test-command time. Require all serial and single-four-worker runs to pass with the same discovered test count. For each sharded pair, require both jobs to pass and their counts to sum to the full suite count with the preflight exact-set proof. Any failed/missing arm or metadata mismatch makes that comparison inconclusive, not a speed result.
+
+Compare medians and run-to-run ranges for command wall time, pair wall interval and runner-minutes. State the limited sample size and any runner-image or environment drift. The prior PR #248 samples are not part of the current comparison. This measurement does not establish capacity or prove a future runner class will behave the same. Keep the required serial gate in place unless a later separately reviewed change uses this evidence and repeated validation.
+
+## Workflow and implementation scope
+
+- Add an opt-in `django-benchmark-study` label path to the separate benchmark workflow. Include the label in both `labeled` and `synchronize` job conditions while it remains attached. It runs three serial jobs, three `--parallel 4` jobs, a no-database shard-manifest preflight, and three pairs of `--parallel 2` shard jobs. Upload each arm's raw log and JSON summary even on failure, plus the manifest and an aggregate comparison summary. Grant only the optional workflow the read permission required to query Actions job timestamps; retain existing least-privilege permissions for PR metadata and contents.
+- Preserve the existing compare/serial-diagnosis labels if still useful. Do not modify `.github/workflows/pull-request-tests.yml` or make any benchmark job required.
+- Extend the benchmark harness to accept exact test-class labels for a shard, record teardown-window timing, and preserve its existing normal-runner behavior. Add falsifiable unit tests for command construction, manifest determinism, class-label reconstruction, exhaustive/disjoint assignment, balance rejection, missing lifecycle markers, and summary metadata. Mutation-prove the critical partition check by omitting a test ID or duplicating one across shards; it must fail at the exact-set assertion.
+- Keep all sample runs on the same final PR head/base. Freeze the implementation before labeling/running the study. Do not update the PR head or base during the campaign; any ref change invalidates the evidence and requires a fresh complete campaign.
+
+## Validation and handoff
+
+Run focused harness tests and workflow/YAML/static checks locally. The full-suite comparisons must run in GitHub Actions on the stated hosted runner class. Use only an identity-checked worktree helper for any local database-backed focused validation; record its exact project/database/ports/deadline before the first query and remove/verify only that project after validation. No simulation Run, API, provider/model, Run2 or Stage7 resource is in scope.
+
+After the final code diff is frozen, obtain a fresh owner-owned GPT-6 Luna/medium exact-head review. Fix and re-review in this goal until PASS. Update the existing PR #248 body with current exact base/head, paths/hashes, review, local checks, links to every hosted job/artifact, full timing/count/environment table, runner-minute calculation, shard proof and recommendation. Keep the PR OPEN/DRAFT and the required gate serial. Hand off the exact refs and resource cleanup evidence; do not merge.
