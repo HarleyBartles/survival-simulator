@@ -560,11 +560,30 @@ def advance_to_next_boundary(snapshot):
             if (staff_task and staff_task["template_code"] == StaffWorkName.RECEPTION_SERVICE.value
                     and staff_task.get("reception_request_deadline_at") is not None
                     and staff_task["reception_request_deadline_at"] <= env.now):
+                from_status = activity["status"]
                 record_activity_change(activity, status=ActivityStatusName.CANCELLED.value)
                 activity["remaining_seconds"] = 0
                 activity["open_token"] = None
                 staff_task["status"] = StaffWorkStatusName.EXPIRED.value
                 staff_task["owner_person_id"] = None
+                state["events"].append({
+                    "kind": ActivityEventName.CANCELLED.value,
+                    "time": env.now,
+                    "person_id": person["id"],
+                    "activity_id": activity["id"],
+                    "activity_code": activity["activity_code"],
+                    "activity_kind": activity["kind"],
+                    "request_id": staff_task.get("reception_request_id"),
+                    "deadline_at": staff_task["reception_request_deadline_at"],
+                    "from_status": from_status,
+                    "to_status": ActivityStatusName.CANCELLED.value,
+                    "from_stage": activity["stage"],
+                    "to_stage": activity["stage"],
+                    "from_wait_reason": activity.get("wait_reason", ""),
+                    "to_wait_reason": activity.get("wait_reason", ""),
+                    "reason_code": "reception_service_deadline",
+                    "location_id": person["location_id"],
+                })
                 return
 
             if not staff_task and activity["activity_code"] not in target.get("activities", []):

@@ -3,6 +3,7 @@ from unittest.mock import patch
 from django.db import IntegrityError, transaction
 from django.db.models import Max
 from django.test import SimpleTestCase, TestCase
+from django.urls import reverse
 from pydantic import ValidationError
 
 from world.codex import (ActivityEventName, ActivityKindName, ActivityStageName, PersonState,
@@ -1139,6 +1140,9 @@ class ReceptionServiceJourneyTests(TestCase):
         reception = run.locations.get(code='reception')
         receptionist.location = lobby
         receptionist.save(update_fields=['location'])
+        initialization = run.events.get(kind='person_state_initialized', person=receptionist)
+        initialization.location = lobby
+        initialization.save(update_fields=['location'])
         task = StaffTask.objects.create(
             run=run, code='reception:timing-out', template_code=StaffWorkName.RECEPTION_SERVICE.value,
             status=StaffTask.Status.CLAIMED, target=reception, available_at=run.simulation_time,
@@ -1156,6 +1160,17 @@ class ReceptionServiceJourneyTests(TestCase):
             started_at=run.simulation_time, due_at=run.simulation_time + 30,
             duration_seconds=30, remaining_seconds=30, open_token=receptionist.code,
         )
+        start_sequence = (run.events.aggregate(value=Max('sequence'))['value'] or 0) + 1
+        WorldEvent.objects.create(
+            run=run, person=receptionist, activity_pk=activity.pk, sequence=start_sequence,
+            simulation_time=run.simulation_time, kind=ActivityEventName.STARTED.value,
+            actors=[receptionist.code], location=lobby,
+            payload={"activity_id": activity.pk, "activity_code": activity.activity_code,
+                     "activity_kind": activity.kind, "to_status": activity.status,
+                     "to_stage": activity.stage, "to_wait_reason": activity.wait_reason},
+        )
+        run.history_coverage_through_sequence = start_sequence
+        run.save(update_fields=['history_coverage_through_sequence'])
 
         advance_run(run)
 
@@ -1183,6 +1198,13 @@ class ReceptionServiceJourneyTests(TestCase):
         self.assertEqual(cancellation.person_id, receptionist.pk)
         self.assertEqual(cancellation.causal_event_sequence, timeout.sequence)
         self.assertEqual(cancellation.payload["reason_code"], "reception_service_deadline")
+        state_response = self.client.get(
+            reverse("person-state-at", args=[run.pk, receptionist.code]),
+            {"at": cancellation.simulation_time},
+        )
+        self.assertEqual(state_response.status_code, 200)
+        self.assertEqual(state_response.json()["activity"], {"state": "none", "value": None},
+                         state_response.json())
         self.assertIsNone(activity.open_token)
         self.assertEqual(task.status, StaffTask.Status.EXPIRED)
         self.assertIsNone(task.owner_id)

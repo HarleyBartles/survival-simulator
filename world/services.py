@@ -5320,12 +5320,25 @@ def _apply_boundary(boundary_id):
                          "activity_code": activity.activity_code, "activity_kind": activity.kind},
             )
             next_event_sequence += 1
+        applied_decision_ids = [item.pk for item in decisions]
+        directly_interrupted_activity_ids = set(run.events.filter(
+            simulation_time=run.simulation_time,
+            kind=ActivityEventName.INTERRUPTED.value,
+            causal_decision_id__in=applied_decision_ids,
+            activity_pk__in=activity_state_before.keys(),
+        ).values_list("activity_pk", flat=True))
         for activity in run.activities.select_related("person").filter(
                 pk__in=activity_state_before.keys()).order_by("created_sequence", "id"):
             before = activity_state_before[activity.pk]
             after = {"status": activity.status, "stage": activity.stage,
                      "wait_reason": activity.wait_reason}
             if before == after:
+                continue
+            if (after["status"] == Activity.Status.INTERRUPTED
+                    and activity.pk in directly_interrupted_activity_ids):
+                # _interrupt_for_decision persists this typed event at the point
+                # where the accepted choice changes the activity. Do not emit
+                # the same transition again from the snapshot diff below.
                 continue
             if after["status"] == Activity.Status.COMPLETE:
                 event_kind = ActivityEventName.COMPLETED.value

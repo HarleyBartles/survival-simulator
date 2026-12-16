@@ -61,6 +61,45 @@ def staff_schedule_snapshot(now, schedule_codes, staff_tasks=None):
 
 
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_late_reception_service_arrival_emits_typed_deadline_cancellation(self):
+        state = {
+            "simulation_time": 100,
+            "people": [{"id": "staff-reception", "role": "staff", "location_id": "lobby",
+                        "traits": {"patience": 0.5},
+                        "needs": {"hunger": 0.2, "thirst": 0.1, "fatigue": 0.2,
+                                  "recreation": 0.2, "danger": 0.0}}],
+            "locations": [{"id": "lobby", "activities": [], "capacities": {}},
+                          {"id": "reception", "activities": [], "capacities": {}}],
+            "connections": [{"origin": "lobby", "destination": "reception",
+                             "travel_seconds": 20}],
+            "activities": [{"id": 19, "person_id": "staff-reception", "kind": "staff_work",
+                            "activity_code": "reception_service", "staff_task_id": "reception:1",
+                            "target_location_id": "reception",
+                            "route": [{"from": "lobby", "to": "reception", "seconds": 20}],
+                            "route_index": 0, "stage": "travel", "status": "running",
+                            "remaining_seconds": 20, "duration_seconds": 20,
+                            "created_sequence": 1, "wait_reason": ""}],
+            "staff_tasks": [{"id": "reception:1", "template_code": "reception_service",
+                             "status": "claimed", "target_location_id": "reception",
+                             "available_at": 100, "expires_at": 1_000,
+                             "owner_person_id": "staff-reception",
+                             "reception_request_id": "request-1",
+                             "reception_request_deadline_at": 110}],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        cancellations = [event for event in result["events"]
+                         if event["kind"] == ActivityEventName.CANCELLED.value]
+        self.assertEqual(result["simulation_time"], 120)
+        self.assertEqual(result["activities"][0]["status"], "cancelled")
+        self.assertEqual(len(cancellations), 1)
+        self.assertEqual(cancellations[0]["person_id"], "staff-reception")
+        self.assertEqual(cancellations[0]["activity_id"], 19)
+        self.assertEqual(cancellations[0]["request_id"], "request-1")
+        self.assertEqual(cancellations[0]["deadline_at"], 110)
+        self.assertEqual(cancellations[0]["reason_code"], "reception_service_deadline")
+
     def test_restaurant_board_attempt_event_precedes_wait_on_public_edge_both_directions(self):
         for origin, destination in (("corridor-f0", "restaurant"),
                                     ("restaurant", "corridor-f0")):

@@ -2970,6 +2970,10 @@ class StaffWorkOpportunityTests(TestCase):
         self.assertEqual(cook.activities.filter(open_token=cook.code).count(), 1)
         interrupted = run.events.get(kind=ActivityEventName.INTERRUPTED.value,
                                      payload__activity_id=str(leisure.pk))
+        self.assertEqual(run.events.filter(
+            kind=ActivityEventName.INTERRUPTED.value,
+            activity_pk=leisure.pk,
+        ).count(), 1)
         self.assertEqual(interrupted.causal_decision_id, decision.pk)
         self.assertEqual(interrupted.payload["reason_code"],
                          ActivityInterruptionReasonName.DECISION_SELECTED_OTHER_ACTIVITY.value)
