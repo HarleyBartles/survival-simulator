@@ -41,6 +41,14 @@ Update your own card at meaningful goal, branch/head/base, PR, evidence, blocker
 
 Before using a shared model, database, port, run, or container, check ownership and follow the assigned JIT/runbook. Preserve exact run identities and data through the stated handoff trigger. Only clean the exact authorized resource after its evidence trigger.
 
+### Git stash ownership and recovery
+
+The stash stack is shared by linked worktrees in the same repository. Stash only your own changes from your verified worktree, and record the full object ID plus source worktree, branch, base/HEAD, purpose and file scope on your card. Do not treat `stash@{N}`, its message, author or recorded branch as ownership proof. Prefer an owner branch or commit for handoff.
+
+Restore only after the owner confirms the exact object and asks for recovery. Inspect the object read-only, create a new clean owner-owned worktree at its recorded base, then `git stash apply <full-object-id>` there. Keep the original entry until the owner confirms recovery. Do not use `pop` or `stash branch` on shared entries, or `drop`, `clear`, prune, apply, rewrite, reset, clean or switch another owner's stash/checkout. On unclear provenance, conflicts or unexpected files, stop and hand off exact state; do not resolve or clean another owner's work.
+
+Use the repository's [stash ownership and recovery JIT](../../plans/worktree-stash-ownership-and-recovery.md) for the full procedure and boundaries.
+
 ## Close the handoff
 
 Report the exact artifact and source pin or base/head, hash, owner-owned review result, validation/evidence, limitations, remaining dependency, and resource state to the manager. Complete the goal at its stated handoff, including a precise blocker handoff when that is the authorized outcome. Do not claim unfinished implementation is complete. The manager verifies the handoff and decides PR queue admission/merge.
