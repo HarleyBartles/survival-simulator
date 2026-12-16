@@ -25,6 +25,7 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInter
                          StaffTaskOfferActionName, StaffTaskOfferOption, StaffWorkOfferStatusName,
                          StaffScheduleEventName, StaffWorkEventName, StaffWorkOption,
                          StaffWorkStatusName, NoticeEventName, ScenarioEventName,
+                         PersonHistoryEventName,
                          STAFF_WORK_DEFINITIONS)
 from world.codex import staff_duty_context
 from world.decision import (DecisionError, ScriptedProvider, SystemOneWithJevFallback,
@@ -34,7 +35,7 @@ from world.engine import advance_to_next_boundary
 from world.knowledge import (ActivityExperienceOutcome, EvidenceKind, EvidencePredicate,
                              EvidenceSubjectKind, RoomVisitExperienceOutcome)
 from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, DecisionRequest, Evidence, Location,
-                          MealPreparation, MealRequest, Person, RestaurantTable,
+                          MealPreparation, MealRequest, Person, ReceptionInquiryNeed, RestaurantTable,
                           RestaurantTableClaim, RoomVisitRequest, RoomVisitResponse,
                           PhysicalExposureCandidate, Run, StaffRoomAllocation, StaffTask,
                           StaffTaskResponse, StaffWorkOffer, StaffWorkOfferCooldown, WorldEvent)
@@ -44,13 +45,15 @@ from world.roster_validation import StaffRosterEntry
 from world.services import (_apply_boundary, _assign_meal_preparations, _person_state, _snapshot, advance_run, create_run,
                              create_room_visit_request, freeze_decisions, resolve_decisions,
                              DECISION_CLAIM_LEASE, OPEN_ACTIVITY_STATUSES,
-                             route_between, serialize_person, _adjacency,
+                             route_between, serialize_person, _adjacency, _knowledge_for_people,
                              _eligible_staff_codes, _record_activity_experiences, _resolve_one,
                              _scenario_event_schedule, _validate_staff_task_scope)
 from world.scenario import (INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO,
+                            INJECTED_LOCKED_RECEPTION_DOOR_SCENARIO,
                             RATIO_STAFFED_HOTEL_SCENARIO, STORM_HOTEL_SCENARIO,
                             create_storm_hotel_run, staff_roster_for_scenario)
 from world.scenario_contract import (INJECTED_RESTAURANT_ENTRANCE_SECURED_AT, LIVE_START,
+                                     INJECTED_RECEPTION_DOOR_SECURED_AT,
                                      ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY)
 from world.test_staff_fixtures import add_kitchen_work_fixture, create_staff_work_run
 
@@ -1818,6 +1821,351 @@ class LockedDoorPersistenceTests(TestCase):
                              for item in scheduled))
         self.assertEqual(sum(item["kind"] == ScenarioEventName.RESTAURANT_ENTRANCE_REOPENED.value
                              for item in scheduled), 1)
+
+    def test_reception_request_hits_locked_door_and_only_owner_receives_outcome(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=202612221, provider="scripted",
+            scenario=INJECTED_LOCKED_RECEPTION_DOOR_SCENARIO,
+        )
+        boundary_time = INJECTED_RECEPTION_DOOR_SECURED_AT
+        run.simulation_time = boundary_time - 5
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["simulation_time", "status"])
+        owner = run.people.get(code="staff-cook-1")
+        # Make the ordinary accommodation request's eligibility premises explicit:
+        # at 18:25 the day cook is off shift, has no personal room, and knows
+        # reception. The seeded run may already have assigned this cook a room.
+        run.staff_room_allocations.filter(person=owner).delete()
+        # Start at the approach endpoint so this test isolates the actual
+        # lobby-to-reception crossing from same-time completion of prior legs.
+        owner.location = run.locations.get(code="lobby")
+        owner.fatigue = 0.8
+        owner.intention = ""
+        owner.known_location_codes = sorted(set(owner.known_location_codes) | {"reception"})
+        owner.save(update_fields=["location", "fatigue", "intention", "known_location_codes"])
+        bystander = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        self.assertFalse(Activity.objects.filter(
+            run=run, person=bystander, status__in=OPEN_ACTIVITY_STATUSES,
+        ).exists())
+        bystander.location = run.locations.get(code="lobby")
+        bystander.save(update_fields=["location"])
+        active_person_ids = Activity.objects.filter(
+            run=run, status__in=OPEN_ACTIVITY_STATUSES,
+        ).values("person_id")
+        in_flight_person = run.people.exclude(
+            pk__in=active_person_ids,
+        ).exclude(pk__in=[owner.pk, bystander.pk]).order_by("code").first()
+        self.assertIsNotNone(in_flight_person)
+        in_flight_person.location = run.locations.get(code="lobby")
+        in_flight_person.save(update_fields=["location"])
+        Activity.objects.create(
+            run=run, person=in_flight_person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.READ.value, status=Activity.Status.RUNNING,
+            origin=run.locations.get(code="lobby"), target=run.locations.get(code="corridor-f0"),
+            route=[{"from": "lobby", "to": "corridor-f0", "seconds": 30}],
+            route_index=0, stage=ActivityStageName.TRAVEL.value,
+            created_sequence=9001, started_at=boundary_time - 5, due_at=boundary_time + 25,
+            duration_seconds=30, remaining_seconds=30, open_token=in_flight_person.code,
+        )
+        # Keep the candidate assertion focused: only the named stationary
+        # bystander and the named in-flight person remain at the approach.
+        run.people.filter(location__code="lobby").exclude(
+            pk__in=[owner.pk, bystander.pk],
+        ).exclude(pk__in=active_person_ids).update(
+            location=run.locations.get(code="corridor-f0"),
+        )
+
+        boundary = freeze_decisions(run, person_codes=[owner.code])
+        decision = boundary.decisions.get(person=owner)
+        intention = next(item for item in decision.packet["options"]
+                         if item.get("kind") == "intention"
+                         and item.get("intention_code")
+                         == IntentionName.REST.value)
+        decision.answer = {"option_id": intention["id"], "provider": "scripted",
+                           "model": "reception-door-test"}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        _apply_boundary(boundary.pk)
+
+        action_result = advance_run(run)
+        self.assertEqual(action_result["decision_phase"], "action")
+        boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
+        decision = boundary.decisions.get(person=owner)
+        request_options = [item for item in decision.packet["options"]
+                           if item.get("kind") == "staff_accommodation_request"]
+        self.assertTrue(
+            request_options,
+            "Choosing the accommodation intention must offer the eligible reception request; "
+            f"options={decision.packet['options']!r}",
+        )
+        option = request_options[0]
+        decision.answer = {"option_id": option["id"], "provider": "scripted",
+                           "model": "reception-door-test"}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        _apply_boundary(boundary.pk)
+
+        inquiry = ReceptionInquiryNeed.objects.get(run=run, requester=owner)
+        activity = Activity.objects.get(run=run, person=owner, reception_inquiry=inquiry)
+        self.assertEqual(inquiry.question_code, "staff_accommodation")
+        self.assertEqual(activity.target.code, "reception")
+        self.assertEqual(activity.origin.code, "lobby")
+        self.assertEqual([leg["to"] for leg in activity.route], ["reception"])
+
+        advance_run(run)
+        run.refresh_from_db()
+        self.assertEqual(run.simulation_time, boundary_time)
+        source = run.events.get(
+            kind=ScenarioEventName.CONNECTION_DOOR_SECURED.value,
+            payload__door_id="connection-door:lobby:reception",
+        )
+        self.assertEqual(source.actors, [])
+        scheduled, _ = _scenario_event_schedule(run)
+        self.assertFalse(any(item["kind"] == ScenarioEventName.CONNECTION_DOOR_SECURED.value
+                             for item in scheduled))
+        self.assertEqual(sum(item["kind"] == ScenarioEventName.CONNECTION_DOOR_REOPENED.value
+                             for item in scheduled), 1)
+        self.assertFalse(run.events.filter(
+            kind__in=(NoticeEventName.RESTAURANT_ENTRANCE_SIGN_POSTED.value,
+                      NoticeEventName.RESTAURANT_ENTRANCE_SIGN_UPDATED.value,
+                      NoticeEventName.RESTAURANT_ENTRANCE_SIGN_READ.value),
+            payload__sign_id="reception-entrance-sign",
+        ).exists())
+
+        advance_run(run)
+        run.refresh_from_db()
+        owner.refresh_from_db()
+        bystander.refresh_from_db()
+        activity.refresh_from_db()
+        source.refresh_from_db()
+        self.assertEqual(owner.location.code, "lobby")
+        self.assertEqual(activity.status, Activity.Status.FAILED)
+        blocked = run.events.get(
+            kind=ActivityEventName.FAILED.value,
+            activity_pk=activity.pk,
+            payload__reason_code=ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value,
+        )
+        self.assertEqual(blocked.actors, [owner.code])
+        self.assertEqual(blocked.location.code, "lobby")
+        self.assertEqual(blocked.payload["from_location_code"], "lobby")
+        self.assertEqual(blocked.payload["to_location_code"], "reception")
+        self.assertEqual(blocked.payload["door_id"], "connection-door:lobby:reception")
+        self.assertEqual(blocked.causal_event_sequence, source.sequence)
+        self.assertLess((source.simulation_time, source.sequence),
+                        (blocked.simulation_time, blocked.sequence))
+        self.assertEqual(run.events.filter(
+            kind=ActivityEventName.FAILED.value, activity_pk=activity.pk,
+        ).count(), 1)
+        departure_events = list(run.events.filter(
+            kind=PersonHistoryEventName.DEPARTED.value,
+            person=owner,
+            activity_pk=activity.pk,
+            payload__from_location_code="lobby", payload__to_location_code="reception",
+        ).order_by("sequence"))
+        self.assertEqual(len(departure_events), 1)
+        self.assertLess((departure_events[0].simulation_time, departure_events[0].sequence),
+                        (source.simulation_time, source.sequence))
+        self.assertFalse(run.events.filter(
+            kind=PersonHistoryEventName.ARRIVED.value, location=run.locations.get(code="reception"),
+            payload__activity_id=str(activity.pk),
+        ).exists())
+
+        owner_evidence = Evidence.objects.get(
+            run=run, owner=owner, event=blocked,
+            predicate=EvidencePredicate.ACTIVITY_OUTCOME.value,
+        )
+        self.assertEqual(owner_evidence.value["activity_code"],
+                         ActivityKindName.RECEPTION_INQUIRY.value)
+        self.assertEqual(owner_evidence.value["reason_code"],
+                         ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value)
+        self.assertFalse(Evidence.objects.filter(run=run, event=blocked).exclude(owner=owner).exists())
+        candidate_rows = PhysicalExposureCandidate.objects.filter(
+            run=run, source_event=blocked,
+        ).order_by("recipient__code")
+        self.assertEqual(list(candidate_rows.values_list(
+            "recipient__code", "location__code", "candidate_at",
+        )), [(bystander.code, "lobby", blocked.simulation_time)])
+        next_boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
+        owner_packet = next_boundary.decisions.get(person=owner).packet
+        self.assertTrue(any(item["predicate"] == EvidencePredicate.ACTIVITY_OUTCOME.value
+                            and item["subject_id"] == str(activity.pk)
+                            and item["value"].get("reason_code")
+                            == ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value
+                            for item in owner_packet["known_evidence"]))
+        bystander_knowledge = _knowledge_for_people(run, [bystander], run.simulation_time)
+        self.assertEqual(bystander.location.code, "lobby")
+        self.assertFalse(any(item.predicate == EvidencePredicate.ACTIVITY_OUTCOME.value
+                             and item.subject_id == str(activity.pk)
+                             for item in bystander_knowledge[bystander.code]))
+
+    def test_reception_request_is_rejected_if_its_route_disappears_before_apply(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=202612222, provider="scripted",
+            scenario=INJECTED_LOCKED_RECEPTION_DOOR_SCENARIO,
+        )
+        run.simulation_time = INJECTED_RECEPTION_DOOR_SECURED_AT - 300
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["simulation_time", "status"])
+        owner = run.people.get(code="staff-cook-1")
+        run.staff_room_allocations.filter(person=owner).delete()
+        owner.location = run.locations.get(code="corridor-f0")
+        owner.fatigue = 0.8
+        owner.intention = ""
+        owner.known_location_codes = sorted(set(owner.known_location_codes) | {"reception"})
+        owner.save(update_fields=["location", "fatigue", "intention", "known_location_codes"])
+
+        boundary = freeze_decisions(run, person_codes=[owner.code])
+        decision = boundary.decisions.get(person=owner)
+        intention = next(item for item in decision.packet["options"]
+                         if item.get("kind") == "intention"
+                         and item.get("intention_code")
+                         == IntentionName.REST.value)
+        decision.answer = {"option_id": intention["id"], "provider": "scripted",
+                           "model": "reception-route-disappears-test"}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        _apply_boundary(boundary.pk)
+
+        action_result = advance_run(run)
+        self.assertEqual(action_result["decision_phase"], "action")
+        action_boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
+        action_decision = action_boundary.decisions.get(person=owner)
+        request_option = next(item for item in action_decision.packet["options"]
+                              if item.get("kind") == "staff_accommodation_request")
+        run.connections.filter(origin__code="reception").delete()
+        run.connections.filter(destination__code="reception").delete()
+        self.assertIsNone(route_between(_adjacency(run), owner.location.code, "reception"))
+        inquiry_count = ReceptionInquiryNeed.objects.filter(run=run, requester=owner).count()
+        activity_ids = set(Activity.objects.filter(run=run, person=owner).values_list("pk", flat=True))
+        action_decision.answer = {"option_id": request_option["id"], "provider": "scripted",
+                                  "model": "reception-route-disappears-test"}
+        action_decision.status = DecisionRequest.Status.ANSWERED
+        action_decision.save(update_fields=["answer", "status"])
+
+        with self.assertRaisesRegex(DecisionError, "no longer eligible"):
+            _apply_boundary(action_boundary.pk)
+
+        self.assertEqual(ReceptionInquiryNeed.objects.filter(
+            run=run, requester=owner,
+        ).count(), inquiry_count)
+        self.assertEqual(set(Activity.objects.filter(
+            run=run, person=owner,
+        ).values_list("pk", flat=True)), activity_ids)
+        self.assertFalse(run.events.filter(
+            kind=ScenarioEventName.CONNECTION_DOOR_SECURED.value,
+        ).exists())
+        self.assertFalse(run.events.filter(
+            kind=ActivityEventName.FAILED.value, actors__contains=[owner.code],
+        ).exists())
+        self.assertFalse(Evidence.objects.filter(
+            run=run, owner=owner, predicate=EvidencePredicate.ACTIVITY_OUTCOME.value,
+        ).exists())
+
+    def test_reception_lock_source_endpoint_mismatch_rolls_back(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=202612223, provider="scripted",
+            scenario=INJECTED_LOCKED_RECEPTION_DOOR_SCENARIO,
+        )
+        boundary = INJECTED_RECEPTION_DOOR_SECURED_AT
+        run.simulation_time = boundary - 1
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["simulation_time", "status"])
+        before_event_count = run.events.count()
+        original_advance = advance_to_next_boundary
+
+        def corrupt_reception_source(snapshot, **kwargs):
+            result = original_advance(snapshot, **kwargs)
+            source = next(item for item in result["events"]
+                          if item["kind"] == ScenarioEventName.CONNECTION_DOOR_SECURED.value)
+            source["destination_code"] = "corridor-f0"
+            return result
+
+        with patch("world.services.advance_to_next_boundary",
+                   side_effect=corrupt_reception_source):
+            with self.assertRaises(DecisionError) as raised:
+                advance_run(run)
+
+        self.assertEqual(raised.exception.code, "invalid_connection_door_transition")
+        run.refresh_from_db()
+        self.assertEqual(run.simulation_time, boundary - 1)
+        self.assertEqual(run.events.count(), before_event_count)
+        self.assertFalse(run.events.filter(
+            kind=ScenarioEventName.CONNECTION_DOOR_SECURED.value,
+        ).exists())
+        pair = run.connections.filter(
+            origin__code__in=("lobby", "reception"),
+            destination__code__in=("lobby", "reception"),
+        )
+        self.assertEqual(pair.count(), 2)
+        self.assertTrue(all(not edge.is_locked for edge in pair))
+
+    def test_reception_lock_source_after_failure_sequence_rolls_back(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=202612224, provider="scripted",
+            scenario=STORM_HOTEL_SCENARIO,
+        )
+        boundary = INJECTED_RECEPTION_DOOR_SECURED_AT
+        run.simulation_time = boundary
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["simulation_time", "status"])
+        owner = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        lobby = run.locations.get(code="lobby")
+        reception = run.locations.get(code="reception")
+        source = WorldEvent.objects.create(
+            run=run,
+            sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=boundary + 1,
+            kind=ScenarioEventName.CONNECTION_DOOR_SECURED.value,
+            location=lobby,
+            payload={
+                "source": "scenario_injection",
+                "event_key": "scenario:connection-door:lobby:reception:secured:future",
+                "door_id": "connection-door:lobby:reception",
+                "origin_code": "lobby",
+                "destination_code": "reception",
+            },
+        )
+        pair = list(run.connections.filter(
+            origin__code__in=("lobby", "reception"),
+            destination__code__in=("lobby", "reception"),
+        ))
+        self.assertEqual(len(pair), 2)
+        for edge in pair:
+            edge.is_locked = True
+            edge.save(update_fields=["is_locked"])
+        owner.location = lobby
+        owner.save(update_fields=["location"])
+        activity = Activity.objects.create(
+            run=run, person=owner, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.READ.value, status=Activity.Status.RUNNING,
+            origin=lobby, target=reception,
+            route=[{"from": "lobby", "to": "reception", "seconds": 5}],
+            route_index=0, stage=ActivityStageName.TRAVEL.value,
+            created_sequence=9022, started_at=boundary, due_at=boundary + 5,
+            duration_seconds=5, remaining_seconds=5, open_token=owner.code,
+        )
+        before_event_count = run.events.count()
+        with self.assertRaises(DecisionError) as raised:
+            advance_run(run)
+
+        self.assertEqual(raised.exception.code, "invalid_locked_door_activity_failure")
+        run.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(run.simulation_time, boundary)
+        self.assertEqual(run.events.count(), before_event_count)
+        self.assertEqual(activity.status, Activity.Status.RUNNING)
+        self.assertFalse(run.events.filter(
+            kind=ActivityEventName.FAILED.value,
+            payload__reason_code=ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value,
+        ).exists())
+        source.refresh_from_db()
+        self.assertEqual(source.simulation_time, boundary + 1)
+        pair = list(run.connections.filter(
+            origin__code__in=("lobby", "reception"),
+            destination__code__in=("lobby", "reception"),
+        ))
+        self.assertEqual(len(pair), 2)
+        self.assertTrue(all(edge.is_locked for edge in pair))
 
     def test_explicit_sign_read_is_owner_scoped_and_does_not_start_the_trip(self):
         run = create_storm_hotel_run(

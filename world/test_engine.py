@@ -10,7 +10,7 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInter
                          MealServiceEventName, MealWindowName, PressureDeferralEventName, RoomVisitEventName,
                          StaffScheduleEventName, StaffScheduleName, StaffTaskOfferExpiryOutcomeName,
                          StaffWorkEventName, StaffWorkName, STAFF_SCHEDULE_DEFINITIONS,
-                         NoticeEventName,
+                         NoticeEventName, PersonHistoryEventName,
                          MEAL_SERVICE_WINDOWS, ScenarioEventName, PressureName,
                          PRESSURE_DEFINITIONS, meal_seat_wait_seconds)
 from world.engine import NEED_RATES_PER_HOUR, advance_to_next_boundary
@@ -834,6 +834,173 @@ class ReconstructedSimPyTests(SimpleTestCase):
                     if {edge["origin"], edge["destination"]} == {"corridor-f0", "restaurant"}]
         self.assertEqual(len(entrance), 2)
         self.assertTrue(all(edge["is_locked"] for edge in entrance))
+
+    def test_locked_reception_connection_blocks_at_actual_route_attempt(self):
+        state = {
+            "simulation_time": 0,
+            "people": [{"id": "staff-1", "role": "staff", "location_id": "corridor-f0",
+                        "traits": {"patience": 0.5},
+                        "needs": {"hunger": 0.2, "thirst": 0.1, "fatigue": 0.3,
+                                  "recreation": 0.2, "danger": 0}},
+                       {"id": "present", "role": "guest", "location_id": "lobby",
+                        "traits": {"patience": 0.5},
+                        "needs": {"hunger": 0.2, "thirst": 0.1, "fatigue": 0.3,
+                                  "recreation": 0.2, "danger": 0}},
+                       {"id": "in-flight", "role": "guest", "location_id": "lobby",
+                        "traits": {"patience": 0.5},
+                        "needs": {"hunger": 0.2, "thirst": 0.1, "fatigue": 0.3,
+                                  "recreation": 0.2, "danger": 0}}],
+            "locations": [{"id": "corridor-f0", "activities": [], "capacities": {},
+                           "map_geometry": {"x": 0, "y": 0, "width": 10, "height": 10}},
+                          {"id": "lobby", "activities": [], "capacities": {},
+                           "map_geometry": {"x": 10, "y": 0, "width": 10, "height": 10}},
+                          {"id": "reception", "activities": ["eat"], "capacities": {"eat": 1},
+                           "map_geometry": {"x": 20, "y": 0, "width": 10, "height": 10}}],
+            "connections": [
+                {"origin": "corridor-f0", "destination": "lobby", "travel_seconds": 5,
+                 "is_locked": False},
+                {"origin": "lobby", "destination": "corridor-f0", "travel_seconds": 5,
+                 "is_locked": False},
+                {"origin": "lobby", "destination": "reception", "travel_seconds": 10,
+                 "door": {"axis": "vertical", "x": 20, "y": 5}, "is_locked": False},
+                {"origin": "reception", "destination": "lobby", "travel_seconds": 10,
+                 "door": {"axis": "vertical", "x": 20, "y": 5}, "is_locked": False},
+            ],
+            "activities": [{"id": 7, "person_id": "staff-1", "activity_code": "eat",
+                            "target_location_id": "reception",
+                            "route": [{"from": "corridor-f0", "to": "lobby", "seconds": 5},
+                                      {"from": "lobby", "to": "reception", "seconds": 10}],
+                            "route_index": 0, "stage": "travel", "status": "running",
+                            "remaining_seconds": 5, "duration_seconds": 15,
+                            "created_sequence": 1, "started_at": 0,
+                            "service_window_code": "dinner"},
+                           {"id": 8, "person_id": "in-flight", "activity_code": "walk",
+                            "target_location_id": "corridor-f0",
+                            "route": [{"from": "lobby", "to": "corridor-f0", "seconds": 30}],
+                            "route_index": 0, "stage": "travel", "status": "running",
+                            "remaining_seconds": 30, "duration_seconds": 30,
+                            "created_sequence": 2, "started_at": 0}],
+            "scenario_events": [{
+                "time": 5, "kind": ScenarioEventName.CONNECTION_DOOR_SECURED.value,
+                "actor_ids": [], "location_id": "lobby", "causal_event_sequence": None,
+                "payload": {"event_key": "scenario:connection-door:lobby:reception:secured:5",
+                            "door_id": "connection-door:lobby:reception",
+                            "origin_code": "lobby", "destination_code": "reception"},
+            }],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 5)
+        self.assertEqual(result["people"][0]["location_id"], "lobby")
+        activity = result["activities"][0]
+        self.assertEqual(activity["status"], "failed")
+        self.assertEqual(activity["route_index"], 1)
+        failure = next(event for event in result["events"]
+                       if event["kind"] == ActivityEventName.FAILED.value)
+        self.assertEqual(failure["reason_code"], ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value)
+        self.assertEqual(failure["from_location_code"], "lobby")
+        self.assertEqual(failure["to_location_code"], "reception")
+        self.assertEqual(failure["lock_source_event_key"],
+                         "scenario:connection-door:lobby:reception:secured:5")
+        failure_index = result["events"].index(failure)
+        failure_candidates = [entry for entry in result[
+            "_physical_exposure_recipients_by_event_index"]
+            if entry["event_index"] == failure_index]
+        self.assertEqual(failure_candidates, [{
+            "event_index": failure_index, "recipient_codes": ["present"],
+        }])
+        reception_pair = [edge for edge in result["connections"]
+                          if {edge["origin"], edge["destination"]} == {"lobby", "reception"}]
+        self.assertEqual(len(reception_pair), 2)
+        self.assertTrue(all(edge["is_locked"] for edge in reception_pair))
+        source_event = next(event for event in result["events"]
+                            if event["kind"] == ScenarioEventName.CONNECTION_DOOR_SECURED.value)
+        self.assertLess(result["events"].index(source_event), result["events"].index(failure))
+        self.assertFalse(any(event["kind"] == PersonHistoryEventName.ARRIVED.value
+                             and event.get("location_id") == "reception"
+                             for event in result["events"]))
+        self.assertFalse(any(event["kind"] == PersonHistoryEventName.DEPARTED.value
+                             and event.get("from_location_code") == "lobby"
+                             and event.get("to_location_code") == "reception"
+                             for event in result["events"]))
+
+    def test_generic_reception_door_reopen_before_crossing_restores_passage(self):
+        door_id = "connection-door:lobby:reception"
+        state = {
+            "simulation_time": 0,
+            "people": [{"id": "staff-1", "role": "staff", "location_id": "corridor-f0",
+                        "traits": {"patience": 0.5},
+                        "needs": {"hunger": 0.2, "thirst": 0.1, "fatigue": 0.3,
+                                  "recreation": 0.2, "danger": 0}}],
+            "locations": [{"id": "corridor-f0", "activities": [], "capacities": {},
+                           "map_geometry": {"x": 0, "y": 0, "width": 10, "height": 10}},
+                          {"id": "lobby", "activities": [], "capacities": {},
+                           "map_geometry": {"x": 10, "y": 0, "width": 10, "height": 10}},
+                          {"id": "reception", "activities": ["eat"], "capacities": {"eat": 1},
+                           "map_geometry": {"x": 20, "y": 0, "width": 10, "height": 10}}],
+            "connections": [
+                {"origin": "corridor-f0", "destination": "lobby", "travel_seconds": 15,
+                 "is_locked": False},
+                {"origin": "lobby", "destination": "corridor-f0", "travel_seconds": 15,
+                 "is_locked": False},
+                {"origin": "lobby", "destination": "reception", "travel_seconds": 10,
+                 "door": {"axis": "vertical", "x": 20, "y": 5}, "is_locked": False},
+                {"origin": "reception", "destination": "lobby", "travel_seconds": 10,
+                 "door": {"axis": "vertical", "x": 20, "y": 5}, "is_locked": False},
+            ],
+            "activities": [{"id": 9, "person_id": "staff-1", "activity_code": "eat",
+                            "target_location_id": "reception",
+                            "route": [{"from": "corridor-f0", "to": "lobby", "seconds": 15},
+                                      {"from": "lobby", "to": "reception", "seconds": 10}],
+                            "route_index": 0, "stage": "travel", "status": "running",
+                            "remaining_seconds": 15, "duration_seconds": 25,
+                            "created_sequence": 1, "started_at": 0,
+                            "service_window_code": "dinner"}],
+            "scenario_events": [
+                {"time": 5, "kind": ScenarioEventName.CONNECTION_DOOR_SECURED.value,
+                 "actor_ids": [], "location_id": "lobby", "causal_event_sequence": None,
+                 "payload": {"event_key": "scenario:connection-door:lobby:reception:secured:5",
+                             "door_id": door_id, "origin_code": "lobby",
+                             "destination_code": "reception"}},
+                {"time": 10, "kind": ScenarioEventName.CONNECTION_DOOR_REOPENED.value,
+                 "actor_ids": [], "location_id": "lobby", "causal_event_sequence": None,
+                 "payload": {"event_key": "scenario:connection-door:lobby:reception:reopened:10",
+                             "door_id": door_id, "origin_code": "lobby",
+                             "destination_code": "reception"}},
+            ],
+        }
+
+        result = state
+        events = []
+        for _ in range(4):
+            result = advance_to_next_boundary(result)
+            events.extend(result["events"])
+            result["scenario_events"] = [
+                event for event in result["scenario_events"]
+                if event["time"] > result["simulation_time"]
+            ]
+            if result["people"][0]["location_id"] == "reception":
+                break
+
+        self.assertEqual(result["people"][0]["location_id"], "reception",
+                         msg=f"events={events!r}; activity={result['activities'][0]!r}")
+        self.assertTrue(any(event["kind"] == ScenarioEventName.CONNECTION_DOOR_SECURED.value
+                            for event in events))
+        self.assertTrue(any(event["kind"] == ScenarioEventName.CONNECTION_DOOR_REOPENED.value
+                            for event in events))
+        self.assertFalse(any(event["kind"] == ActivityEventName.FAILED.value
+                             and event.get("reason_code")
+                             == ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value
+                             for event in events))
+        arrivals = [event for event in result["events"]
+                    if event["kind"] == PersonHistoryEventName.ARRIVED.value
+                    and event.get("location_id") == "reception"]
+        self.assertEqual(len(arrivals), 1)
+        pair = [edge for edge in result["connections"]
+                if {edge["origin"], edge["destination"]} == {"lobby", "reception"}]
+        self.assertEqual(len(pair), 2)
+        self.assertTrue(all(not edge["is_locked"] for edge in pair))
 
     def test_reopened_entrance_allows_the_same_valid_route_to_continue(self):
         state = {
