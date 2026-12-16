@@ -30,7 +30,6 @@ SLICE_HEADERS = ("slice id", "stage", "sub-slice", "slice status", "current goal
                  "goal status", "assigned session", "owner card", "evidence",
                  "blocker / clears when", "verified at (utc)")
 SLICE_STATUSES = {"todo", "active", "blocked", "handed off", "merged"}
-SLICE_STATUS_ORDER = ("merged", "handed off", "active", "blocked", "todo")
 GOAL_STATUSES = {"unassigned", "assigned", "active", "blocked", "complete", "idle"}
 
 
@@ -310,57 +309,43 @@ def render_dashboard(view="stages"):
     generated = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
     source_match = re.search(r"\b[0-9a-f]{40}\b", roadmap_source)
     source_sha = source_match.group() if source_match else "unknown"
-    stage_counts = {
-        state: sum(row["status"] == state for row in roadmap)
-        for state in ("complete", "active", "paused", "pending", "future")
-    }
-    slice_counts = {state: sum(item["slice status"] == state for item in slices)
-                    for state in ("todo", "active", "blocked", "handed off", "merged")}
+    def slice_display_status(item):
+        """Collapse handoff bookkeeping into the four useful roadmap states."""
+        lifecycle = item["slice status"]
+        goal = item["goal status"]
+        if lifecycle == "merged":
+            return "done"
+        if lifecycle == "blocked" or goal == "blocked":
+            return "blocked"
+        if lifecycle == "active" and goal == "active":
+            return "active"
+        return "pending"
+
+    stage_slices = [item for item in slices if item["stage"].casefold() != "cross-stage"]
 
     def slice_card(item):
-        owner = item["owner card"] or "No owner card recorded"
-        assigned_session = item["assigned session"] or "Unassigned"
-        goal = item["current goal"] or "No current session goal"
-        stage_label = ("Cross-stage" if item["stage"].casefold() == "cross-stage"
-                       else f"Stage {item['stage']}")
-        assignment_label = (
-            "Current session" if item["goal status"] in {"active", "blocked"}
-            else "Pending goal receipt" if item["goal status"] == "assigned"
-            else "Session state" if item["goal status"] == "idle"
-            else "Session at handoff"
-        )
-        if item["goal status"] == "idle":
-            current_goal_badge = (
-                '<span class="badge goal-idle" aria-label="Session is idle with no active goal">'
-                'idle session</span>'
-            )
-        elif item["goal status"] in {"assigned", "active", "blocked"}:
-            current_goal_badge = (
-                f'<span class="badge goal-{item["goal status"]}" '
-                f'aria-label="Current goal is {escape(item["goal status"])}">'
-                f'{escape(item["goal status"])} goal</span>'
-            )
-        else:
-            current_goal_badge = ""
-        blocker = (f'<p class="blocker"><strong>Blocker / clears when:</strong> '
-                   f'{escape(item["blocker / clears when"])}</p>'
-                   if item["blocker / clears when"] else "")
+        status = slice_display_status(item)
+        session = item["assigned session"] or "Unassigned"
+        owner_card = item["owner card"] or "No owner card recorded"
+        blocker = item["blocker / clears when"]
+        goal = item["current goal"] or "No current goal recorded"
         evidence = item["evidence"] or "No acceptance evidence recorded."
+        details = (
+            f'<details class="slice-details"><summary>Details</summary>'
+            f'<p><strong>Slice:</strong> {escape(item["slice id"])}</p>'
+            f'<p><strong>Goal:</strong> {escape(goal)}</p>'
+            f'{f"<p><strong>Blocker / next step:</strong> {escape(blocker)}</p>" if blocker else ""}'
+            f'<p><strong>Evidence:</strong> {escape(evidence)}</p>'
+            f'<p><strong>Owner:</strong> {escape(session)} · {escape(owner_card)}</p>'
+            f'<small>Last verified: {escape(item["verified at (utc)"] or "not recorded")}</small>'
+            f'</details>'
+        )
+        owner = f'<span class="slice-row-owner">{escape(session)}</span>' if session != "Unassigned" else ""
         return (
-            f'<article class="slice-card">'
-            f'<div class="slice-top"><div class="slice-identity">'
-            f'<code>{escape(item["slice id"])}</code>'
-            f'<span class="slice-stage">{escape(stage_label)}</span></div>'
-            f'<div class="slice-statuses">{badge(item["slice status"])}'
-            f'{current_goal_badge}</div></div>'
-            f'<h4>{escape(item["sub-slice"])}</h4>'
-            f'<p class="slice-owner"><strong>Goal:</strong> {escape(goal)} · '
-            f'<strong>Goal state:</strong> {badge(item["goal status"])} · '
-            f'<strong>{assignment_label}:</strong> {escape(assigned_session)} · '
-            f'<strong>Owner card:</strong> {escape(owner)}</p>'
-            f'<p class="slice-evidence"><strong>Evidence:</strong> {escape(evidence)}</p>'
-            f'{blocker}<small>Last verified: {escape(item["verified at (utc)"] or "not recorded")}</small>'
-            f'</article>'
+            f'<li class="slice-row {status}">'
+            f'<span class="slice-title">{escape(item["sub-slice"])}</span>'
+            f'<span class="slice-row-status">{badge(status)}</span>'
+            f'{owner}{details}</li>'
         )
 
     register_error_html = ""
@@ -377,30 +362,47 @@ def render_dashboard(view="stages"):
             f'<ul>{error_items}</ul></aside>'
         )
 
+    stage_slice_counts = {
+        state: sum(slice_display_status(item) == state for item in stage_slices)
+        for state in ("active", "pending", "blocked", "done")
+    }
     stage_cards = []
+    stage_status_counts = {"active": 0, "pending": 0, "blocked": 0, "done": 0}
     for row in roadmap:
-        child_slices = "".join(slice_card(item) for item in row["slices"])
-        if row["slices"]:
-            counts = {state: sum(item["slice status"] == state for item in row["slices"])
-                      for state in SLICE_STATUS_ORDER}
-            summary = (
-                f'<div class="stage-slice-summary" role="group" '
-                f'aria-label="{escape(row["stage"])} sub-slice status counts">'
-                f'<strong>Sub-slices:</strong> {counts["merged"]} merged/done · '
-                f'{counts["handed off"]} handed off · {counts["active"]} active/in progress · '
-                f'{counts["blocked"]} blocked · {counts["todo"]} todo</div>'
+        visible_slices = [item for item in row["slices"] if slice_display_status(item) != "done"]
+        done_slices = [item for item in row["slices"] if slice_display_status(item) == "done"]
+        counts = {state: sum(slice_display_status(item) == state for item in row["slices"])
+                  for state in ("active", "pending", "blocked", "done")}
+        stage_status = {"complete": "done", "active": "active", "paused": "blocked"}.get(
+            row["status"], "blocked" if counts["blocked"] else "pending"
+        )
+        stage_status_counts[stage_status] += 1
+        active_html = "".join(slice_card(item) for item in visible_slices)
+        done_html = "".join(slice_card(item) for item in done_slices)
+        slice_content = (
+            f'<ul class="slice-list">{active_html}</ul>' if active_html else
+            '<p class="no-current-slices">No active, pending or blocked sub-slices.</p>'
+        )
+        if done_slices:
+            slice_content += (
+                f'<details class="done-slices"><summary>Completed sub-slices ({len(done_slices)})</summary>'
+                f'<ul class="slice-list">{done_html}</ul></details>'
             )
-        else:
-            summary = ('<p class="unknown stage-slice-summary">No valid sub-slice rows are recorded; '
-                       'progress is unknown.</p>')
+        count_summary = " · ".join(
+            f'{counts[state]} {state}' for state in ("active", "pending", "blocked", "done")
+            if counts[state]
+        ) or "No sub-slices recorded"
+        stage_title = re.sub(r"^\d+\.\s*", "", row["stage"])
+        scope_detail = (
+            f'<details class="stage-scope"><summary>Stage scope</summary>'
+            f'<p>{escape(row["scope"])}</p><p>{escape(row["evidence"])}</p></details>'
+        )
         stage_cards.append(
-            f'<article class="stage-card" id="stage-{escape(row["stage_id"])}"><div class="stage-head">'
-            f'<span class="stage-id">{escape(row["stage"])}</span>{badge(row["status"])}</div>'
-            f'<h3>{escape(row["scope"])}</h3>'
-            f'{summary}'
-            f'<div class="slice-list">{child_slices}</div>'
-            f'<details><summary>Roadmap scope and evidence</summary><p>{escape(row["evidence"])}</p></details>'
-            f'</article>'
+            f'<article class="stage-card" id="stage-{escape(row["stage_id"])}">'
+            f'<div class="stage-head"><div><span class="stage-id">Stage {escape(row["stage_id"])}</span>'
+            f'<h3>{escape(stage_title)}</h3></div>{badge(stage_status)}</div>'
+            f'<p class="stage-slice-summary">{escape(count_summary)}</p>'
+            f'{slice_content}{scope_detail}</article>'
         )
 
     roadmap_link = (f'<a href="https://github.com/HarleyBartles/survival-simulator/blob/{source_match.group()}/docs/v2/roadmap.md">Open full roadmap, future work and history</a>'
@@ -536,9 +538,25 @@ def render_dashboard(view="stages"):
             if warning_count
             else ""
         )
-    cross_stage_html = ("".join(slice_card(item) for item in cross_stage_slices)
-                        if cross_stage_slices else
-                        '<p class="unknown">No cross-stage work slices are recorded.</p>')
+    cross_counts = {state: sum(slice_display_status(item) == state for item in cross_stage_slices)
+                    for state in ("active", "pending", "blocked", "done")}
+    cross_summary = " · ".join(
+        f'{cross_counts[state]} {state}' for state in ("active", "pending", "blocked", "done")
+        if cross_counts[state]
+    ) or "No shared work recorded"
+    cross_visible = "".join(
+        slice_card(item) for item in cross_stage_slices if slice_display_status(item) != "done"
+    )
+    cross_done = "".join(
+        slice_card(item) for item in cross_stage_slices if slice_display_status(item) == "done"
+    )
+    cross_stage_html = (
+        f'<details class="cross-stage"><summary>Shared operational work · {escape(cross_summary)}</summary>'
+        f'<ul class="slice-list">{cross_visible}</ul>'
+        f'<details class="done-slices"><summary>Completed shared items ({cross_counts["done"]})</summary>'
+        f'<ul class="slice-list">{cross_done}</ul></details></details>'
+        if cross_stage_slices else ""
+    )
 
     return f'''<!doctype html>
 <html lang="en">
@@ -568,24 +586,31 @@ def render_dashboard(view="stages"):
     .summary span {{ background:var(--surface); border:1px solid var(--line); border-radius:8px; padding:7px 10px; font-size:12px; }}
     .panel-head {{ display:flex; justify-content:space-between; align-items:baseline; gap:12px; }}
     .panel-head p {{ margin:0; font-size:13px; }}
-    .stage-grid {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }}
+    .stage-grid {{ display:grid; grid-template-columns:1fr; gap:12px; }}
     .stage-card, .session-card {{ padding:15px; }}
-    .stage-head {{ display:flex; align-items:center; justify-content:space-between; }}
-    .stage-id {{ font-weight:700; color:var(--blue); }}
-    .stage-slice-summary {{ margin:8px 0; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:#f0f5f8; color:var(--ink); font-size:12px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }}
-    .slice-list {{ display:grid; gap:8px; margin-top:10px; }}
-    .slice-card {{ border:1px solid var(--line); border-left:4px solid #9aa8b2; border-radius:8px; padding:10px 12px; min-width:0; }}
-    .slice-card:has(.badge.active) {{ border-left-color:var(--blue); }}
-    .slice-card:has(.badge.blocked) {{ border-left-color:var(--red); }}
-    .slice-card:has(.badge.merged) {{ border-left-color:var(--green); }}
-    .slice-top, .session-head {{ display:flex; justify-content:space-between; align-items:center; gap:10px; }}
-    .slice-identity, .slice-statuses {{ display:flex; align-items:center; flex-wrap:wrap; gap:7px; }}
-    .slice-stage {{ color:var(--muted); font-size:11px; }}
-    .slice-card p {{ margin:4px 0; font-size:12px; overflow-wrap:anywhere; }}
-    .slice-card small, .session-head small {{ display:block; color:var(--muted); font-size:11px; }}
-    .slice-owner {{ line-height:1.5; }}
-    .slice-evidence {{ color:var(--ink); }}
-    .blocker {{ color:var(--red); }}
+    .stage-head {{ display:flex; align-items:center; justify-content:space-between; gap:12px; }}
+    .stage-id {{ font-weight:700; color:var(--blue); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }}
+    .stage-head h3 {{ margin:2px 0 0; font-size:18px; }}
+    .stage-slice-summary {{ margin:10px 0 5px; color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; }}
+    .slice-list {{ list-style:none; padding:0; margin:0; }}
+    .slice-row {{ display:grid; grid-template-columns:minmax(0,1fr) auto auto auto; align-items:center; gap:8px 14px; padding:9px 4px; border-top:1px solid var(--line); }}
+    .slice-title {{ min-width:0; font-size:14px; }}
+    .slice-row-owner {{ color:var(--muted); font-size:12px; white-space:nowrap; }}
+    .slice-details {{ margin:0; padding:0; border:0; }}
+    .slice-details summary {{ font-size:11px; }}
+    .slice-details[open] {{ grid-column:1/-1; }}
+    .slice-details p {{ margin:5px 0; font-size:12px; overflow-wrap:anywhere; }}
+    .slice-details small {{ color:var(--muted); }}
+    .done-slices {{ margin-top:8px; }}
+    .done-slices summary, .stage-scope summary {{ padding:5px 0; }}
+    .stage-scope {{ margin-top:8px; }}
+    .stage-scope p {{ font-size:13px; margin:7px 0; }}
+    .no-current-slices {{ margin:8px 0; color:var(--muted); font-size:13px; }}
+    .slice-row .badge.active {{ background:#d9ecf7; color:#124f73; }}
+    .slice-row .badge.pending {{ background:#f4f0e5; color:#796018; }}
+    .slice-row .badge.blocked {{ background:#f6dedd; color:#782424; }}
+    .slice-row .badge.done {{ background:#e4f4ed; color:#176849; }}
+    .stage-meta {{ color:var(--muted); font-size:12px; text-align:right; }}
     .unknown {{ border:1px dashed var(--line); padding:10px; border-radius:8px; font-size:13px; }}
     .mismatch-note {{ background:#fff4e5; border:1px solid #dcae5a; border-radius:8px; padding:8px 10px; font-size:12px; }}
     .register-errors {{ background:#fff4e5; border:1px solid #dcae5a; border-radius:10px; padding:14px 18px; margin:14px 0; }}
@@ -643,19 +668,23 @@ def render_dashboard(view="stages"):
       .panel-head {{ align-items:start; flex-direction:column; }}
       th,td {{ padding:8px 5px; }}
       table {{ font-size:12px; }}
-      .slice-top {{ align-items:flex-start; flex-direction:column; }}
+      .slice-row {{ grid-template-columns:minmax(0,1fr) auto; }}
+      .slice-row-owner {{ grid-column:1; grid-row:2; }}
+      .slice-row-status {{ grid-column:2; grid-row:1; }}
+      .slice-details {{ grid-column:2; grid-row:2; }}
+      .slice-details[open] {{ grid-column:1/-1; grid-row:auto; }}
     }}
   </style>
 </head>
 <body>
 <main>
   <header>
-    <div>{'<p>Survival Simulator · manager board</p>' if view == "stages" else ''}<h1>{'Current sessions' if view == "sessions" else 'Roadmap progress'}</h1></div>
-    <div class="freshness">{'Latest assignment update ' + escape(session_freshness) if view == "sessions" else 'Dashboard refreshed ' + escape(generated) + '<br>Roadmap source: ' + escape(source_sha[:12] + " · " if source_match else "") + escape(roadmap_source) + '<br>Work-slice source: ' + escape(register_source) + '<br>Checkout: ' + escape(str(ROOT)) + '<br>Page refreshes every 30 seconds'}</div>
+    <div>{'<p>Survival Simulator · manager board</p>' if view == "stages" else ''}<h1>{'Current sessions' if view == "sessions" else 'Roadmap stages'}</h1></div>
+    <div class="freshness">{'Latest assignment update ' + escape(session_freshness) if view == "sessions" else '<span class=\"stage-meta\">Main ' + escape(source_sha[:8] if source_match else "unavailable") + ' · updated ' + escape(generated) + ' · refreshes every 30 seconds</span>'}</div>
   </header>
   <section class="hero" {'hidden' if view == "sessions" else ""}>
-    <p><strong>Stage status:</strong> {stage_counts['complete']} complete · {stage_counts['active']} active · {stage_counts['paused']} paused · {stage_counts['pending']} pending · {stage_counts['future']} future</p>
-    <p><strong>Tracked sub-slices:</strong> {slice_counts['merged']} merged · {slice_counts['handed off']} handed off · {slice_counts['active']} active · {slice_counts['blocked']} blocked · {slice_counts['todo']} todo</p>
+    <p><strong>{len(roadmap)} stages</strong> · {stage_status_counts['active']} active · {stage_status_counts['pending']} pending · {stage_status_counts['blocked']} blocked · {stage_status_counts['done']} done</p>
+    <p><strong>{len(stage_slices)} sub-slices</strong> · {stage_slice_counts['active']} active · {stage_slice_counts['pending']} pending · {stage_slice_counts['blocked']} blocked · {stage_slice_counts['done']} done</p>
   </section>
   <nav class="view-tabs" aria-label="Roadmap dashboard view">
     <a id="tab-stages" href="/?view=stages" {'aria-current="page"' if view == "stages" else ""}>Stages</a>
@@ -663,11 +692,10 @@ def render_dashboard(view="stages"):
   </nav>
   {register_error_html if view == "stages" else ''}
   <section id="panel-stages" class="panel" aria-labelledby="tab-stages" {'hidden' if view != "stages" else ""}>
-    <div class="panel-head"><h2>Stages and sub-slices</h2><p>Stage scope and dependencies come from the merged roadmap; current session assignments come from the shared work-slice register. A completed session handoff does not mean the roadmap slice is merged.</p></div>
-    <p class="note">Evidence and verification times are recorded owner claims unless explicitly marked as live-verified. Check the linked source before acting.</p>
+    <div class="panel-head"><h2>Stages and sub-slices</h2><p>Status is rolled up from the roadmap and current work-slice register. Completed rows are grouped below each stage.</p></div>
     <div class="stage-grid">{''.join(stage_cards)}</div>
-    <article class="stage-card"><div class="stage-head"><span class="stage-id">Cross-stage</span><span>Shared tooling</span></div><div class="slice-list">{cross_stage_html}</div></article>
-    <p>{roadmap_link}</p>
+    {cross_stage_html}
+    <details class="stage-scope source-details"><summary>Sources and resource custody</summary><p>{escape(roadmap_source)}</p><p>{escape(register_source)}</p><p>{escape(str(ROOT))}</p><pre>{escape(resources)}</pre><p>{roadmap_link}</p></details>
   </section>
   <section id="panel-sessions" class="panel" aria-labelledby="tab-sessions" {'hidden' if view != "sessions" else ""}>
     <p class="session-summary">{escape(session_summary)}</p>
@@ -675,7 +703,6 @@ def render_dashboard(view="stages"):
     <div class="session-grid">{session_html}</div>
   </section>
   {'<section class="panel" aria-labelledby="open-design-questions"><div class="panel-head"><h2 id="open-design-questions">Open design questions</h2><p>The recommendation becomes a revisable working default after the response window.</p></div>' + questions + '</section>' if view in ("stages", "sessions") else ''}
-  {'<section class="panel"><div class="panel-head"><h2>Current resource snapshot</h2><p>Owner-reported custody and exact cleanup triggers. Verify before acting.</p></div><pre>' + escape(resources) + '</pre></section>' if view == "stages" else ''}
 </main>
 </body>
 </html>'''
