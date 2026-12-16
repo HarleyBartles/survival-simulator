@@ -50,6 +50,22 @@ Compare medians and run-to-run ranges for command wall time, pair wall interval 
 
 The shard preflight invokes the harness as `python tools/benchmark_django_parallelism.py`; discovery must explicitly make the repository root importable just as `manage.py` does, and must be exercised through this script invocation. Preflight/aggregate CLI failures that have no `--results-dir` must report the original failure without a secondary reporting exception. Fetch workflow job timestamps using a supported Actions endpoint for the current run attempt; do not interpolate an absent attempt value into the URL. The first refreshed campaign on base `dfb3dbe9` / head `a2cd6ea6` exposed all three issues: shard discovery could not import `config`, its error handler masked that failure, and the timestamp lookup requested `/attempts//jobs`. Those samples are partial only and cannot select a strategy; rerun a complete campaign after fixing and reviewing the harness/workflow.
 
+## Completed campaign on the refreshed head
+
+Campaign [49773071360](https://github.com/HarleyBartles/survival-simulator/actions/runs/49773071360) completed valid on base `dfb3dbe9c96d1068aae8910ebe3576f864f94ade` and head `e11898ce3eac1e74a8581217b007ab6151a9f5ec`. Live refs were unchanged at completion. All arms ran on `ubuntu-26.04` / Ubuntu 26.04.1 image `ubuntu26 20261129.15.1`, Python 3.13.18, MySQL 8.4.13, and each full-suite equivalent passed 695 tests. Shard manifest SHA256 was `56ad307344ef266c9659a7e734fe780a09ed4bcf79463acff8f5288a66f64ce6`; its two exact disjoint shards contained 352 and 343 tests.
+
+Initial repeated medians and ranges:
+
+| Strategy | CI elapsed median (range) | command-wall median (range) | Runner-minutes per sample (median; total for three) | Django DB setup / teardown observations |
+| --- | ---: | ---: | ---: | --- |
+| Serial, 695 tests | 380s (330-456) | 331.336s (277.631-401.944) | 6.333 (19.433) | setup 13.933-18.554s; teardown window 0.383-0.557s |
+| One `--parallel 4`, 695 tests | 249s (230-272) | 199.861s (182.440-222.017) | 4.150 (12.517) | 4 worker clones; setup 16.702-34.278s; teardown 1.618-3.130s |
+| Two `--parallel 2` shards, 352+343 tests | pair 244s (241-260) | shard commands separately in report | 6.300 (19.100) | per-shard setup 15.443-25.328s; teardown 0.992-1.220s |
+
+By the JIT's CI elapsed metric, sharding's median initial pair was 5s (about 2%) below the full `--parallel 4` job median, so the workflow selected sharding for its repeat. The confirmatory two-shard pair passed with 352+343=695 tests, the same manifest SHA and environment, a 176s pair interval and 5.150 combined runner-minutes. Its command times were 129.796s and 80.718s, setup 13.725s and 16.691s, and teardown windows 0.856s and 1.074s.
+
+Interpret this as a small, noisy wall-time edge for sharding, not a reliable win: the initial `--parallel 4` and sharded-pair elapsed ranges overlap, the selected repeat has no same-run `--parallel 4` control, and each initial sharded pair used more runner-minutes than one four-worker job (median 6.300 versus 4.150). Keep the required serial check unchanged. Treat the workflow as optional evidence collection; this sample does not justify changing a required gate or asserting a stable CI improvement. The older, incomplete run `49769673611` and all pre-refresh samples remain excluded.
+
 ## Workflow and implementation scope
 
 - Add an opt-in `django-benchmark-study` label path to the separate benchmark workflow. Include the label in both `labeled` and `synchronize` job conditions while it remains attached. It runs three serial jobs, three `--parallel 4` jobs, a no-database shard-manifest preflight, and three pairs of `--parallel 2` shard jobs. After those finish, gate one repeat job on the successful comparable evidence, select the faster valid parallel strategy by median wall time, and repeat either one full `--parallel 4` run or one complete two-job shard pair as specified above. Upload each arm's raw log and JSON summary even on failure, plus the manifest and an aggregate comparison summary. Grant only the optional workflow the read permission required to query Actions job timestamps; retain existing least-privilege permissions for PR metadata and contents.
