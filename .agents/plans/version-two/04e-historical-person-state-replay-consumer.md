@@ -2,7 +2,9 @@
 
 Status: implementation JIT for exact-main review. No source implementation is authorized until this plan passes fresh owner-owned GPT-6 Luna/medium review.
 
-Exact source base: `main@484b1282c78c72bfa9b121afe76ff7aacde9cea5`, equal to `origin/main` at plan creation.
+Exact source base: `main@3cf03e8c879f1d65698575965f2635a2544c70de`, equal to `origin/main` at this refresh.
+
+Refresh note: PR #257 adds manager-queue columns and parser compatibility in the coordination guide, manager-loop skill, dashboard renderer and dashboard tests. It does not change the Stage 7 person-state endpoint, recorded-event cursor, frontend playback path, or the source-linked history contract used here.
 
 ## Goal
 
