@@ -167,7 +167,18 @@ def _suite_test_cases(suite: unittest.TestSuite):
             yield item
 
 
+def _ensure_repository_root_on_sys_path() -> None:
+    repository_root = Path(__file__).resolve().parents[1]
+    repository_root_text = str(repository_root)
+    if repository_root_text not in sys.path:
+        sys.path.insert(0, repository_root_text)
+
+
 def _django_test_ids(test_labels: list[str] | None = None) -> list[unittest.TestCase]:
+    # Invoking this file as `python tools/benchmark_django_parallelism.py` puts
+    # tools/, rather than the repository root, on sys.path. Django settings and
+    # installed app discovery need the same root import path as manage.py.
+    _ensure_repository_root_on_sys_path()
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
     import django
 
@@ -1130,12 +1141,14 @@ def main() -> int:
             shard_manifest_sha256=shard_hash,
         )
     except Exception as error:
-        arguments.results_dir.mkdir(parents=True, exist_ok=True)
         error_text = f"{type(error).__name__}: {error}\n"
-        (arguments.results_dir / "benchmark-error.txt").write_text(
-            error_text, encoding="utf-8"
-        )
-        print(error_text, file=sys.stderr, flush=True)
+        if arguments.results_dir is not None:
+            arguments.results_dir.mkdir(parents=True, exist_ok=True)
+            (arguments.results_dir / "benchmark-error.txt").write_text(
+                error_text, encoding="utf-8"
+            )
+        sys.stderr.write(error_text)
+        sys.stderr.flush()
         return 1
 
 

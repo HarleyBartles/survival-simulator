@@ -1,6 +1,10 @@
 import unittest
 import json
 import tempfile
+import importlib.machinery
+import io
+import sys
+from contextlib import redirect_stderr
 from unittest.mock import patch
 from pathlib import Path
 
@@ -12,7 +16,9 @@ from tools.benchmark_django_parallelism import (
     comparison_results,
     create_shard_manifest,
     aggregate_study,
+    main,
     repeat_test_count_error,
+    _ensure_repository_root_on_sys_path,
     validate_partition,
 )
 
@@ -53,6 +59,44 @@ class BenchmarkOutputSummaryTests(unittest.TestCase):
 
 
 class BenchmarkCommandTests(unittest.TestCase):
+    def test_django_discovery_adds_repository_root_for_script_invocation(self):
+        from unittest.mock import patch
+
+        repository_root = Path(__file__).resolve().parents[1]
+        root_text = str(repository_root)
+        filtered_path = [
+            entry
+            for entry in sys.path
+            if entry and Path(entry).resolve() != repository_root
+        ]
+        with patch.object(sys, "path", filtered_path):
+            _ensure_repository_root_on_sys_path()
+            self.assertIsNotNone(
+                importlib.machinery.PathFinder.find_spec("config", sys.path)
+            )
+            self.assertEqual(sys.path[0], root_text)
+
+    def test_preflight_error_without_results_dir_preserves_original_error(self):
+        stderr = io.StringIO()
+        arguments = [
+            "benchmark_django_parallelism.py",
+            "--prepare-shards",
+            "--manifest-file",
+            "unused.json",
+            "--expected-source-sha",
+            "head-sha",
+        ]
+        with (
+            patch.object(sys, "argv", arguments),
+            patch(
+                "tools.benchmark_django_parallelism.write_shard_manifest",
+                side_effect=RuntimeError("discovery failed"),
+            ),
+            redirect_stderr(stderr),
+        ):
+            self.assertEqual(main(), 1)
+        self.assertEqual(stderr.getvalue(), "RuntimeError: discovery failed\n")
+
     def test_serial_uses_default_test_database_lifecycle_without_parallel_flag(self):
         command = build_test_command("serial")
         self.assertEqual(

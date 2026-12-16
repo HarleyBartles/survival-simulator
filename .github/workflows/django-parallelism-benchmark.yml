@@ -528,11 +528,11 @@ jobs:
               core.setFailed("PR head/base changed during the initial samples; the campaign is not comparable.");
               return;
             }
-            const { data } = await github.rest.actions.listJobsForWorkflowRunAttempt({
+            const { data } = await github.rest.actions.listJobsForWorkflowRun({
               owner: context.repo.owner,
               repo: context.repo.repo,
               run_id: context.runId,
-              run_attempt: context.runAttempt,
+              filter: "latest",
               per_page: 100,
             });
             const fs = require("fs");
@@ -700,11 +700,11 @@ jobs:
               pullRequest.base.sha === context.payload.pull_request.base.sha;
             core.exportVariable("BENCHMARK_FINAL_REFS_VALID", String(refsValid));
             if (!refsValid) core.warning("PR head/base changed during the study; all comparisons are inconclusive.");
-            const { data } = await github.rest.actions.listJobsForWorkflowRunAttempt({
+            const { data } = await github.rest.actions.listJobsForWorkflowRun({
               owner: context.repo.owner,
               repo: context.repo.repo,
               run_id: context.runId,
-              run_attempt: context.runAttempt,
+              filter: "latest",
               per_page: 100,
             });
             const fs = require("fs");
