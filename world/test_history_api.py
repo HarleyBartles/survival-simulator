@@ -6,7 +6,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from world.codex import ActivityEventName, MealServiceEventName, PersonHistoryEventName
-from world.models import Location, Person, Run, WorldEvent
+from world.models import Location, Person, PhysicalExposureCandidate, Run, WorldEvent
 from world.history_views import reduce_person_state_events
 from world.services import serialize_run
 
@@ -90,6 +90,36 @@ class RunEventHistoryApiTests(TestCase):
         detail_event = serialize_run(self.run)["events"][-1]
         self.assertEqual(event, detail_event)
         self.assertNotIn("people_ahead", event["payload"])
+
+    def test_event_history_does_not_expose_private_physical_candidate_recipient(self):
+        location = Location.objects.create(
+            run=self.run, code="candidate-room", name="Candidate room", x=0, y=0,
+        )
+        actor = Person.objects.create(
+            run=self.run, code="arrival-actor", name="Arrival actor", role=Person.Role.GUEST,
+            age=30, gender="unspecified", location=location,
+        )
+        recipient = Person.objects.create(
+            run=self.run, code="private-recipient", name="Private recipient",
+            role=Person.Role.GUEST, age=30, gender="unspecified", location=location,
+        )
+        source = WorldEvent.objects.create(
+            run=self.run, person=actor, sequence=7, simulation_time=420,
+            kind=PersonHistoryEventName.ARRIVED.value, actors=[actor.code], location=location,
+        )
+        PhysicalExposureCandidate.objects.create(
+            run=self.run, source_event=source, recipient=recipient, location=location,
+            candidate_at=source.simulation_time,
+        )
+
+        response = self.get_page(limit=1)
+
+        self.assertEqual(response.status_code, 200)
+        event = response.json()["events"][0]
+        self.assertEqual(event["sequence"], source.sequence)
+        self.assertEqual(event["actors"], [actor.code])
+        self.assertNotIn(recipient.code, response.content.decode())
+        self.assertNotIn("physical_exposure_candidates", event)
 
     def test_invalid_parameters_and_missing_run_return_api_errors(self):
         for params in ({"limit": "0"}, {"limit": "101"}, {"limit": "nope"},

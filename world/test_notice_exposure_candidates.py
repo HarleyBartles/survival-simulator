@@ -149,6 +149,10 @@ class NoticeExposureCandidateBoundaryTests(TestCase):
                 "kind": "person_arrived", "time": result["simulation_time"],
                 "person_id": guest.code, "location_id": reception.code,
             })
+            result.setdefault("_physical_exposure_recipients_by_event_index", []).append({
+                "event_index": len(result["events"]) - 1,
+                "recipient_codes": [],
+            })
             return result
 
         with patch("world.services.advance_to_next_boundary", side_effect=advance_with_arrival):
