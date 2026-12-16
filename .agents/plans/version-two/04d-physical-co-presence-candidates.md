@@ -1,6 +1,6 @@
 # Stage 4D: Physical co-presence candidate opportunities
 
-Status: implementation JIT, refreshed against `main@cac2eabc78b8f6f1a4980148793fd8740bb6e4c2`. The only source delta since the prior 8eb3bc2 review is PR #255 coordination guidance; no Stage4 runtime interface changed. This plan authorizes only the physical candidate producer and its tests. It does not authorize attention, observation, reading, knowledge, belief, decision influence, wakeup, or a Stage 3 consumer.
+Status: implementation JIT, refreshed against `main@ce35691f90365fdefe9d458b23c94438c175a3db`. Since the prior `cac2eabc` base, PR #257 changed coordination/dashboard tooling and PR #259 added the selected-person playback inspector, its frontend tests and the Stage 4 replay-consumer JIT. These changes do not alter the physical-candidate event writer, model, service persistence or candidate API contract. The feature-map playback row now describes the Stage 4 inspector separately; this plan remains limited to the physical candidate producer and its tests. It does not authorize attention, observation, reading, knowledge, belief, decision influence, wakeup, or a Stage 3 consumer.
 
 ## Goal and semantic boundary
 
@@ -18,7 +18,7 @@ For the separately owned Stage 3 notice path, the agreed consumer boundary permi
 
 ## Exact current source contract
 
-Base is `main@cac2eabc78b8f6f1a4980148793fd8740bb6e4c2`.
+Base is `main@ce35691f90365fdefe9d458b23c94438c175a3db`.
 
 - `world/engine.py::advance_to_next_boundary` copies the snapshot into mutable per-person state. Its route callback persists a per-leg departure marker, emits typed `person_departed` before travel, updates the moving person's `location_id` on segment arrival, and emits typed `person_arrived` at that callback point (`world/codex.py::PersonHistoryEventName`; `world/engine.py` route callback and `set_person_location`). `people` and mutable activities are available during that callback; capture co-presence there in actual SimPy callback order, not from the resulting snapshots. The merged 0059/0060 history work records source-linked departure and arrival facts, including a resumable route-leg marker, but does not capture a recipient set or make a final-state reconstruction valid for event-time co-presence.
 - `world/services.py::_snapshot` reads the current run-owned people and activities; it cannot reconstruct other people's occupancy at a past event callback from the final snapshot.
