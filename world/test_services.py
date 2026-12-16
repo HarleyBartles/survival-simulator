@@ -1704,6 +1704,37 @@ class PhysicalExposureCandidatePersistenceTests(TestCase):
         self.assertIsNone(self.run.physical_candidate_coverage_from)
         self.assertIsNone(self.run.physical_candidate_coverage_through)
 
+    def test_candidate_coverage_accepts_contract_v2_and_rejects_unknown_versions(self):
+        self.run.physical_candidate_contract_version = 2
+        self.run.physical_candidate_coverage_from = self.run.simulation_time
+        self.run.physical_candidate_coverage_from_sequence = 0
+        self.run.physical_candidate_coverage_through = self.run.simulation_time
+        self.run.physical_candidate_coverage_through_sequence = 0
+        self.run.save(update_fields=[
+            "physical_candidate_contract_version", "physical_candidate_coverage_from",
+            "physical_candidate_coverage_from_sequence", "physical_candidate_coverage_through",
+            "physical_candidate_coverage_through_sequence",
+        ])
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Run.objects.filter(pk=self.run.pk).update(physical_candidate_contract_version=3)
+
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.physical_candidate_contract_version, 2)
+
+    def test_candidate_result_rejects_boolean_contract_version_atomically(self):
+        result = self._arrival_result()
+        result["_physical_exposure_candidate_contract_version"] = True
+        before_events = self.run.events.count()
+
+        with self.assertRaises(DecisionError) as raised:
+            self._apply_result(result)
+
+        self.assertEqual(raised.exception.code, "physical_candidate_contract_version_invalid")
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.events.count(), before_events)
+        self.assertIsNone(self.run.physical_candidate_contract_version)
+
     def test_candidate_write_and_source_event_roll_back_with_run_boundary(self):
         result = self._arrival_result()
         source_state = (self.run.simulation_time, self.run.revision,
@@ -1938,6 +1969,9 @@ class LockedDoorPersistenceTests(TestCase):
             simulation_time=boundary,
             payload__reason_code=ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value,
         )
+        candidate = PhysicalExposureCandidate.objects.get(
+            run=run, source_event=blocked, recipient=bystander,
+        )
 
         self.assertEqual(secured.actors, [])
         self.assertEqual(secured.payload["source"], "scenario_injection")
@@ -1952,8 +1986,16 @@ class LockedDoorPersistenceTests(TestCase):
         self.assertEqual(blocked.location, approach)
         self.assertEqual(blocked.payload["from_location_code"], "corridor-f0")
         self.assertEqual(blocked.payload["to_location_code"], "restaurant")
+        self.assertEqual(candidate.location, approach)
+        self.assertEqual(candidate.candidate_at, blocked.simulation_time)
+        self.assertEqual(blocked.causal_event_sequence, secured.sequence)
+        self.assertEqual(candidate.source_event_id, blocked.pk)
+        self.assertEqual(candidate.recipient_id, bystander.pk)
+        self.assertFalse(Evidence.objects.filter(run=run, owner=bystander, event=blocked).exists())
         self.assertEqual(owner.location, approach)
         self.assertEqual(activity.status, Activity.Status.FAILED)
+        run.refresh_from_db()
+        self.assertEqual(run.physical_candidate_contract_version, 2)
         self.assertEqual(list(run.events.filter(
             kind=ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
             simulation_time=boundary,
@@ -1978,7 +2020,67 @@ class LockedDoorPersistenceTests(TestCase):
             ScenarioEventName.RESTAURANT_MEAL_SERVICE_CLOSED.value,
             ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
         ), simulation_time=boundary).exists())
-        self.assertFalse(Evidence.objects.filter(run=run, owner=bystander, event=blocked).exists())
+
+    def test_locked_failure_without_v2_recipient_metadata_rolls_back(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=20261221, provider="scripted",
+            scenario=INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO,
+        )
+        owner = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        bystander = run.people.filter(role=Person.Role.STAFF).order_by("code").first()
+        lobby = run.locations.get(code="lobby")
+        approach = run.locations.get(code="corridor-f0")
+        restaurant = run.locations.get(code="restaurant")
+        boundary = INJECTED_RESTAURANT_ENTRANCE_SECURED_AT
+        run.simulation_time = boundary - 5
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["simulation_time", "status"])
+        owner.location = lobby
+        owner.save(update_fields=["location"])
+        bystander.location = approach
+        bystander.save(update_fields=["location"])
+        activity = Activity.objects.create(
+            run=run, person=owner, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.RUNNING,
+            origin=lobby, target=restaurant,
+            route=[{"from": "lobby", "to": "corridor-f0", "seconds": 5},
+                   {"from": "corridor-f0", "to": "restaurant", "seconds": 10}],
+            route_index=0, stage=ActivityStageName.TRAVEL.value,
+            created_sequence=902, started_at=boundary - 5, due_at=boundary,
+            duration_seconds=15, remaining_seconds=5, open_token=owner.code,
+            service_window_code=MealWindowName.DINNER.value,
+        )
+        before_events = run.events.count()
+        original_advance = advance_to_next_boundary
+
+        def drop_failure_candidate_metadata(snapshot, **kwargs):
+            result = original_advance(snapshot, **kwargs)
+            failure_index = next(index for index, item in enumerate(result["events"])
+                                 if item["kind"] == ActivityEventName.FAILED.value
+                                 and item.get("reason_code")
+                                 == ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value)
+            result["_physical_exposure_recipients_by_event_index"] = [
+                entry for entry in result["_physical_exposure_recipients_by_event_index"]
+                if entry["event_index"] != failure_index
+            ]
+            return result
+
+        with patch("world.services.advance_to_next_boundary",
+                   side_effect=drop_failure_candidate_metadata):
+            with self.assertRaises(DecisionError) as raised:
+                advance_run(run)
+
+        self.assertEqual(raised.exception.code, "physical_candidate_metadata_incomplete")
+        run.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(run.simulation_time, boundary - 5)
+        self.assertEqual(run.events.count(), before_events)
+        self.assertEqual(activity.status, Activity.Status.RUNNING)
+        self.assertFalse(PhysicalExposureCandidate.objects.filter(run=run).exists())
+        self.assertFalse(run.events.filter(
+            kind=ActivityEventName.FAILED.value,
+            payload__reason_code=ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value,
+        ).exists())
 
     def test_same_time_lock_source_after_failure_sequence_is_rejected(self):
         run = create_storm_hotel_run(

@@ -760,7 +760,13 @@ class ReconstructedSimPyTests(SimpleTestCase):
             "people": [{"id": "guest-1", "role": "guest", "location_id": "lobby",
                         "traits": {"patience": 0.5},
                         "needs": {"hunger": 0.8, "thirst": 0, "fatigue": 0,
-                                  "recreation": 0, "danger": 0}}],
+                                  "recreation": 0, "danger": 0}},
+                       {"id": "bystander", "role": "guest", "location_id": "corridor-f0",
+                        "needs": {"hunger": 0.1, "thirst": 0.1, "fatigue": 0.1,
+                                  "recreation": 0.1, "danger": 0}},
+                       {"id": "in-flight", "role": "staff", "location_id": "corridor-f0",
+                        "needs": {"hunger": 0.1, "thirst": 0.1, "fatigue": 0.1,
+                                  "recreation": 0.1, "danger": 0}}],
             "locations": [{"id": "lobby", "activities": [], "capacities": {}},
                           {"id": "corridor-f0", "activities": [], "capacities": {},
                            "map_geometry": {"x": 0, "y": 0, "width": 10, "height": 10}},
@@ -783,7 +789,13 @@ class ReconstructedSimPyTests(SimpleTestCase):
                             "route_index": 0, "stage": "travel", "status": "running",
                             "remaining_seconds": 5, "duration_seconds": 10,
                             "created_sequence": 1, "started_at": 0,
-                            "service_window_code": "dinner"}],
+                            "service_window_code": "dinner"},
+                           {"id": 8, "person_id": "in-flight", "activity_code": "watch_tv",
+                            "target_location_id": "lobby",
+                            "route": [{"from": "corridor-f0", "to": "lobby", "seconds": 50}],
+                            "route_index": 0, "stage": "travel", "status": "running",
+                            "remaining_seconds": 50, "duration_seconds": 50,
+                            "created_sequence": 2, "started_at": 0}],
             "scenario_events": [{
                 "time": 5, "kind": ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
                 "actor_ids": [], "location_id": "restaurant", "causal_event_sequence": None,
@@ -807,6 +819,14 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertEqual(failure["from_location_code"], "corridor-f0")
         self.assertEqual(failure["to_location_code"], "restaurant")
         self.assertEqual(failure["lock_source_event_key"], "scenario:restaurant-entrance:secured:5")
+        failure_index = result["events"].index(failure)
+        failure_candidates = [entry for entry in result[
+            "_physical_exposure_recipients_by_event_index"]
+            if entry["event_index"] == failure_index]
+        self.assertEqual(failure_candidates, [{
+            "event_index": failure_index, "recipient_codes": ["bystander"],
+        }])
+        self.assertEqual(result["_physical_exposure_candidate_contract_version"], 2)
         self.assertFalse(any(event["kind"] == "person_arrived"
                              and event.get("location_id") == "restaurant"
                              for event in result["events"]))

@@ -33,6 +33,9 @@ NEED_RATES_PER_HOUR = {
     name.value: definition.growth_per_hour
     for name, definition in PRESSURE_DEFINITIONS.items() if definition.growth_per_hour > 0
 }
+PHYSICAL_EXPOSURE_RECIPIENTS_KEY = "_physical_exposure_recipients_by_event_index"
+PHYSICAL_EXPOSURE_CONTRACT_VERSION_KEY = "_physical_exposure_candidate_contract_version"
+PHYSICAL_EXPOSURE_CONTRACT_VERSION = 2
 ACTIVITY_EFFECTS = {
     activity.value: {need.value: amount for need, amount in definition.effect.items()}
     for activity, definition in ACTIVITY_DEFINITIONS.items()
@@ -198,7 +201,8 @@ def advance_to_next_boundary(snapshot, *, intention_completion_handler=None):
     meal_requests = {str(item["activity_id"]): item for item in state.get("meal_requests", [])}
     meal_preparations = state.setdefault("meal_preparations", [])
     state["events"] = []
-    state["_physical_exposure_recipients_by_event_index"] = []
+    state[PHYSICAL_EXPOSURE_RECIPIENTS_KEY] = []
+    state[PHYSICAL_EXPOSURE_CONTRACT_VERSION_KEY] = PHYSICAL_EXPOSURE_CONTRACT_VERSION
 
     def person_is_in_flight(person_id):
         return any(
@@ -291,7 +295,7 @@ def advance_to_next_boundary(snapshot, *, intention_completion_handler=None):
             and other.get("location_id") == destination
             and not person_is_in_flight(other["id"])
         )
-        state["_physical_exposure_recipients_by_event_index"].append({
+        state[PHYSICAL_EXPOSURE_RECIPIENTS_KEY].append({
             "event_index": event_index,
             "recipient_codes": recipient_codes,
         })
@@ -533,6 +537,17 @@ def advance_to_next_boundary(snapshot, *, intention_completion_handler=None):
                             "door_id": "restaurant-entrance:corridor-f0:restaurant",
                             "lock_source_sequence": connection.get("lock_source_sequence"),
                             "lock_source_event_key": connection.get("lock_source_event_key"),
+                        })
+                        failure_index = len(state["events"]) - 1
+                        bystander_codes = sorted(
+                            other["id"] for other in people.values()
+                            if other["id"] != person["id"]
+                            and other.get("location_id") == segment_origin
+                            and not person_is_in_flight(other["id"])
+                        )
+                        state[PHYSICAL_EXPOSURE_RECIPIENTS_KEY].append({
+                            "event_index": failure_index,
+                            "recipient_codes": bystander_codes,
                         })
                         return
                 if activity.get("departure_recorded_route_index") != activity["route_index"]:
