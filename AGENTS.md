@@ -4,7 +4,7 @@ For local app startup, Django tests, run selection, schema changes or disposable
 
 Before changing simulation behavior, option generation, state, time, persistence, replay or model evaluation:
 
-1. Read [V2 simulation invariants](docs/v2/simulation-invariants.md). These are the product and model properties every slice must preserve.
+1. Read [Simulation design principles](.agents/design-principles.md) when resolving an open design question, then read [V2 simulation invariants](docs/v2/simulation-invariants.md). The principles are a decision rubric; the invariants are the product and model properties every slice must preserve.
 2. Read the relevant row in the [feature map](.agents/roadmaps/version-two/feature-map.md) and the current [v2 roadmap](.agents/roadmaps/version-two/roadmap.md). Update the feature map when code or evidence changes a disposition.
 3. Write or refresh a just-in-time implementation plan against the branch being changed. Do not treat later roadmap stages as approved executable plans.
 4. Apply the [simulation-modeling skill](.agents/skills/simulation-modeling/SKILL.md) for modeling and behavior changes, and the [ADR workflow](.agents/skills/adr-workflow/SKILL.md) for durable architecture decisions.
