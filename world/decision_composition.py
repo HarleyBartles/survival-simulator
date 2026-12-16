@@ -304,13 +304,12 @@ class DomainCatalog:
         actions = list(actions)
         if active_intention:
             selected = tuple(item for item in actions if item.intention_code == active_intention)
-            if selected:
-                return DecisionComposition("action", active_intention, selected)
+            return DecisionComposition("action", active_intention, selected)
 
         grouped: dict[str, list[RegisteredAction]] = {}
         for item in actions:
             grouped.setdefault(item.intention_code, []).append(item)
-        if len(grouped) > 1:
+        if grouped:
             intentions = tuple(
                 IntentionCandidate(
                     code=code,
@@ -321,9 +320,6 @@ class DomainCatalog:
                 for code, group in sorted(grouped.items())
             )
             return DecisionComposition("intention", None, intentions=intentions)
-        if grouped:
-            code, candidates = next(iter(grouped.items()))
-            return DecisionComposition("action", code, tuple(candidates))
         return DecisionComposition("action", None)
 
     def apply(self, action_code: str, payload: Any, context: Any) -> Any:

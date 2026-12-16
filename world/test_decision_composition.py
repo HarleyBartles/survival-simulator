@@ -24,6 +24,30 @@ class SyntheticOption:
 
 
 class DomainCatalogCompositionTests(SimpleTestCase):
+    def test_single_feasible_intention_remains_an_intent_phase(self):
+        option = DecisionOption.model_construct(
+            id="eat:restaurant", activity_code="eat", intention_code=IntentionName.OBTAIN_FOOD,
+        )
+
+        composition = DOMAIN_CATALOG.compose([option])
+
+        self.assertEqual(composition.phase, "intention")
+        self.assertEqual([item.code for item in composition.intentions], ["obtain_food"])
+        self.assertEqual(composition.intentions[0].action_ids, (option.id,))
+
+    def test_infeasible_active_intention_does_not_fall_through_to_other_goal(self):
+        option = DecisionOption.model_construct(
+            id="eat:restaurant", activity_code="eat", intention_code=IntentionName.OBTAIN_FOOD,
+        )
+
+        composition = DOMAIN_CATALOG.compose(
+            [option], active_intention=IntentionName.GET_WATER.value,
+        )
+
+        self.assertEqual(composition.phase, "action")
+        self.assertEqual(composition.active_intention, IntentionName.GET_WATER.value)
+        self.assertEqual(composition.actions, ())
+
     def test_all_typed_compatibility_families_survive_mixed_phase_composition(self):
         catalog = DOMAIN_CATALOG
         option_types = [payload_type for payload_type in catalog.adapters

@@ -2065,7 +2065,7 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                 # derive from the remaining feasible action candidates.
                 person.intention = ""
                 person.save(update_fields=["intention"])
-                state.intention = ""
+                state.intention = None
                 WorldEvent.objects.create(
                     run=run, sequence=next_event_sequence,
                     simulation_time=run.simulation_time,

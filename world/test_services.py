@@ -4823,6 +4823,76 @@ class KnownWaterSourceCompositionTests(TestCase):
             ))
         return run, owner, source, departure, evidences[0]
 
+    def test_single_feasible_intention_is_durably_selected_without_inference(self):
+        run, owner, _source, _departure, _evidence = self._run_with_completed_owner_drink()
+        catalog = copy.deepcopy(DOMAIN_CATALOG)
+        run.provider = "system_one"
+        run.save(update_fields=["provider"])
+        owner.intention = ""
+        owner.hunger = owner.fatigue = owner.recreation = owner.perceived_danger = 0
+        owner.thirst = 0.8
+        owner.save(update_fields=["intention", "hunger", "fatigue", "recreation",
+                                  "perceived_danger", "thirst"])
+
+        with patch("world.services.build_options", return_value=[]), \
+                patch("world.rules.build_options", return_value=[]):
+            boundary = freeze_decisions(
+                run, person_codes=[owner.code], decision_phase_enabled=True,
+                domain_catalog=catalog,
+            )
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        intent_options = [item for item in packet.options if isinstance(item, IntentionChoiceOption)]
+        self.assertEqual(packet.decision_envelope.phase.value, "intention")
+        self.assertEqual([item.intention_code for item in intent_options], [IntentionName.GET_WATER])
+
+        self.assertTrue(resolve_decisions(run, domain_catalog=catalog)["applied"])
+        request.refresh_from_db()
+        owner.refresh_from_db()
+        self.assertEqual(request.provider_evidence["resolution"], "engine_sole_option")
+        self.assertEqual(request.provider_evidence["attempts"], [])
+        self.assertEqual(owner.intention, IntentionName.GET_WATER.value)
+        applied = run.events.get(causal_decision=request, kind="decision_applied")
+        self.assertEqual(applied.payload["decision_phase"], "intention")
+        self.assertEqual(applied.payload["selected_intention"], IntentionName.GET_WATER.value)
+        self.assertFalse(owner.activities.filter(causal_decision=request).exists())
+
+        action_result = advance_run(run, domain_catalog=catalog)
+        action_boundary = run.boundaries.order_by("-sequence").first()
+        action_request = action_boundary.decisions.get(person=owner)
+        action_packet = DecisionPacket.model_validate(action_request.packet)
+        self.assertEqual(action_result["decision_phase"], "action")
+        self.assertEqual(action_packet.decision_envelope.active_intention,
+                         IntentionName.GET_WATER.value)
+        self.assertIn(applied.sequence, action_request.causal_event_sequences)
+
+    def test_infeasible_active_intention_is_abandoned_before_reselecting_food(self):
+        run, owner, _source, _departure, _evidence = self._run_with_completed_owner_drink()
+        restaurant = run.locations.get(code="restaurant")
+        owner.location = restaurant
+        owner.intention = IntentionName.GET_WATER.value
+        owner.hunger = 0.8
+        owner.thirst = owner.fatigue = owner.recreation = owner.perceived_danger = 0
+        owner.save(update_fields=["location", "intention", "hunger", "thirst", "fatigue",
+                                  "recreation", "perceived_danger"])
+
+        boundary = freeze_decisions(run, person_codes=[owner.code], decision_phase_enabled=True)
+
+        owner.refresh_from_db()
+        self.assertEqual(owner.intention, "")
+        abandoned = run.events.get(kind="intention_abandoned", actors__contains=[owner.code])
+        self.assertEqual(abandoned.payload, {
+            "intention_code": IntentionName.GET_WATER.value,
+            "reason": "no_feasible_action",
+        })
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        self.assertEqual(packet.decision_envelope.phase.value, "intention")
+        choices = [item for item in packet.options if isinstance(item, IntentionChoiceOption)]
+        codes = {item.intention_code.value for item in choices}
+        self.assertIn("obtain_food", codes)
+        self.assertNotIn(IntentionName.GET_WATER.value, codes)
+
     def test_owner_source_knowledge_travels_then_gets_a_fresh_local_drink_choice(self):
         run, owner, source, _departure, evidence = self._run_with_completed_owner_drink()
         thirst_before = float(owner.thirst)
