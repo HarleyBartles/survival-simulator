@@ -11,6 +11,7 @@ from world import scenario
 from world.decision import DecisionError
 from world.map_layout import grid_capacity
 from world.models import Activity, Boundary, Connection, DecisionRequest, Location, Person, Run, StaffTask
+from world.codex import ActivityEventName
 from world.room_inventory import (
     RoomSlot,
     make_exact_room_slots,
@@ -431,7 +432,9 @@ class RoomInventoryScenarioTests(TestCase):
         self.assertIsNone(moved_activity["open_token"])
         self.assertFalse(any(event.get("kind") == "person_arrived"
                              and event.get("location_id") == room.code for event in result["events"]))
-        failure = next(event for event in result["events"] if event.get("activity_id") == activity.pk)
+        failure = next(event for event in result["events"]
+                       if event.get("kind") == ActivityEventName.FAILED.value
+                       and event.get("activity_id") == activity.pk)
         self.assertEqual(failure["reason_code"], "room_assignment_changed")
 
     def test_changed_room_assignment_stales_saved_choice_and_freezes_replacement(self):

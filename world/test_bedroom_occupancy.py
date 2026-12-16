@@ -5,7 +5,8 @@ from unittest import TestCase
 from django.db.models import Max
 from django.test import TestCase as DjangoTestCase
 
-from world.codex import ActivityEventName, ActivityFailureReason, RoomVisitEventName
+from world.codex import (ActivityEventName, ActivityFailureReason,
+                         PersonHistoryEventName, RoomVisitEventName)
 from world.engine import advance_to_next_boundary
 from world.models import Activity, Evidence, Person, StaffRoomAllocation, WorldEvent
 from world.services import (OPEN_ACTIVITY_STATUSES, _snapshot, advance_run, create_run,
@@ -64,12 +65,18 @@ class BedroomOccupancyEngineTests(TestCase):
         self.assertEqual(result["simulation_time"], 10)
         self.assertEqual(activity["status"], "failed")
         self.assertEqual(result["people"][2]["location_id"], "lobby")
-        self.assertEqual(result["events"], [{
-            "kind": ActivityEventName.FAILED.value, "time": 10,
-            "person_id": "guest-c", "activity_id": 1, "activity_code": "sleep",
-            "location_id": "bedroom",
-            "reason_code": ActivityFailureReason.BEDROOM_OCCUPANCY_FULL.value,
-        }])
+        self.assertEqual([event["kind"] for event in result["events"]], [
+            PersonHistoryEventName.DEPARTED.value,
+            ActivityEventName.FAILED.value,
+        ])
+        failure = result["events"][1]
+        self.assertEqual(failure["time"], 10)
+        self.assertEqual(failure["person_id"], "guest-c")
+        self.assertEqual(failure["activity_id"], 1)
+        self.assertEqual(failure["activity_code"], "sleep")
+        self.assertEqual(failure["location_id"], "bedroom")
+        self.assertEqual(failure["reason_code"],
+                         ActivityFailureReason.BEDROOM_OCCUPANCY_FULL.value)
 
     def test_personal_occupancy_does_not_override_room_assignment_permission(self):
         state = _engine_snapshot([_person("guest-c", "lobby")],
@@ -79,9 +86,11 @@ class BedroomOccupancyEngineTests(TestCase):
         result = advance_to_next_boundary(state)
 
         self.assertEqual(result["people"][0]["location_id"], "lobby")
-        self.assertEqual(result["events"][0]["reason_code"],
+        failure = next(event for event in result["events"]
+                       if event.get("kind") == ActivityEventName.FAILED.value)
+        self.assertEqual(failure["reason_code"],
                          ActivityFailureReason.ROOM_ASSIGNMENT_CHANGED.value)
-        self.assertNotEqual(result["events"][0]["reason_code"],
+        self.assertNotEqual(failure["reason_code"],
                             ActivityFailureReason.BEDROOM_OCCUPANCY_FULL.value)
 
     def test_same_time_arrivals_use_stable_person_order_not_simpy_insertion_order(self):
