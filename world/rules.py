@@ -56,6 +56,7 @@ from world.decision_composition import (
     ActionAdapter, ActionDefinition as DomainActionDefinition, CandidateContext,
     DomainCatalog, IntentionDefinition as DomainIntentionDefinition,
     LocationServiceDefinition, NeedDefinition, ThingDefinition,
+    local_activity_option_provider,
 )
 
 
@@ -73,6 +74,47 @@ def _pressure_intention_provider(need_code):
 
 def _water_offering_provider(context):
     return context.water_source_contexts
+
+
+def _registered_local_activity_options(activity_name):
+    """Reuse ordinary activity rules while deriving a registered local action."""
+    action_code = f"activity:{activity_name.value}"
+
+    def provide(context, offerings):
+        local_offerings = tuple(
+            offering for offering in offerings
+            if getattr(offering, "location_code", None)
+            == getattr(context.owner_state, "location_id", None)
+            and action_code in getattr(offering, "action_codes", ())
+        )
+        if not local_offerings:
+            return ()
+        # Keep pressure, deferral, role, setting, known/reachable access and
+        # interruption policy in the existing activity option builder. The
+        # generic provider then limits those candidates to this action's
+        # typed local service offering at the owner's current location.
+        candidates = build_options(
+            context.owner_state,
+            list(context.visible_locations),
+            reachable_location_codes=context.reachable_location_codes,
+            simulation_time=context.simulation_time,
+            current_activity=context.values.get("current_activity"),
+        )
+        options_by_id = {
+            option.id: option for option in candidates
+            if isinstance(option, DecisionOption)
+            and option.activity_code == activity_name.value
+            and option.target_location_id is None
+        }
+        provider = local_activity_option_provider(
+            action_code,
+            lambda _candidate_context, offering: options_by_id.get(
+                f"{activity_name.value}:{offering.location_code}"
+            ),
+        )
+        return tuple(option for option in provider(context, local_offerings) if option is not None)
+
+    return provide
 
 
 def _water_source_option_provider(context, offerings):
@@ -196,7 +238,7 @@ def _build_domain_catalog():
         service_codes = {
             ActivityName.EAT: ("restaurant_meal",),
             ActivityName.DRINK_WATER: ("drinking_water",),
-            ActivityName.TRAVEL_TO_WATER_SOURCE: ("drinking_water",),
+            ActivityName.TRAVEL_TO_WATER_SOURCE: ("known_water_source",),
             ActivityName.SLEEP: ("sleeping_place",),
             ActivityName.READ: ("reading",),
             ActivityName.WATCH_TV: ("television",),
@@ -210,7 +252,9 @@ def _build_domain_catalog():
             completion_key="activity_completion_policy", thing_codes=required_things,
             service_codes=service_codes,
             option_provider_key=("water_source_travel_options"
-                                 if activity_name == ActivityName.TRAVEL_TO_WATER_SOURCE else None),
+                                 if activity_name == ActivityName.TRAVEL_TO_WATER_SOURCE else
+                                 "registered_drink_water_options"
+                                 if activity_name == ActivityName.DRINK_WATER else None),
         ))
     direct_adapters = (
         (PressureDeferralOption, "pressure_deferral", IntentionName.DEFER_PRESSURE),
@@ -295,8 +339,10 @@ def _build_domain_catalog():
     for code, things_used, actions_used, offering in (
         ("restaurant_meal", ("food",), (activity_action_codes[ActivityName.EAT],), "meal_service"),
         ("drinking_water", ("water",),
-         (activity_action_codes[ActivityName.DRINK_WATER],
-          activity_action_codes[ActivityName.TRAVEL_TO_WATER_SOURCE]), "Location.activities"),
+         (activity_action_codes[ActivityName.DRINK_WATER],), "Location.activities"),
+        ("known_water_source", ("water",),
+         (activity_action_codes[ActivityName.TRAVEL_TO_WATER_SOURCE],),
+         "OwnerSourceLinkedWaterEvidence"),
         ("sleeping_place", ("bed",), (activity_action_codes[ActivityName.SLEEP],), "Location.activities"),
         ("reading", ("book",), (activity_action_codes[ActivityName.READ],), "Location.activities"),
         ("television", ("television",), (activity_action_codes[ActivityName.WATCH_TV],),
@@ -304,13 +350,15 @@ def _build_domain_catalog():
     ):
         catalog.register_service(LocationServiceDefinition(
             code, things_used, actions_used, offering,
-            "water_source_offerings" if code == "drinking_water" else None,
+            "water_source_offerings" if code == "known_water_source" else None,
         ))
     for pressure in PRESSURE_DEFINITIONS:
         catalog.register_handler(f"pressure_candidates:{pressure.value}",
                                  _pressure_intention_provider(pressure.value))
     catalog.register_handler("water_source_offerings", _water_offering_provider)
     catalog.register_handler("water_source_travel_options", _water_source_option_provider)
+    catalog.register_handler("registered_drink_water_options",
+                             _registered_local_activity_options(ActivityName.DRINK_WATER))
     catalog.register_handler("registered_activity_eligibility", lambda _payload, _context, _offerings: True)
     catalog.register_handler("water_source_travel_eligibility", _water_source_option_eligible)
     catalog.register_adapter(ActionAdapter(

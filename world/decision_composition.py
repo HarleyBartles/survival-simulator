@@ -46,6 +46,66 @@ class LocationServiceDefinition:
 
 
 @dataclass(frozen=True)
+class LocationServiceOffering:
+    """A typed capability observed at one owner-visible location."""
+
+    service_code: str
+    location_code: str
+    action_codes: tuple[str, ...]
+    setting: str
+    access_roles: tuple[str, ...]
+
+
+def location_activity_offerings(context: CandidateContext,
+                                service: LocationServiceDefinition
+                                ) -> tuple[LocationServiceOffering, ...]:
+    """Project a Location.activities service into typed offerings.
+
+    The projection is deliberately limited to locations already present in the
+    owner's CandidateContext. It does not turn location capability into remote
+    knowledge or infer a capability from anything other than the persisted
+    activity codes.
+    """
+    if service.offering_key != "Location.activities":
+        return ()
+    offerings = []
+    for location in context.visible_locations:
+        location_activities = set(location.get("activities", ()))
+        action_codes = tuple(
+            action_code for action_code in service.action_codes
+            if action_code.partition(":")[2] in location_activities
+        )
+        if not action_codes:
+            continue
+        offerings.append(LocationServiceOffering(
+            service_code=service.code,
+            location_code=location["id"],
+            action_codes=action_codes,
+            setting=location["setting"],
+            access_roles=tuple(location.get("access_roles", ("guest", "staff"))),
+        ))
+    return tuple(offerings)
+
+
+def local_activity_option_provider(action_code: str,
+                                   option_factory: Callable[[CandidateContext,
+                                                             LocationServiceOffering], Any]
+                                   ) -> Callable[[CandidateContext, Iterable[Any]], tuple[Any, ...]]:
+    """Build a generic option provider restricted to the owner's current place."""
+    def provide(context: CandidateContext, offerings: Iterable[Any]) -> tuple[Any, ...]:
+        owner_location = getattr(context.owner_state, "location_id", None)
+        return tuple(
+            option_factory(context, offering)
+            for offering in offerings
+            if isinstance(offering, LocationServiceOffering)
+            and action_code in offering.action_codes
+            and offering.location_code == owner_location
+        )
+
+    return provide
+
+
+@dataclass(frozen=True)
 class ActionDefinition:
     code: str
     intention_codes: tuple[str, ...]
@@ -213,12 +273,13 @@ class DomainCatalog:
         """Invoke registered candidate providers, then merge the legacy option adapter."""
         offerings_by_service = {}
         for code, service in self.services.items():
-            if service.offering_provider_key is None:
-                continue
-            provider = self.handlers.get(service.offering_provider_key)
-            if provider is None:
-                raise ValueError(f"service {code!r} has no registered offering provider")
-            offerings_by_service[code] = tuple(provider(context))
+            if service.offering_provider_key is not None:
+                provider = self.handlers.get(service.offering_provider_key)
+                if provider is None:
+                    raise ValueError(f"service {code!r} has no registered offering provider")
+                offerings_by_service[code] = tuple(provider(context))
+            elif service.offering_key == "Location.activities":
+                offerings_by_service[code] = location_activity_offerings(context, service)
 
         eligible_intentions = set()
         for need in self.needs.values():

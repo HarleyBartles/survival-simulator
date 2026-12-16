@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from django.test import SimpleTestCase
 
 import world.codex as codex
-from world.codex import DecisionOption, IntentionName
+from world.codex import DecisionOption, IntentionName, PersonState
 from world.decision_composition import (
     ActionAdapter,
     ActionDefinition,
@@ -11,8 +11,11 @@ from world.decision_composition import (
     DomainCatalog,
     IntentionDefinition,
     LocationServiceDefinition,
+    LocationServiceOffering,
     NeedDefinition,
     ThingDefinition,
+    location_activity_offerings,
+    local_activity_option_provider,
 )
 from world.rules import DOMAIN_CATALOG
 
@@ -25,6 +28,166 @@ class SyntheticOption:
 
 
 class DomainCatalogCompositionTests(SimpleTestCase):
+    def test_location_activity_service_projects_only_visible_typed_capabilities(self):
+        service = LocationServiceDefinition(
+            "drinking_water", ("water",),
+            ("activity:drink_water", "activity:travel_to_water_source"),
+            "Location.activities",
+        )
+        context = CandidateContext(
+            "run", "owner", 12, 3,
+            type("Owner", (), {"location_id": "lounge"})(),
+            visible_locations=(
+                {"id": "lounge", "activities": ["drink_water"],
+                 "setting": "public", "access_roles": ["guest"]},
+                {"id": "remote", "activities": ["drink_water", "sleep"],
+                 "setting": "private", "access_roles": ["staff"]},
+            ),
+        )
+
+        offerings = location_activity_offerings(context, service)
+
+        self.assertEqual(offerings, (
+            LocationServiceOffering("drinking_water", "lounge",
+                                    ("activity:drink_water",), "public", ("guest",)),
+            LocationServiceOffering("drinking_water", "remote",
+                                    ("activity:drink_water",), "private", ("staff",)),
+        ))
+
+    def test_generic_local_activity_provider_cannot_offer_remote_capability(self):
+        emitted = []
+        provider = local_activity_option_provider(
+            "activity:drink_water",
+            lambda context, offering: emitted.append(offering.location_code) or
+            SyntheticOption("drink-here", "activity:drink_water", "get_water"),
+        )
+        context = CandidateContext(
+            "run", "owner", 12, 3,
+            type("Owner", (), {"location_id": "lounge"})(),
+        )
+        offerings = (
+            LocationServiceOffering("drinking_water", "lounge",
+                                    ("activity:drink_water",), "public", ("guest",)),
+            LocationServiceOffering("drinking_water", "remote",
+                                    ("activity:drink_water",), "public", ("guest",)),
+            LocationServiceOffering("reading", "lounge",
+                                    ("activity:read",), "public", ("guest",)),
+        )
+
+        options = provider(context, offerings)
+
+        self.assertEqual([item.id for item in options], ["drink-here"])
+        self.assertEqual(emitted, ["lounge"])
+
+    def test_catalog_derives_and_routes_visible_local_capability_to_action_provider(self):
+        catalog = DomainCatalog()
+        catalog.register_need(NeedDefinition("thirst", ("get_water",), "needs.thirst", 0.6))
+        catalog.register_thing(ThingDefinition("water", "Drinking water"))
+        catalog.register_intention(IntentionDefinition(
+            "get_water", "Get water", "Quench thirst", ("thirst",),
+            ("activity:drink_water",), "retain_until_satisfied",
+        ))
+        catalog.register_service(LocationServiceDefinition(
+            "drinking_water", ("water",), ("activity:drink_water",),
+            "Location.activities",
+        ))
+        catalog.register_action(ActionDefinition(
+            "activity:drink_water", ("get_water",), "SyntheticOption", "eligible",
+            "apply", "complete", service_codes=("drinking_water",),
+            option_provider_key="local_drink_options",
+        ))
+        catalog.register_handler("local_drink_options", local_activity_option_provider(
+            "activity:drink_water",
+            lambda _context, offering: SyntheticOption(
+                f"drink:{offering.location_code}", "activity:drink_water", "get_water",
+            ),
+        ))
+        catalog.register_handler("eligible", lambda _payload, _context, _offerings: True)
+        catalog.register_handler("apply", lambda _payload, _context: None)
+        catalog.register_handler("complete", lambda _context: True)
+        catalog.register_handler("retain_until_satisfied", lambda _context: False)
+        owner = type("Owner", (), {"location_id": "lounge"})()
+        context = CandidateContext(
+            "run", "owner", 12, 3, owner,
+            visible_locations=(
+                {"id": "lounge", "activities": ["drink_water"],
+                 "setting": "public", "access_roles": ["guest"]},
+                {"id": "remote", "activities": ["drink_water"],
+                 "setting": "public", "access_roles": ["guest"]},
+            ),
+        )
+
+        catalog.validate(require_handlers=True)
+        composition = catalog.derive(context, active_intention="get_water")
+
+        self.assertEqual(composition.phase, "action")
+        self.assertEqual([item.payload.id for item in composition.actions], ["drink:lounge"])
+
+    def test_explicit_owner_evidence_provider_overrides_location_activity_projection(self):
+        catalog = DomainCatalog()
+        catalog.register_thing(ThingDefinition("water", "Water"))
+        catalog.register_intention(IntentionDefinition(
+            "get_water", "Get water", "Obtain water", (), ("travel",), "retain",
+        ))
+        catalog.register_service(LocationServiceDefinition(
+            "known_water_source", ("water",), ("travel",),
+            "Location.activities", "owner_water_evidence",
+        ))
+        catalog.register_action(ActionDefinition(
+            "travel", ("get_water",), "SyntheticOption", "eligible", "apply",
+            "complete", service_codes=("known_water_source",),
+            option_provider_key="travel_options",
+        ))
+        seen_offerings = []
+        catalog.register_handler("owner_water_evidence", lambda _context: ("owner-source",))
+        catalog.register_handler("travel_options", lambda _context, offerings:
+                                 (seen_offerings.extend(offerings) or ()))
+        catalog.register_handler("eligible", lambda _payload, _context, _offerings: True)
+        catalog.register_handler("apply", lambda _payload, _context: None)
+        catalog.register_handler("complete", lambda _context: True)
+        catalog.register_handler("retain", lambda _context: False)
+        context = CandidateContext(
+            "run", "owner", 12, 3,
+            type("Owner", (), {"location_id": "reception"})(),
+            visible_locations=({"id": "reception", "activities": ["drink_water"],
+                                "setting": "public", "access_roles": ["guest"]},),
+        )
+
+        catalog.derive(context, active_intention="get_water")
+
+        self.assertEqual(seen_offerings, ["owner-source"])
+
+    def test_real_catalog_offers_registered_local_drink_from_current_capability(self):
+        owner = PersonState(
+            id="guest-1", name="Sam", role="guest", age=34, gender="nonbinary",
+            party_code="party-1", location_id="lounge", known_location_codes=["lounge"],
+            needs={"hunger": 0.1, "thirst": 0.8, "fatigue": 0.1,
+                   "recreation": 0.1, "danger": 0.0},
+            traits={"composure": 0.7, "risk_tolerance": 0.5,
+                    "social_preference": 0.5, "patience": 0.5},
+        )
+        context = CandidateContext(
+            "run-1", owner.id, 64_800, 4, owner,
+            visible_locations=({
+                "id": "lounge", "name": "Lounge", "activities": ["drink_water"],
+                "access_roles": ["guest", "staff"], "party_code": None,
+                "setting": "communal", "sleeping_capacity": None,
+            },),
+            reachable_location_codes=frozenset({"lounge"}),
+            values={"current_activity": None, "current_activity_interruptible": False,
+                    "active_role_work_obligation": False},
+        )
+
+        composition = DOMAIN_CATALOG.derive(context, active_intention="get_water")
+
+        self.assertEqual(composition.phase, "action")
+        self.assertEqual(len(composition.actions), 1)
+        option = composition.actions[0].payload
+        self.assertEqual(composition.actions[0].action_code, "activity:drink_water")
+        self.assertEqual(option.id, "drink_water:lounge")
+        self.assertEqual(option.activity_code, "drink_water")
+        self.assertIsNone(option.target_location_id)
+
     def test_single_feasible_intention_remains_an_intent_phase(self):
         option = DecisionOption.model_construct(
             id="eat:restaurant", activity_code="eat", intention_code=IntentionName.OBTAIN_FOOD,
