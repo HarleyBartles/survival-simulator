@@ -1,6 +1,6 @@
 # Stage 4f: Registered local-service capability consumer
 
-Status: implementation plan refreshed against the PR #249 contract and reviewed before source edits. The matching implementation is now in this isolated worktree and awaits a fresh exact-head review. PR #249 remains unmerged, so this is not yet a current-main integration handoff. No live Run or model/provider work is authorized.
+Status: implementation plan refreshed against the PR #249 contract and reviewed before source edits. The matching implementation in this isolated worktree passed fresh exact-head review at `40f39adb850bfe08f09567b1954547df7a3d5d77`. PR #249 remains unmerged, so this is not yet a current-main integration handoff. No live Run or model/provider work is authorized.
 
 ## Goal and bounded behavior
 
