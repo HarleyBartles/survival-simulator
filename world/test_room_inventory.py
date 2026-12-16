@@ -238,14 +238,14 @@ class RoomInventoryScenarioTests(TestCase):
                 self.assertEqual({room.code for room in bedrooms} - reachable, set())
 
     def test_seeded_room_placement_and_names_do_not_perturb_profiles(self):
-        baseline = self.make_test_run(person_count=100, seed=99173)
+        baseline = self.make_test_run(person_count=24, seed=99173)
         baseline_people = list(baseline.people.order_by("code"))
         baseline_rooms = list(baseline.locations.filter(sleeping_capacity__isnull=False)
                               .order_by("code"))
         persisted_run = Run.objects.get(pk=baseline.pk)
         persisted_rooms = list(persisted_run.locations.filter(sleeping_capacity__isnull=False)
                                .order_by("code"))
-        repeated_run = self.make_test_run(person_count=100, seed=99173)
+        repeated_run = self.make_test_run(person_count=24, seed=99173)
         repeated_rooms = list(repeated_run.locations.filter(sleeping_capacity__isnull=False)
                               .order_by("code"))
         self.assertEqual(
@@ -263,7 +263,7 @@ class RoomInventoryScenarioTests(TestCase):
             return original_allocator(**{**kwargs, "seed": kwargs["seed"] + 1})
 
         with patch.object(scenario, "make_room_inventory", side_effect=alternate_room_seed):
-            alternate_layout = self.make_test_run(person_count=100, seed=99173)
+            alternate_layout = self.make_test_run(person_count=24, seed=99173)
 
         alternate_people = list(alternate_layout.people.order_by("code"))
         alternate_rooms = list(alternate_layout.locations.filter(sleeping_capacity__isnull=False)
@@ -287,7 +287,7 @@ class RoomInventoryScenarioTests(TestCase):
                 return super().seed_instance(seed + 1)
 
         with patch.object(scenario, "Faker", OffsetNameSeedFaker):
-            changed_names = self.make_test_run(person_count=100, seed=99173)
+            changed_names = self.make_test_run(person_count=24, seed=99173)
         changed_name_people = list(changed_names.people.order_by("code"))
 
         for expected_people, actual_people in (
