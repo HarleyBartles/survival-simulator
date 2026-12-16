@@ -30,6 +30,7 @@ from world.services import (advance_run, clock_label, continue_run, create_run, 
                             serialize_person, serialize_run)
 from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                             MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO,
+                            INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO,
                             MAX_SUPPORTED_PERSON_COUNT, MINIMUM_PERSON_COUNT, SCENARIO_NAMES,
                             RATIO_STAFFED_HOTEL_SCENARIO, STORM_HOTEL_SCENARIO,
                             validate_scenario_population)
@@ -170,6 +171,10 @@ def scenario_configuration(request):
              "staff_room_count_default": "ceil(staff_count/3)",
              "staff_room_count_override_supported": True,
              "staff_room_time_sharing_supported": False,
+             "experimental": True},
+            {"code": INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO,
+             "label": "Restaurant entrance secured and reopened", "default": False,
+             "person_count": None, "guest_count": None, "staff_count": 11,
              "experimental": True},
         ],
         "meal_slot_capacity_values": MEAL_SLOT_CAPACITY_VALUES,

@@ -511,6 +511,7 @@ class Connection(models.Model):
     destination = models.ForeignKey(Location, on_delete=models.CASCADE, related_name="incoming")
     travel_seconds = models.PositiveIntegerField()
     door = models.JSONField(default=dict)
+    is_locked = models.BooleanField(default=False)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["origin", "destination"], name="unique_route_edge")]

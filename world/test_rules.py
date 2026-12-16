@@ -15,7 +15,7 @@ from world.codex import (ActivityName, ActivityInterruptionContext, ActivityStag
                          StaffWorkName, StaffWorkActionName, StaffWorkOption, StaffWorkCommitmentName,
                          STAFF_SCHEDULE_DEFINITIONS,
                          STAFF_SHIFT_DEFINITIONS, CODEX, StaffAccommodationRequestOption,
-                         pressure_deferral_review_interval)
+                         RestaurantEntranceSignReadOption, pressure_deferral_review_interval)
 from world.codex import meal_seat_wait_seconds
 from world.knowledge import EvidenceKind, EvidencePredicate, EvidenceRecord, EvidenceSubjectKind
 from world.rules import (build_options as evaluate_options, build_packet as freeze_packet,
@@ -170,6 +170,85 @@ class MealWindowEligibilityTests(SimpleTestCase):
         self.assertNotIn("staff break", meal.reason.lower())
         self.assertNotIn("staff break", water.reason.lower())
         self.assertNotIn("window is open", water.reason.lower())
+
+    def test_closed_sign_read_and_restaurant_trip_remain_separate_choices(self):
+        person = guest({"hunger": 0.8, "thirst": 0.1, "fatigue": 0.1,
+                        "recreation": 0.1, "danger": 0.0}).model_copy(update={
+            "location_id": "corridor-f0",
+            "known_location_codes": ["corridor-f0", "restaurant"],
+        })
+        locations = [
+            {"id": "corridor-f0", "name": "Ground floor corridor", "activities": [],
+             "access_roles": ["guest", "staff"], "setting": "quiet_public"},
+            {"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
+             "access_roles": ["guest", "staff"], "setting": "dining"},
+        ]
+
+        options = build_options(
+            person, locations, reachable_location_codes={"corridor-f0", "restaurant"},
+            simulation_time=19 * 3_600, restaurant_sign_event_sequence=22,
+        )
+
+        self.assertTrue(any(isinstance(option, RestaurantEntranceSignReadOption)
+                            and option.sign_event_sequence == 22 for option in options))
+        self.assertTrue(any(isinstance(option, DecisionOption)
+                            and option.activity_code == "eat"
+                            and option.target_location_id == "restaurant" for option in options))
+
+    def test_closed_sign_does_not_offer_a_trip_without_a_current_route(self):
+        person = guest({"hunger": 0.8, "thirst": 0.1, "fatigue": 0.1,
+                        "recreation": 0.1, "danger": 0.0}).model_copy(update={
+            "location_id": "corridor-f0",
+            "known_location_codes": ["corridor-f0", "restaurant"],
+        })
+        locations = [
+            {"id": "corridor-f0", "name": "Ground floor corridor", "activities": [],
+             "access_roles": ["guest", "staff"], "setting": "quiet_public"},
+            {"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
+             "access_roles": ["guest", "staff"], "setting": "dining"},
+        ]
+
+        options = build_options(
+            person, locations, reachable_location_codes={"corridor-f0"},
+            simulation_time=19 * 3_600, restaurant_sign_event_sequence=22,
+        )
+
+        self.assertTrue(any(isinstance(option, RestaurantEntranceSignReadOption)
+                            and option.sign_event_sequence == 22 for option in options))
+        self.assertFalse(any(isinstance(option, DecisionOption)
+                             and option.activity_code == ActivityName.EAT.value
+                             and option.target_location_id == "restaurant" for option in options))
+
+    def test_public_restaurant_sign_can_be_read_by_staff_at_the_entrance(self):
+        person = StaffBreakOptionEligibilityTests()._cook(
+            StaffDutyStateName.ON_SHIFT,
+        ).model_copy(update={
+            "location_id": "corridor-f0",
+            "known_location_codes": ["corridor-f0", "restaurant"],
+            "intention": IntentionName.HANDLE_NOTICE,
+        })
+        locations = [
+            {"id": "corridor-f0", "name": "Ground floor corridor", "activities": [],
+             "access_roles": ["guest", "staff"], "setting": "quiet_public"},
+            {"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
+             "access_roles": ["guest", "staff"], "setting": "dining"},
+        ]
+
+        options = build_options(
+            person, locations, reachable_location_codes={"corridor-f0", "restaurant"},
+            simulation_time=17 * 3_600, restaurant_sign_event_sequence=22,
+        )
+
+        self.assertTrue(any(isinstance(option, RestaurantEntranceSignReadOption)
+                            and option.sign_event_sequence == 22 for option in options))
+        packet = freeze_packet(
+            "request-staff-sign", 17 * 3_600, person, locations, [],
+            reachable_location_codes={"corridor-f0", "restaurant"},
+            restaurant_sign_event_sequence=22,
+            decision_phase_enabled=True,
+        )
+        self.assertTrue(any(option.kind == "restaurant_entrance_sign_read"
+                            and option.sign_event_sequence == 22 for option in packet.options))
 
     def test_guest_meal_choice_exists_only_inside_declared_restaurant_windows(self):
         person = guest({"hunger": 0.8, "thirst": 0.1, "fatigue": 0.1,

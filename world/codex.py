@@ -105,6 +105,7 @@ class ActivityFailureReason(StrEnum):
     MEAL_SERVICE_UNAVAILABLE = "meal_service_unavailable"
     ROOM_ASSIGNMENT_CHANGED = "room_assignment_changed"
     BEDROOM_OCCUPANCY_FULL = "bedroom_occupancy_full"
+    PHYSICAL_DOOR_LOCKED = "physical_door_locked"
 
 
 class ActivityInterruptionReasonName(StrEnum):
@@ -174,6 +175,8 @@ class ScenarioEventName(StrEnum):
     HEAD_CHEF_REPORTED_FOOD_STOCKOUT = "head_chef_reported_food_stockout"
     RECEPTION_INQUIRY_PROMPT = "reception_inquiry_prompt_injected"
     STAFF_ACCOMMODATION_POLICY_PROVIDED = "staff_accommodation_policy_provided"
+    RESTAURANT_ENTRANCE_SECURED = "restaurant_entrance_secured"
+    RESTAURANT_ENTRANCE_REOPENED = "restaurant_entrance_reopened"
 
 
 class NoticeEventName(StrEnum):
@@ -183,6 +186,9 @@ class NoticeEventName(StrEnum):
     BOARD_POSTED = "notice_board_posted"
     PASSAGE_ATTEMPTED = "restaurant_board_passage_attempted"
     OBSERVED = "notice_board_observed"
+    RESTAURANT_ENTRANCE_SIGN_POSTED = "restaurant_entrance_sign_posted"
+    RESTAURANT_ENTRANCE_SIGN_UPDATED = "restaurant_entrance_sign_updated"
+    RESTAURANT_ENTRANCE_SIGN_READ = "restaurant_entrance_sign_read"
 
 
 class ReceptionQuestionName(StrEnum):
@@ -919,6 +925,7 @@ CODEX = {
     "staff_accommodation_outcome": "This staff member's own reception offer response and resulting room availability or exclusive run-long bedroom allocation.",
     "notice_interpretation": "This guest's own source-linked understanding of a posted notice after an explicit read; it records an uncertain interpretation, not verified notice truth.",
     "notice_observation": "This person's source-linked sighting of an audience-eligible current notice at its physical board; it does not expose text, record a read, establish interpretation, or create belief.",
+    "restaurant_entrance_sign_read": "This person's explicit reading of the public restaurant entrance sign and the exact text/state it displayed; it does not prove a bystander's observation, an interpretation or belief, or the person's choice to attempt passage.",
     "meal_seat_patience_expired": "This person's bounded wait for a meal seat ended before a seat opened. The wait did not create a meal order or satisfy hunger; its duration and service window come from the source event.",
     "room_visit_request": "A time-bounded housekeeping request to enter a named guest room for a stated purpose; it is delivered only to its requester and each actual occupant and does not imply permission or establish occupancy.",
     "room_visit_response": "This person's private allow, refuse, or ignore choice for a delivered room-entry request; silence or an unanswered timeout is not a response and reveals no other occupant's choice.",
@@ -1726,6 +1733,15 @@ class NoticeReadOption(TypedModel):
     estimated_duration_seconds: Literal[60] = NOTICE_READING_SECONDS
 
 
+class RestaurantEntranceSignReadOption(TypedModel):
+    id: str
+    kind: Literal["restaurant_entrance_sign_read"]
+    sign_event_sequence: StrictInt = Field(gt=0)
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[60] = NOTICE_READING_SECONDS
+
+
 class NoticeBoardAssignment(TypedModel):
     board_id: NoticeBoardId
     claim_bundle_id: NoticeIntentName
@@ -2224,6 +2240,7 @@ class DecisionPacket(TypedModel):
     room_visit_access: list[RoomVisitAccessPrompt] = Field(default_factory=list, max_length=255)
     party_meal_invitations: list[PartyMealInvitationContext] = Field(default_factory=list, max_length=255)
     options: list[IntentionChoiceOption | DecisionOption | PressureDeferralOption | MealSeatWaitOption | NoticeReadOption |
+                  RestaurantEntranceSignReadOption |
                   NoticeDistributionOption | StaffNoticeCheckOption |
                   StaffWorkOption | StaffTaskOfferOption | RoomVisitResponseOption | RoomVisitAccessOption |
                   PartyMealProposalOption | PartyMealResponseOption | PartyMealCancellationOption |
@@ -2518,6 +2535,12 @@ class DecisionPacket(TypedModel):
                     raise ValueError("board reading is guest work and must preserve interruption context")
                 if self.contract_version >= 39 and option.posted_event_sequence is None:
                     raise ValueError("v39 board-reading options must identify the exact posted notice")
+                continue
+            if isinstance(option, RestaurantEntranceSignReadOption):
+                if (self.contract_version < 40 or self.person.role not in {"guest", "staff"}
+                        or self.person.location_id != "corridor-f0"
+                        or option.sign_event_sequence <= 0):
+                    raise ValueError("restaurant sign reading requires a current hotel person at its entrance")
                 continue
             if isinstance(option, NoticeDistributionOption):
                 if (self.contract_version < 39 or self.person.role != "staff"
