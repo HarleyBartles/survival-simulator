@@ -55,6 +55,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0045](0045-consent-based-staff-room-coallocation.md) | Add consent-based co-allocation of staff sleeping rooms | Accepted; amended by 0047; amends 0042 |
 | [0046](0046-owner-scoped-board-candidate-opportunities.md) | Persist owner-scoped board candidate opportunities separately from evidence | Accepted |
 | [0047](0047-temporary-staff-room-time-sharing.md) | Transfer temporary staff sleeping-place grants by explicit handover | Accepted; amends 0045 |
+| [0048](0048-bounded-person-state-history-projection.md) | Project bounded person state from source-linked history events | Accepted; amends 0003 and 0022 |
 
 ## Writing and changing decisions
 

@@ -24,8 +24,8 @@ def reduce_person_state_events(events):
     activity = {"state": "unknown", "value": None}
     initialized = False
     active_activity_id = None
-    last_terminal_activity_id = None
-    paused_activity = None
+    terminal_activity_ids = set()
+    paused_activities = {}
 
     for event in events:
         payload = event.payload or {}
@@ -66,13 +66,12 @@ def reduce_person_state_events(events):
                 return None, None, "missing_interrupted_activity_identity"
             if active_activity_id == event.activity_pk:
                 current = activity["value"]
-                paused_activity = {**current, "status": "interrupted"}
+                paused_activities[event.activity_pk] = {**current, "status": "interrupted"}
                 active_activity_id = None
                 activity = {"state": "none", "value": None}
                 if location["state"] == "in_transit":
                     location = {"state": "unknown", "value": None}
-            elif not (active_activity_id is None and paused_activity is not None
-                      and paused_activity["id"] == event.activity_pk):
+            elif not (active_activity_id is None and event.activity_pk in paused_activities):
                 return None, None, "interrupted_activity_identity_mismatch"
             continue
 
@@ -83,14 +82,14 @@ def reduce_person_state_events(events):
                 return None, None, "missing_terminal_activity_identity"
             if active_activity_id == event.activity_pk:
                 active_activity_id = None
-                last_terminal_activity_id = event.activity_pk
+                terminal_activity_ids.add(event.activity_pk)
                 activity = {"state": "none", "value": None}
                 if location["state"] == "in_transit":
                     location = {"state": "unknown", "value": None}
-            elif paused_activity is not None and paused_activity["id"] == event.activity_pk:
-                paused_activity = None
-                last_terminal_activity_id = event.activity_pk
-            elif last_terminal_activity_id != event.activity_pk:
+            elif event.activity_pk in paused_activities:
+                del paused_activities[event.activity_pk]
+                terminal_activity_ids.add(event.activity_pk)
+            elif event.activity_pk not in terminal_activity_ids:
                 return None, None, "terminal_activity_identity_mismatch"
             continue
 
@@ -111,8 +110,7 @@ def reduce_person_state_events(events):
             if not code or not status:
                 return None, None, "incomplete_activity_start"
             active_activity_id = event.activity_pk
-            last_terminal_activity_id = None
-            paused_activity = None
+            terminal_activity_ids.discard(event.activity_pk)
             activity = {"state": "active", "value": {
                 "id": event.activity_pk,
                 "kind": payload.get("activity_kind"),
@@ -126,12 +124,11 @@ def reduce_person_state_events(events):
         current = activity.get("value") if activity.get("state") == "active" else None
         is_resuming_paused = (
             current is None and event.kind == ActivityEventName.RESUMED.value
-            and paused_activity is not None and paused_activity["id"] == event.activity_pk
-            and payload.get("from_status") == paused_activity.get("status")
+            and event.activity_pk in paused_activities
+            and payload.get("from_status") == paused_activities[event.activity_pk].get("status")
         )
         if is_resuming_paused:
-            current = paused_activity
-            paused_activity = None
+            current = paused_activities.pop(event.activity_pk)
         elif (current is None or active_activity_id != event.activity_pk
               or payload.get("from_status") != current.get("status")):
             return None, None, "activity_transition_identity_or_status_mismatch"
@@ -147,16 +144,16 @@ def reduce_person_state_events(events):
             "wait_reason": payload.get("to_wait_reason", current.get("wait_reason", "")),
         }
         if next_status == "interrupted":
-            paused_activity = {**next_state}
+            paused_activities[event.activity_pk] = {**next_state}
             active_activity_id = None
-            last_terminal_activity_id = None
+            terminal_activity_ids.discard(event.activity_pk)
             activity = {"state": "none", "value": None}
             if location["state"] == "in_transit":
                 location = {"state": "unknown", "value": None}
         elif next_status in {"complete", "failed", "cancelled"}:
             active_activity_id = None
-            last_terminal_activity_id = event.activity_pk
-            paused_activity = None
+            terminal_activity_ids.add(event.activity_pk)
+            paused_activities.pop(event.activity_pk, None)
             activity = {"state": "none", "value": None}
             if location["state"] == "in_transit":
                 location = {"state": "unknown", "value": None}

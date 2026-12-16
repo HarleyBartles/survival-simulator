@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from django.db import connection
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
@@ -5,6 +7,7 @@ from django.urls import reverse
 
 from world.codex import ActivityEventName, MealServiceEventName, PersonHistoryEventName
 from world.models import Location, Person, Run, WorldEvent
+from world.history_views import reduce_person_state_events
 from world.services import serialize_run
 
 
@@ -151,6 +154,41 @@ class PersonStateAtApiTests(TestCase):
 
     def get_state(self, **params):
         return self.client.get(reverse("person-state-at", args=[self.run.pk, self.person.code]), params)
+
+    def test_reducer_retains_one_paused_activity_while_another_activity_runs(self):
+        def event(kind, sequence, activity_pk=None, payload=None, location=None):
+            return SimpleNamespace(
+                kind=kind, sequence=sequence, person_id=self.person.pk,
+                activity_pk=activity_pk, payload=payload or {}, location=location,
+            )
+
+        events = [
+            event(PersonHistoryEventName.INITIALIZED.value, 1, payload={"activity_state": "none"},
+                  location=self.home),
+            event(ActivityEventName.STARTED.value, 2, 17, {
+                "activity_code": "work_a", "activity_kind": "staff_work",
+                "to_status": "running", "to_stage": "service",
+            }),
+            event(ActivityEventName.INTERRUPTED.value, 3, 17),
+            event(ActivityEventName.STARTED.value, 4, 18, {
+                "activity_code": "work_b", "activity_kind": "staff_work",
+                "to_status": "running", "to_stage": "service",
+            }),
+            event(ActivityEventName.COMPLETED.value, 5, 18),
+            event(ActivityEventName.RESUMED.value, 6, 17, {
+                "activity_code": "work_a", "activity_kind": "staff_work",
+                "from_status": "interrupted", "to_status": "running",
+                "from_stage": "service", "to_stage": "service",
+            }),
+        ]
+
+        _, activity, error = reduce_person_state_events(events)
+
+        self.assertIsNone(error)
+        self.assertEqual(activity, {"state": "active", "value": {
+            "id": 17, "kind": "staff_work", "code": "work_a", "status": "running",
+            "stage": "service", "wait_reason": "",
+        }})
 
     def test_as_of_projection_obeys_same_time_sequence_and_uses_only_typed_events(self):
         before_activity = self.get_state(at=250, through_sequence=3)

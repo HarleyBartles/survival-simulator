@@ -619,7 +619,9 @@ class MealServicePersistenceTests(TestCase):
             meal_service_location=restaurant,
         )
 
-        boundary = freeze_decisions(run, person_codes=[cook.code])
+        boundary = freeze_decisions(
+            run, person_codes=[cook.code], allow_open_activity_person_codes=[cook.code],
+        )
         decision = boundary.decisions.get(person=cook)
         packet = DecisionPacket.model_validate(decision.packet)
         accepted = next(option for option in packet.options
@@ -2978,6 +2980,11 @@ class StaffWorkOpportunityTests(TestCase):
         self.assertEqual(interrupted.payload["reason_code"],
                          ActivityInterruptionReasonName.DECISION_SELECTED_OTHER_ACTIVITY.value)
         self.assertEqual(interrupted.payload["remaining_seconds"], leisure.remaining_seconds)
+        replacement = task.activities.get(status=Activity.Status.RUNNING)
+        started = run.events.get(kind=ActivityEventName.STARTED.value, activity_pk=replacement.pk)
+        self.assertEqual(started.person_id, cook.pk)
+        self.assertLess((interrupted.simulation_time, interrupted.sequence),
+                        (started.simulation_time, started.sequence))
 
     def test_duty_allows_brief_water_then_reoffers_work_after_thirst_is_cleared(self):
         run = create_storm_hotel_run(person_count=12, seed=202612122, provider="scripted")
