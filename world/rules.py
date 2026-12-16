@@ -65,8 +65,10 @@ def _pressure_intention_provider(need_code):
         need = DOMAIN_CATALOG.needs[need_code]
         source = need.source_key.rsplit(".", 1)[-1]
         value = context.owner_state.needs.get(source, 0)
+        deferral = context.owner_state.pressure_deferrals.get(source)
         if (value < need.threshold
-                or context.owner_state.pressure_deferrals.get(source) is not None):
+                or (deferral is not None and deferral.review_at is not None
+                    and deferral.review_at > context.simulation_time)):
             return ()
         return need.candidate_intentions
     return provide

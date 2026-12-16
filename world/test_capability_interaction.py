@@ -5,7 +5,7 @@ from unittest.mock import patch
 from django.test import TestCase
 
 from world.codex import (ActivityEventName, ActivityKindName, ActivityName,
-                         ActivityStageName, DecisionEventName, DecisionOption,
+                         ActivityStageName, DecisionEventName, DecisionOption, IntentionChoiceOption,
                          DecisionPacket, IntentionName)
 from world.decision import DecisionError
 from world.models import Activity, Boundary, DecisionRequest, Evidence, Person, WorldEvent
@@ -15,7 +15,9 @@ from world.services import (_adjacency, _apply_boundary, advance_run, create_run
 
 
 class RegisteredLocalCapabilityInteractionTests(TestCase):
-    def _freeze_local_drink(self, *, seed, remote_capability=False, open_activity=False):
+    def _freeze_local_drink(self, *, seed, remote_capability=False, open_activity=False,
+                            initial_intention=IntentionName.GET_WATER.value,
+                            pressure_deferrals=None):
         run = create_run(person_count=12, seed=seed, provider="scripted")
         previous = run.boundaries.order_by("-sequence").first()
         self.assertIsNotNone(previous)
@@ -28,8 +30,8 @@ class RegisteredLocalCapabilityInteractionTests(TestCase):
         guest.location = lounge
         guest.hunger = guest.fatigue = guest.recreation = guest.perceived_danger = 0
         guest.thirst = 0.8
-        guest.intention = IntentionName.GET_WATER.value
-        guest.pressure_deferrals = {}
+        guest.intention = initial_intention
+        guest.pressure_deferrals = pressure_deferrals or {}
         if remote_capability:
             remote = run.locations.get(code="restaurant")
             self.assertIsNotNone(route_between(_adjacency(run), lounge.code, remote.code))
@@ -82,14 +84,22 @@ class RegisteredLocalCapabilityInteractionTests(TestCase):
         self.assertIsNotNone(boundary)
         request = boundary.decisions.get(person=guest)
         packet = DecisionPacket.model_validate(request.packet)
-        options = [option for option in packet.options
-                   if isinstance(option, DecisionOption)
-                   and option.activity_code == ActivityName.DRINK_WATER.value]
-        self.assertEqual(len(options), 1)
-        self.assertEqual(options[0].id, "drink_water:lounge")
-        self.assertEqual([option.id for option in provider_payloads], [options[0].id])
-        self.assertEqual(packet.decision_envelope.active_intention,
-                         IntentionName.GET_WATER.value)
+        if initial_intention:
+            options = [option for option in packet.options
+                       if isinstance(option, DecisionOption)
+                       and option.activity_code == ActivityName.DRINK_WATER.value]
+            self.assertEqual(len(options), 1)
+            self.assertEqual(options[0].id, "drink_water:lounge")
+            self.assertEqual(packet.decision_envelope.active_intention,
+                             IntentionName.GET_WATER.value)
+        else:
+            options = [option for option in packet.options
+                       if isinstance(option, IntentionChoiceOption)
+                       and option.intention_code == IntentionName.GET_WATER]
+            self.assertEqual(len(options), 1)
+            self.assertIn("drink_water:lounge", options[0].feasible_action_ids)
+            self.assertIsNone(packet.decision_envelope.active_intention)
+        self.assertEqual([option.id for option in provider_payloads], ["drink_water:lounge"])
         return run, guest, boundary, request, options[0], catalog, previous_activity
 
     def test_reachable_remote_capability_without_owner_evidence_stays_local_only(self):
@@ -148,6 +158,19 @@ class RegisteredLocalCapabilityInteractionTests(TestCase):
         self.assertEqual(WorldEvent.objects.filter(
             run=run, causal_decision=request, kind=ActivityEventName.COMPLETED.value,
         ).count(), 1)
+
+    def test_due_pressure_deferral_without_active_intention_reaches_registered_provider(self):
+        run, guest, _boundary, request, option, _catalog, _previous = self._freeze_local_drink(
+            seed=202612169,
+            initial_intention="",
+            pressure_deferrals={"thirst": {"review_at": None, "repeat_count": 1}},
+        )
+
+        self.assertEqual(option.intention_code, IntentionName.GET_WATER)
+        self.assertIn("drink_water:lounge", option.feasible_action_ids)
+        self.assertIsNone(request.packet["decision_envelope"]["active_intention"])
+        guest.refresh_from_db()
+        self.assertEqual(guest.intention, "")
 
     def test_changed_run_revision_rejects_frozen_local_action_without_side_effects(self):
         run, guest, boundary, request, _option, catalog, _previous = self._freeze_local_drink(
