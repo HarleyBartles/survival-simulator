@@ -380,6 +380,72 @@ class NoticeInterpretationOptionIsolationTests(SimpleTestCase):
         self.assertEqual(len(action_packet.options), 1)
         self.assertIsInstance(action_packet.options[0], NoticeReadOption)
 
+    def test_action_phase_rejects_a_candidate_for_a_different_intention(self):
+        person = guest().model_copy(update={
+            "location_id": "reception",
+            "known_location_codes": ["room-a", "lounge", "reception"],
+            "intention": IntentionName.HANDLE_NOTICE,
+        })
+        locations = hotel_locations() + [{
+            "id": "reception", "name": "Reception", "activities": ["read"],
+            "access_roles": ["guest", "staff"], "setting": "communal",
+        }]
+        packet = freeze_packet(
+            "notice-action", 64_800, person, locations, [],
+            reachable_location_codes={"room-a", "lounge", "reception"},
+            notice_read_reason=NoticeReadReasonName.BREAKFAST_STATUS_UNCERTAIN,
+            notice_read_posted_event_sequence=17, decision_phase_enabled=True,
+        )
+        data = packet.model_dump(mode="json")
+        option_id = packet.options[0].id
+        data["options"] = [{
+            "id": option_id, "kind": "read", "activity_code": "read",
+            "intention_code": IntentionName.RECREATION.value,
+            "setting": "communal", "reason": "recreation pressure",
+            "label": "Read", "estimated_duration_seconds": 300,
+        }]
+
+        with self.assertRaisesRegex(ValidationError, "candidate intention must match"):
+            type(packet).model_validate(data)
+
+        mismatched_adapter = packet.model_dump(mode="json")
+        mismatched_adapter["decision_envelope"]["candidate_intentions"][option_id] = (
+            IntentionName.RECREATION.value
+        )
+        with self.assertRaisesRegex(ValidationError, "action candidates must match"):
+            type(packet).model_validate(mismatched_adapter)
+
+    def test_intention_and_action_phases_keep_shared_interruptibility_validation(self):
+        person = guest().model_copy(update={
+            "location_id": "reception",
+            "known_location_codes": ["room-a", "lounge", "reception"],
+        })
+        locations = hotel_locations() + [{
+            "id": "reception", "name": "Reception", "activities": ["read"],
+            "access_roles": ["guest", "staff"], "setting": "communal",
+        }]
+        shared = {
+            "reachable_location_codes": {"room-a", "lounge", "reception"},
+            "notice_read_reason": NoticeReadReasonName.BREAKFAST_STATUS_UNCERTAIN,
+            "notice_read_posted_event_sequence": 17, "decision_phase_enabled": True,
+        }
+        packets = [
+            freeze_packet("notice-intent", 64_800, person, locations, [], **shared),
+            freeze_packet("notice-action", 64_800, person.model_copy(update={
+                "intention": IntentionName.HANDLE_NOTICE,
+            }), locations, [], **shared),
+        ]
+        for packet in packets:
+            with self.subTest(phase=packet.decision_envelope.phase):
+                data = packet.model_dump(mode="json")
+                data["active_activity"] = {
+                    "activity_id": "different-owner-activity", "activity_code": "read",
+                    "status": "running", "stage": "service", "remaining_seconds": 120,
+                }
+
+                with self.assertRaisesRegex(ValidationError, "interruptible activity"):
+                    type(packet).model_validate(data)
+
     def test_notice_projection_reaches_packet_without_changing_eligible_options(self):
         person = guest()
         locations = hotel_locations()

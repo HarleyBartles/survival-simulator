@@ -2132,6 +2132,7 @@ class DecisionEnvelope(TypedModel):
     active_intention: StrictStr | None = None
     predecessor_boundary_sequence: StrictInt | None = Field(default=None, ge=1)
     candidate_ids: list[StrictStr] = Field(min_length=1, max_length=255)
+    candidate_intentions: dict[StrictStr, StrictStr] = Field(default_factory=dict, max_length=255)
 
     @field_validator("candidate_ids")
     @classmethod
@@ -2246,7 +2247,8 @@ class DecisionPacket(TypedModel):
                     raise ValueError("intention phase must contain only intention candidates")
                 if any(option.intention_code not in self.intention_definitions for option in self.options):
                     raise ValueError("intention phase candidates require declared intention definitions")
-                return self
+                if envelope.candidate_intentions:
+                    raise ValueError("intention phase cannot declare action candidate intentions")
             if envelope.phase == DecisionPhaseName.ACTION and any(
                     isinstance(option, IntentionChoiceOption) for option in self.options):
                 raise ValueError("action phase cannot contain intention candidates")
@@ -2254,7 +2256,14 @@ class DecisionPacket(TypedModel):
                 if (envelope.active_intention is None
                         or envelope.active_intention not in {item.value for item in self.intention_definitions}):
                     raise ValueError("action phase requires a declared active intention")
-                return self
+                if set(envelope.candidate_intentions) != set(option_ids):
+                    raise ValueError("action phase must declare the intention for every frozen candidate")
+                if any(code != envelope.active_intention for code in envelope.candidate_intentions.values()):
+                    raise ValueError("action candidates must match the selected active intention")
+                if any(isinstance(option, DecisionOption)
+                       and option.intention_code.value != envelope.active_intention
+                       for option in self.options):
+                    raise ValueError("candidate intention must match the selected active intention")
             if envelope.phase == DecisionPhaseName.JOINT and self.contract_version >= 40:
                 raise ValueError("new decision packets must declare an intention or action phase")
         elif self.contract_version >= 40:

@@ -1442,6 +1442,10 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
             phase=phase, active_intention=composition.active_intention,
             predecessor_boundary_sequence=predecessor_boundary_sequence,
             candidate_ids=[option.id for option in options],
+            candidate_intentions={
+                candidate.payload.id: candidate.intention_code
+                for candidate in composition.actions
+            } if phase == DecisionPhaseName.ACTION else {},
         )
     else:
         # Contract 39 predates the explicit acceptance commitment. Keep old
