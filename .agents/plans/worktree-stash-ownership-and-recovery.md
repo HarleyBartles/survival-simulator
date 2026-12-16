@@ -1,7 +1,7 @@
 # JIT: shared Git stash ownership and safe recovery
 
 **Status:** Documentation JIT; exact-main source and tooling audit only before the guidance edit.
-**Base:** `main@3cf03e8c879f1d65698575965f2635a2544c70de`.
+**Base:** `main@ce35691f90365fdefe9d458b23c94438c175a3db`.
 **Goal:** Establish a safe rule for session-owned changes saved with Git stash in a repository that has concurrent linked worktrees, and document the manager queue's parser-grounded status vocabulary. Publish only the minimal collaboration and role guidance in this JIT.
 
 ## Verified behavior and current gap
@@ -9,6 +9,8 @@
 The current collaboration README and worker-session skill require isolated worktrees and say not to switch or clean another owner's checkout, but do not explain that the stash stack is shared across linked worktrees or give a safe recovery sequence. A repository-wide search found no current stash-operation guidance.
 
 This assignment uses a new worktree at `C:\Users\hbart\.codex\worktrees\stage2-stash-isolation-guidance\survival-simulator` on branch `codex/stash-ownership-recovery`, based on the exact commit above. Read-only `git rev-parse --git-common-dir` and `git rev-parse --git-path refs/stash` in that worktree resolve to `Z:/survival-simulator/.git` and `Z:/survival-simulator/.git/refs/stash`; the same commands in the root checkout resolve to the same common repository and stash-ref path. This proves the linked worktree does not have an independent stash list. No stash command was run. The root checkout's untracked `frontend/vite.run4.config.js` was observed and preserved.
+
+This PR refresh compared `main@3cf03e8c879f1d65698575965f2635a2544c70de..main@ce35691f90365fdefe9d458b23c94438c175a3db`. The intervening PR #259 adds the Stage4 historical replay JIT and changes the feature map and frontend playback files; it does not change stash/worktree behavior, the manager queue parser, or any of the four files in this PR. The parser-grounded queue rule and stash recovery evidence therefore remain current at this exact base.
 
 Git's documentation confirms the operational distinction: `stash apply` applies changes without removing the entry; `stash pop` applies and removes it on success; `stash branch` applies the entry on a new branch and then drops a named stash on success; `drop` removes one entry and `clear` removes the list. Stash listing provides the former branch and a short description, which help inspection but do not identify the current owner. The official [git-stash manual](https://git-scm.com/docs/git-stash) and [git-worktree manual](https://git-scm.com/docs/git-worktree) describe these effects and which refs are shared across worktrees.
 
