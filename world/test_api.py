@@ -12,6 +12,7 @@ from django.utils import timezone
 from django.urls import reverse
 
 from world.codex import (ActivityEventName, ActivityKindName, ActivityName, ActivityStageName,
+                         DecisionPhaseName, IntentionName,
                          CONTRACT_ID, CONTRACT_VERSION,
                          ActivityWaitReasonName, MealRequestStatusName, MealServiceEventName, MealWindowName,
                          NoticeEventName, RoomVisitEventName, ScenarioEventName,
@@ -36,7 +37,7 @@ from world.services import (_apply_boundary, _current_evidence_for_people, _know
                             _advance_has_notice_provider_work,
                             _claim_advance_provider_work,
                             _scenario_event_schedule,
-                            _snapshot, advance_run, continue_run, create_room_visit_request, create_run, freeze_decisions,
+                            advance_run, continue_run, create_room_visit_request, create_run, freeze_decisions,
                             record_corrective_evidence, resolve_decisions,
                             route_between, DECISION_CLAIM_LEASE)
 from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO, create_storm_hotel_run)
@@ -56,7 +57,8 @@ def guest_notice_read_fixture(*, seed, notice_text):
     guest = run.people.get(code="guest-001")
     guest.hunger = 0.9
     guest.location = run.locations.get(code="reception")
-    guest.save(update_fields=["hunger", "location"])
+    guest.intention = ""
+    guest.save(update_fields=["hunger", "location", "intention"])
     notice = None
     if notice_text is not None:
         notice = WorldEvent.objects.create(
@@ -70,6 +72,23 @@ def guest_notice_read_fixture(*, seed, notice_text):
     decision = boundary.decisions.get(person=guest)
     if notice is None:
         return run, guest, None, decision, None, _snapshot(run), run.simulation_time
+    envelope = decision.packet.get("decision_envelope") or {}
+    if envelope.get("phase") != DecisionPhaseName.INTENTION.value:
+        raise AssertionError("notice fixture must start with an intention decision")
+    intention_option = next(
+        option for option in decision.packet["options"]
+        if option["kind"] == "intention"
+        and option["intention_code"] == IntentionName.HANDLE_NOTICE.value
+    )
+    decision.answer = {"option_id": intention_option["id"]}
+    decision.status = DecisionRequest.Status.ANSWERED
+    decision.save(update_fields=["answer", "status"])
+    _apply_boundary(boundary.pk)
+    result = advance_run(run)
+    if result.get("decision_phase") != DecisionPhaseName.ACTION.value:
+        raise AssertionError("selected notice intention must open its action phase")
+    boundary = run.boundaries.order_by("-sequence").first()
+    decision = boundary.decisions.get(person=guest)
     read_option = next(option for option in decision.packet["options"]
                        if option["kind"] == "notice_read")
     decision.answer = {"option_id": read_option["id"]}
@@ -91,6 +110,38 @@ def guest_notice_read_fixture(*, seed, notice_text):
                                "activity_id": activity.pk, "activity_code": ActivityName.READ.value,
                                "location_id": "reception", "outcome": "read"}]})
     return run, guest, notice, decision, activity, result, completed_at
+
+
+def action_decision_for_intention(run, person, intention_code):
+    boundary = freeze_decisions(run, person_codes=[person.code])
+    decision = boundary.decisions.get(person=person)
+    envelope = decision.packet.get("decision_envelope") or {}
+    if envelope.get("phase") == DecisionPhaseName.INTENTION.value:
+        option = next((option for option in decision.packet["options"]
+                       if option["kind"] == "intention"
+                       and option["intention_code"] == intention_code), None)
+        if option is None:
+            raise AssertionError(
+                f"expected intention {intention_code}; candidates="
+                f"{[item.get('intention_code') for item in decision.packet['options']]}"
+            )
+        decision.answer = {"option_id": option["id"]}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        resolved = resolve_decisions(run)
+        if not resolved["applied"]:
+            raise AssertionError("selected intention boundary must apply")
+        result = advance_run(run)
+        if result.get("decision_phase") != DecisionPhaseName.ACTION.value:
+            raise AssertionError("selected intention must open its action phase")
+        boundary = run.boundaries.order_by("-sequence").first()
+        decision = boundary.decisions.get(person=person)
+    elif (envelope.get("phase") == DecisionPhaseName.ACTION.value
+          and envelope.get("active_intention") != intention_code):
+        raise AssertionError(
+            f"expected active intention {intention_code}; got {envelope.get('active_intention')}"
+        )
+    return boundary, decision
 
 
 class NoticeInterpretationProjectionTests(TestCase):
@@ -738,7 +789,8 @@ class HotelRunApiTests(TestCase):
         person = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
         restaurant = run.locations.get(code="restaurant")
         person.location = restaurant
-        person.save(update_fields=["location"])
+        person.intention = ""
+        person.save(update_fields=["location", "intention"])
         requested_at = run.simulation_time
         activity = Activity.objects.create(
             run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
@@ -757,11 +809,30 @@ class HotelRunApiTests(TestCase):
             actors=[person.code], location=restaurant,
             payload={"activity_id": activity.pk, "people_ahead": 2, "requested_at": requested_at},
         )
+        initial_boundary = freeze_decisions(
+            run, person_codes=[person.code], allow_open_activity_person_codes=[person.code],
+            meal_seat_observations={str(activity.pk): {"people_ahead": 2}},
+        )
+        initial_decision = initial_boundary.decisions.get(person=person)
+        self.assertEqual(initial_decision.packet["decision_envelope"]["phase"],
+                         DecisionPhaseName.INTENTION.value)
+        self.assertIsNone(initial_decision.packet["meal_seat_wait"])
+        wait_intention = next(option for option in initial_decision.packet["options"]
+                              if option.get("intention_code") == IntentionName.HANDLE_MEAL_WAIT.value)
+        initial_decision.answer = {"option_id": wait_intention["id"]}
+        initial_decision.status = DecisionRequest.Status.ANSWERED
+        initial_decision.save(update_fields=["answer", "status"])
+        self.assertTrue(resolve_decisions(run)["applied"])
         boundary = freeze_decisions(
             run, person_codes=[person.code], allow_open_activity_person_codes=[person.code],
             meal_seat_observations={str(activity.pk): {"people_ahead": 2}},
         )
         decision = boundary.decisions.get(person=person)
+        self.assertEqual(decision.packet["decision_envelope"]["phase"],
+                         DecisionPhaseName.ACTION.value)
+        self.assertEqual(decision.packet["decision_envelope"]["active_intention"],
+                         IntentionName.HANDLE_MEAL_WAIT.value)
+        self.assertIsNotNone(decision.packet["meal_seat_wait"])
         option = next(item for item in decision.packet["options"]
                       if item["kind"] == "meal_seat_wait")
         decision.answer = {"option_id": option["id"]}
@@ -1305,6 +1376,8 @@ class HotelRunApiTests(TestCase):
     def test_quiet_progress_keeps_run_running_when_engine_reports_future_work(self):
         run = create_run(person_count=12, seed=20261213, provider="scripted")
         resolve_decisions(run)
+        advance_run(run)
+        resolve_decisions(run)
         run.refresh_from_db()
         activity = run.activities.filter(status=Activity.Status.RUNNING).order_by("id").first()
         self.assertIsNotNone(activity)
@@ -1569,7 +1642,8 @@ class HotelRunApiTests(TestCase):
         guest = run.people.get(code="guest-001")
         guest.location = run.locations.get(code="reception")
         guest.hunger = 0.0
-        guest.save(update_fields=["location", "hunger"])
+        guest.intention = ""
+        guest.save(update_fields=["location", "hunger", "intention"])
         failed_attempt = WorldEvent.objects.create(
             run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
             simulation_time=run.simulation_time, kind=ActivityEventName.FAILED.value,
@@ -1594,8 +1668,10 @@ class HotelRunApiTests(TestCase):
                      "notice_id": "meal-service-status", "text": "Breakfast service is unavailable."},
         )
 
-        guest_boundary = freeze_decisions(run, person_codes=[guest.code])
-        guest_options = guest_boundary.decisions.get(person=guest).packet["options"]
+        _, guest_decision = action_decision_for_intention(
+            run, guest, IntentionName.HANDLE_NOTICE.value,
+        )
+        guest_options = guest_decision.packet["options"]
 
         reads = [option for option in guest_options if option["kind"] == "notice_read"]
         self.assertEqual(len(reads), 1)
@@ -1630,7 +1706,8 @@ class HotelRunApiTests(TestCase):
         manager = run.people.get(code="staff-manager")
         manager.location = run.locations.get(code="lounge")
         manager.thirst = 0.9
-        manager.save(update_fields=["location", "thirst"])
+        manager.intention = ""
+        manager.save(update_fields=["location", "thirst", "intention"])
         restaurant = run.locations.get(code="restaurant")
         closure = WorldEvent.objects.create(
             run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
@@ -1661,26 +1738,29 @@ class HotelRunApiTests(TestCase):
             expires_at=INJECTED_BREAKFAST_REPORT_AT + 3_600, causal_event=report,
         )
 
-        first_boundary = freeze_decisions(run, person_codes=[manager.code])
-        first_decision = first_boundary.decisions.get(person=manager)
+        first_boundary, first_decision = action_decision_for_intention(
+            run, manager, IntentionName.GET_WATER.value,
+        )
         water = next(option for option in first_decision.packet["options"]
                      if option.get("activity_code") == ActivityName.DRINK_WATER.value)
-        notice_options = [option for option in first_decision.packet["options"]
-                          if option.get("task_code") == StaffWorkName.GUEST_NOTICE_POSTING.value]
-        self.assertEqual(len(notice_options), len(NoticeIntentName))
         first_decision.answer = {"option_id": water["id"]}
         first_decision.status = DecisionRequest.Status.ANSWERED
         first_decision.save(update_fields=["answer", "status"])
-        self.assertEqual(_apply_boundary(first_boundary.pk), 1)
+        self.assertTrue(resolve_decisions(run)["applied"])
 
         task.refresh_from_db()
         self.assertEqual(task.status, StaffTask.Status.AVAILABLE)
         advance_run(run)
-        resumed_boundary = freeze_decisions(run, person_codes=[manager.code])
-        resumed_options = resumed_boundary.decisions.get(person=manager).packet["options"]
+        resumed_boundary, resumed_decision = action_decision_for_intention(
+            run, manager, IntentionName.DO_WORK.value,
+        )
+        resumed_options = resumed_decision.packet["options"]
 
         self.assertTrue(any(option.get("task_id") == task.code
-                            and option.get("action") == "accept" for option in resumed_options))
+                            and option.get("action") == "accept"
+                            and option.get("kind") == "task"
+                            for option in resumed_options),
+                        msg=f"expected task action for {task.code}; options={resumed_options}")
         task.refresh_from_db()
         self.assertEqual(task.status, StaffTask.Status.AVAILABLE)
 
@@ -1742,7 +1822,8 @@ class HotelRunApiTests(TestCase):
 
         self.assertEqual(ordinary_decision.packet["options"], outage_decision.packet["options"])
         self.assertEqual(ordinary_decision.packet["known_evidence"], outage_decision.packet["known_evidence"])
-        self.assertTrue(any(option.get("activity_code") == ActivityName.EAT.value
+        self.assertTrue(any(option.get("kind") == "intention"
+                            and option.get("intention_code") == IntentionName.OBTAIN_FOOD.value
                             for option in outage_decision.packet["options"]))
         self.assertNotIn(ScenarioEventName.RESTAURANT_MEAL_SERVICE_CLOSED.value,
                          json.dumps(outage_decision.packet))
@@ -1896,8 +1977,9 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(evidence.value, report_event.payload["claims"])
         self.assertEqual(Evidence.objects.filter(event=report_event).count(), 1)
 
-        report_boundary = run.boundaries.order_by("-sequence").first()
-        manager_decision = report_boundary.decisions.filter(person=manager).first()
+        report_boundary, manager_decision = action_decision_for_intention(
+            run, manager, IntentionName.HANDLE_NOTICE.value,
+        )
         self.assertIsNotNone(manager_decision,
                              "the report recipient should receive a notice-distribution decision")
         distribution_options = [option for option in manager_decision.packet["options"]
@@ -1928,7 +2010,9 @@ class HotelRunApiTests(TestCase):
             available_at=run.simulation_time, expires_at=run.simulation_time + 3_600,
             causal_event=report_event,
         )
-        legacy_boundary = freeze_decisions(run, person_codes=[manager.code])
+        legacy_boundary = freeze_decisions(
+            run, person_codes=[manager.code], decision_phase_enabled=False,
+        )
         manager_decision = legacy_boundary.decisions.get(person=manager)
         notice_options = [option for option in manager_decision.packet["options"]
                           if option.get("task_code") == StaffWorkName.GUEST_NOTICE_POSTING.value
@@ -2042,6 +2126,10 @@ class HotelRunApiTests(TestCase):
                                           payload__task_id=task.code).exists())
 
         retry_boundary = run.boundaries.order_by("-sequence").first()
+        retry_boundary.status = Boundary.Status.STALE
+        retry_boundary.save(update_fields=["status"])
+        # This part retains coverage of the legacy task-resume adapter.
+        retry_boundary = freeze_decisions(run, decision_phase_enabled=False)
         retry_decisions = list(retry_boundary.decisions.select_related("person"))
         retry_manager_decision = next(item for item in retry_decisions if item.person_id == manager.pk)
         resume = next(option for option in retry_manager_decision.packet["options"]
@@ -2613,6 +2701,19 @@ class HotelRunApiTests(TestCase):
                                     data=json.dumps({}),
                                     content_type="application/json")
         self.assertEqual(resolved.status_code, 200)
+        self.assertEqual(resolved.json()["activities_started"], 0)
+        run = Run.objects.get(pk=run_id)
+        self.assertTrue(run.events.filter(kind="decision_applied").exists())
+
+        action_boundary = self.client.post(
+            reverse("run-advance", args=[run_id]), content_type="application/json",
+        )
+        self.assertEqual(action_boundary.status_code, 200)
+        self.assertEqual(action_boundary.json()["simulation_time"], 18 * 60 * 60)
+        resolved = self.client.post(reverse("run-resolve", args=[run_id]),
+                                    data=json.dumps({}),
+                                    content_type="application/json")
+        self.assertEqual(resolved.status_code, 200)
         self.assertGreater(resolved.json()["activities_started"], 0)
         run = Run.objects.get(pk=run_id)
         started = list(run.events.filter(kind=ActivityEventName.STARTED.value).order_by("activity_pk"))
@@ -2628,10 +2729,19 @@ class HotelRunApiTests(TestCase):
         codex = self.client.get(reverse("codex")).json()
         self.assertTrue(all(person["intention"] is None or person["intention"] in codex["intentions"]
                             for person in detail["people"]))
-        decision_event = next(event for event in detail["events"] if event["kind"] == "decision_applied")
-        self.assertIn("prior_intention", decision_event["payload"])
-        self.assertIn(decision_event["payload"]["intention"], codex["intentions"])
-        self.assertIn(decision_event["payload"]["activity_code"], codex["activities"])
+        intention_event = next(
+            event for event in detail["events"]
+            if event["kind"] == "decision_applied"
+            and "selected_intention" in event["payload"]
+        )
+        self.assertIn("prior_intention", intention_event["payload"])
+        self.assertIn(intention_event["payload"]["selected_intention"], codex["intentions"])
+        action_event = next(
+            event for event in detail["events"]
+            if event["kind"] == "decision_applied"
+            and "activity_code" in event["payload"]
+        )
+        self.assertIn(action_event["payload"]["activity_code"], codex["activities"])
 
         repeated = self.client.post(reverse("run-resolve", args=[run_id]),
                                     data=json.dumps({}),

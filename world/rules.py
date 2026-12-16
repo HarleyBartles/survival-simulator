@@ -1472,7 +1472,10 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
         active_activity=(ActivityInterruptionContext.model_validate(current_activity)
                          if current_activity is not None else None),
         meal_seat_wait=(MealSeatWaitContext.model_validate(meal_seat_wait)
-                        if meal_seat_wait is not None else None),
+                        if meal_seat_wait is not None and (
+                            not decision_phase_enabled
+                            or any(isinstance(option, MealSeatWaitOption) for option in options)
+                        ) else None),
         reception_inquiry_need=(ReceptionInquiryNeedContext.model_validate(reception_inquiry_need)
                                 if offered_reception_inquiry else None),
         reception_service_wait=(ReceptionServiceWaitContext.model_validate(reception_service_wait)
