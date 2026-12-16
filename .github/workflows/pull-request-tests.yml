@@ -106,4 +106,4 @@ jobs:
         run: python manage.py makemigrations --check --dry-run
 
       - name: Run full Django test suite
-        run: python manage.py test --timing --durations=20
+        run: python manage.py test --parallel 4 --timing --durations=20
