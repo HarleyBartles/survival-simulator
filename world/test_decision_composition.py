@@ -3,7 +3,10 @@ from dataclasses import dataclass
 from django.test import SimpleTestCase
 
 import world.codex as codex
-from world.codex import DecisionOption, IntentionName, PersonState
+from world.codex import (
+    ActivityName, DecisionOption, IntentionName, PersonState,
+    PressureDeferralState, PressureName, StaffDutyStateName, StaffJobName, StaffProfile,
+)
 from world.decision_composition import (
     ActionAdapter,
     ActionDefinition,
@@ -187,6 +190,111 @@ class DomainCatalogCompositionTests(SimpleTestCase):
         self.assertEqual(option.id, "drink_water:lounge")
         self.assertEqual(option.activity_code, "drink_water")
         self.assertIsNone(option.target_location_id)
+
+    def test_registered_local_drink_provider_keeps_pressure_access_and_activity_gates(self):
+        def derive(*, thirst=0.8, deferral=None, activities=("drink_water",),
+                   access_roles=("guest", "staff"), current_activity=None,
+                   current_activity_interruptible=False):
+            owner = PersonState(
+                id="guest-1", name="Sam", role="guest", age=34, gender="nonbinary",
+                party_code="party-1", location_id="lounge", known_location_codes=["lounge"],
+                needs={"hunger": 0.1, "thirst": thirst, "fatigue": 0.1,
+                       "recreation": 0.1, "danger": 0.0},
+                traits={"composure": 0.7, "risk_tolerance": 0.5,
+                        "social_preference": 0.5, "patience": 0.5},
+                pressure_deferrals=({PressureName.THIRST: deferral} if deferral else {}),
+            )
+            location = {
+                "id": "lounge", "name": "Lounge", "activities": list(activities),
+                "access_roles": list(access_roles), "party_code": None,
+                "setting": "communal", "sleeping_capacity": None,
+            }
+            context = CandidateContext(
+                "run-1", owner.id, 64_800, 4, owner,
+                visible_locations=(location,), reachable_location_codes=frozenset({"lounge"}),
+                values={"current_activity": current_activity,
+                        "current_activity_interruptible": current_activity_interruptible,
+                        "active_role_work_obligation": False},
+            )
+            return DOMAIN_CATALOG.derive(
+                context, active_intention=IntentionName.GET_WATER.value,
+            ).actions
+
+        self.assertEqual(derive(thirst=0.1), ())
+        self.assertEqual(derive(deferral=PressureDeferralState(review_at=64_900)), ())
+        self.assertEqual(derive(activities=()), ())
+        self.assertEqual(derive(access_roles=("staff",)), ())
+        self.assertEqual(derive(
+            current_activity={
+                "activity_id": "sleep-1", "activity_code": ActivityName.SLEEP.value,
+                "status": "running", "stage": "service", "remaining_seconds": 60,
+            },
+            current_activity_interruptible=False,
+        ), ())
+
+    def test_local_drink_remains_allowed_by_explicit_due_work_exception(self):
+        owner = PersonState.model_construct(
+            id="staff-1", name="Taylor", role="staff",
+            staff_profile=StaffProfile.model_construct(
+                job_code=StaffJobName.COOK, duty_state=StaffDutyStateName.ON_SHIFT,
+            ),
+            age=34, gender="nonbinary", party_code=None, location_id="lounge",
+            known_location_codes=["lounge"], personal_room_code=None,
+            needs={"hunger": 0.1, "thirst": 0.8, "fatigue": 0.1,
+                   "recreation": 0.1, "danger": 0.0},
+            traits={"composure": 0.7, "risk_tolerance": 0.5,
+                    "social_preference": 0.5, "patience": 0.5},
+            intention=IntentionName.GET_WATER, activity_id=None, pressure_deferrals={},
+        )
+        context = CandidateContext(
+            "run-1", owner.id, 64_800, 4, owner,
+            visible_locations=({
+                "id": "lounge", "name": "Lounge", "activities": ["drink_water"],
+                "access_roles": ["staff"], "party_code": None,
+                "setting": "communal", "sleeping_capacity": None,
+            },),
+            reachable_location_codes=frozenset({"lounge"}),
+            values={"active_role_work_obligation": True},
+        )
+
+        composition = DOMAIN_CATALOG.derive(
+            context, active_intention=IntentionName.GET_WATER.value,
+        )
+
+        self.assertEqual([item.payload.id for item in composition.actions], ["drink_water:lounge"])
+
+    def test_registered_provider_payload_wins_same_id_compatibility_collision(self):
+        catalog = DomainCatalog()
+        catalog.register_intention(IntentionDefinition(
+            "get_water", "Get water", "Obtain water", (), ("drink",), "continue",
+        ))
+        catalog.register_service(LocationServiceDefinition(
+            "water", (), ("drink",), "owner_water", "water_offerings",
+        ))
+        catalog.register_action(ActionDefinition(
+            "drink", ("get_water",), "SyntheticOption", "eligible", "apply", "complete",
+            service_codes=("water",), option_provider_key="drink_options",
+        ))
+        catalog.register_adapter(ActionAdapter(
+            SyntheticOption, lambda _payload, _context: "drink",
+            lambda _payload, _context: "get_water",
+        ))
+        provider_payload = SyntheticOption("same-id", "drink", "get_water")
+        compatibility_payload = SyntheticOption("same-id", "drink", "get_water")
+        catalog.register_handler("water_offerings", lambda _context: ("local-water",))
+        catalog.register_handler("drink_options", lambda _context, _offerings: (provider_payload,))
+        catalog.register_handler("eligible", lambda _payload, _context, _offerings: True)
+        catalog.register_handler("apply", lambda _payload, _context: None)
+        catalog.register_handler("complete", lambda _context: False)
+        catalog.register_handler("continue", lambda _context: False)
+        context = CandidateContext("run", "owner", 1, 1, object())
+
+        composition = catalog.derive(
+            context, compatibility_options=(compatibility_payload,), active_intention="get_water",
+        )
+
+        self.assertEqual(len(composition.actions), 1)
+        self.assertIs(composition.actions[0].payload, provider_payload)
 
     def test_single_feasible_intention_remains_an_intent_phase(self):
         option = DecisionOption.model_construct(

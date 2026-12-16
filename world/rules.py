@@ -81,6 +81,13 @@ def _registered_local_activity_options(activity_name):
     action_code = f"activity:{activity_name.value}"
 
     def provide(context, offerings):
+        activity_definition = ACTIVITY_DEFINITIONS[activity_name]
+        if (context.values.get("active_role_work_obligation", False)
+                and not activity_definition.may_precede_due_work):
+            return ()
+        if (context.values.get("current_activity") is not None
+                and not context.values.get("current_activity_interruptible", False)):
+            return ()
         local_offerings = tuple(
             offering for offering in offerings
             if getattr(offering, "location_code", None)
