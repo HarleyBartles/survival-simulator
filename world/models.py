@@ -47,6 +47,11 @@ class Run(models.Model):
     history_coverage_from = models.PositiveBigIntegerField(null=True, blank=True)
     history_coverage_through = models.PositiveBigIntegerField(null=True, blank=True)
     history_coverage_through_sequence = models.PositiveIntegerField(null=True, blank=True)
+    physical_candidate_contract_version = models.PositiveSmallIntegerField(null=True, blank=True)
+    physical_candidate_coverage_from = models.PositiveBigIntegerField(null=True, blank=True)
+    physical_candidate_coverage_from_sequence = models.PositiveIntegerField(null=True, blank=True)
+    physical_candidate_coverage_through = models.PositiveBigIntegerField(null=True, blank=True)
+    physical_candidate_coverage_through_sequence = models.PositiveIntegerField(null=True, blank=True)
     staff_room_offer_response_seconds = models.PositiveBigIntegerField(
         default=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
     )
@@ -106,6 +111,22 @@ class Run(models.Model):
                         history_coverage_through__gte=F("history_coverage_from"))
                 ),
                 name="run_history_coverage_fields_consistent",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(physical_candidate_contract_version__isnull=True,
+                      physical_candidate_coverage_from__isnull=True,
+                      physical_candidate_coverage_from_sequence__isnull=True,
+                      physical_candidate_coverage_through__isnull=True,
+                      physical_candidate_coverage_through_sequence__isnull=True)
+                    | Q(physical_candidate_contract_version=1,
+                        physical_candidate_coverage_from__isnull=False,
+                        physical_candidate_coverage_from_sequence__isnull=False,
+                        physical_candidate_coverage_through__isnull=False,
+                        physical_candidate_coverage_through_sequence__isnull=False,
+                        physical_candidate_coverage_through__gte=F("physical_candidate_coverage_from"))
+                ),
+                name="run_phys_candidate_coverage_consistent",
             ),
         ]
 
@@ -1203,6 +1224,29 @@ class NoticeExposureCandidate(models.Model):
         indexes = [models.Index(
             fields=["run", "recipient", "candidate_at"],
             name="notice_candidate_owner_time",
+        )]
+
+
+class PhysicalExposureCandidate(models.Model):
+    """A source-linked physical possibility, not an observation or knowledge claim."""
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="physical_exposure_candidates")
+    source_event = models.ForeignKey(
+        WorldEvent, on_delete=models.RESTRICT, related_name="physical_exposure_candidates",
+    )
+    recipient = models.ForeignKey(
+        Person, on_delete=models.CASCADE, related_name="physical_exposure_candidates",
+    )
+    location = models.ForeignKey(Location, on_delete=models.RESTRICT,
+                                 related_name="physical_exposure_candidates")
+    candidate_at = models.PositiveBigIntegerField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=["run", "source_event", "recipient"], name="phys_candidate_once",
+        )]
+        indexes = [models.Index(
+            fields=["run", "recipient", "candidate_at"], name="phys_candidate_owner_time",
         )]
 
 

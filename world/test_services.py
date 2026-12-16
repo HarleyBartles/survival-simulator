@@ -4,6 +4,7 @@ from datetime import timedelta
 from unittest.mock import Mock, patch
 
 from django.db.models import Max
+from django.db.models.deletion import RestrictedError
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
@@ -32,10 +33,10 @@ from world.decision_composition import DomainCatalog
 from world.engine import advance_to_next_boundary
 from world.knowledge import (ActivityExperienceOutcome, EvidenceKind, EvidencePredicate,
                              EvidenceSubjectKind, RoomVisitExperienceOutcome)
-from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence, Location,
+from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, DecisionRequest, Evidence, Location,
                           MealPreparation, MealRequest, Person, RestaurantTable,
                           RestaurantTableClaim, RoomVisitRequest, RoomVisitResponse,
-                          Run, StaffRoomAllocation, StaffTask,
+                          PhysicalExposureCandidate, Run, StaffRoomAllocation, StaffTask,
                           StaffTaskResponse, StaffWorkOffer, StaffWorkOfferCooldown, WorldEvent)
 from world.provider_catalog import ProviderAttemptOutcome
 from world.rules import DOMAIN_CATALOG
@@ -1499,6 +1500,225 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
                         status=status, ready_at=ready_at, served_at=served_at,
                         causal_decision=self.decision, causal_event=self.event,
                     )
+
+class PhysicalExposureCandidatePersistenceTests(TestCase):
+    def setUp(self):
+        self.run = create_storm_hotel_run(person_count=20, seed=202612160, provider="scripted")
+        self.actor, self.recipient = list(
+            self.run.people.filter(role=Person.Role.GUEST).order_by("code")[:2]
+        )
+        self.destination = self.run.locations.get(code="reception")
+        self.origin = self.run.locations.get(code="lobby")
+        self.actor.location = self.origin
+        self.actor.save(update_fields=["location"])
+        self.recipient.location = self.destination
+        self.recipient.save(update_fields=["location"])
+
+    def _arrival_result(self, *, include_metadata=True):
+        result = _snapshot(self.run)
+        arrival_time = self.run.simulation_time + 30
+        result["simulation_time"] = arrival_time
+        next(person for person in result["people"] if person["id"] == self.actor.code)[
+            "location_id"
+        ] = self.destination.code
+        result["events"] = [{
+            "kind": "physical_candidate_test_preceding_event", "time": arrival_time,
+        }, {
+            "kind": "person_arrived", "time": arrival_time,
+            "person_id": self.actor.code, "location_id": self.destination.code,
+        }]
+        if include_metadata:
+            result["_physical_exposure_recipients_by_event_index"] = [{
+                "event_index": 1, "recipient_codes": [self.recipient.code],
+            }]
+        return result
+
+    def _apply_result(self, result):
+        empty_boundary = Mock()
+        empty_boundary.decisions.count.return_value = 0
+        with patch("world.services.advance_to_next_boundary", return_value=result), \
+                patch("world.services.freeze_decisions", return_value=empty_boundary):
+            return advance_run(self.run)
+
+    def test_arrival_candidate_links_exact_persisted_event_and_coverage_cursor(self):
+        source_time = self.run.simulation_time
+        source_sequence = self.run.events.aggregate(value=Max("sequence"))["value"] or 0
+        result = self._arrival_result()
+
+        self._apply_result(result)
+
+        source = WorldEvent.objects.get(run=self.run, kind="person_arrived")
+        candidate = PhysicalExposureCandidate.objects.get(run=self.run)
+        self.run.refresh_from_db()
+        self.assertEqual(candidate.source_event_id, source.pk)
+        self.assertEqual(candidate.recipient_id, self.recipient.pk)
+        self.assertEqual(candidate.location_id, self.destination.pk)
+        self.assertEqual(candidate.candidate_at, source.simulation_time)
+        self.assertEqual(source.person_id, self.actor.pk)
+        self.assertEqual(source.sequence, source_sequence + 2)
+        self.assertEqual(source.actors, [self.actor.code])
+        self.assertNotIn("_physical_exposure_recipients_by_event_index", source.payload)
+        self.assertEqual(self.run.physical_candidate_contract_version, 1)
+        self.assertEqual(self.run.physical_candidate_coverage_from, source_time)
+        self.assertEqual(self.run.physical_candidate_coverage_from_sequence, source_sequence)
+        self.assertEqual(self.run.physical_candidate_coverage_through, result["simulation_time"])
+        self.assertEqual(self.run.physical_candidate_coverage_through_sequence,
+                         self.run.events.aggregate(value=Max("sequence"))["value"])
+        person_detail = serialize_person(self.run, self.actor.code)
+        self.assertNotIn("physical_exposure_candidates", person_detail)
+        self.assertNotIn("_physical_exposure_recipients_by_event_index", str(person_detail))
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            PhysicalExposureCandidate.objects.create(
+                run=self.run, source_event=source, recipient=self.recipient,
+                location=self.destination, candidate_at=source.simulation_time,
+            )
+
+    def test_candidate_restricts_source_and_location_but_allows_run_cascade(self):
+        source_run = Run.objects.create(seed=202612161)
+        recipient_run = Run.objects.create(seed=202612162)
+        location = Location.objects.create(
+            run=source_run, code="candidate-cleanup-target", name="Candidate cleanup target",
+            x=0, y=0,
+        )
+        recipient_location = Location.objects.create(
+            run=recipient_run, code="candidate-cleanup-recipient", name="Recipient location",
+            x=1, y=1,
+        )
+        recipient = Person.objects.create(
+            run=recipient_run, code="candidate-cleanup-recipient", name="Cleanup recipient",
+            role=Person.Role.GUEST, age=30, gender="unspecified", location=recipient_location,
+        )
+        source = WorldEvent.objects.create(
+            run=source_run, sequence=1, simulation_time=source_run.simulation_time,
+            kind="person_arrived", location=location,
+        )
+        candidate = PhysicalExposureCandidate.objects.create(
+            run=source_run, source_event=source, recipient=recipient,
+            location=location, candidate_at=source_run.simulation_time,
+        )
+
+        with self.assertRaises(RestrictedError):
+            source.delete()
+        with self.assertRaises(RestrictedError):
+            location.delete()
+        self.assertTrue(WorldEvent.objects.filter(pk=source.pk).exists())
+        self.assertTrue(Location.objects.filter(pk=location.pk).exists())
+
+        source_run.delete()
+
+        self.assertFalse(Run.objects.filter(pk=source_run.pk).exists())
+        self.assertFalse(WorldEvent.objects.filter(pk=source.pk).exists())
+        self.assertFalse(Location.objects.filter(pk=location.pk).exists())
+        self.assertFalse(PhysicalExposureCandidate.objects.filter(pk=candidate.pk).exists())
+        self.assertTrue(Person.objects.filter(pk=recipient.pk).exists())
+    def test_completed_provider_work_replays_private_recipients_without_public_payload(self):
+        result = self._arrival_result()
+        AdvanceProviderWork.objects.create(
+            run=self.run, source_revision=self.run.revision,
+            status=AdvanceProviderWork.Status.COMPLETED, result=result,
+        )
+        empty_boundary = Mock()
+        empty_boundary.decisions.count.return_value = 0
+        with patch("world.services.advance_to_next_boundary", return_value=self._arrival_result()), \
+                patch("world.services._advance_has_notice_provider_work", return_value=True), \
+                patch("world.services.freeze_decisions", return_value=empty_boundary):
+            advance_run(self.run)
+
+        source = WorldEvent.objects.get(run=self.run, kind="person_arrived")
+        candidate = PhysicalExposureCandidate.objects.get(run=self.run)
+        cached = AdvanceProviderWork.objects.get(run=self.run)
+        self.assertEqual(candidate.source_event_id, source.pk)
+        self.assertEqual(cached.result["_physical_exposure_recipients_by_event_index"][0][
+            "recipient_codes"], [self.recipient.code])
+        self.assertNotIn("_physical_exposure_recipients_by_event_index", source.payload)
+        self.assertNotIn(self.recipient.code, source.actors)
+
+    def test_coverage_cursor_includes_events_written_later_in_the_boundary_transaction(self):
+        result = self._arrival_result()
+        empty_boundary = Mock()
+        empty_boundary.decisions.count.return_value = 0
+        marker = {}
+
+        def freeze_after_marker(run, **_kwargs):
+            next_sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
+            marker["event"] = WorldEvent.objects.create(
+                run=run, sequence=next_sequence, simulation_time=result["simulation_time"],
+                kind="physical_candidate_boundary_commit_marker",
+            )
+            return empty_boundary
+
+        with patch("world.services.advance_to_next_boundary", return_value=result), \
+                patch("world.services.freeze_decisions", side_effect=freeze_after_marker):
+            advance_run(self.run)
+
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.physical_candidate_coverage_through_sequence,
+                         marker["event"].sequence)
+        self.assertEqual(self.run.physical_candidate_coverage_through, result["simulation_time"])
+
+    def test_arriving_actor_cannot_be_accepted_as_its_own_candidate_recipient(self):
+        result = self._arrival_result()
+        result["_physical_exposure_recipients_by_event_index"][0]["recipient_codes"] = [
+            self.actor.code,
+        ]
+        with patch("world.services.advance_to_next_boundary", return_value=result), \
+                self.assertRaises(DecisionError) as raised:
+            advance_run(self.run)
+
+        self.assertEqual(raised.exception.code, "physical_candidate_recipient_invalid")
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.revision, 0)
+        self.assertFalse(self.run.events.filter(kind="person_arrived").exists())
+        self.assertFalse(PhysicalExposureCandidate.objects.filter(run=self.run).exists())
+
+    def test_legacy_cached_arrival_breaks_candidate_coverage_without_inference(self):
+        self.run.physical_candidate_contract_version = 1
+        self.run.physical_candidate_coverage_from = self.run.simulation_time - 10
+        self.run.physical_candidate_coverage_from_sequence = 0
+        self.run.physical_candidate_coverage_through = self.run.simulation_time
+        self.run.physical_candidate_coverage_through_sequence = 0
+        self.run.save(update_fields=[
+            "physical_candidate_contract_version", "physical_candidate_coverage_from",
+            "physical_candidate_coverage_from_sequence", "physical_candidate_coverage_through",
+            "physical_candidate_coverage_through_sequence",
+        ])
+        legacy_result = self._arrival_result(include_metadata=False)
+        AdvanceProviderWork.objects.create(
+            run=self.run, source_revision=self.run.revision,
+            status=AdvanceProviderWork.Status.COMPLETED, result=legacy_result,
+        )
+        empty_boundary = Mock()
+        empty_boundary.decisions.count.return_value = 0
+        with patch("world.services.advance_to_next_boundary", return_value=self._arrival_result()), \
+                patch("world.services._advance_has_notice_provider_work", return_value=True), \
+                patch("world.services.freeze_decisions", return_value=empty_boundary):
+            advance_run(self.run)
+
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.events.filter(kind="person_arrived").count(), 1)
+        self.assertFalse(PhysicalExposureCandidate.objects.filter(run=self.run).exists())
+        self.assertIsNone(self.run.physical_candidate_contract_version)
+        self.assertIsNone(self.run.physical_candidate_coverage_from)
+        self.assertIsNone(self.run.physical_candidate_coverage_through)
+
+    def test_candidate_write_and_source_event_roll_back_with_run_boundary(self):
+        result = self._arrival_result()
+        source_state = (self.run.simulation_time, self.run.revision,
+                        self.run.events.count(), self.run.physical_candidate_contract_version)
+        empty_boundary = Mock()
+        empty_boundary.decisions.count.return_value = 0
+        with patch("world.services.advance_to_next_boundary", return_value=result), \
+                patch("world.services.freeze_decisions", side_effect=RuntimeError("freeze failed")):
+            with self.assertRaisesRegex(RuntimeError, "freeze failed"):
+                advance_run(self.run)
+
+        self.run.refresh_from_db()
+        self.assertEqual((self.run.simulation_time, self.run.revision,
+                          self.run.events.count(), self.run.physical_candidate_contract_version),
+                         source_state)
+        self.assertFalse(PhysicalExposureCandidate.objects.filter(run=self.run).exists())
+
 
 class EventEvidenceIdentityTests(TestCase):
     def test_event_facts_are_unique_without_collapsing_source_less_facts(self):
