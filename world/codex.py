@@ -177,6 +177,8 @@ class ScenarioEventName(StrEnum):
     STAFF_ACCOMMODATION_POLICY_PROVIDED = "staff_accommodation_policy_provided"
     RESTAURANT_ENTRANCE_SECURED = "restaurant_entrance_secured"
     RESTAURANT_ENTRANCE_REOPENED = "restaurant_entrance_reopened"
+    CONNECTION_DOOR_SECURED = "connection_door_secured"
+    CONNECTION_DOOR_REOPENED = "connection_door_reopened"
 
 
 class NoticeEventName(StrEnum):

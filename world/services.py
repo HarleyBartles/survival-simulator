@@ -114,12 +114,15 @@ from world.run_schedule import run_schedule_for
 from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO,
                             INJECTED_RECEPTION_INQUIRY_SCENARIO,
                             INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO, MANAGEMENT_COVERAGE_SCENARIOS,
+                            INJECTED_LOCKED_RECEPTION_DOOR_SCENARIO,
                             STORM_HOTEL_SCENARIO,
                             create_storm_hotel_run)
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START,
                                      INJECTED_BREAKFAST_REPORT_AT, INJECTED_BREAKFAST_STOCKOUT_AT,
                                      INJECTED_RESTAURANT_ENTRANCE_REOPENED_AT,
                                      INJECTED_RESTAURANT_ENTRANCE_SECURED_AT,
+                                     INJECTED_RECEPTION_DOOR_REOPENED_AT,
+                                     INJECTED_RECEPTION_DOOR_SECURED_AT,
                                      INJECTED_RECEPTION_INQUIRY_AT,
                                      ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY)
 
@@ -946,7 +949,9 @@ def _record_activity_experiences(*, run, events, activities_by_id, people_by_id)
             raise ValueError("A terminal activity event must identify its activity owner")
         activity_code = (event.payload.get("activity_code") or event.payload.get("task_code")
                          or activity.activity_code
-                         or (activity.staff_task.template_code if activity.staff_task_id else None))
+                         or (activity.staff_task.template_code if activity.staff_task_id else None)
+                         or (activity.kind if activity.kind == ActivityKindName.RECEPTION_INQUIRY.value
+                             else None))
         if not activity_code:
             raise ValueError("A terminal activity event must identify the activity its owner experienced")
         value = {
@@ -1167,6 +1172,40 @@ def _scenario_event_schedule(run):
                 "source": "scenario_injection",
             },
         }], None
+    if run.scenario == INJECTED_LOCKED_RECEPTION_DOOR_SCENARIO:
+        door_id = "connection-door:lobby:reception"
+        persisted = list(run.events.filter(
+            kind__in=(ScenarioEventName.CONNECTION_DOOR_SECURED.value,
+                      ScenarioEventName.CONNECTION_DOOR_REOPENED.value),
+            payload__door_id=door_id,
+        ).order_by("simulation_time", "sequence"))
+        secured = any(event.kind == ScenarioEventName.CONNECTION_DOOR_SECURED.value
+                      for event in persisted)
+        reopened = any(event.kind == ScenarioEventName.CONNECTION_DOOR_REOPENED.value
+                       for event in persisted)
+        scheduled = []
+        for time_at, kind, action in (
+            (INJECTED_RECEPTION_DOOR_SECURED_AT,
+             ScenarioEventName.CONNECTION_DOOR_SECURED.value, "secured"),
+            (INJECTED_RECEPTION_DOOR_REOPENED_AT,
+             ScenarioEventName.CONNECTION_DOOR_REOPENED.value, "reopened"),
+        ):
+            exists = secured if action == "secured" else reopened
+            if exists:
+                continue
+            if run.simulation_time > time_at:
+                raise DecisionError("missing_scenario_event",
+                                    f"The scenario passed its reception door {action} event")
+            scheduled.append({
+                "time": time_at, "kind": kind, "actor_ids": [], "location_id": "lobby",
+                "causal_event_sequence": None,
+                "payload": {
+                    "source": "scenario_injection",
+                    "event_key": f"scenario:connection-door:lobby:reception:{action}:{time_at}",
+                    "door_id": door_id, "origin_code": "lobby", "destination_code": "reception",
+                },
+            })
+        return scheduled, None
     if run.scenario == INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO:
         persisted = list(run.events.filter(kind__in=(
             ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
@@ -1268,6 +1307,51 @@ def _latest_restaurant_entrance_lock_sequence(run):
             or event.payload.get("door_id") != "restaurant-entrance:corridor-f0:restaurant"):
         return None
     return event.sequence
+
+
+def _connection_door_identity(origin_code, destination_code):
+    if {origin_code, destination_code} == {"corridor-f0", "restaurant"}:
+        return "restaurant-entrance:corridor-f0:restaurant"
+    return f"connection-door:{min(origin_code, destination_code)}:{max(origin_code, destination_code)}"
+
+
+def _connection_lock_source_map(run, door_ids):
+    if not door_ids:
+        return {}
+    latest = {}
+    for event in run.events.filter(
+            kind__in=(ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
+                      ScenarioEventName.RESTAURANT_ENTRANCE_REOPENED.value,
+                      ScenarioEventName.CONNECTION_DOOR_SECURED.value,
+                      ScenarioEventName.CONNECTION_DOOR_REOPENED.value),
+            payload__door_id__in=door_ids).order_by("simulation_time", "sequence"):
+        door_id = event.payload.get("door_id")
+        if event.kind in (ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
+                          ScenarioEventName.CONNECTION_DOOR_SECURED.value):
+            latest[door_id] = (event.sequence, event.payload.get("event_key"))
+        else:
+            latest.pop(door_id, None)
+    return latest
+
+
+def _connection_state_snapshot(run):
+    edges = list(run.connections.select_related("origin", "destination").order_by("id"))
+    door_ids = {
+        _connection_door_identity(edge.origin.code, edge.destination.code)
+        for edge in edges if edge.is_locked and edge.door
+    }
+    lock_sources = _connection_lock_source_map(run, door_ids)
+    return [{
+        "origin": edge.origin.code,
+        "destination": edge.destination.code,
+        "travel_seconds": edge.travel_seconds,
+        "door": edge.door,
+        "is_locked": edge.is_locked,
+        "lock_source_sequence": lock_sources.get(
+            _connection_door_identity(edge.origin.code, edge.destination.code), (None, None))[0],
+        "lock_source_event_key": lock_sources.get(
+            _connection_door_identity(edge.origin.code, edge.destination.code), (None, None))[1],
+    } for edge in edges]
 
 
 def _latest_restaurant_entrance_sign_event(run):
@@ -2570,14 +2654,7 @@ def _snapshot(run):
                                      for item in run.restaurant_table_claims.filter(
                                          released_at__isnull=True,
                                      ).select_related("table").order_by("table__code")],
-        "connections": [{"origin": edge.origin.code, "destination": edge.destination.code,
-                         "travel_seconds": edge.travel_seconds, "door": edge.door,
-                         "is_locked": edge.is_locked,
-                         "lock_source_sequence": _latest_restaurant_entrance_lock_sequence(run)
-                         if edge.is_locked and {edge.origin.code, edge.destination.code}
-                         == {"corridor-f0", "restaurant"} else None,
-                         "lock_source_event_key": None}
-                        for edge in run.connections.select_related("origin", "destination").order_by("id")],
+        "connections": _connection_state_snapshot(run),
         "activities": [{"id": item.id, "person_id": item.person.code,
                         "kind": item.kind,
                         "reception_inquiry_id": (item.reception_inquiry.code
@@ -6459,13 +6536,20 @@ def _record_notice_exposure_candidates(run, notice_watermark, notices_by_board,
 
 
 def _is_supported_locked_crossing_candidate_event(item):
-    return (
+    base_match = (
         item.get("kind") == ActivityEventName.FAILED.value
         and item.get("reason_code") == ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value
-        and item.get("door_id") == "restaurant-entrance:corridor-f0:restaurant"
-        and item.get("location_id") == "corridor-f0"
-        and {item.get("from_location_code"), item.get("to_location_code")}
-        == {"corridor-f0", "restaurant"}
+    )
+    if not base_match:
+        return False
+    endpoints = {item.get("from_location_code"), item.get("to_location_code")}
+    if (item.get("door_id") == "restaurant-entrance:corridor-f0:restaurant"
+            and endpoints == {"corridor-f0", "restaurant"}):
+        return item.get("location_id") == item.get("from_location_code")
+    return (
+        item.get("door_id") == "connection-door:lobby:reception"
+        and endpoints == {"lobby", "reception"}
+        and item.get("location_id") == item.get("from_location_code")
     )
 
 
@@ -7204,15 +7288,24 @@ def advance_run(run, domain_catalog=None):
             source_event = next((row for row in event_rows if row.sequence == source_sequence), None)
             if source_event is None and source_sequence is not None:
                 source_event = current_run.events.filter(sequence=source_sequence).first()
-            expected_door = "restaurant-entrance:corridor-f0:restaurant"
+            expected_door = _connection_door_identity(
+                source_spec["from_location_code"], source_spec["to_location_code"],
+            )
+            lock_source_kinds = {
+                ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
+                ScenarioEventName.CONNECTION_DOOR_SECURED.value,
+            }
             if (activity is None or owner is None or activity.run_id != current_run.pk
                     or owner.run_id != current_run.pk or owner.code not in event_row.actors
                     or source_spec["door_id"] != expected_door
-                    or {source_spec["from_location_code"], source_spec["to_location_code"]}
-                    != {"corridor-f0", "restaurant"}
                     or source_event is None or source_event.run_id != current_run.pk
-                    or source_event.kind != ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value
+                    or source_event.kind not in lock_source_kinds
                     or source_event.payload.get("door_id") != expected_door
+                    or {source_event.payload.get("origin_code"),
+                        source_event.payload.get("destination_code")}
+                    != {source_spec["from_location_code"], source_spec["to_location_code"]}
+                    or (source_spec["source_event_key"] is not None
+                        and source_event.payload.get("event_key") != source_spec["source_event_key"])
                     or (source_event.simulation_time, source_event.sequence)
                     >= (event_row.simulation_time, event_row.sequence)):
                 raise DecisionError("invalid_locked_door_activity_failure",
@@ -7225,57 +7318,77 @@ def advance_run(run, domain_catalog=None):
         connections_by_direction = {
             (edge.origin.code, edge.destination.code): edge for edge in connection_rows
         }
-        expected_entrance_door = "restaurant-entrance:corridor-f0:restaurant"
-        entrance_state = {
-            direction: edge.is_locked
-            for direction, edge in connections_by_direction.items()
-            if set(direction) == {"corridor-f0", "restaurant"}
-        }
+        connection_states = {}
         for source in sorted(
                 (row for row in event_rows if row.kind in (
                     ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
                     ScenarioEventName.RESTAURANT_ENTRANCE_REOPENED.value,
+                    ScenarioEventName.CONNECTION_DOOR_SECURED.value,
+                    ScenarioEventName.CONNECTION_DOOR_REOPENED.value,
                 )), key=lambda row: (row.simulation_time, row.sequence)):
-            forward = connections_by_direction.get(("corridor-f0", "restaurant"))
-            reverse = connections_by_direction.get(("restaurant", "corridor-f0"))
+            origin = source.payload.get("origin_code")
+            destination = source.payload.get("destination_code")
+            if not isinstance(origin, str) or not isinstance(destination, str) or origin == destination:
+                raise DecisionError("invalid_connection_door_transition",
+                                    "A connection-door source must identify two distinct endpoints")
+            forward = connections_by_direction.get((origin, destination))
+            reverse = connections_by_direction.get((destination, origin))
+            expected_door = _connection_door_identity(origin, destination)
+            is_restaurant_event = source.kind in (
+                ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
+                ScenarioEventName.RESTAURANT_ENTRANCE_REOPENED.value,
+            )
+            if is_restaurant_event and {origin, destination} != {"corridor-f0", "restaurant"}:
+                raise DecisionError("invalid_restaurant_entrance_transition",
+                                    "Restaurant entrance events must identify the restaurant entrance")
             try:
-                expected_door_geometry = doorway_between(
-                    locations_by_code["corridor-f0"].map_geometry,
-                    locations_by_code["restaurant"].map_geometry,
+                expected_geometry = doorway_between(
+                    locations_by_code[origin].map_geometry,
+                    locations_by_code[destination].map_geometry,
                 )
             except (KeyError, TypeError, ValueError) as exc:
-                raise DecisionError(
-                    "invalid_restaurant_entrance_geometry",
-                    "The secured entrance must have matching static doorway geometry",
-                ) from exc
-            target_locked = source.kind == ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value
+                raise DecisionError("invalid_connection_door_geometry",
+                                    "A connection-door transition requires static doorway geometry") from exc
+            state_key = (origin, destination)
+            reverse_key = (destination, origin)
+            if state_key not in connection_states and forward is not None and reverse is not None:
+                connection_states[state_key] = forward.is_locked
+                connection_states[reverse_key] = reverse.is_locked
+            target_locked = source.kind in (
+                ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
+                ScenarioEventName.CONNECTION_DOOR_SECURED.value,
+            )
             expected_prior_locked = not target_locked
-            if (forward is None or reverse is None
-                    or source.payload.get("door_id") != expected_entrance_door
-                    or forward.door != expected_door_geometry
-                    or reverse.door != expected_door_geometry
+            if (source.run_id != current_run.pk
+                    or source.payload.get("door_id") != expected_door
+                    or forward is None or reverse is None
+                    or forward.run_id != current_run.pk or reverse.run_id != current_run.pk
+                    or forward.door != expected_geometry or reverse.door != expected_geometry
                     or forward.door != reverse.door
-                    or entrance_state.get(("corridor-f0", "restaurant")) != expected_prior_locked
-                    or entrance_state.get(("restaurant", "corridor-f0")) != expected_prior_locked):
+                    or connection_states.get(state_key) != expected_prior_locked
+                    or connection_states.get(reverse_key) != expected_prior_locked):
                 raise DecisionError(
-                    "invalid_restaurant_entrance_transition",
-                    "The entrance transition must match its static door and expected prior state",
+                    ("invalid_restaurant_entrance_transition" if is_restaurant_event
+                     else "invalid_connection_door_transition"),
+                    "The connection-door transition must match its same-run pair, static geometry and prior state",
                 )
-            entrance_state[("corridor-f0", "restaurant")] = target_locked
-            entrance_state[("restaurant", "corridor-f0")] = target_locked
+            connection_states[state_key] = target_locked
+            connection_states[reverse_key] = target_locked
         for item in result.get("connections", []):
-            if {item["origin"], item["destination"]} != {"corridor-f0", "restaurant"}:
+            direction = (item["origin"], item["destination"])
+            reverse_direction = (item["destination"], item["origin"])
+            if direction not in connection_states:
                 continue
-            edge = connections_by_direction.get((item["origin"], item["destination"]))
-            reciprocal = connections_by_direction.get((item["destination"], item["origin"]))
-            if (edge is None or reciprocal is None or bool(item.get("is_locked")) != bool(
-                    next((row.get("is_locked") for row in result.get("connections", [])
-                          if row.get("origin") == item["destination"]
-                          and row.get("destination") == item["origin"]), False))
-                    or bool(item.get("is_locked")) != entrance_state.get(
-                        (item["origin"], item["destination"]))):
-                raise DecisionError("invalid_restaurant_entrance_state",
-                                    "The persisted doorway pair must match its validated source transitions")
+            edge = connections_by_direction.get(direction)
+            reciprocal = connections_by_direction.get(reverse_direction)
+            result_reciprocal = next((row for row in result.get("connections", [])
+                                      if (row.get("origin"), row.get("destination"))
+                                      == reverse_direction), None)
+            if (edge is None or reciprocal is None or result_reciprocal is None
+                    or bool(item.get("is_locked")) != bool(result_reciprocal.get("is_locked"))
+                    or bool(item.get("is_locked")) != connection_states[direction]):
+                raise DecisionError("invalid_connection_door_state",
+                                    "The persisted connection pair must match its validated source transitions")
             edge.is_locked = bool(item.get("is_locked"))
             reciprocal.is_locked = bool(item.get("is_locked"))
         Connection.objects.bulk_update(connection_rows, ["is_locked"])
@@ -8588,13 +8701,7 @@ def serialize_run(run):
                                                          location.map_geometry,
                                                          occupants_by_location.get(location.code, 0))}
                       for location in locations],
-        "connections": [{"origin": edge.origin.code, "destination": edge.destination.code,
-                         "travel_seconds": edge.travel_seconds, "door": edge.door,
-                         "is_locked": edge.is_locked,
-                         "lock_source_sequence": _latest_restaurant_entrance_lock_sequence(run)
-                         if edge.is_locked and {edge.origin.code, edge.destination.code}
-                         == {"corridor-f0", "restaurant"} else None}
-                        for edge in run.connections.select_related("origin", "destination").order_by("id")],
+        "connections": _connection_state_snapshot(run),
         "pending_decisions": pending,
         "decision_input_signals": decision_input_signals,
         "latest_boundary": ({"sequence": latest_boundary.sequence, "status": latest_boundary.status,

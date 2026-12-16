@@ -1,6 +1,6 @@
 import json
 
-from django.test import SimpleTestCase, TestCase
+from django.test import RequestFactory, SimpleTestCase, TestCase
 from unittest.mock import patch
 from django.urls import reverse
 
@@ -16,6 +16,7 @@ from world.rules import build_options
 from world.codex import DecisionOption, PersonState
 from world.engine import advance_to_next_boundary
 from world.services import _snapshot, freeze_decisions
+from world.views import scenario_configuration
 
 
 class ManagementCoverageScheduleTests(SimpleTestCase):
@@ -286,6 +287,18 @@ class ManagementCoverageScenarioCreationTests(TestCase):
                     with self.assertRaisesRegex(ValueError, message):
                         create_storm_hotel_run(person_count=person_count, seed=7312,
                                                scenario=scenario, provider="scripted")
+
+
+class ReceptionObstructionScenarioCatalogTests(SimpleTestCase):
+    def test_reception_locked_door_scenario_is_listed_as_an_experiment(self):
+        response = scenario_configuration(RequestFactory().get("/api/scenario-configuration/"))
+
+        self.assertEqual(response.status_code, 200)
+        scenarios = {item["code"]: item for item in json.loads(response.content)["scenarios"]}
+        self.assertIn("injected_locked_reception_door", scenarios)
+        scenario = scenarios["injected_locked_reception_door"]
+        self.assertFalse(scenario["default"])
+        self.assertTrue(scenario["experimental"])
 
 
 class ManagementCoverageApiTests(TestCase):
