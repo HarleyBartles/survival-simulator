@@ -119,7 +119,7 @@ class Run(models.Model):
                       physical_candidate_coverage_from_sequence__isnull=True,
                       physical_candidate_coverage_through__isnull=True,
                       physical_candidate_coverage_through_sequence__isnull=True)
-                    | Q(physical_candidate_contract_version=1,
+                    | Q(physical_candidate_contract_version__in=(1, 2),
                         physical_candidate_coverage_from__isnull=False,
                         physical_candidate_coverage_from_sequence__isnull=False,
                         physical_candidate_coverage_through__isnull=False,
