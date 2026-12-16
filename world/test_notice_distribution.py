@@ -15,7 +15,6 @@ from world.models import (Activity, Boundary, DecisionRequest, Evidence,
 from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO,
                             create_storm_hotel_run)
 from world.services import (_apply_boundary, _notice_observations_for_people,
-                            _record_candidate_notice_observations,
                             _record_typed_notice_observations, advance_run,
                             _notice_interpretations_for_people, _snapshot,
                             freeze_decisions)
@@ -630,20 +629,18 @@ class ManagerNoticeDistributionTests(TestCase):
             self._candidate_input(run, guest, unsupported_kind, candidate_id="unsupported-kind"),
         ]
 
-        _record_candidate_notice_observations(run, candidates)
+        self._advance_with_exposure_candidates(run, candidates)
 
-        self.assertFalse(Evidence.objects.filter(
-            run=run, owner=guest, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
-            subject_code=str(post.pk),
-        ).exists())
-        self.assertFalse(Evidence.objects.filter(
-            run=run, owner=other_guest, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
-            subject_code=str(post.pk),
-        ).exists())
-        self.assertFalse(WorldEvent.objects.filter(
-            run=run, kind=NoticeEventName.OBSERVED.value,
-            actors=[guest.code], causal_event_sequence=trigger.sequence,
-        ).exists())
+        for candidate_owner in (guest, other_guest):
+            self.assertFalse(Evidence.objects.filter(
+                run=run, owner=candidate_owner,
+                predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+                subject_code=str(post.pk),
+            ).exists())
+            self.assertFalse(WorldEvent.objects.filter(
+                run=run, kind=NoticeEventName.OBSERVED.value,
+                actors=[candidate_owner.code], causal_event_sequence=trigger.sequence,
+            ).exists())
 
     def test_staffroom_candidate_projects_only_to_staff_owner(self):
         run = create_storm_hotel_run(
@@ -735,7 +732,7 @@ class ManagerNoticeDistributionTests(TestCase):
         post = self._choose_and_publish(run, manager, report, [NoticeBoardId.RECEPTION.value])[0]
         self.assertGreater(post.posted_event.sequence, trigger.sequence)
 
-        _record_candidate_notice_observations(
+        self._advance_with_exposure_candidates(
             run, [self._candidate_input(run, guest, trigger, candidate_id="future-post")],
         )
 
