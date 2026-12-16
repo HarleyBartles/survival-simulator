@@ -1,10 +1,11 @@
 from django.test import SimpleTestCase
 from pydantic import ValidationError
-from unittest.mock import patch
 
 from world.codex import (ActivityName, ActivityInterruptionContext, ActivityStageName,
                          ActivityStatusName, ActivityWaitReasonName,
                          DecisionOption, MealSeatWaitContext, MealSeatWaitOption,
+                         DecisionPhaseName, IntentionChoiceOption, IntentionName, NoticeReadOption,
+                         NoticeReadReasonName,
                          MealSeatWaitPolicy, MealWindowName, PressureDeferralOption, PersonState,
                          RoomVisitAccessActionName,
                          RoomVisitAccessOption, RoomVisitResponseActionName,
@@ -351,6 +352,34 @@ class EvidencePredicateVocabularyTests(SimpleTestCase):
 
 
 class NoticeInterpretationOptionIsolationTests(SimpleTestCase):
+    def test_direct_notice_choice_and_activity_share_the_phase_composer(self):
+        person = guest().model_copy(update={
+            "location_id": "reception",
+            "known_location_codes": ["room-a", "lounge", "reception"],
+        })
+        locations = hotel_locations() + [{
+            "id": "reception", "name": "Reception", "activities": ["read"],
+            "access_roles": ["guest", "staff"], "setting": "communal",
+        }]
+        shared = {
+            "reachable_location_codes": {"room-a", "lounge", "reception"},
+            "notice_read_reason": NoticeReadReasonName.BREAKFAST_STATUS_UNCERTAIN,
+            "notice_read_posted_event_sequence": 17,
+            "decision_phase_enabled": True,
+        }
+        intent_packet = freeze_packet("notice-intent", 64_800, person, locations, [], **shared)
+        self.assertEqual(intent_packet.contract_version, 40)
+        self.assertEqual(intent_packet.decision_envelope.phase, DecisionPhaseName.INTENTION)
+        self.assertIn(IntentionName.HANDLE_NOTICE, {option.intention_code for option in intent_packet.options})
+        self.assertTrue(all(isinstance(option, IntentionChoiceOption) for option in intent_packet.options))
+
+        action_person = person.model_copy(update={"intention": IntentionName.HANDLE_NOTICE})
+        action_packet = freeze_packet("notice-action", 64_800, action_person, locations, [], **shared)
+        self.assertEqual(action_packet.decision_envelope.phase, DecisionPhaseName.ACTION)
+        self.assertEqual(action_packet.decision_envelope.active_intention, IntentionName.HANDLE_NOTICE.value)
+        self.assertEqual(len(action_packet.options), 1)
+        self.assertIsInstance(action_packet.options[0], NoticeReadOption)
+
     def test_notice_projection_reaches_packet_without_changing_eligible_options(self):
         person = guest()
         locations = hotel_locations()
@@ -784,7 +813,7 @@ class DriveDrivenOptionsTests(SimpleTestCase):
 
         options = build_options(person, [room])
         water = [option for option in options if isinstance(option, DecisionOption)
-                 and option.intention_code.value == "quench_thirst"]
+                 and option.intention_code.value == "get_water"]
 
         self.assertEqual(len(water), 1)
         self.assertEqual(water[0].activity_code, "drink_water")

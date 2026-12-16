@@ -12,9 +12,9 @@ from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIO
                                      MEAL_SLOT_CAPACITY_VALUES, MEAL_WINDOWS, SECONDS_PER_DAY)
 
 
-PREVIOUS_CONTRACT_VERSION = 38
+PREVIOUS_CONTRACT_VERSION = 39
 MIN_SUPPORTED_CONTRACT_VERSION = 36
-CONTRACT_VERSION = 39
+CONTRACT_VERSION = 40
 STAFF_ROOM_RELEASE_CONTRACT_VERSION = 37
 CONTRACT_ID = "hotel-person-decision"
 
@@ -34,6 +34,7 @@ class PressureName(StrEnum):
 class ActivityName(StrEnum):
     EAT = "eat"
     DRINK_WATER = "drink_water"
+    TRAVEL_TO_WATER_SOURCE = "travel_to_water_source"
     REST = "rest"
     SLEEP = "sleep"
     WATCH_TV = "watch_tv"
@@ -256,6 +257,7 @@ class PersonHistoryEventName(StrEnum):
 
 class DecisionEventName(StrEnum):
     APPLIED = "decision_applied"
+    INTENTION_ABANDONED = "intention_abandoned"
 
 
 class PressureDeferralEventName(StrEnum):
@@ -278,9 +280,19 @@ class ConditionName(StrEnum):
 class IntentionName(StrEnum):
     OBTAIN_FOOD = "obtain_food"
     QUENCH_THIRST = "quench_thirst"
+    GET_WATER = "get_water"
     REST = "rest"
     RECREATION = "recreation"
     REDUCE_PERCEIVED_DANGER = "reduce_perceived_danger"
+    HANDLE_MEAL_WAIT = "handle_meal_wait"
+    HANDLE_NOTICE = "handle_notice"
+    DO_WORK = "do_work"
+    RESPOND_TO_TASK = "respond_to_task"
+    HANDLE_ROOM_VISIT = "handle_room_visit"
+    COORDINATE_PARTY_MEAL = "coordinate_party_meal"
+    SEEK_RECEPTION_SERVICE = "seek_reception_service"
+    ARRANGE_STAFF_ACCOMMODATION = "arrange_staff_accommodation"
+    DEFER_PRESSURE = "defer_pressure"
 
 
 class TraitName(StrEnum):
@@ -869,7 +881,7 @@ class ConditionDefinition(TypedModel):
 
 
 class IntentionDefinition(TypedModel):
-    pressure: PressureName
+    pressure: PressureName | None = None
     label: str
     meaning: str
 
@@ -905,6 +917,7 @@ CODEX = {
     "sleep": "A guest activity in the guest's assigned bedroom that lasts a seeded 6-9 simulated hours, restores fatigue at 0.072 per hour, and is not interrupted by ordinary need thresholds.",
     "staff_accommodation_outcome": "This staff member's own reception offer response and resulting room availability or exclusive run-long bedroom allocation.",
     "notice_interpretation": "This guest's own source-linked understanding of a posted notice after an explicit read; it records an uncertain interpretation, not verified notice truth.",
+    "notice_observation": "This person's source-linked sighting of an audience-eligible current notice at its physical board; it does not expose text, record a read, establish interpretation, or create belief.",
     "meal_seat_patience_expired": "This person's bounded wait for a meal seat ended before a seat opened. The wait did not create a meal order or satisfy hunger; its duration and service window come from the source event.",
     "room_visit_request": "A time-bounded housekeeping request to enter a named guest room for a stated purpose; it is delivered only to its requester and each actual occupant and does not imply permission or establish occupancy.",
     "room_visit_response": "This person's private allow, refuse, or ignore choice for a delivered room-entry request; silence or an unanswered timeout is not a response and reveals no other occupant's choice.",
@@ -934,7 +947,6 @@ CODEX = {
     "outcome": "The recorded result of resolving an activity or event.",
     "observation": "A fact a person directly perceived; being nearby is not proof they noticed it.",
     "report": "A sourced claim received from another person; it is not direct observation.",
-    "notice_observation": "A person-specific record that they physically noticed a posted notice; it does not mean they read, understood, or believed the message.",
     "staff_profile": "A staff member's own catalogued job and department plus their one direct supervisor; it grants no access, trust, hidden knowledge, task acceptance, or information about other workers' live state.",
     "staff_schedule": "This person's own canonical shift assignment, current duty state and remaining scheduled shift time; it exposes no coworker's roster or current state.",
     "staff_duty_state": "Off shift means the scheduled shift is not active; on shift means work time is active; break available means the person's scheduled voluntary break window is open. A break is never forced.",
@@ -1009,6 +1021,16 @@ ACTIVITY_DEFINITIONS = {
                                                  ],
                                                  verb="Drink water", local_label="Drink water here",
                                                  remote_label="Drink water at {location}"),
+    ActivityName.TRAVEL_TO_WATER_SOURCE: ActivityDefinition(
+        pressure=PressureName.THIRST, duration_seconds=1, effect={}, may_precede_due_work=True,
+        interruptible_by_decision=True,
+        eligible_contexts=[
+            ActivityContextEligibility(role=role, settings=list(SettingName))
+            for role in ("guest", "staff")
+        ],
+        verb="Travel to water source", local_label="Travel to known water source",
+        remote_label="Travel to {location} for water",
+    ),
     ActivityName.REST: ActivityDefinition(pressure=PressureName.FATIGUE, duration_seconds=1_200,
                                           effect={PressureName.FATIGUE: -0.3},
                                           ongoing_effects_per_hour={PressureName.FATIGUE: -0.14}, verb="Rest",
@@ -1463,6 +1485,9 @@ INTENTION_DEFINITIONS = {
     IntentionName.QUENCH_THIRST: IntentionDefinition(
         pressure=PressureName.THIRST, label="Quench thirst",
         meaning="Reduce thirst by drinking plentiful non-alcoholic water."),
+    IntentionName.GET_WATER: IntentionDefinition(
+        pressure=PressureName.THIRST, label="Get water",
+        meaning="Obtain water by pursuing a personally known, currently feasible source."),
     IntentionName.REST: IntentionDefinition(
         pressure=PressureName.FATIGUE, label="Rest", meaning="Reduce fatigue through a feasible rest activity."),
     IntentionName.RECREATION: IntentionDefinition(
@@ -1471,8 +1496,29 @@ INTENTION_DEFINITIONS = {
     IntentionName.REDUCE_PERCEIVED_DANGER: IntentionDefinition(
         pressure=PressureName.DANGER, label="Respond to perceived danger",
         meaning="Reduce perceived danger through a feasible shelter activity."),
+    IntentionName.HANDLE_MEAL_WAIT: IntentionDefinition(
+        label="Handle the current meal wait", meaning="Choose a valid next action for this active meal wait."),
+    IntentionName.HANDLE_NOTICE: IntentionDefinition(
+        label="Handle a notice", meaning="Choose a currently available notice or communication action."),
+    IntentionName.DO_WORK: IntentionDefinition(
+        label="Do available work", meaning="Choose a currently eligible work action."),
+    IntentionName.RESPOND_TO_TASK: IntentionDefinition(
+        label="Handle a task offer", meaning="Choose a valid response to the task offer."),
+    IntentionName.HANDLE_ROOM_VISIT: IntentionDefinition(
+        label="Handle a room visit", meaning="Choose a valid response or next action for the room visit."),
+    IntentionName.COORDINATE_PARTY_MEAL: IntentionDefinition(
+        label="Coordinate a party meal", meaning="Choose a valid party meal plan action."),
+    IntentionName.SEEK_RECEPTION_SERVICE: IntentionDefinition(
+        label="Seek reception service", meaning="Choose a valid reception request or queue action."),
+    IntentionName.ARRANGE_STAFF_ACCOMMODATION: IntentionDefinition(
+        label="Arrange staff accommodation", meaning="Choose a valid staff room, allocation or time-sharing action."),
+    IntentionName.DEFER_PRESSURE: IntentionDefinition(
+        label="Defer one pressure", meaning="Choose whether to defer this eligible pressure until its review time."),
 }
-INTENTION_FOR_PRESSURE = {definition.pressure: intention for intention, definition in INTENTION_DEFINITIONS.items()}
+INTENTION_FOR_PRESSURE = {
+    definition.pressure: intention for intention, definition in INTENTION_DEFINITIONS.items()
+    if definition.pressure is not None
+}
 
 
 def serialize_catalog(catalog):
@@ -1730,6 +1776,12 @@ class NoticeBoardLocationFact(TypedModel):
     location_code: Literal["staff-room"]
 
 
+class WaterRouteLeg(TypedModel):
+    origin_location_id: str
+    destination_location_id: str
+    travel_seconds: StrictInt = Field(gt=0)
+
+
 class DecisionOption(TypedModel):
     id: str
     kind: str
@@ -1743,6 +1795,9 @@ class DecisionOption(TypedModel):
     reason: str
     label: str
     estimated_duration_seconds: int = Field(ge=0)
+    water_source_evidence_id: StrictInt | None = Field(default=None, gt=0)
+    water_source_event_sequence: StrictInt | None = Field(default=None, gt=0)
+    water_route: list[WaterRouteLeg] = Field(default_factory=list)
 
     @field_validator("activity_code")
     @classmethod
@@ -1757,6 +1812,27 @@ class DecisionOption(TypedModel):
         if value not in {item.value for item in SettingName}:
             raise ValueError("option setting must use a declared setting name")
         return value
+
+    @model_validator(mode="after")
+    def water_travel_metadata_matches_kind(self):
+        is_water_travel = self.kind == "travel_to_water"
+        has_source_metadata = (self.water_source_evidence_id is not None
+                               and self.water_source_event_sequence is not None
+                               and bool(self.water_route))
+        if is_water_travel:
+            if (self.activity_code != ActivityName.TRAVEL_TO_WATER_SOURCE.value
+                    or self.target_location_id is None or not has_source_metadata
+                    or sum(leg.travel_seconds for leg in self.water_route)
+                    != self.estimated_duration_seconds):
+                raise ValueError("water travel requires its own source, route and travel activity")
+            if any(left.destination_location_id != right.origin_location_id
+                   for left, right in zip(self.water_route, self.water_route[1:])):
+                raise ValueError("water travel route legs must be contiguous")
+        elif (self.activity_code == ActivityName.TRAVEL_TO_WATER_SOURCE.value
+              or self.water_source_evidence_id is not None
+              or self.water_source_event_sequence is not None or self.water_route):
+            raise ValueError("water travel metadata is reserved for the typed travel option")
+        return self
 
 
 class StaffWorkDemandContext(TypedModel):
@@ -2045,6 +2121,42 @@ class StaffRoomTimeSharingRequestOption(TypedModel):
     estimated_duration_seconds: Literal[0] = 0
 
 
+class DecisionPhaseName(StrEnum):
+    JOINT = "joint"
+    INTENTION = "intention"
+    ACTION = "action"
+
+
+class DecisionEnvelope(TypedModel):
+    phase: DecisionPhaseName
+    active_intention: StrictStr | None = None
+    predecessor_boundary_sequence: StrictInt | None = Field(default=None, ge=1)
+    candidate_ids: list[StrictStr] = Field(min_length=1, max_length=255)
+
+    @field_validator("candidate_ids")
+    @classmethod
+    def unique_candidate_ids(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError("decision envelope candidates must be unique")
+        return value
+
+
+class IntentionChoiceOption(TypedModel):
+    id: StrictStr
+    kind: Literal["intention"]
+    intention_code: IntentionName
+    label: StrictStr
+    reason: StrictStr
+    feasible_action_ids: list[StrictStr] = Field(min_length=1, max_length=255)
+
+    @field_validator("feasible_action_ids")
+    @classmethod
+    def unique_feasible_actions(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError("an intention candidate cannot repeat a feasible action")
+        return value
+
+
 class StaffAccommodationRequestOption(TypedModel):
     id: str
     kind: Literal["staff_accommodation_request"]
@@ -2075,6 +2187,7 @@ class DecisionPacket(TypedModel):
     request_id: str
     contract_id: str
     contract_version: StrictInt
+    decision_envelope: DecisionEnvelope | None = None
     simulation_time: int = Field(ge=0)
     meal_slot_capacity: StrictInt = Field(ge=1, le=6)
     meal_preparation_seconds: StrictInt = Field(gt=0)
@@ -2108,7 +2221,7 @@ class DecisionPacket(TypedModel):
     room_visit_requests: list[RoomVisitPrompt] = Field(default_factory=list, max_length=255)
     room_visit_access: list[RoomVisitAccessPrompt] = Field(default_factory=list, max_length=255)
     party_meal_invitations: list[PartyMealInvitationContext] = Field(default_factory=list, max_length=255)
-    options: list[DecisionOption | PressureDeferralOption | MealSeatWaitOption | NoticeReadOption |
+    options: list[IntentionChoiceOption | DecisionOption | PressureDeferralOption | MealSeatWaitOption | NoticeReadOption |
                   NoticeDistributionOption | StaffNoticeCheckOption |
                   StaffWorkOption | StaffTaskOfferOption | RoomVisitResponseOption | RoomVisitAccessOption |
                   PartyMealProposalOption | PartyMealResponseOption | PartyMealCancellationOption |
@@ -2122,6 +2235,30 @@ class DecisionPacket(TypedModel):
     @model_validator(mode="after")
     def intention_activity_pairs_are_supported(self):
         expected_interruption = self.active_activity
+        envelope = self.decision_envelope
+        if envelope is not None:
+            option_ids = [option.id for option in self.options]
+            if envelope.candidate_ids != option_ids:
+                raise ValueError("decision envelope must name the exact frozen candidates")
+            if envelope.phase == DecisionPhaseName.INTENTION:
+                if envelope.active_intention is not None or not all(
+                        isinstance(option, IntentionChoiceOption) for option in self.options):
+                    raise ValueError("intention phase must contain only intention candidates")
+                if any(option.intention_code not in self.intention_definitions for option in self.options):
+                    raise ValueError("intention phase candidates require declared intention definitions")
+                return self
+            if envelope.phase == DecisionPhaseName.ACTION and any(
+                    isinstance(option, IntentionChoiceOption) for option in self.options):
+                raise ValueError("action phase cannot contain intention candidates")
+            if envelope.phase == DecisionPhaseName.ACTION:
+                if (envelope.active_intention is None
+                        or envelope.active_intention not in {item.value for item in self.intention_definitions}):
+                    raise ValueError("action phase requires a declared active intention")
+                return self
+            if envelope.phase == DecisionPhaseName.JOINT and self.contract_version >= 40:
+                raise ValueError("new decision packets must declare an intention or action phase")
+        elif self.contract_version >= 40:
+            raise ValueError("new decision packets require a versioned decision envelope")
         if expected_interruption is not None:
             definition = self.activity_definitions.get(expected_interruption.activity_code)
             interruptible = bool(definition and (
@@ -2154,6 +2291,17 @@ class DecisionPacket(TypedModel):
         if len(visit_request_ids) != len(self.room_visit_requests):
             raise ValueError("room visit prompt identifiers must be unique within one packet")
         for option in self.options:
+            if isinstance(option, IntentionChoiceOption):
+                continue
+            if isinstance(option, DecisionOption) and option.kind == "travel_to_water":
+                if (option.intention_code != IntentionName.GET_WATER
+                        or option.water_route[0].origin_location_id != self.person.location_id
+                        or option.water_route[-1].destination_location_id != option.target_location_id
+                        or option.target_location_id not in self.person.known_location_codes
+                        or self.person.needs.get(PressureName.THIRST.value, 0)
+                        < self.pressure_definitions[PressureName.THIRST].offers_at
+                        or option.interrupts_activity != expected_interruption):
+                    raise ValueError("water travel must match this owner's thirst, known destination, route and activity")
             if isinstance(option, PartyMealResponseOption):
                 invitation_contexts = {item.invitation_id: item for item in self.party_meal_invitations}
                 context = invitation_contexts.get(option.invitation_id)

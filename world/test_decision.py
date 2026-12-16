@@ -9,7 +9,7 @@ from asgiref.sync import async_to_sync
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
                          DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
-                         CONTRACT_VERSION, MIN_SUPPORTED_CONTRACT_VERSION,
+                         MIN_SUPPORTED_CONTRACT_VERSION,
                          PREVIOUS_CONTRACT_VERSION, INTENTION_DEFINITIONS, MEAL_SERVICE_WINDOWS,
                          ActivityName, ActivityStageName, ActivityStatusName, ActivityWaitReasonName,
                          MealWindowName, PRESSURE_DEFINITIONS,
@@ -31,7 +31,7 @@ def packet():
     return DecisionPacket(
         request_id="request-1",
         contract_id=CONTRACT_ID,
-        contract_version=CONTRACT_VERSION,
+        contract_version=PREVIOUS_CONTRACT_VERSION,
         simulation_time=64_800,
         terms=CODEX,
         person=PersonState(id="p1", name="Alex", role="guest", age=37, gender="male", conditions={"wet": True},
@@ -159,7 +159,7 @@ def httpx_transport(handler):
 
 
 class DecisionProviderTests(SimpleTestCase):
-    def _staff_room_release_packet(self, *, contract_version=CONTRACT_VERSION, grant_sequence=17):
+    def _staff_room_release_packet(self, *, contract_version=PREVIOUS_CONTRACT_VERSION, grant_sequence=17):
         raw = task_packet().model_dump(mode="json")
         raw["contract_version"] = contract_version
         raw["person"].update({

@@ -1,0 +1,255 @@
+from dataclasses import dataclass
+
+from django.test import SimpleTestCase
+
+from world.codex import DecisionOption, IntentionName
+from world.decision_composition import (
+    ActionAdapter,
+    ActionDefinition,
+    CandidateContext,
+    DomainCatalog,
+    IntentionDefinition,
+    LocationServiceDefinition,
+    NeedDefinition,
+    ThingDefinition,
+)
+from world.rules import DOMAIN_CATALOG
+
+
+@dataclass(frozen=True)
+class SyntheticOption:
+    id: str
+    action_code: str
+    intention_code: str
+
+
+class DomainCatalogCompositionTests(SimpleTestCase):
+    def test_all_typed_compatibility_families_survive_mixed_phase_composition(self):
+        catalog = DOMAIN_CATALOG
+        option_types = [payload_type for payload_type in catalog.adapters
+                        if payload_type is not DecisionOption]
+        payloads = [payload_type.model_construct(id=f"compatibility:{index}")
+                    for index, payload_type in enumerate(option_types)]
+        ordinary = DecisionOption.model_construct(
+            id="ordinary:eat", activity_code="eat", intention_code=IntentionName.OBTAIN_FOOD,
+        )
+        payloads.append(ordinary)
+
+        intent_phase = catalog.compose(payloads)
+
+        self.assertEqual(intent_phase.phase, "intention")
+        represented_ids = {action_id for candidate in intent_phase.intentions
+                           for action_id in candidate.action_ids}
+        self.assertEqual(represented_ids, {payload.id for payload in payloads})
+        for candidate in intent_phase.intentions:
+            with self.subTest(intention=candidate.code):
+                action_phase = catalog.compose(payloads, active_intention=candidate.code)
+                expected = {payload.id for payload in payloads
+                            if catalog.adapters[type(payload)].intention_code(payload, None)
+                            == candidate.code}
+                actual = {action.payload.id for action in action_phase.actions}
+                self.assertEqual(action_phase.phase, "action")
+                self.assertEqual(actual, expected)
+                self.assertEqual({type(action.payload) for action in action_phase.actions},
+                                 {type(payload) for payload in payloads
+                                  if payload.id in expected})
+
+    def test_registered_providers_derive_phases_without_legacy_candidates(self):
+        catalog = DomainCatalog()
+        catalog.register_need(NeedDefinition(
+            "thirst", ("get_water",), "needs.thirst", 0.6, "thirst_candidates",
+        ))
+        catalog.register_need(NeedDefinition(
+            "fatigue", ("get_sleep",), "needs.fatigue", 0.7, "fatigue_candidates",
+        ))
+        catalog.register_thing(ThingDefinition("water", "Typed water offering"))
+        catalog.register_thing(ThingDefinition("bed", "Permitted bed"))
+        catalog.register_intention(IntentionDefinition(
+            "get_water", "Get water", "Obtain water", ("thirst",),
+            ("travel",), "retain_until_satisfied",
+        ))
+        catalog.register_intention(IntentionDefinition(
+            "get_sleep", "Get sleep", "Recover fatigue", ("fatigue",),
+            ("sleep",), "retain_until_satisfied",
+        ))
+        catalog.register_service(LocationServiceDefinition(
+            "water_service", ("water",), ("travel",), "Location.activities", "water_offerings",
+        ))
+        catalog.register_service(LocationServiceDefinition(
+            "bed_service", ("bed",), ("sleep",), "Location.activities", "bed_offerings",
+        ))
+        catalog.register_action(ActionDefinition(
+            "travel", ("get_water",), "SyntheticOption", "water_eligible", "water_apply",
+            "water_complete", service_codes=("water_service",), option_provider_key="water_actions",
+        ))
+        catalog.register_action(ActionDefinition(
+            "sleep", ("get_sleep",), "SyntheticOption", "sleep_eligible", "sleep_apply",
+            "sleep_complete", service_codes=("bed_service",), option_provider_key="sleep_actions",
+        ))
+        context = CandidateContext(
+            run_id="run-1", owner_id="owner-1", simulation_time=100, base_revision=7,
+            owner_state={"needs": {"thirst": 0.8, "fatigue": 0.9}},
+        )
+        calls = []
+        catalog.register_handler("thirst_candidates", lambda item: (calls.append("thirst") or
+                                                                      ("get_water",)))
+        catalog.register_handler("fatigue_candidates", lambda item: (calls.append("fatigue") or
+                                                                       ("get_sleep",)))
+        catalog.register_handler("water_offerings", lambda item: ("source-a",))
+        catalog.register_handler("bed_offerings", lambda item: ("room-a",))
+        catalog.register_handler("water_actions", lambda item, offerings: (
+            SyntheticOption("travel-water", "travel", "get_water"),
+        ) if "source-a" in offerings and item.owner_id == "owner-1" else ())
+        catalog.register_handler("sleep_actions", lambda item, offerings: (
+            SyntheticOption("sleep-room", "sleep", "get_sleep"),
+        ) if "room-a" in offerings else ())
+        catalog.register_handler("water_eligible", lambda payload, item, offerings:
+                                 payload.id == "travel-water" and "source-a" in offerings)
+        catalog.register_handler("sleep_eligible", lambda payload, item, offerings:
+                                 payload.id == "sleep-room" and "room-a" in offerings)
+        applied = []
+        catalog.register_handler("water_apply", lambda payload, item: applied.append(payload.id))
+        catalog.register_handler("sleep_apply", lambda payload, item: None)
+        catalog.register_handler("water_complete", lambda payload, item: False)
+        catalog.register_handler("sleep_complete", lambda payload, item: False)
+        catalog.register_handler("retain_until_satisfied", lambda item: False)
+        catalog.validate(require_handlers=True)
+
+        intent_phase = catalog.derive(context, compatibility_options=())
+        self.assertEqual(intent_phase.phase, "intention")
+        self.assertEqual({item.code for item in intent_phase.intentions}, {"get_water", "get_sleep"})
+        self.assertEqual(set(calls), {"thirst", "fatigue"})
+
+        water_actions = catalog.derive(
+            context, compatibility_options=(), active_intention="get_water",
+        )
+        self.assertEqual(water_actions.phase, "action")
+        self.assertEqual([item.payload.id for item in water_actions.actions], ["travel-water"])
+        catalog.apply("travel", water_actions.actions[0].payload, context)
+        self.assertEqual(applied, ["travel-water"])
+
+    def test_registered_provider_requires_declared_need_intention(self):
+        catalog = DomainCatalog()
+        catalog.register_need(NeedDefinition(
+            "thirst", ("get_water",), "needs.thirst", 0.6, "thirst_candidates",
+        ))
+        catalog.register_intention(IntentionDefinition(
+            "get_water", "Get water", "Obtain water", ("thirst",), ("travel",), "retain",
+        ))
+        catalog.register_thing(ThingDefinition("water", "Typed water offering"))
+        catalog.register_service(LocationServiceDefinition(
+            "water_service", ("water",), ("travel",), "Location.activities", "water_offerings",
+        ))
+        catalog.register_action(ActionDefinition(
+            "travel", ("get_water",), "SyntheticOption", "eligible", "apply", "complete",
+            service_codes=("water_service",), option_provider_key="water_actions",
+        ))
+        catalog.register_handler("thirst_candidates", lambda context: ("unknown_intention",))
+        catalog.register_handler("water_offerings", lambda context: ("source-a",))
+        catalog.register_handler("water_actions", lambda context, offerings: (
+            SyntheticOption("travel", "travel", "get_water"),
+        ))
+        for key in ("eligible", "apply", "complete"):
+            catalog.register_handler(key, lambda *args: True)
+
+        context = CandidateContext("run", "owner", 0, 0, {"needs": {"thirst": 1.0}})
+        with self.assertRaisesRegex(ValueError, "undeclared intention"):
+            catalog.derive(context)
+
+    def test_registered_execution_mode_rejects_missing_callable_handler(self):
+        catalog = DomainCatalog()
+        catalog.register_intention(IntentionDefinition(
+            "get_water", "Get water", "Obtain water", (), ("drink",), "retain",
+        ))
+        catalog.register_action(ActionDefinition(
+            "drink", ("get_water",), "SyntheticOption", "water_available",
+            "water_action", "water_satisfied",
+        ))
+        catalog.register_handler("retain", lambda context: True)
+        catalog.register_handler("water_satisfied", lambda context: True)
+
+        with self.assertRaisesRegex(ValueError, "unregistered apply handler"):
+            catalog.validate(require_handlers=True)
+
+    def test_registered_extension_composes_goal_once_and_dispatches_selected_action(self):
+        catalog = DomainCatalog()
+        catalog.register_need(NeedDefinition("thirst", ("get_water",), "needs.thirst", 0.6))
+        catalog.register_thing(ThingDefinition("water", "A typed water offering."))
+        catalog.register_need(NeedDefinition("fatigue", ("get_sleep",), "needs.fatigue", 0.7))
+        catalog.register_thing(ThingDefinition("bed", "A permitted sleeping place."))
+        catalog.register_intention(IntentionDefinition(
+            "get_water", "Get water", "Obtain water", ("thirst",),
+            ("travel_to_source", "drink_here"), "retain_until_satisfied",
+        ))
+        catalog.register_intention(IntentionDefinition(
+            "get_sleep", "Get sleep", "Recover through sleep", ("fatigue",),
+            ("sleep_here",), "retain_until_satisfied",
+        ))
+        for action_code in ("travel_to_source", "drink_here"):
+            catalog.register_action(ActionDefinition(
+                action_code, ("get_water",), "SyntheticOption", "water_available",
+                "water_action", "water_satisfied", thing_codes=("water",),
+            ))
+        catalog.register_action(ActionDefinition(
+            "sleep_here", ("get_sleep",), "SyntheticOption", "bed_available",
+            "sleep_action", "sleep_satisfied", thing_codes=("bed",),
+        ))
+        catalog.register_adapter(ActionAdapter(
+            SyntheticOption, lambda item, _context: item.action_code,
+            lambda item, _context: item.intention_code,
+        ))
+        applied = []
+        catalog.register_handler("water_action", lambda payload, context: applied.append((payload.id, context)))
+        catalog.register_handler("sleep_action", lambda payload, context: None)
+        catalog.validate()
+
+        choices = [
+            SyntheticOption("travel-room-a", "travel_to_source", "get_water"),
+            SyntheticOption("drink-room-a", "drink_here", "get_water"),
+        ]
+        choices.append(SyntheticOption("sleep-room-a", "sleep_here", "get_sleep"))
+        first = catalog.compose(choices)
+        self.assertEqual(first.phase, "intention")
+        self.assertEqual({item.code for item in first.intentions}, {"get_water", "get_sleep"})
+
+        action_phase = catalog.compose(choices, active_intention="get_water")
+        self.assertEqual(action_phase.phase, "action")
+        self.assertEqual(action_phase.active_intention, "get_water")
+        self.assertEqual({item.payload.id for item in action_phase.actions},
+                         {"travel-room-a", "drink-room-a"})
+        catalog.apply("travel_to_source", choices[0], context="frozen-request")
+        self.assertEqual(applied, [("travel-room-a", "frozen-request")])
+
+    def test_intention_candidates_are_deduplicated_across_targets(self):
+        catalog = DomainCatalog()
+        catalog.register_intention(IntentionDefinition(
+            "get_water", "Get water", "Obtain water", (), ("travel",), "retain",
+        ))
+        catalog.register_intention(IntentionDefinition(
+            "get_food", "Get food", "Obtain food", (), ("eat",), "retain",
+        ))
+        catalog.register_action(ActionDefinition(
+            "travel", ("get_water",), "SyntheticOption", "water_available", "travel", "arrived",
+        ))
+        catalog.register_action(ActionDefinition(
+            "eat", ("get_food",), "SyntheticOption", "food_available", "eat", "fed",
+        ))
+        catalog.register_adapter(ActionAdapter(
+            SyntheticOption, lambda item, _context: item.action_code,
+            lambda item, _context: item.intention_code,
+        ))
+        catalog.register_handler("travel", lambda payload, context: None)
+        catalog.register_handler("eat", lambda payload, context: None)
+        catalog.register_need(NeedDefinition("thirst", ("get_water",), "needs.thirst", 0.6))
+        catalog.register_need(NeedDefinition("hunger", ("get_food",), "needs.hunger", 0.6))
+        catalog.validate()
+
+        result = catalog.compose([
+            SyntheticOption("water-a", "travel", "get_water"),
+            SyntheticOption("water-b", "travel", "get_water"),
+            SyntheticOption("food", "eat", "get_food"),
+        ])
+        self.assertEqual(result.phase, "intention")
+        self.assertEqual({item.code for item in result.intentions}, {"get_water", "get_food"})
+        self.assertEqual(next(item for item in result.intentions if item.code == "get_water").action_ids,
+                         ("water-a", "water-b"))
