@@ -90,9 +90,26 @@ class ReconstructedSimPyTests(SimpleTestCase):
                 self.assertEqual(attempt["from_location_code"], origin)
                 self.assertEqual(attempt["to_location_code"], destination)
                 self.assertEqual(result["simulation_time"], 112)
+                departure, = [event for event in result["events"]
+                              if event["kind"] == "person_departed"]
+                arrival, = [event for event in result["events"]
+                            if event["kind"] == "person_arrived"]
+                self.assertEqual((departure["time"], departure["from_location_code"],
+                                  departure["to_location_code"]), (100, origin, destination))
+                self.assertEqual((arrival["time"], arrival["location_id"]), (112, destination))
                 self.assertLess(result["events"].index(attempt), next(
                     index for index, event in enumerate(result["events"])
                     if event.get("kind") == "person_arrived"))
+
+    def test_engine_records_reachable_wait_activity_transition(self):
+        result = advance_to_next_boundary(shared_resource_snapshot())
+
+        transitions = [event for event in result["events"]
+                       if event["kind"] == ActivityEventName.STATE_CHANGED.value]
+        self.assertTrue(any(event["activity_id"] == 2
+                            and event["to_status"] == "waiting_resource"
+                            and event["to_wait_reason"] == "seating"
+                            for event in transitions))
 
     def test_kitchen_edge_does_not_trigger_the_public_restaurant_board(self):
         state = {
@@ -1062,7 +1079,8 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertIsNone(result["people"][1]["intention"])
         self.assertEqual(result["staff_tasks"][1]["status"], "available")
         self.assertEqual({event["kind"] for event in result["events"]}, {
-            "person_arrived", RoomVisitEventName.ARRIVED.value, "activity_completed",
+            "person_departed", "person_arrived", ActivityEventName.STATE_CHANGED.value,
+            RoomVisitEventName.ARRIVED.value, "activity_completed",
             "intention_completed", StaffWorkEventName.AVAILABLE.value,
         })
 
@@ -1123,7 +1141,8 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertEqual(result["activities"][0]["status"], "waiting_access")
         self.assertEqual(result["staff_tasks"][0]["status"], "claimed")
         self.assertEqual([event["kind"] for event in result["events"]], [
-            "person_arrived", RoomVisitEventName.ARRIVED.value,
+            "person_departed", "person_arrived", ActivityEventName.STATE_CHANGED.value,
+            ActivityEventName.STATE_CHANGED.value, RoomVisitEventName.ARRIVED.value,
         ])
 
     def test_deferred_work_reopens_only_its_person_at_the_declared_review_time(self):
@@ -1256,9 +1275,10 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertEqual(result["people"][0]["location_id"], "restaurant")
         self.assertEqual(result["activities"][0]["status"], "failed")
         self.assertEqual([event["kind"] for event in result["events"]], [
-            "person_arrived", "activity_failed",
+            "person_departed", "person_arrived", ActivityEventName.STATE_CHANGED.value,
+            "activity_failed",
         ])
-        self.assertEqual(result["events"][1]["time"], 305)
+        self.assertEqual(result["events"][-1]["time"], 305)
         self.assertGreater(result["people"][0]["needs"]["hunger"], 0.8)
 
     def test_interruption_while_waiting_for_resource_preserves_service_and_queue_order(self):
@@ -1906,7 +1926,9 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertEqual(activities[2]["wait_reason"], ActivityWaitReasonName.MEAL_PREPARATION.value)
         self.assertEqual(activities[2]["remaining_seconds"], 10)
         self.assertEqual(result["meal_requests"][-1]["activity_id"], "2")
-        self.assertEqual(result["events"][0]["kind"], "activity_completed")
+        completion, = [event for event in result["events"]
+                       if event["kind"] == ActivityEventName.COMPLETED.value]
+        self.assertEqual(completion["activity_id"], 1)
         self.assertEqual(before["simulation_time"], 0)
 
     def test_reconstructed_travel_moves_through_each_persisted_route_leg(self):
@@ -1969,7 +1991,8 @@ class ReconstructedSimPyTests(SimpleTestCase):
 
         self.assertEqual(result["simulation_time"], 10)
         self.assertEqual([event["kind"] for event in result["events"]],
-                         ["person_arrived", "activity_completed"])
+                         ["person_departed", "person_arrived",
+                          ActivityEventName.STATE_CHANGED.value, "activity_completed"])
 
     def test_all_people_reaching_the_same_pressure_threshold_are_recorded(self):
         state = {

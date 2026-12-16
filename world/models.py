@@ -43,6 +43,10 @@ class Run(models.Model):
     schedule = models.JSONField(default=default_run_schedule_data)
     observation_end_seconds = models.PositiveBigIntegerField(null=True, blank=True)
     observation_boundary_pending_at = models.PositiveBigIntegerField(null=True, blank=True)
+    history_contract_version = models.PositiveSmallIntegerField(null=True, blank=True)
+    history_coverage_from = models.PositiveBigIntegerField(null=True, blank=True)
+    history_coverage_through = models.PositiveBigIntegerField(null=True, blank=True)
+    history_coverage_through_sequence = models.PositiveIntegerField(null=True, blank=True)
     staff_room_offer_response_seconds = models.PositiveBigIntegerField(
         default=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
     )
@@ -88,6 +92,20 @@ class Run(models.Model):
                               scenario__in=["management_coverage_control",
                                             "management_coverage_experimental"])),
                 name="run_time_sharing_requires_staff_rooms",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(history_contract_version__isnull=True,
+                      history_coverage_from__isnull=True,
+                      history_coverage_through__isnull=True,
+                      history_coverage_through_sequence__isnull=True)
+                    | Q(history_contract_version=1,
+                        history_coverage_from__isnull=False,
+                        history_coverage_through__isnull=False,
+                        history_coverage_through_sequence__isnull=False,
+                        history_coverage_through__gte=F("history_coverage_from"))
+                ),
+                name="run_history_coverage_fields_consistent",
             ),
         ]
 
@@ -1140,6 +1158,9 @@ class Evidence(models.Model):
 
 class WorldEvent(models.Model):
     run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="events")
+    person = models.ForeignKey(Person, on_delete=models.CASCADE, null=True, blank=True,
+                               related_name="history_events")
+    activity_pk = models.PositiveIntegerField(null=True, blank=True)
     sequence = models.PositiveIntegerField()
     simulation_time = models.BigIntegerField()
     kind = models.CharField(max_length=80)
@@ -1151,7 +1172,11 @@ class WorldEvent(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["run", "sequence"], name="unique_run_event")]
-        indexes = [models.Index(fields=["run", "simulation_time", "sequence"])]
+        indexes = [
+            models.Index(fields=["run", "simulation_time", "sequence"]),
+            models.Index(fields=["run", "person", "simulation_time", "sequence"],
+                         name="event_person_time_seq_idx"),
+        ]
 
 
 class NoticeExposureCandidate(models.Model):

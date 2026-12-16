@@ -242,6 +242,16 @@ class ActivityEventName(StrEnum):
     COMPLETED = "activity_completed"
     INTERRUPTED = "activity_interrupted"
     FAILED = "activity_failed"
+    CANCELLED = "activity_cancelled"
+    STARTED = "activity_started"
+    RESUMED = "activity_resumed"
+    STATE_CHANGED = "activity_state_changed"
+
+
+class PersonHistoryEventName(StrEnum):
+    INITIALIZED = "person_state_initialized"
+    DEPARTED = "person_departed"
+    ARRIVED = "person_arrived"
 
 
 class DecisionEventName(StrEnum):

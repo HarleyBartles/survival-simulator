@@ -2438,10 +2438,22 @@ class PersonalActivityExperienceTests(TestCase):
 
 
 class StaffWorkOpportunityTests(TestCase):
+    @staticmethod
+    def _rewind_fixture_run(run, simulation_time):
+        # These focused fixtures start at an earlier synthetic clock than the
+        # persisted live-start baseline, so they cannot claim continuous history.
+        run.simulation_time = simulation_time
+        run.history_contract_version = None
+        run.history_coverage_from = None
+        run.history_coverage_through = None
+        run.history_coverage_through_sequence = None
+        run.save(update_fields=["simulation_time", "history_contract_version",
+                                "history_coverage_from", "history_coverage_through",
+                                "history_coverage_through_sequence"])
+
     def test_manager_category_offer_keeps_tasks_open_until_housekeeper_accepts(self):
         run = create_storm_hotel_run(person_count=20, seed=202612133, provider="scripted")
-        run.simulation_time = 13 * 3_600  # manager's paid break, housekeeper remains on shift
-        run.save(update_fields=["simulation_time"])
+        self._rewind_fixture_run(run, 13 * 3_600)  # manager's paid break, housekeeper remains on shift
         manager = run.people.get(code="staff-manager")
         housekeeper = run.people.get(code="staff-housekeeping")
         rooms = list(run.locations.filter(code__startswith="room-").order_by("code")[:2])
@@ -2502,8 +2514,7 @@ class StaffWorkOpportunityTests(TestCase):
 
     def _pending_category_offer(self, *, offer_lifetime=60, task_lifetime=3_600):
         run = create_storm_hotel_run(person_count=20, seed=202612134, provider="scripted")
-        run.simulation_time = 13 * 3_600
-        run.save(update_fields=["simulation_time"])
+        self._rewind_fixture_run(run, 13 * 3_600)
         Person.objects.filter(run=run).update(
             hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
         )
@@ -2677,8 +2688,7 @@ class StaffWorkOpportunityTests(TestCase):
 
     def test_stale_direct_category_claim_applies_conflict_without_immediate_identical_refreeze(self):
         run = create_storm_hotel_run(person_count=20, seed=202612135, provider="scripted")
-        run.simulation_time = 13 * 3_600
-        run.save(update_fields=["simulation_time"])
+        self._rewind_fixture_run(run, 13 * 3_600)
         housekeeper = run.people.get(code="staff-housekeeping")
         room = run.locations.filter(code__startswith="room-").order_by("code").first()
         housekeeper.known_location_codes = sorted(set(housekeeper.known_location_codes) | {room.code})
@@ -2710,8 +2720,7 @@ class StaffWorkOpportunityTests(TestCase):
 
     def test_same_boundary_category_claim_revalidates_shared_frozen_candidates(self):
         run = create_storm_hotel_run(person_count=20, seed=202612136, provider="scripted")
-        run.simulation_time = 13 * 3_600
-        run.save(update_fields=["simulation_time"])
+        self._rewind_fixture_run(run, 13 * 3_600)
         first_worker = run.people.get(code="staff-housekeeping")
         manager = first_worker.supervisor
         second_worker = Person.objects.create(
@@ -3206,6 +3215,11 @@ class StaffWorkOpportunityTests(TestCase):
         self.assertIsNone(visit.active_task_id)
         self.assertEqual(task.status, StaffTask.Status.PAUSED)
         self.assertEqual(activity.status, Activity.Status.INTERRUPTED)
+        interrupted, = run.events.filter(
+            activity_pk=activity.pk, kind=ActivityEventName.INTERRUPTED.value,
+        )
+        self.assertEqual(interrupted.person_id, housekeeper.pk)
+        self.assertEqual(interrupted.simulation_time, visit.deadline_at)
 
         boundary = run.boundaries.order_by("-sequence").first()
         self.assertEqual(list(boundary.decisions.values_list("person__code", flat=True)),
@@ -3234,6 +3248,12 @@ class StaffWorkOpportunityTests(TestCase):
                                                          deferred_until__gt=run.simulation_time).exists())
         self.assertTrue(run.events.filter(kind=RoomVisitEventName.SKIPPED.value,
                                           actors=[housekeeper.code]).exists())
+        cancelled, = run.events.filter(
+            activity_pk=activity.pk, kind=ActivityEventName.CANCELLED.value,
+        )
+        self.assertEqual(cancelled.person_id, housekeeper.pk)
+        self.assertEqual(cancelled.causal_event_sequence,
+                         run.events.get(kind=RoomVisitEventName.SKIPPED.value).sequence)
 
     def test_work_key_entry_records_occupancy_only_in_the_housekeepers_knowledge(self):
         (run, housekeeper, guest, task, activity, visit, boundary, decision,
@@ -3260,6 +3280,10 @@ class StaffWorkOpportunityTests(TestCase):
         self.assertEqual(task.status, StaffTask.Status.AVAILABLE)
         self.assertIsNone(task.owner_id)
         self.assertEqual(activity.status, Activity.Status.CANCELLED)
+        cancelled, = run.events.filter(
+            activity_pk=activity.pk, kind=ActivityEventName.CANCELLED.value,
+        )
+        self.assertEqual(cancelled.person_id, housekeeper.pk)
         retry = run.boundaries.order_by("-sequence").first().decisions.get(person=housekeeper)
         retry_packet = DecisionPacket.model_validate(retry.packet)
         self.assertTrue(any(item.subject_id == task.target.code and item.value == "occupied"
@@ -3286,6 +3310,12 @@ class StaffWorkOpportunityTests(TestCase):
         self.assertEqual(activity.status, Activity.Status.RUNNING)
         self.assertEqual(activity.stage, ActivityStageName.SERVICE.value)
         self.assertGreater(activity.due_at, run.simulation_time)
+        resumed, = run.events.filter(
+            activity_pk=activity.pk, kind=ActivityEventName.RESUMED.value,
+        )
+        self.assertEqual(resumed.person_id, activity.person_id)
+        self.assertEqual(resumed.payload["from_status"], Activity.Status.INTERRUPTED)
+        self.assertEqual(resumed.payload["to_status"], Activity.Status.RUNNING)
         self.assertFalse(Evidence.objects.filter(owner=activity.person, subject_code=task.target.code,
                                                  predicate="occupancy").exists())
 
@@ -3338,6 +3368,10 @@ class StaffWorkOpportunityTests(TestCase):
         activity.refresh_from_db()
         self.assertEqual(visit.status, RoomVisitRequest.Status.RESOLVED)
         self.assertEqual(visit.active_task_id, None)
+        resumed, = run.events.filter(
+            activity_pk=activity.pk, kind=ActivityEventName.RESUMED.value,
+        )
+        self.assertEqual(resumed.person_id, housekeeper.pk)
         self.assertEqual(activity.status, Activity.Status.RUNNING)
         self.assertEqual(activity.stage, ActivityStageName.SERVICE.value)
         started_at = run.simulation_time

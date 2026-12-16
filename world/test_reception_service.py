@@ -5,7 +5,7 @@ from django.db.models import Max
 from django.test import SimpleTestCase, TestCase
 from pydantic import ValidationError
 
-from world.codex import (ActivityKindName, ActivityStageName, PersonState,
+from world.codex import (ActivityEventName, ActivityKindName, ActivityStageName, PersonState,
                          ReceptionServiceWaitActionName, ReceptionWaitPolicy,
                          ReceptionServiceEventName, RoomVisitPrompt,
                          StaffRoomOfferActionName,
@@ -1177,6 +1177,12 @@ class ReceptionServiceJourneyTests(TestCase):
         activity.refresh_from_db()
         second_request.refresh_from_db()
         self.assertEqual(activity.status, Activity.Status.CANCELLED)
+        cancellation, = run.events.filter(
+            activity_pk=activity.pk, kind=ActivityEventName.CANCELLED.value,
+        )
+        self.assertEqual(cancellation.person_id, receptionist.pk)
+        self.assertEqual(cancellation.causal_event_sequence, timeout.sequence)
+        self.assertEqual(cancellation.payload["reason_code"], "reception_service_deadline")
         self.assertIsNone(activity.open_token)
         self.assertEqual(task.status, StaffTask.Status.EXPIRED)
         self.assertIsNone(task.owner_id)
@@ -1377,7 +1383,7 @@ class ReceptionServiceJourneyTests(TestCase):
             status=ReceptionServiceRequest.Status.IN_SERVICE, service_task=task,
             service_started_at=start, causal_event=trigger,
         )
-        Activity.objects.create(
+        service_activity = Activity.objects.create(
             run=run, person=receptionist, kind=ActivityKindName.STAFF_WORK.value,
             activity_code=StaffWorkName.RECEPTION_SERVICE.value,
             staff_task=task, status=Activity.Status.RUNNING,
@@ -1407,6 +1413,10 @@ class ReceptionServiceJourneyTests(TestCase):
             payload__request_id=request.code,
         )
         self.assertEqual(cancellation.payload['reason'], 'requester_not_present_at_delivery')
+        service_activity_event, = run.events.filter(
+            activity_pk=service_activity.pk, kind=ActivityEventName.COMPLETED.value,
+        )
+        self.assertEqual(service_activity_event.person_id, receptionist.pk)
 
     def test_staff_reception_offer_is_private_and_acceptance_creates_run_long_room_grant(self):
         start = 8 * 3_600
