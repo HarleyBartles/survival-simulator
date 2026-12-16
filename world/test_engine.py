@@ -2054,6 +2054,86 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertEqual(location, {"state": "at_location", "value": "lounge"})
         self.assertEqual(activity, {"state": "none", "value": None})
 
+    def test_physical_candidate_capture_uses_event_time_and_excludes_in_transit_people(self):
+        state = {
+            "simulation_time": 0,
+            "people": [
+                {"id": "arriver", "location_id": "room", "needs": {
+                    "hunger": 0.1, "thirst": 0.1, "fatigue": 0.1, "recreation": 0.1}},
+                {"id": "present", "location_id": "lounge", "needs": {
+                    "hunger": 0.1, "thirst": 0.1, "fatigue": 0.1, "recreation": 0.1}},
+                {"id": "traveler", "location_id": "lounge", "needs": {
+                    "hunger": 0.1, "thirst": 0.1, "fatigue": 0.1, "recreation": 0.1}},
+            ],
+            "locations": [
+                {"id": "room", "activities": [], "capacities": {}},
+                {"id": "lounge", "activities": ["watch_tv"], "capacities": {"watch_tv": 4}},
+            ],
+            "connections": [],
+            "activities": [
+                {"id": 1, "person_id": "arriver", "activity_code": "watch_tv",
+                 "target_location_id": "lounge", "route": [{"from": "room", "to": "lounge",
+                 "seconds": 10}], "route_index": 0, "departure_recorded_route_index": None,
+                 "stage": "travel", "status": "running", "remaining_seconds": 10,
+                 "duration_seconds": 600, "created_sequence": 1},
+                {"id": 2, "person_id": "traveler", "activity_code": "watch_tv",
+                 "target_location_id": "room", "route": [{"from": "lounge", "to": "room",
+                 "seconds": 10}], "route_index": 0, "departure_recorded_route_index": None,
+                 "stage": "travel", "status": "running", "remaining_seconds": 10,
+                 "duration_seconds": 600, "created_sequence": 2},
+            ],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        arrival_index, arrival = next((index, event) for index, event in enumerate(result["events"])
+                                       if event["kind"] == "person_arrived"
+                                       and event["person_id"] == "arriver")
+        recipient_entry, = [entry for entry in result.get(
+            "_physical_exposure_recipients_by_event_index", [])
+            if entry["event_index"] == arrival_index]
+        self.assertEqual(arrival["location_id"], "lounge")
+        self.assertEqual(recipient_entry["recipient_codes"], ["present"])
+
+    def test_equal_time_arrivals_capture_prior_callback_only(self):
+        state = {
+            "simulation_time": 0,
+            "people": [
+                {"id": "first", "location_id": "room-a", "needs": {
+                    "hunger": 0.1, "thirst": 0.1, "fatigue": 0.1, "recreation": 0.1}},
+                {"id": "second", "location_id": "room-b", "needs": {
+                    "hunger": 0.1, "thirst": 0.1, "fatigue": 0.1, "recreation": 0.1}},
+            ],
+            "locations": [
+                {"id": "room-a", "activities": [], "capacities": {}},
+                {"id": "room-b", "activities": [], "capacities": {}},
+                {"id": "lounge", "activities": ["watch_tv"], "capacities": {"watch_tv": 4}},
+            ],
+            "connections": [],
+            "activities": [
+                {"id": 1, "person_id": "first", "activity_code": "watch_tv",
+                 "target_location_id": "lounge", "route": [{"from": "room-a", "to": "lounge",
+                 "seconds": 10}], "route_index": 0, "departure_recorded_route_index": None,
+                 "stage": "travel", "status": "running", "remaining_seconds": 10,
+                 "duration_seconds": 600, "created_sequence": 1},
+                {"id": 2, "person_id": "second", "activity_code": "watch_tv",
+                 "target_location_id": "lounge", "route": [{"from": "room-b", "to": "lounge",
+                 "seconds": 10}], "route_index": 0, "departure_recorded_route_index": None,
+                 "stage": "travel", "status": "running", "remaining_seconds": 10,
+                 "duration_seconds": 600, "created_sequence": 2},
+            ],
+        }
+
+        result = advance_to_next_boundary(state)
+        arrivals = [(index, event) for index, event in enumerate(result["events"])
+                    if event["kind"] == "person_arrived"]
+        captured = {entry["event_index"]: entry["recipient_codes"] for entry in result.get(
+            "_physical_exposure_recipients_by_event_index", [])}
+
+        self.assertEqual([event["person_id"] for _, event in arrivals], ["first", "second"])
+        self.assertEqual(captured[arrivals[0][0]], [])
+        self.assertEqual(captured[arrivals[1][0]], ["first"])
+
     def test_same_time_events_keep_simpy_queue_order(self):
         state = {
             "simulation_time": 0,

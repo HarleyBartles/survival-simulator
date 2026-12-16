@@ -197,6 +197,17 @@ def advance_to_next_boundary(snapshot):
     meal_requests = {str(item["activity_id"]): item for item in state.get("meal_requests", [])}
     meal_preparations = state.setdefault("meal_preparations", [])
     state["events"] = []
+    state["_physical_exposure_recipients_by_event_index"] = []
+
+    def person_is_in_flight(person_id):
+        return any(
+            activity.get("person_id") == person_id
+            and activity.get("status") in (ActivityStatusName.RUNNING.value,
+                                            ActivityStatusName.WAITING_RESOURCE.value)
+            and activity.get("stage") == ActivityStageName.TRAVEL.value
+            and activity.get("route_index", 0) < len(activity.get("route", []))
+            for activity in state.get("activities", [])
+        )
 
     def record_activity_change(activity, *, status=None, stage=None, wait_reason=None):
         old_status = activity.get("status")
@@ -266,6 +277,17 @@ def advance_to_next_boundary(snapshot):
             "person_id": person["id"],
             "activity_id": activity.get("id"),
             "location_id": destination,
+        })
+        event_index = len(state["events"]) - 1
+        recipient_codes = sorted(
+            other["id"] for other in people.values()
+            if other["id"] != person["id"]
+            and other.get("location_id") == destination
+            and not person_is_in_flight(other["id"])
+        )
+        state["_physical_exposure_recipients_by_event_index"].append({
+            "event_index": event_index,
+            "recipient_codes": recipient_codes,
         })
 
     def inject_scenario_event(event_spec):
