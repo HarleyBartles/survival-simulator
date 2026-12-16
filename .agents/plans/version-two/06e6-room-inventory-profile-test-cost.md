@@ -1,6 +1,6 @@
 # JIT: Reduce the room-seed/profile-isolation test cost
 
-**Base:** `main@bbbea4dec1d023be29ec9d732e43da875d91867e`.
+**Base:** `main@958ebfe5d3f60ae8b817fcf5ec6cb30058b66ae2`.
 
 ## Goal
 
