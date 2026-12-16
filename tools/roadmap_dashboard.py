@@ -32,7 +32,9 @@ SLICE_HEADERS = ("slice id", "stage", "sub-slice", "slice status", "current goal
 SLICE_STATUSES = {"todo", "active", "blocked", "handed off", "merged"}
 GOAL_STATUSES = {"unassigned", "assigned", "active", "blocked", "complete", "idle"}
 MANAGER_QUEUE_HEADERS = ("id", "status", "work item", "why it matters",
-                         "next action / clears when", "verified at (utc)")
+                         "next action", "clears when", "verified at (utc)")
+LEGACY_MANAGER_QUEUE_HEADERS = ("id", "status", "work item", "why it matters",
+                                "next action / clears when", "verified at (utc)")
 MANAGER_QUEUE_STATUSES = {"active", "queued", "blocked", "done"}
 
 
@@ -185,19 +187,33 @@ def manager_queue(directory):
             continue
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
         lowered = tuple(cell.casefold() for cell in cells)
-        if lowered == MANAGER_QUEUE_HEADERS:
+        if lowered in (MANAGER_QUEUE_HEADERS, LEGACY_MANAGER_QUEUE_HEADERS):
             seen_headers = True
             continue
         if all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
             continue
-        if len(cells) != len(MANAGER_QUEUE_HEADERS):
-            errors.append(f"line {line_number}: expected 6 cells, found {len(cells)}")
+        if len(cells) == len(MANAGER_QUEUE_HEADERS):
+            row = dict(zip(MANAGER_QUEUE_HEADERS, cells))
+        elif len(cells) == len(LEGACY_MANAGER_QUEUE_HEADERS):
+            legacy = dict(zip(LEGACY_MANAGER_QUEUE_HEADERS, cells))
+            row = {
+                "id": legacy["id"],
+                "status": legacy["status"],
+                "work item": legacy["work item"],
+                "why it matters": legacy["why it matters"],
+                "next action": legacy["next action / clears when"],
+                "clears when": "Not separately recorded in this legacy row.",
+                "verified at (utc)": legacy["verified at (utc)"],
+            }
+        else:
+            errors.append(
+                f"line {line_number}: expected 7 cells (or legacy 6), found {len(cells)}"
+            )
             continue
-        row = dict(zip(MANAGER_QUEUE_HEADERS, cells))
         row["status"] = row["status"].casefold()
         missing = [field for field in (
             "id", "status", "work item", "why it matters",
-            "next action / clears when", "verified at (utc)",
+            "next action", "clears when", "verified at (utc)",
         ) if not row[field]]
         if missing:
             errors.append(f"line {line_number}: missing {', '.join(missing)}")
@@ -239,7 +255,8 @@ def manager_queue_card(rows, source, errors):
                     f'<strong>{escape(row["work item"])}</strong>{badge(row["status"])}</div>'
                     '<details><summary>Why and next step</summary>'
                     f'<p>{escape(row["why it matters"])}</p>'
-                    f'<p><strong>Next:</strong> {escape(row["next action / clears when"])}</p>'
+                    f'<p><strong>Next:</strong> {escape(row["next action"])}</p>'
+                    f'<p><strong>Clears when:</strong> {escape(row["clears when"])}</p>'
                     '</details></li>'
                 )
             items = '<ul class="manager-task-list">' + "".join(task_items) + '</ul>'
