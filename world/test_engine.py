@@ -762,19 +762,19 @@ class ReconstructedSimPyTests(SimpleTestCase):
                         "needs": {"hunger": 0.8, "thirst": 0, "fatigue": 0,
                                   "recreation": 0, "danger": 0}}],
             "locations": [{"id": "lobby", "activities": [], "capacities": {}},
-                          {"id": "corridor-f0", "activities": [], "capacities": {}},
-                          {"id": "restaurant", "activities": ["eat"], "capacities": {"eat": 1}}],
+                          {"id": "corridor-f0", "activities": [], "capacities": {},
+                           "map_geometry": {"x": 0, "y": 0, "width": 10, "height": 10}},
+                          {"id": "restaurant", "activities": ["eat"], "capacities": {"eat": 1},
+                           "map_geometry": {"x": 10, "y": 0, "width": 10, "height": 10}}],
             "connections": [
                 {"origin": "lobby", "destination": "corridor-f0", "travel_seconds": 5,
                  "is_locked": False},
                 {"origin": "corridor-f0", "destination": "lobby", "travel_seconds": 5,
                  "is_locked": False},
                 {"origin": "corridor-f0", "destination": "restaurant", "travel_seconds": 10,
-                 "is_locked": True, "lock_source_sequence": 2,
-                 "lock_source_event_key": "scenario:restaurant-entrance:secured:0"},
+                 "door": {"axis": "vertical", "x": 10, "y": 5}, "is_locked": False},
                 {"origin": "restaurant", "destination": "corridor-f0", "travel_seconds": 10,
-                 "is_locked": True, "lock_source_sequence": 2,
-                 "lock_source_event_key": "scenario:restaurant-entrance:secured:0"},
+                 "door": {"axis": "vertical", "x": 10, "y": 5}, "is_locked": False},
             ],
             "activities": [{"id": 7, "person_id": "guest-1", "activity_code": "eat",
                             "target_location_id": "restaurant",
@@ -823,18 +823,22 @@ class ReconstructedSimPyTests(SimpleTestCase):
                         "needs": {"hunger": 0.8, "thirst": 0, "fatigue": 0,
                                   "recreation": 0, "danger": 0}}],
             "locations": [{"id": "lobby", "activities": [], "capacities": {}},
-                          {"id": "corridor-f0", "activities": [], "capacities": {}},
-                          {"id": "restaurant", "activities": ["eat"], "capacities": {"eat": 1}}],
+                          {"id": "corridor-f0", "activities": [], "capacities": {},
+                           "map_geometry": {"x": 0, "y": 0, "width": 10, "height": 10}},
+                          {"id": "restaurant", "activities": ["eat"], "capacities": {"eat": 1},
+                           "map_geometry": {"x": 10, "y": 0, "width": 10, "height": 10}}],
             "connections": [
                 {"origin": "lobby", "destination": "corridor-f0", "travel_seconds": 5,
                  "is_locked": False},
                 {"origin": "corridor-f0", "destination": "lobby", "travel_seconds": 5,
                  "is_locked": False},
                 {"origin": "corridor-f0", "destination": "restaurant", "travel_seconds": 10,
-                 "is_locked": True, "lock_source_sequence": 2,
+                 "door": {"axis": "vertical", "x": 10, "y": 5}, "is_locked": True,
+                 "lock_source_sequence": 2,
                  "lock_source_event_key": "scenario:restaurant-entrance:secured:0"},
                 {"origin": "restaurant", "destination": "corridor-f0", "travel_seconds": 10,
-                 "is_locked": True, "lock_source_sequence": 2,
+                 "door": {"axis": "vertical", "x": 10, "y": 5}, "is_locked": True,
+                 "lock_source_sequence": 2,
                  "lock_source_event_key": "scenario:restaurant-entrance:secured:0"},
             ],
             "activities": [{"id": 8, "person_id": "guest-1", "activity_code": "eat",
@@ -866,6 +870,47 @@ class ReconstructedSimPyTests(SimpleTestCase):
                     if {edge["origin"], edge["destination"]} == {"corridor-f0", "restaurant"}]
         self.assertEqual(len(entrance), 2)
         self.assertTrue(all(not edge["is_locked"] for edge in entrance))
+
+    def test_restaurant_entrance_transition_rejects_wrong_prior_state_and_static_geometry(self):
+        expected_door = {"axis": "vertical", "x": 10, "y": 5}
+
+        def transition_state(*, initially_locked, reverse_door):
+            return {
+                "simulation_time": 4,
+                "people": [{"id": "guest-1", "role": "guest", "location_id": "corridor-f0",
+                            "needs": {"hunger": 0, "thirst": 0, "fatigue": 0,
+                                      "recreation": 0, "danger": 0}}],
+                "locations": [
+                    {"id": "corridor-f0", "activities": [], "capacities": {},
+                     "map_geometry": {"x": 0, "y": 0, "width": 10, "height": 10}},
+                    {"id": "restaurant", "activities": ["eat"], "capacities": {"eat": 1},
+                     "map_geometry": {"x": 10, "y": 0, "width": 10, "height": 10}},
+                ],
+                "connections": [
+                    {"origin": "corridor-f0", "destination": "restaurant", "travel_seconds": 10,
+                     "door": expected_door, "is_locked": initially_locked},
+                    {"origin": "restaurant", "destination": "corridor-f0", "travel_seconds": 10,
+                     "door": reverse_door, "is_locked": initially_locked},
+                ],
+                "activities": [],
+                "scenario_events": [{
+                    "time": 5, "kind": ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
+                    "event_key": "scenario:restaurant-entrance:secured:5",
+                    "door_id": "restaurant-entrance:corridor-f0:restaurant",
+                    "origin_code": "corridor-f0", "destination_code": "restaurant",
+                }],
+            }
+
+        invalid_cases = (
+            ("already locked", transition_state(initially_locked=True, reverse_door=expected_door)),
+            ("mismatched reciprocal geometry",
+             transition_state(initially_locked=False,
+                              reverse_door={"axis": "vertical", "x": 11, "y": 5})),
+        )
+        for label, state in invalid_cases:
+            with self.subTest(label=label):
+                with self.assertRaises(ValueError):
+                    advance_to_next_boundary(state)
 
     def test_current_time_scenario_event_keeps_same_time_task_publication_boundary_work(self):
         task = {"id": "notice-1", "template_code": StaffWorkName.GUEST_NOTICE_POSTING.value,

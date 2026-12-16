@@ -84,7 +84,7 @@ from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, Evidence
                              NoticeInterpretationBelief, NoticeInterpretationProjection,
                              NoticeObservation, NoticeObservationProjection,
                              RoomVisitExperienceOutcome)
-from world.map_layout import marker_grid_for
+from world.map_layout import doorway_between, marker_grid_for
 from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, DecisionRequest, Evidence,
                           MealCookSlot, MealPreparation, MealRequest,
                           NoticeExposureCandidate, NoticeBoardPost, PhysicalExposureCandidate,
@@ -2546,7 +2546,8 @@ def _snapshot(run):
                     "needs": {pressure: float(getattr(person, field))
                               for field, pressure in NEED_MODEL_FIELDS.items()},
                     "pressure_deferrals": person.pressure_deferrals} for person in people],
-        "locations": [_location_state(location) for location in run.locations.order_by("id")],
+        "locations": [_location_state(location) | {"map_geometry": location.map_geometry}
+                      for location in run.locations.order_by("id")],
         "restaurant_tables": [{"code": item.code, "seat_capacity": item.seat_capacity}
                               for item in run.restaurant_tables.order_by("seat_capacity", "code")],
         "restaurant_table_claims": [{"table_code": item.table.code,
@@ -2555,7 +2556,8 @@ def _snapshot(run):
                                          released_at__isnull=True,
                                      ).select_related("table").order_by("table__code")],
         "connections": [{"origin": edge.origin.code, "destination": edge.destination.code,
-                         "travel_seconds": edge.travel_seconds, "is_locked": edge.is_locked,
+                         "travel_seconds": edge.travel_seconds, "door": edge.door,
+                         "is_locked": edge.is_locked,
                          "lock_source_sequence": _latest_restaurant_entrance_lock_sequence(run)
                          if edge.is_locked and {edge.origin.code, edge.destination.code}
                          == {"corridor-f0", "restaurant"} else None,
@@ -7075,17 +7077,57 @@ def advance_run(run, domain_catalog=None):
         connections_by_direction = {
             (edge.origin.code, edge.destination.code): edge for edge in connection_rows
         }
+        expected_entrance_door = "restaurant-entrance:corridor-f0:restaurant"
+        entrance_state = {
+            direction: edge.is_locked
+            for direction, edge in connections_by_direction.items()
+            if set(direction) == {"corridor-f0", "restaurant"}
+        }
+        for source in sorted(
+                (row for row in event_rows if row.kind in (
+                    ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
+                    ScenarioEventName.RESTAURANT_ENTRANCE_REOPENED.value,
+                )), key=lambda row: (row.simulation_time, row.sequence)):
+            forward = connections_by_direction.get(("corridor-f0", "restaurant"))
+            reverse = connections_by_direction.get(("restaurant", "corridor-f0"))
+            try:
+                expected_door_geometry = doorway_between(
+                    locations_by_code["corridor-f0"].map_geometry,
+                    locations_by_code["restaurant"].map_geometry,
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                raise DecisionError(
+                    "invalid_restaurant_entrance_geometry",
+                    "The secured entrance must have matching static doorway geometry",
+                ) from exc
+            target_locked = source.kind == ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value
+            expected_prior_locked = not target_locked
+            if (forward is None or reverse is None
+                    or source.payload.get("door_id") != expected_entrance_door
+                    or forward.door != expected_door_geometry
+                    or reverse.door != expected_door_geometry
+                    or forward.door != reverse.door
+                    or entrance_state.get(("corridor-f0", "restaurant")) != expected_prior_locked
+                    or entrance_state.get(("restaurant", "corridor-f0")) != expected_prior_locked):
+                raise DecisionError(
+                    "invalid_restaurant_entrance_transition",
+                    "The entrance transition must match its static door and expected prior state",
+                )
+            entrance_state[("corridor-f0", "restaurant")] = target_locked
+            entrance_state[("restaurant", "corridor-f0")] = target_locked
         for item in result.get("connections", []):
             if {item["origin"], item["destination"]} != {"corridor-f0", "restaurant"}:
                 continue
             edge = connections_by_direction.get((item["origin"], item["destination"]))
             reciprocal = connections_by_direction.get((item["destination"], item["origin"]))
-            if edge is None or reciprocal is None or bool(item.get("is_locked")) != bool(
+            if (edge is None or reciprocal is None or bool(item.get("is_locked")) != bool(
                     next((row.get("is_locked") for row in result.get("connections", [])
                           if row.get("origin") == item["destination"]
-                          and row.get("destination") == item["origin"]), False)):
+                          and row.get("destination") == item["origin"]), False))
+                    or bool(item.get("is_locked")) != entrance_state.get(
+                        (item["origin"], item["destination"]))):
                 raise DecisionError("invalid_restaurant_entrance_state",
-                                    "Both directed doorway connections must share one lock state")
+                                    "The persisted doorway pair must match its validated source transitions")
             edge.is_locked = bool(item.get("is_locked"))
             reciprocal.is_locked = bool(item.get("is_locked"))
         Connection.objects.bulk_update(connection_rows, ["is_locked"])

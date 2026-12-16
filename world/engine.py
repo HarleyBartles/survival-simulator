@@ -23,6 +23,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          STAFF_WORK_DEFINITIONS, MEAL_SERVICE_WINDOWS, staff_duty_context,
                          StaffDutyStateName, meal_seat_wait_seconds)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
+from world.map_layout import doorway_between
 from world.room_use import personal_room_use_allowed
 from world.restaurant_seating import RestaurantTableAllocator, meal_occurrence_opening_at
 from world.scenario_contract import SECONDS_PER_DAY
@@ -307,7 +308,22 @@ def advance_to_next_boundary(snapshot, *, intention_completion_handler=None):
                     connections_by_direction.get((destination, origin))]
             if any(edge is None for edge in pair):
                 raise ValueError("Restaurant entrance state requires exactly two reciprocal connections")
+            door_id = event_spec.get("door_id", payload.get("door_id"))
+            if door_id != "restaurant-entrance:corridor-f0:restaurant" or {
+                    origin, destination} != {"corridor-f0", "restaurant"}:
+                raise ValueError("Restaurant entrance state requires its canonical doorway identity")
+            try:
+                expected_door = doorway_between(
+                    locations[origin]["map_geometry"], locations[destination]["map_geometry"],
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("Restaurant entrance state requires matching static door geometry") from exc
+            if any(edge.get("door") != expected_door for edge in pair):
+                raise ValueError("Restaurant entrance state requires matching static door geometry")
             locked = event_spec["kind"] == ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value
+            expected_prior_state = not locked
+            if any(bool(edge.get("is_locked")) != expected_prior_state for edge in pair):
+                raise ValueError("Restaurant entrance transition does not match its expected prior state")
             event_key = event_spec.get("event_key", payload.get("event_key"))
             for edge in pair:
                 edge["is_locked"] = locked

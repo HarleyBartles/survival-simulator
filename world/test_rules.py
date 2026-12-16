@@ -196,20 +196,12 @@ class MealWindowEligibilityTests(SimpleTestCase):
                             and option.target_location_id == "restaurant" for option in options))
 
     def test_public_restaurant_sign_can_be_read_by_staff_at_the_entrance(self):
-        staff_data = guest().model_dump()
-        staff_data.update({
-            "role": "staff",
-            "party_code": None,
-            "staff_profile": {
-                "job_code": "cook", "title": "Cook", "department": "kitchen",
-                "reports_to": {"id": "head-chef", "name": "Chef", "job_code": "head_chef"},
-                "schedule_code": "day_cook_early", "shift_code": "day",
-                "duty_state": "on_shift", "remaining_shift_seconds": 3_600,
-            },
+        person = StaffBreakOptionEligibilityTests()._cook(
+            StaffDutyStateName.ON_SHIFT,
+        ).model_copy(update={
             "location_id": "corridor-f0",
             "known_location_codes": ["corridor-f0", "restaurant"],
         })
-        person = PersonState.model_validate(staff_data)
         locations = [
             {"id": "corridor-f0", "name": "Ground floor corridor", "activities": [],
              "access_roles": ["guest", "staff"], "setting": "quiet_public"},

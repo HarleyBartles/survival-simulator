@@ -2021,6 +2021,65 @@ class LockedDoorPersistenceTests(TestCase):
         self.assertEqual(run.simulation_time, boundary - 5)
         self.assertEqual(activity.status, Activity.Status.RUNNING)
 
+    def test_entrance_transition_revalidates_prior_state_and_geometry_atomically(self):
+        boundary = INJECTED_RESTAURANT_ENTRANCE_SECURED_AT
+        original_advance = advance_to_next_boundary
+        for corruption in ("prior_state", "door_geometry"):
+            with self.subTest(corruption=corruption):
+                run = create_storm_hotel_run(
+                    person_count=12, seed=20261220, provider="scripted",
+                    scenario=INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO,
+                )
+                run.simulation_time = boundary - 5
+                run.status = Run.Status.RUNNING
+                run.save(update_fields=["simulation_time", "status"])
+                before_event_count = run.events.count()
+                approach = run.locations.get(code="corridor-f0")
+                restaurant = run.locations.get(code="restaurant")
+
+                def change_persisted_input_after_engine(snapshot):
+                    result = original_advance(snapshot)
+                    entrance = list(Connection.objects.filter(
+                        run=run,
+                        origin__code__in=(approach.code, restaurant.code),
+                        destination__code__in=(approach.code, restaurant.code),
+                    ).select_related("origin", "destination"))
+                    if corruption == "prior_state":
+                        for edge in entrance:
+                            edge.is_locked = True
+                            edge.save(update_fields=["is_locked"])
+                    else:
+                        for edge in entrance:
+                            edge.door = {"axis": "vertical", "x": 1, "y": 1}
+                            edge.save(update_fields=["door"])
+                    return result
+
+                with patch("world.services.advance_to_next_boundary",
+                           side_effect=change_persisted_input_after_engine):
+                    with self.assertRaises(DecisionError) as raised:
+                        with transaction.atomic():
+                            advance_run(run)
+
+                self.assertEqual(raised.exception.code, "invalid_restaurant_entrance_transition")
+                run.refresh_from_db()
+                self.assertEqual(run.simulation_time, boundary - 5)
+                self.assertEqual(run.events.count(), before_event_count)
+                self.assertTrue(all(not edge.is_locked for edge in Connection.objects.filter(
+                    run=run, origin__code__in=(approach.code, restaurant.code),
+                    destination__code__in=(approach.code, restaurant.code),
+                )))
+                self.assertFalse(run.events.filter(kind__in=(
+                    ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
+                    NoticeEventName.RESTAURANT_ENTRANCE_SIGN_POSTED.value,
+                ), simulation_time=boundary).exists())
+                if corruption == "door_geometry":
+                    door_rows = Connection.objects.filter(
+                        run=run, origin__code__in=(approach.code, restaurant.code),
+                        destination__code__in=(approach.code, restaurant.code),
+                    )
+                    self.assertTrue(all(edge.door != {"axis": "vertical", "x": 1, "y": 1}
+                                        for edge in door_rows))
+
 
 class BoundaryRecoveryTests(LegacyJointChoiceServiceTests, TestCase):
     def test_pressure_deferral_is_saved_with_its_review_event_cause_and_visible_option(self):
