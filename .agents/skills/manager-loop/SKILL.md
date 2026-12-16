@@ -49,7 +49,7 @@ After every merge, fetch and fast-forward main, update `work-slices.md` directly
 
 Keep the Sessions view focused on each session's current assignment and a clear working, blocked, assigned, or idle state. Update the register at meaningful assignment and handoff milestones, not for every simulation boundary, provider attempt, or other operational micro-step. Keep detailed evidence and runtime telemetry in owner cards and the resource ledger. Show assignment freshness compactly so the user can tell when the manager last checked it.
 
-The manager owns this reconciliation. Owners keep their own cards current and report tool results; the manager does not hand-edit owner cards to simulate activity.
+The manager owns this reconciliation. Owners keep their own cards current and report tool results; the manager does not hand-edit owner cards to simulate activity. Require safe card updates: read the existing file first, build the complete replacement in a temporary sibling file, verify it is nonempty and contains the expected checkpoint/history sections, inspect the diff, then replace the live card atomically on the same volume. Do not rewrite a live card in place with a broad regex or a command that can continue after a tool timeout. If a write times out or its result is uncertain, stop and inspect the exact file before retrying; preserve any surviving copy and recover from verified history or a filesystem snapshot. Do not silently recreate a missing or empty card.
 
 ## Groom the next queue
 
