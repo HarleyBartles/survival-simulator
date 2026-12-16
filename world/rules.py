@@ -1447,16 +1447,6 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                 for candidate in composition.actions
             } if phase == DecisionPhaseName.ACTION else {},
         )
-    else:
-        # Contract 39 predates the explicit acceptance commitment. Keep old
-        # joint requests wire-compatible; application re-derives current duty.
-        options = [
-            option.model_copy(update={"commitment": None})
-            if isinstance(option, StaffTaskOfferOption)
-            and option.action == StaffTaskOfferActionName.ACCEPT
-            else option
-            for option in options
-        ]
     offered_reception_inquiry = any(isinstance(option, ReceptionInquiryOption) for option in options)
     offered_reception_wait = any(isinstance(option, ReceptionServiceWaitOption) for option in options)
     offered_report_ids = {

@@ -28,7 +28,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0018](0018-typed-codex-catalog.md) | Validate shared simulation vocabulary with Pydantic catalog models | Accepted |
 | [0019](0019-time-bounded-person-evidence.md) | Bound person-specific evidence by simulation knowledge time | Accepted, amended by 0020 and 0027 |
 | [0020](0020-person-specific-current-understanding.md) | Derive person-specific current understanding from explicit evidence | Accepted, amended by 0027 |
-| [0021](0021-choose-intention-and-first-activity-together.md) | Choose an intention and first activity together | Accepted |
+| [0021](0021-choose-intention-and-first-activity-together.md) | Choose an intention and first activity together | Superseded by 0049 |
 | [0022](0022-record-engine-owned-activity-outcomes.md) | Record engine-owned activity outcomes and recovery | Accepted |
 | [0023](0023-persist-scoped-room-visit-requests.md) | Persist scoped room-visit requests and private responses | Accepted |
 | [0024](0024-shared-spatial-geometry-for-simulation-and-display.md) | Derive spatial simulation and display from shared geometry | Accepted |
@@ -56,6 +56,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0046](0046-owner-scoped-board-candidate-opportunities.md) | Persist owner-scoped board candidate opportunities separately from evidence | Accepted |
 | [0047](0047-temporary-staff-room-time-sharing.md) | Transfer temporary staff sleeping-place grants by explicit handover | Accepted; amends 0045 |
 | [0048](0048-bounded-person-state-history-projection.md) | Project bounded person state from source-linked history events | Accepted; amends 0003 and 0022 |
+| [0049](0049-composable-intention-and-action-decisions.md) | Compose reusable intentions and conditional action decisions | Accepted; supersedes 0021 and amends 0018 |
 
 ## Writing and changing decisions
 

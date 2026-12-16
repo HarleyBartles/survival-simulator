@@ -16,6 +16,7 @@ PREVIOUS_CONTRACT_VERSION = 39
 MIN_SUPPORTED_CONTRACT_VERSION = 36
 CONTRACT_VERSION = 40
 STAFF_ROOM_RELEASE_CONTRACT_VERSION = 37
+STAFF_WORK_COMMITMENT_CONTRACT_VERSION = 39
 CONTRACT_ID = "hotel-person-decision"
 
 DEFAULT_MEAL_SLOT_CAPACITY = 4
@@ -2492,7 +2493,7 @@ class DecisionPacket(TypedModel):
                             or option.offer_expires_at is None
                             or option.offer_expires_at <= self.simulation_time):
                         raise ValueError("offer responses are only valid for this person's pending offer")
-                    if (self.contract_version >= CONTRACT_VERSION
+                    if (self.contract_version >= STAFF_WORK_COMMITMENT_CONTRACT_VERSION
                             and option.action == StaffTaskOfferActionName.ACCEPT):
                         duty_state = self.person.staff_profile.duty_state
                         expected_commitment = (
@@ -2504,7 +2505,8 @@ class DecisionPacket(TypedModel):
                         )
                         if expected_commitment is None or option.commitment != expected_commitment:
                             raise ValueError("offer acceptance commitment must match current duty eligibility")
-                    elif option.action == StaffTaskOfferActionName.ACCEPT and option.commitment is not None:
+                    elif (option.action == StaffTaskOfferActionName.ACCEPT
+                          and option.commitment is not None):
                         raise ValueError("legacy offer acceptance cannot carry a commitment")
                     elif option.action == StaffTaskOfferActionName.DECLINE and option.commitment is not None:
                         raise ValueError("declining an offer does not carry an acceptance commitment")

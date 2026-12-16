@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from asgiref.sync import async_to_sync
 
 from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CONTRACT_ID,
+                         CONTRACT_VERSION,
                          DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
                          MIN_SUPPORTED_CONTRACT_VERSION,
                          PREVIOUS_CONTRACT_VERSION, INTENTION_DEFINITIONS, MEAL_SERVICE_WINDOWS,
@@ -101,6 +102,34 @@ def task_packet(*, action="accept", status="available", owner=None):
         "estimated_duration_seconds": 1800,
     }]
     return DecisionPacket.model_validate(raw)
+
+
+def staff_offer_acceptance_packet(contract_version, *, commitment="shift_duty"):
+    raw = task_packet().model_dump(mode="json")
+    raw["contract_version"] = contract_version
+    option = {
+        "id": "offer:kitchen-prep:day-1:p1", "kind": "staff_task_offer", "action": "accept",
+        "task_id": "kitchen-prep:day-1", "task_code": "kitchen_preparation",
+        "task_status": "offered", "owner_person_id": None, "target_person_id": "p1",
+        "target_location_id": "kitchen", "target_location_name": "Kitchen",
+        "offered_by_person_id": "staff-head-chef", "offer_expires_at": 65_000,
+        "reason": "Your supervisor offered kitchen preparation work.",
+        "label": "Accept kitchen preparation", "estimated_duration_seconds": 1800,
+    }
+    if commitment is not None:
+        option["commitment"] = commitment
+    raw["options"] = [option]
+    if contract_version >= 40:
+        intention = IntentionName.RESPOND_TO_TASK
+        raw["intention_definitions"] = {
+            intention.value: INTENTION_DEFINITIONS[intention].model_dump(mode="json"),
+        }
+        raw["decision_envelope"] = {
+            "phase": "action", "active_intention": intention.value,
+            "candidate_ids": [option["id"]],
+            "candidate_intentions": {option["id"]: intention.value},
+        }
+    return raw
 
 
 def singleton_pressure_packet():
@@ -917,7 +946,7 @@ class DecisionProviderTests(SimpleTestCase):
 
     def test_jev_explains_recipient_offer_response_target_location(self):
         raw = task_packet().model_dump(mode="json")
-        raw["contract_version"] = PREVIOUS_CONTRACT_VERSION
+        raw["contract_version"] = 38
         raw["options"] = [{
             "id": "offer:kitchen-prep:day-1:accept", "kind": "staff_task_offer",
             "action": "accept", "task_id": "kitchen-prep:day-1",
@@ -950,6 +979,29 @@ class DecisionProviderTests(SimpleTestCase):
         criterion = calls[0]["questions"][typed.request_id]["criteria"][typed.options[0].id]
         self.assertIn("Kitchen", criterion)
         self.assertIn("Task action: accept", criterion)
+
+    def test_staff_offer_commitment_contract_remains_at_v39(self):
+        legacy = DecisionPacket.model_validate(staff_offer_acceptance_packet(
+            38, commitment=None,
+        ))
+        self.assertIsNone(legacy.options[0].commitment)
+
+        for version in (39, CONTRACT_VERSION):
+            with self.subTest(version=version):
+                frozen = DecisionPacket.model_validate(staff_offer_acceptance_packet(version))
+                option = frozen.options[0]
+                answer = ChoiceAnswer(
+                    request_id=frozen.request_id, option_id=option.id, provider="scripted",
+                )
+                self.assertEqual(answer.option_id, option.id)
+                self.assertEqual(option.commitment, "shift_duty")
+
+                with self.assertRaisesRegex(ValidationError, "commitment must match current duty"):
+                    DecisionPacket.model_validate(staff_offer_acceptance_packet(version, commitment=None))
+                with self.assertRaisesRegex(ValidationError, "commitment must match current duty"):
+                    DecisionPacket.model_validate(staff_offer_acceptance_packet(
+                        version, commitment="voluntary",
+                    ))
 
     def test_category_selection_candidate_rooms_are_not_sent_to_the_provider(self):
         raw = task_packet().model_dump(mode="json")

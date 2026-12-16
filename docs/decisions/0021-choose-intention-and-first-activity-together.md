@@ -1,6 +1,6 @@
 # ADR-0021: Choose an intention and first activity together
 
-- Status: Accepted
+- Status: Superseded by [ADR-0049](0049-composable-intention-and-action-decisions.md)
 - Date: 2026-12-09
 - Supersedes: None
 - Amends: [ADR-0002](0002-use-jev-for-person-decisions.md), [ADR-0017](0017-structured-jev-state-and-grounded-option-criteria.md), [ADR-0018](0018-typed-codex-catalog.md)
