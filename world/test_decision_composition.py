@@ -333,6 +333,7 @@ class DomainCatalogCompositionTests(SimpleTestCase):
             codex.PressureDeferralOption,
             codex.MealSeatWaitOption,
             codex.NoticeReadOption,
+            codex.RestaurantEntranceSignReadOption,
             codex.NoticeDistributionOption,
             codex.StaffNoticeCheckOption,
             codex.StaffWorkOption,

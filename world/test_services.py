@@ -1801,9 +1801,10 @@ class LockedDoorPersistenceTests(TestCase):
         run.save(update_fields=["simulation_time", "status"])
         owner.location = approach
         owner.hunger = 0.8
+        owner.intention = IntentionName.HANDLE_NOTICE.value
         owner.known_location_codes = sorted(set(owner.known_location_codes) | {approach.code,
                                                                                 restaurant.code})
-        owner.save(update_fields=["location", "hunger", "known_location_codes"])
+        owner.save(update_fields=["location", "hunger", "intention", "known_location_codes"])
         for edge in (run.connections.get(origin=approach, destination=restaurant),
                      run.connections.get(origin=restaurant, destination=approach)):
             edge.is_locked = True
@@ -1833,9 +1834,9 @@ class LockedDoorPersistenceTests(TestCase):
         packet = boundary.decisions.get(person=owner).packet
         sign_read = next(option for option in packet["options"]
                          if option["kind"] == "restaurant_entrance_sign_read")
-        self.assertTrue(any(option.get("activity_code") == ActivityName.EAT.value
-                            and option.get("target_location_id") == restaurant.code
-                            for option in packet["options"]))
+        self.assertFalse(any(option.get("activity_code") == ActivityName.EAT.value
+                             and option.get("target_location_id") == restaurant.code
+                             for option in packet["options"]))
 
         class ReadingProvider:
             name = "scripted"
@@ -1868,9 +1869,9 @@ class LockedDoorPersistenceTests(TestCase):
         self.assertEqual(evidence.value["sign_event_sequence"], sign.sequence)
         self.assertEqual(owner.location, approach)
         self.assertFalse(owner.activities.filter(status__in=OPEN_ACTIVITY_STATUSES).exists())
-        self.assertTrue(any(option.get("activity_code") == ActivityName.EAT.value
-                            and option.get("target_location_id") == restaurant.code
-                            for option in next_packet["options"]))
+        self.assertFalse(any(option.get("activity_code") == ActivityName.EAT.value
+                             and option.get("target_location_id") == restaurant.code
+                             for option in next_packet["options"]))
         self.assertEqual(run.events.filter(
             kind=NoticeEventName.RESTAURANT_ENTRANCE_SIGN_READ.value,
         ).count(), 1)
@@ -1994,8 +1995,8 @@ class LockedDoorPersistenceTests(TestCase):
         original_events = run.events.count()
         original_advance = advance_to_next_boundary
 
-        def reverse_lock_and_failure(snapshot):
-            result = original_advance(snapshot)
+        def reverse_lock_and_failure(snapshot, **kwargs):
+            result = original_advance(snapshot, **kwargs)
             events = result["events"]
             locked_index = next(index for index, item in enumerate(events)
                                 if item["kind"] == ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value)
@@ -2037,8 +2038,8 @@ class LockedDoorPersistenceTests(TestCase):
                 approach = run.locations.get(code="corridor-f0")
                 restaurant = run.locations.get(code="restaurant")
 
-                def change_persisted_input_after_engine(snapshot):
-                    result = original_advance(snapshot)
+                def change_persisted_input_after_engine(snapshot, **kwargs):
+                    result = original_advance(snapshot, **kwargs)
                     entrance = list(Connection.objects.filter(
                         run=run,
                         origin__code__in=(approach.code, restaurant.code),

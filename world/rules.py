@@ -270,6 +270,8 @@ def _build_domain_catalog():
         (PressureDeferralOption, "pressure_deferral", IntentionName.DEFER_PRESSURE),
         (MealSeatWaitOption, "meal_seat_wait", IntentionName.HANDLE_MEAL_WAIT),
         (NoticeReadOption, "notice_read", IntentionName.HANDLE_NOTICE),
+        (RestaurantEntranceSignReadOption, "restaurant_entrance_sign_read",
+         IntentionName.HANDLE_NOTICE),
         (NoticeDistributionOption, "notice_distribution", IntentionName.HANDLE_NOTICE),
         (StaffNoticeCheckOption, "staff_notice_check", IntentionName.HANDLE_NOTICE),
         (StaffWorkOption, "staff_work", IntentionName.DO_WORK),

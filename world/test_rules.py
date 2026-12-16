@@ -195,12 +195,37 @@ class MealWindowEligibilityTests(SimpleTestCase):
                             and option.activity_code == "eat"
                             and option.target_location_id == "restaurant" for option in options))
 
+    def test_closed_sign_does_not_offer_a_trip_without_a_current_route(self):
+        person = guest({"hunger": 0.8, "thirst": 0.1, "fatigue": 0.1,
+                        "recreation": 0.1, "danger": 0.0}).model_copy(update={
+            "location_id": "corridor-f0",
+            "known_location_codes": ["corridor-f0", "restaurant"],
+        })
+        locations = [
+            {"id": "corridor-f0", "name": "Ground floor corridor", "activities": [],
+             "access_roles": ["guest", "staff"], "setting": "quiet_public"},
+            {"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
+             "access_roles": ["guest", "staff"], "setting": "dining"},
+        ]
+
+        options = build_options(
+            person, locations, reachable_location_codes={"corridor-f0"},
+            simulation_time=19 * 3_600, restaurant_sign_event_sequence=22,
+        )
+
+        self.assertTrue(any(isinstance(option, RestaurantEntranceSignReadOption)
+                            and option.sign_event_sequence == 22 for option in options))
+        self.assertFalse(any(isinstance(option, DecisionOption)
+                             and option.activity_code == ActivityName.EAT.value
+                             and option.target_location_id == "restaurant" for option in options))
+
     def test_public_restaurant_sign_can_be_read_by_staff_at_the_entrance(self):
         person = StaffBreakOptionEligibilityTests()._cook(
             StaffDutyStateName.ON_SHIFT,
         ).model_copy(update={
             "location_id": "corridor-f0",
             "known_location_codes": ["corridor-f0", "restaurant"],
+            "intention": IntentionName.HANDLE_NOTICE,
         })
         locations = [
             {"id": "corridor-f0", "name": "Ground floor corridor", "activities": [],
@@ -220,6 +245,7 @@ class MealWindowEligibilityTests(SimpleTestCase):
             "request-staff-sign", 17 * 3_600, person, locations, [],
             reachable_location_codes={"corridor-f0", "restaurant"},
             restaurant_sign_event_sequence=22,
+            decision_phase_enabled=True,
         )
         self.assertTrue(any(option.kind == "restaurant_entrance_sign_read"
                             and option.sign_event_sequence == 22 for option in packet.options))
