@@ -194,7 +194,8 @@ class DomainCatalogCompositionTests(SimpleTestCase):
     def test_registered_local_drink_provider_keeps_pressure_access_and_activity_gates(self):
         def derive(*, thirst=0.8, deferral=None, activities=("drink_water",),
                    access_roles=("guest", "staff"), current_activity=None,
-                   current_activity_interruptible=False):
+                   current_activity_interruptible=False,
+                   active_intention=IntentionName.GET_WATER.value):
             owner = PersonState(
                 id="guest-1", name="Sam", role="guest", age=34, gender="nonbinary",
                 party_code="party-1", location_id="lounge", known_location_codes=["lounge"],
@@ -216,12 +217,18 @@ class DomainCatalogCompositionTests(SimpleTestCase):
                         "current_activity_interruptible": current_activity_interruptible,
                         "active_role_work_obligation": False},
             )
-            return DOMAIN_CATALOG.derive(
-                context, active_intention=IntentionName.GET_WATER.value,
-            ).actions
+            composition = DOMAIN_CATALOG.derive(context, active_intention=active_intention)
+            return composition.actions if active_intention else composition.intentions
 
         self.assertEqual(derive(thirst=0.1), ())
         self.assertEqual(derive(deferral=PressureDeferralState(review_at=64_900)), ())
+        for due_review_at in (64_800, 64_799):
+            eligible_intentions = derive(
+                deferral=PressureDeferralState(review_at=due_review_at), active_intention=None,
+            )
+            self.assertEqual([item.code for item in eligible_intentions],
+                             [IntentionName.GET_WATER.value])
+            self.assertIn("drink_water:lounge", eligible_intentions[0].action_ids)
         self.assertEqual(derive(activities=()), ())
         self.assertEqual(derive(access_roles=("staff",)), ())
         self.assertEqual(derive(
