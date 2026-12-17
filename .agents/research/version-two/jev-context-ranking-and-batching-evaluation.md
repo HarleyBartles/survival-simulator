@@ -2,7 +2,7 @@
 
 **Disposition:** Completed V1 evaluation; keep live grouped decisions disabled. The executable work plan is retired from the working tree after its implementation, tests, controlled evaluation, and handoff completed. This note preserves the reusable result; the plan and its full delivery history remain in Git.
 
-**Source record:** `.agents/plans/people-routines-history/02-jev-batching-prototype.md` at `origin/main` blob `e8b18ff75c731382ea86b42d8a232c7d56ad3480` (local planning artifact SHA256 `B32E7890641ADC41596ED76B4CDFE62A487191176450413071BBEE74688B2E24`; last plan update commit `839a57ca`). Raw packets, provider responses and detailed trial outputs remain outside Git at `Z:\_agent-scratch\survival-simulator\jev-stage2-eval-20261207`.
+**Source record:** `.agents/plans/02-jev-batching-prototype.md` at `origin/main` blob `e8b18ff75c731382ea86b42d8a232c7d56ad3480` (local planning artifact SHA256 `B32E7890641ADC41596ED76B4CDFE62A487191176450413071BBEE74688B2E24`; last plan update commit `839a57ca`). Raw packets, provider responses and detailed trial outputs remain outside Git at `Z:\_agent-scratch\survival-simulator\jev-stage2-eval-20261207`.
 
 ## Evaluation result
 

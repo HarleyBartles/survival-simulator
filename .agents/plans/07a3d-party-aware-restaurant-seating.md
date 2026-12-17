@@ -3,8 +3,8 @@
 - Status (refreshed for current main): Gates A and B merged in PRs #99/#101; the controlled 45-case table-mix study was delivered in PR #119; shared-party allocation mechanics merged in PR #121. The parent slice remains mixed because waiting, window-edge behavior, same-dinner invitation evidence, recovery and integrated inventory calibration are still pending. The current executable study is the separate shifted-dinner JIT; no inventory default is selected.
 - Current documentation base: `main@b9634772fb5727aef1072641a867ab273df1ae79`; Gates A/B, table-mix study and shared-party allocation are on main through PRs #99, #101, #119 and #121. PR #276 changes the Stage 2c JIT and simulation source; it does not alter this seating contract.
 - Roadmap: Stage 7a.3d
-- Related design: [party-aware restaurant seating](../../../docs/v2/party-aware-restaurant-seating-design.md)
-- Related contracts: [simulation invariants](../../../docs/v2/simulation-invariants.md), [meal-service design](../../../docs/v2/meal-service-design.md), ADR-0029, ADR-0031, ADR-0034, [ADR-0039](../../../docs/decisions/0039-explicit-party-meal-invitations.md) and [ADR-0041](../../../docs/decisions/0041-party-table-joining.md)
+- Related design: [party-aware restaurant seating](../../docs/v2/party-aware-restaurant-seating-design.md)
+- Related contracts: [simulation invariants](../../docs/v2/simulation-invariants.md), [meal-service design](../../docs/v2/meal-service-design.md), ADR-0029, ADR-0031, ADR-0034, [ADR-0039](../../docs/decisions/0039-explicit-party-meal-invitations.md) and [ADR-0041](../../docs/decisions/0041-party-table-joining.md)
 - Gate B branch: `codex/party-meal-invitations` (merged through PR #101). Continue unfinished work from current main on fresh short-lived branches and use a fresh independent review for each PR.
 
 ## Goal and limits

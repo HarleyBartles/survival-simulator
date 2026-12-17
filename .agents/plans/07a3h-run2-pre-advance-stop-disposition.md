@@ -3,7 +3,7 @@
 - Status: proposed, plan-only. This document does not authorize access to Run2, a test run, source implementation, or another simulation arm.
 - Exact refreshed planning/source base: `main@f5f6bdb416f6d6e3e4a533e5c5133f1d7cb6949b`. The intervening PR #231 changes only the Stage3 notice JIT and its roadmap row; PRs #229 and #230 remain the separate roster-JIT and Candidate A replacement-roadmap changes. None changes the cook-start characterization or the saved Run2 boundary evidence below.
 - Evidence-only inputs: Session 1's saved owner-card checkpoint for Run2 ID2 and the reviewed Candidate A replacement aggregate `Z:\_agent-scratch\survival-simulator\run-controllers\candidate-a-replacement-20261215-aggregate.md` (SHA256 `53696DABCDA90D23F531681617216CD2E670380D46EA733F8B6389151743E2FC`). Do not open, query, resume, migrate, mutate, or clean Run2, its API, database, or Compose project.
-- Related current-main contract: `.agents/plans/version-two/07a3e-cook-task-next-boundary.md`, merged characterization coverage in `world/test_services.py::test_new_cook_start_assigns_pending_orders_through_advance_run`, and the Stage 1 rows in `.agents/roadmaps/version-two/roadmap.md`.
+- Related current-main contract: `.agents/plans/07a3e-cook-task-next-boundary.md`, merged characterization coverage in `world/test_services.py::test_new_cook_start_assigns_pending_orders_through_advance_run`, and the Stage 1 rows in `.agents/roadmaps/version-two/roadmap.md`.
 
 ## Decision and objective
 
@@ -49,7 +49,7 @@ This is a planning/documentation gate only. No code, tests, data, provider calls
 References at the exact base:
 
 - `.agents/roadmaps/version-two/roadmap.md`: `s1-run2-candidate-a` records the saved stop and blocker; `s1-runs3-5` remains blocked pending diagnosis and a refreshed JIT; `s1-meal-prep-followup` records PR #196 as a characterization test with no production behavior change.
-- `.agents/plans/version-two/07a3e-cook-task-next-boundary.md`: accepted cook-task start behavior, persistence assertions, and the explicit Run2 non-access constraint.
+- `.agents/plans/07a3e-cook-task-next-boundary.md`: accepted cook-task start behavior, persistence assertions, and the explicit Run2 non-access constraint.
 - `world/test_services.py::test_new_cook_start_assigns_pending_orders_through_advance_run`: current merged characterization, with requests created before cook acceptance.
 - `world/services.py::_apply_meal_preparation_started`, `_assign_meal_preparations`, and `advance_run`: current source path inspected read-only; the exact same-boundary Run2 sequence is not represented by the cited characterization test.
 - Reviewed replacement aggregate above: replacement arm outcome, run/source receipt, aggregate counts, and replacement-arm inference limits.

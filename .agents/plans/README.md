@@ -1,6 +1,6 @@
 # Agent plans
 
-The repository has one delivery roadmap: [`../roadmaps/version-two/roadmap.md`](../roadmaps/version-two/roadmap.md). Plans under this directory are bounded just-in-time specifications, not parallel roadmaps or a second status system.
+The repository has one delivery roadmap: [`../roadmaps/version-two/roadmap.md`](../roadmaps/version-two/roadmap.md). All plan files live directly in this directory; do not create plan subfolders. Plans are bounded just-in-time specifications, not parallel roadmaps or a second status system.
 
 Keep a plan here while its work is active, future, mixed-scope, or explicitly uncertain. Before execution, refresh it against the current source and assignment, and obtain the required review.
 
