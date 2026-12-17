@@ -149,9 +149,15 @@ function isSimulationRun(value: unknown): value is SimulationRun {
     && isArrayOf(item.people, isPerson) && isArrayOf(item.locations, isLocation)
     && isArrayOf(item.connections, isConnection) && isArrayOf(item.events, isPlaybackEvent)
     && isArrayOf(item.staff_tasks, (task): task is SimulationRun['staff_tasks'][number] => isRecordMatching(task, (record) => isNumber(record.id)
-      && isString(record.label) && isString(record.meaning) && isString(record.status)))
+      && isString(record.label) && isString(record.meaning) && isString(record.status)
+      && ['target', 'offered_by_name', 'offered_to_name', 'owner_name'].every((key) => isStringOrUndefined(record[key]))
+      && (record.offered_to_id === undefined || isNumber(record.offered_to_id))
+      && ['offer_expires_at', 'available_at'].every((key) => record[key] === undefined || isNumber(record[key]))))
     && isArrayOf(item.decision_input_signals, (signal): signal is SimulationRun['decision_input_signals'][number] =>
-      isRecordMatching(signal, (record) => isNumber(record.boundary_sequence)))
+      isRecordMatching(signal, (record) => isNumber(record.boundary_sequence)
+        && isStringOrUndefined(record.owner_name)
+        && (record.current_decision_id === undefined || isNullableNumber(record.current_decision_id))
+        && (record.previous_applied_decision_id === undefined || isNullableNumber(record.previous_applied_decision_id))))
     && isOptional(item.meal_service, (service) => hasFields(service, (record) =>
       isNumber(record.unresolved_orders)
       && hasFields(record.orders, (orders) => isNumber(orders.served) && isNumber(orders.cancelled))

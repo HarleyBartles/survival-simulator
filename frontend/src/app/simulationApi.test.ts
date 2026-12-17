@@ -50,6 +50,23 @@ test('person detail parsing rejects malformed meal history records', async () =>
   await expect(getPersonDetail(1, 4)).rejects.toThrow('invalid response')
 })
 
+test('run parsing rejects malformed optional staff task and decision signal fields', async () => {
+  const run = {
+    id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',
+    meal_slot_capacity: 4, meal_preparation_seconds: 60, clock: '18:00', day: 1, simulation_time: 0, revision: 1,
+    counts: { people: 0, events: 0, activities: 0, evidence: 0 }, pending_decisions: [], people: [],
+    locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
+  }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({
+    ...run, staff_tasks: [{ id: 1, label: 'Work', meaning: 'Task', status: 'active', target: { room: 'lobby' } }],
+  })).mockResolvedValueOnce(jsonResponse({
+    ...run, decision_input_signals: [{ boundary_sequence: 1, owner_name: { secret: 'bad value' } }],
+  })))
+
+  await expect(getRun(1)).rejects.toThrow('invalid response')
+  await expect(getRun(1)).rejects.toThrow('invalid response')
+})
+
 test('successful responses with invalid JSON fail at the API boundary', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{', { status: 200 })))
   await expect(requestJson('/api/example/', (value): value is { ok: boolean } =>
