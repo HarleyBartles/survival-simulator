@@ -30,7 +30,9 @@ from world.restaurant_tables import (DEFAULT_RESTAURANT_TABLE_CAPACITIES,
 from world.scenario_contract import (MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
                                      GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS,
-                                     MEAL_SLOT_CAPACITY_VALUES)
+                                     MEAL_SLOT_CAPACITY_VALUES,
+                                     DEFAULT_RECEPTION_SERVICE_CAPACITY,
+                                     RECEPTION_SERVICE_CAPACITY_VALUES)
 from world.services import (advance_run, clock_label, continue_run, create_run, resolve_decisions,
                             serialize_person, serialize_run)
 from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
@@ -194,6 +196,8 @@ def scenario_configuration(request):
         "default_meal_preparation_seconds": DEFAULT_MEAL_PREPARATION_SECONDS,
         "guest_room_cleaning_duration_seconds": GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS,
         "default_guest_room_cleaning_seconds": DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
+        "reception_service_capacity_values": RECEPTION_SERVICE_CAPACITY_VALUES,
+        "default_reception_service_capacity": DEFAULT_RECEPTION_SERVICE_CAPACITY,
         "default_staff_room_offer_response_seconds": DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
         "default_staff_room_count": 0,
         "default_staff_room_time_sharing_enabled": False,
@@ -228,6 +232,9 @@ def run_list(request):
         meal_preparation_seconds = body.get("meal_preparation_seconds", DEFAULT_MEAL_PREPARATION_SECONDS)
         guest_room_cleaning_seconds = body.get("guest_room_cleaning_seconds",
                                                DEFAULT_GUEST_ROOM_CLEANING_SECONDS)
+        reception_service_capacity = body.get(
+            "reception_service_capacity", DEFAULT_RECEPTION_SERVICE_CAPACITY,
+        )
         staff_room_offer_response_seconds = body.get(
             "staff_room_offer_response_seconds", DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
         )
@@ -300,6 +307,7 @@ def run_list(request):
                 or type(meal_slot_capacity) is not int
                 or type(meal_preparation_seconds) is not int
                 or type(guest_room_cleaning_seconds) is not int
+                or type(reception_service_capacity) is not int
                 or type(staff_room_offer_response_seconds) is not int
                 or (seed is not None and type(seed) is not int)):
             raise ValueError("person count, meal settings, cleaning duration, offer response duration and any supplied seed "
@@ -322,6 +330,8 @@ def run_list(request):
             raise ValueError("staff_room_offer_response_seconds must be a positive integer")
         if guest_room_cleaning_seconds not in GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS:
             raise ValueError("guest_room_cleaning_seconds must be a supported cleaning duration")
+        if reception_service_capacity not in RECEPTION_SERVICE_CAPACITY_VALUES:
+            raise ValueError("reception_service_capacity must be one of the supported values: 1 or 2")
         if seed is not None and not 0 <= seed < 2**31:
             raise ValueError("seed must be an integer from 0 through 2147483647")
         run = create_run(person_count=person_count, guest_count=guest_count,
@@ -329,6 +339,7 @@ def run_list(request):
                          meal_slot_capacity=meal_slot_capacity,
                          meal_preparation_seconds=meal_preparation_seconds,
                          guest_room_cleaning_seconds=guest_room_cleaning_seconds,
+                         reception_service_capacity=reception_service_capacity,
                          restaurant_table_capacities=restaurant_table_capacities,
                          schedule=body.get("schedule"),
                          observation_end_seconds=body.get("observation_end_seconds"),
@@ -358,9 +369,20 @@ def run_detail(request, run_id):
 def run_sandbox_settings(request, run_id):
     try:
         body = _body(request)
-        value = body.get("guest_room_cleaning_seconds")
-        if type(value) is not int or value not in GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS:
-            raise ValueError("guest_room_cleaning_seconds must be a supported cleaning duration")
+        allowed_fields = {"guest_room_cleaning_seconds", "reception_service_capacity"}
+        if not body or set(body) - allowed_fields:
+            raise ValueError("Sandbox settings require one or more supported settings")
+        settings = {}
+        if "guest_room_cleaning_seconds" in body:
+            value = body["guest_room_cleaning_seconds"]
+            if type(value) is not int or value not in GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS:
+                raise ValueError("guest_room_cleaning_seconds must be a supported cleaning duration")
+            settings["guest_room_cleaning_seconds"] = value
+        if "reception_service_capacity" in body:
+            value = body["reception_service_capacity"]
+            if type(value) is not int or value not in RECEPTION_SERVICE_CAPACITY_VALUES:
+                raise ValueError("reception_service_capacity must be one of the supported values: 1 or 2")
+            settings["reception_service_capacity"] = value
         with transaction.atomic():
             run = Run.objects.select_for_update().filter(pk=run_id).first()
             if run is None:
@@ -369,8 +391,9 @@ def run_sandbox_settings(request, run_id):
                 return JsonResponse({"error": "run_settings_frozen",
                                      "message": "Sandbox settings can only change while a Run is READY"},
                                     status=409)
-            run.guest_room_cleaning_seconds = value
-            run.save(update_fields=["guest_room_cleaning_seconds"])
+            for field, value in settings.items():
+                setattr(run, field, value)
+            run.save(update_fields=list(settings))
         return JsonResponse(serialize_run(run))
     except (ValueError, DatabaseError) as error:
         return _error(error)

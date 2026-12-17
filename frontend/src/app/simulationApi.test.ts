@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { getEventHistoryPage, getPersonDetail, getPersonHistoryPage, getRun, getScenarioConfiguration, listDecisionProviders, listRuns, requestJson } from './simulationApi'
+import { getEventHistoryPage, getPersonDetail, getPersonHistoryPage, getRun, getScenarioConfiguration,
+  listDecisionProviders, listRuns, requestJson, updateRunReceptionCapacity } from './simulationApi'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -82,6 +83,39 @@ test('provider and scenario parsing validates declared optional catalog fields',
 
   await expect(listDecisionProviders()).rejects.toThrow('invalid response')
   await expect(getScenarioConfiguration()).rejects.toThrow('invalid response')
+})
+
+test('scenario configuration accepts the advertised reception capacity default and choices', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    scenarios: [], profiler_scenarios: [],
+    default_meal_slot_capacity: 4, default_meal_preparation_seconds: 900,
+    meal_slot_capacity_values: [1, 2, 3, 4, 6], meal_preparation_duration_seconds: [600, 900, 1200],
+    default_guest_room_cleaning_seconds: 600, guest_room_cleaning_duration_seconds: [300, 600, 900],
+    default_reception_service_capacity: 1, reception_service_capacity_values: [1, 2],
+  })))
+
+  await expect(getScenarioConfiguration()).resolves.toMatchObject({
+    default_reception_service_capacity: 1, reception_service_capacity_values: [1, 2],
+  })
+})
+
+test('reception capacity editor sends only the Run-owned partial setting', async () => {
+  const run = {
+    id: 1, status: 'ready', scenario: 'storm_hotel', seed: 1, bootstrap_ruleset: 'v1', provider: 'scripted',
+    meal_slot_capacity: 4, meal_preparation_seconds: 900, guest_room_cleaning_seconds: 600,
+    clock: '18:00', day: 1, simulation_time: 0, revision: 1,
+    counts: { people: 0, events: 0, activities: 0, evidence: 0 }, pending_decisions: [], people: [],
+    locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
+    reception_service: { queued: 0, in_service: 0, capacity: 2, service_seconds: 300,
+      requests: { queued: 0, in_service: 0, delivered: 0, abandoned: 0, timed_out: 0 } },
+  }
+  const fetchMock = vi.fn().mockResolvedValue(jsonResponse(run))
+  vi.stubGlobal('fetch', fetchMock)
+
+  await expect(updateRunReceptionCapacity(1, 2)).resolves.toMatchObject({
+    reception_service: { capacity: 2 },
+  })
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ reception_service_capacity: 2 })
 })
 
 test('run parsing rejects malformed optional pending-decision fields', async () => {

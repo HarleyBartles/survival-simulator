@@ -18,6 +18,7 @@ from world.knowledge import EVIDENCE_KIND_CHOICES, EVIDENCE_SUBJECT_KIND_CHOICES
 from world.pressures import PRESSURE_DECIMAL_PLACES
 from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID,
+                                     DEFAULT_RECEPTION_SERVICE_CAPACITY,
                                      DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
                                      GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS,
                                      MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
@@ -72,7 +73,7 @@ class Run(models.Model):
         choices=[(value, str(value)) for value in GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS],
         default=DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
     )
-    reception_service_capacity = models.PositiveSmallIntegerField(default=1)
+    reception_service_capacity = models.PositiveSmallIntegerField(default=DEFAULT_RECEPTION_SERVICE_CAPACITY)
     reception_service_seconds = models.PositiveSmallIntegerField(default=300)
     reception_wait_min_seconds = models.PositiveSmallIntegerField(default=60)
     reception_wait_max_seconds = models.PositiveSmallIntegerField(default=900)

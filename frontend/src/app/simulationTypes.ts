@@ -70,7 +70,13 @@ export interface SimulationRun {
     seats: Array<{ location_code: string; location_name: string; occupants: string[]; in_use: number; capacity: number }>
     active_preparations: Array<{ code: string; location: string; cook_name: string; slot_number: number; remaining_seconds: number; status: string }>
   }
-  reception_service?: { queued: number; in_service: number; capacity: number; service_seconds: number }
+  reception_service?: {
+    queued: number
+    in_service: number
+    capacity: number
+    service_seconds: number
+    requests: Record<string, number>
+  }
 }
 
 export interface RunSummary { id: number; clock: string; status: string }

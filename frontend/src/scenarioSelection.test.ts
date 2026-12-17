@@ -33,6 +33,7 @@ test('run creation sends the selected scenario and exact fixed coverage populati
     meal_slot_capacity: 4,
     meal_preparation_seconds: 900,
     guest_room_cleaning_seconds: 600,
+    reception_service_capacity: 1,
     seed: 7315,
   })
 })
@@ -50,6 +51,16 @@ test('run creation forwards the selected room-cleaning duration', () => {
   })
 
   assert.equal(request.guest_room_cleaning_seconds, 900)
+})
+
+test('run creation persists the selected reception service capacity', () => {
+  const request = buildRunCreationRequest({
+    provider: 'scripted', scenarioCode: ordinary.code, personCount: 12,
+    scenarioDefinition: ordinary, mealSlotCapacity: 4, mealPreparationSeconds: 900,
+    receptionServiceCapacity: 2, seed: '',
+  })
+
+  assert.equal(request.reception_service_capacity, 2)
 })
 
 test('ordinary scenario creation keeps its selected population', () => {
