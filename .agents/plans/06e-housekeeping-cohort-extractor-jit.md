@@ -39,7 +39,7 @@
 
 ## Current source audit
 
-Audited against exact current `origin/main@e2f3419ea8f852752f2a78146242977b8c778b05` (after PRs #305 through #308). Since the previous implementation base `f78b37c`, #307 added the `capacity_study` scenario, a nullable `Run.guest_count` field/migration, and capacity-study configuration/serialization paths; #308 clarified helper authorization policy. The source diff changes no `Location`, `Person`, `StaffTask`, or `WorldEvent` schema and does not change `_ensure_housekeeping_work` or `_select_room_cleaning_task`. The extractor still reads the same run-owned history/task/event contract; its worktree must apply the new migration before DB tests. ADR statuses and housekeeping behavior remain unchanged. This plan is a JIT, not durable product truth.
+Audited against exact current `origin/main@15ff2ecd9ba7b3c4d393c1da573908967eaf8f59` (after PRs #305 through #309). Since the previous implementation base `f78b37c`, #307 added the `capacity_study` scenario, a nullable `Run.guest_count` field/migration, and capacity-study configuration/serialization paths; #308 clarified helper authorization policy; #309 updated only the Stage 7 profile JIT. These changes do not alter this Stage 6 plan's source contracts. The source diff changes no `Location`, `Person`, `StaffTask`, or `WorldEvent` schema and does not change `_ensure_housekeeping_work` or `_select_room_cleaning_task`. The extractor still reads the same run-owned history/task/event contract; its worktree must apply migration 0065 before DB tests. ADR statuses and housekeeping behavior remain unchanged. This plan is a JIT, not durable product truth.
 
 | Evidence area | Current persisted/source seam | What this plan may conclude |
 | --- | --- | --- |
