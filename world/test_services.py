@@ -46,6 +46,7 @@ from world.services import (_apply_boundary, _assign_meal_preparations, _person_
                              create_room_visit_request, freeze_decisions, resolve_decisions,
                              DECISION_CLAIM_LEASE, OPEN_ACTIVITY_STATUSES,
                              route_between, serialize_person, _adjacency, _knowledge_for_people,
+                             _interrupt_sleep_for_direct_offer,
                              _eligible_staff_codes, _record_activity_experiences, _resolve_one,
                              _scenario_event_schedule, _validate_staff_task_scope)
 from world.scenario import (INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO,
@@ -5365,6 +5366,319 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
             Activity.objects.filter(run=run, status=Activity.Status.RUNNING).count(),
             before["running_activity_count"],
         )
+
+
+class DirectSupervisorSleepOfferWakeTests(TestCase):
+    def setUp(self):
+        self.run = create_storm_hotel_run(person_count=20, seed=2026121702, provider="scripted")
+        # The controlled fixture is at 06:30 on the following day: both the
+        # head chef and cook are on shift, while the cook's selected 9-hour
+        # sleep began off shift the previous evening and crosses shift start.
+        self.run.simulation_time = 24 * 3_600 + 6 * 3_600 + 30 * 60
+        self.run.status = Run.Status.RUNNING
+        self.run.history_contract_version = None
+        self.run.history_coverage_from = None
+        self.run.history_coverage_through = None
+        self.run.history_coverage_through_sequence = None
+        self.run.save(update_fields=["simulation_time", "status", "history_contract_version",
+                                     "history_coverage_from", "history_coverage_through",
+                                     "history_coverage_through_sequence"])
+        self.supervisor = self.run.people.get(code="staff-head-chef")
+        self.recipient = self.run.people.get(code="staff-cook-1")
+        self.other_sleeper = self.run.people.get(code="staff-cook-2")
+        self.supervisor.intention = IntentionName.RESPOND_TO_TASK.value
+        self.supervisor.save(update_fields=["intention"])
+        staff_rooms = [room for room in self.run.locations.filter(
+            sleeping_capacity__isnull=False,
+        ).order_by("code") if "staff" in (room.access_roles or [])]
+        self.rooms = staff_rooms[:2]
+        self.assertEqual(len(self.rooms), 2)
+        self.recipient_sleep = self._place_asleep(self.recipient, self.rooms[0])
+        self.other_sleep = self._place_asleep(self.other_sleeper, self.rooms[1])
+        self.task = add_kitchen_work_fixture(self.run)
+
+    def _place_asleep(self, person, room):
+        person.location = room
+        person.save(update_fields=["location"])
+        sequence = self.run.events.order_by("-sequence").values_list("sequence", flat=True).first() or 0
+        allocation_event = WorldEvent.objects.create(
+            run=self.run, sequence=sequence + 1, simulation_time=self.run.simulation_time,
+            kind="staff_room_accepted", actors=[person.code], location=room,
+            payload={"room_code": room.code, "outcome": "allocated"},
+        )
+        StaffRoomAllocation.objects.create(
+            run=self.run, person=person, room=room,
+            allocated_at=self.run.simulation_time, causal_event=allocation_event,
+        )
+        activity = Activity.objects.create(
+            run=self.run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.SLEEP.value, status=Activity.Status.RUNNING,
+            origin=room, target=room, route=[], route_index=0, stage=ActivityStageName.SERVICE.value,
+            created_sequence=self.run.activities.count() + 1,
+            started_at=22 * 3_600, due_at=31 * 3_600,
+            duration_seconds=9 * 3_600, remaining_seconds=30 * 60,
+            open_token=person.code,
+        )
+        return activity
+
+    def _answer_direct_offer(self):
+        boundary = freeze_decisions(self.run, person_codes=[self.supervisor.code])
+        decision = boundary.decisions.get(person=self.supervisor)
+        packet = DecisionPacket.model_validate(decision.packet)
+        offer = next(option for option in packet.options
+                     if isinstance(option, StaffTaskOfferOption)
+                     and option.action == StaffTaskOfferActionName.OFFER
+                     and option.task_id == self.task.code
+                     and option.target_person_id == self.recipient.code)
+        decision.answer = {"option_id": offer.id}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        return boundary, decision
+
+    def _offer_task_to_sleeping_report(self):
+        boundary, decision = self._answer_direct_offer()
+        _apply_boundary(boundary.pk)
+        return decision
+
+    def _get_fresh_offer_action(self):
+        intention_boundary = self.run.boundaries.order_by("-sequence").first()
+        intention_request = intention_boundary.decisions.get(person=self.recipient)
+        packet = DecisionPacket.model_validate(intention_request.packet)
+        self.assertEqual(packet.decision_envelope.phase.value, "intention")
+        respond = next(option for option in packet.options
+                       if isinstance(option, IntentionChoiceOption)
+                       and option.intention_code == IntentionName.RESPOND_TO_TASK)
+        intention_request.answer = {"option_id": respond.id}
+        intention_request.status = DecisionRequest.Status.ANSWERED
+        intention_request.save(update_fields=["answer", "status"])
+        _apply_boundary(intention_boundary.pk)
+
+        result = advance_run(self.run)
+        self.assertEqual(result.get("decision_phase"), "action")
+        self.assertGreaterEqual(result.get("new_decisions", 0), 1)
+        action_boundary = self.run.boundaries.order_by("-sequence").first()
+        action_request = action_boundary.decisions.get(person=self.recipient)
+        action_packet = DecisionPacket.model_validate(action_request.packet)
+        self.assertEqual(action_packet.decision_envelope.phase.value, "action")
+        # The task-level offer is represented by its task code; recipient and
+        # supervisor remain explicit in the option.
+        options = [option for option in action_packet.options
+                   if isinstance(option, StaffTaskOfferOption)
+                   and option.task_id == self.task.code
+                   and option.target_person_id == self.recipient.code
+                   and option.offered_by_person_id == self.supervisor.code]
+        return action_boundary, action_request, options
+
+    def test_supervisor_offer_wakes_only_sleeping_recipient_for_fresh_voluntary_decline(self):
+        offer_decision = self._offer_task_to_sleeping_report()
+        self.task.refresh_from_db()
+        self.recipient_sleep.refresh_from_db()
+        self.other_sleep.refresh_from_db()
+        offer_event = self.run.events.get(
+            kind=StaffWorkEventName.OFFER_CREATED.value, causal_decision=offer_decision,
+        )
+        wake_events = list(self.run.events.filter(
+            kind=ActivityEventName.INTERRUPTED.value, activity_pk=self.recipient_sleep.pk,
+        ).order_by("sequence"))
+        self.assertEqual(len(wake_events), 1, [
+            (event.sequence, event.payload, event.causal_event_sequence)
+            for event in wake_events
+        ])
+        wake_event = wake_events[0]
+        self.assertLess(offer_event.sequence, wake_event.sequence)
+        self.assertEqual(wake_event.causal_event_sequence, offer_event.sequence)
+        self.assertEqual(wake_event.person_id, self.recipient.pk)
+        self.assertEqual(wake_event.actors, [self.recipient.code])
+        self.assertIsNone(wake_event.causal_decision_id)
+        self.assertEqual(wake_event.payload["reason_code"],
+                         "direct_supervisor_offer")
+        self.assertEqual(wake_event.payload["remaining_seconds"], 30 * 60)
+        self.assertEqual(self.recipient_sleep.status, Activity.Status.INTERRUPTED)
+        self.assertEqual(self.recipient_sleep.interrupted_at, self.run.simulation_time)
+        self.assertEqual(self.recipient_sleep.remaining_seconds, 30 * 60)
+        self.assertIsNone(self.recipient_sleep.open_token)
+        self.assertEqual(self.other_sleep.status, Activity.Status.RUNNING)
+        self.assertFalse(DecisionRequest.objects.filter(
+            boundary__run=self.run, person=self.other_sleeper,
+        ).exists())
+        self.assertFalse(Evidence.objects.filter(event=wake_event).exists())
+        self.assertEqual(self.task.status, StaffTask.Status.OFFERED)
+        self.assertIsNone(self.task.owner_id)
+
+        recipient_boundary = self.run.boundaries.order_by("-sequence").first()
+        recipient_request = recipient_boundary.decisions.get(person=self.recipient)
+        self.assertIn(offer_event.sequence, recipient_request.causal_event_sequences)
+        self.assertIn(wake_event.sequence, recipient_request.causal_event_sequences)
+        packet_text = str(recipient_request.packet)
+        self.assertNotIn(self.other_sleeper.code, packet_text)
+
+        action_boundary, action_request, options = self._get_fresh_offer_action()
+        self.assertEqual({option.action for option in options},
+                         {StaffTaskOfferActionName.ACCEPT, StaffTaskOfferActionName.DECLINE})
+        decline = next(option for option in options if option.action == StaffTaskOfferActionName.DECLINE)
+        action_request.answer = {"option_id": decline.id}
+        action_request.status = DecisionRequest.Status.ANSWERED
+        action_request.save(update_fields=["answer", "status"])
+        _apply_boundary(action_boundary.pk)
+
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, StaffTask.Status.AVAILABLE)
+        self.assertIsNone(self.task.owner_id)
+        self.assertEqual(self.other_sleep.status, Activity.Status.RUNNING)
+
+    def test_supervisor_offer_wakes_sleep_but_acceptance_requires_fresh_action_choice(self):
+        self._offer_task_to_sleeping_report()
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, StaffTask.Status.OFFERED)
+        self.assertIsNone(self.task.owner_id)
+        action_boundary, action_request, options = self._get_fresh_offer_action()
+        accept = next(option for option in options if option.action == StaffTaskOfferActionName.ACCEPT)
+        self.assertIsNone(self.task.owner_id)
+        action_request.answer = {"option_id": accept.id}
+        action_request.status = DecisionRequest.Status.ANSWERED
+        action_request.save(update_fields=["answer", "status"])
+        _apply_boundary(action_boundary.pk)
+
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.owner_id, self.recipient.pk)
+        self.assertEqual(self.task.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(self.other_sleep.status, Activity.Status.RUNNING)
+
+    def test_offer_to_non_sleeping_report_keeps_normal_delivery_without_interruption(self):
+        self.recipient_sleep.status = Activity.Status.COMPLETE
+        self.recipient_sleep.remaining_seconds = 0
+        self.recipient_sleep.open_token = None
+        self.recipient_sleep.save(update_fields=["status", "remaining_seconds", "open_token"])
+        self._offer_task_to_sleeping_report()
+
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, StaffTask.Status.OFFERED)
+        self.assertIsNone(self.task.owner_id)
+        self.assertFalse(self.run.events.filter(
+            kind=ActivityEventName.INTERRUPTED.value,
+            activity_pk=self.recipient_sleep.pk,
+            payload__reason_code="direct_supervisor_offer",
+        ).exists())
+        latest_boundary = self.run.boundaries.order_by("-sequence").first()
+        self.assertTrue(latest_boundary.decisions.filter(person=self.recipient).exists())
+
+    def test_offer_and_wake_writes_roll_back_together_before_successful_retry(self):
+        boundary, decision = self._answer_direct_offer()
+
+        def write_wake_then_fail(**kwargs):
+            _interrupt_sleep_for_direct_offer(**kwargs)
+            raise RuntimeError("injected failure after wake event write")
+
+        with patch("world.services._interrupt_sleep_for_direct_offer",
+                   side_effect=write_wake_then_fail):
+            with self.assertRaisesRegex(RuntimeError, "after wake event write"):
+                _apply_boundary(boundary.pk)
+
+        self.task.refresh_from_db()
+        self.recipient_sleep.refresh_from_db()
+        self.assertEqual(self.task.status, StaffTask.Status.AVAILABLE)
+        self.assertEqual(self.recipient_sleep.status, Activity.Status.RUNNING)
+        self.assertFalse(self.run.events.filter(
+            kind=StaffWorkEventName.OFFER_CREATED.value, causal_decision=decision,
+        ).exists())
+        self.assertFalse(self.run.events.filter(
+            kind=ActivityEventName.INTERRUPTED.value,
+            activity_pk=self.recipient_sleep.pk,
+            payload__reason_code="direct_supervisor_offer",
+        ).exists())
+
+        _apply_boundary(boundary.pk)
+        self.assertEqual(self.run.events.filter(
+            kind=StaffWorkEventName.OFFER_CREATED.value, causal_decision=decision,
+        ).count(), 1)
+        self.assertEqual(self.run.events.filter(
+            kind=ActivityEventName.INTERRUPTED.value,
+            activity_pk=self.recipient_sleep.pk,
+            payload__reason_code="direct_supervisor_offer",
+        ).count(), 1)
+
+    def test_category_offer_wakes_only_its_sleeping_recipient(self):
+        run = create_storm_hotel_run(person_count=20, seed=2026121703, provider="scripted")
+        run.simulation_time = 13 * 3_600
+        run.status = Run.Status.RUNNING
+        run.history_contract_version = None
+        run.history_coverage_from = None
+        run.history_coverage_through = None
+        run.history_coverage_through_sequence = None
+        run.save(update_fields=["simulation_time", "status", "history_contract_version",
+                                "history_coverage_from", "history_coverage_through",
+                                "history_coverage_through_sequence"])
+        manager = run.people.get(code="staff-manager")
+        housekeeper = run.people.get(code="staff-housekeeping")
+        staff_rooms = [room for room in run.locations.filter(
+            sleeping_capacity__isnull=False,
+        ).order_by("code") if "staff" in (room.access_roles or [])]
+        sleeping_room = staff_rooms[0]
+        sleep_activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.SLEEP.value, status=Activity.Status.RUNNING,
+            origin=sleeping_room, target=sleeping_room, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=1,
+            started_at=22 * 3_600, due_at=31 * 3_600, duration_seconds=9 * 3_600,
+            remaining_seconds=18 * 3_600, open_token=housekeeper.code,
+        )
+        housekeeper.location = sleeping_room
+        housekeeper.save(update_fields=["location"])
+        allocation_event = WorldEvent.objects.create(
+            run=run, sequence=(run.events.order_by("-sequence").values_list(
+                "sequence", flat=True).first() or 0) + 1,
+            simulation_time=run.simulation_time, kind="staff_room_accepted",
+            actors=[housekeeper.code], location=sleeping_room,
+            payload={"room_code": sleeping_room.code, "outcome": "allocated"},
+        )
+        StaffRoomAllocation.objects.create(
+            run=run, person=housekeeper, room=sleeping_room,
+            allocated_at=run.simulation_time, causal_event=allocation_event,
+        )
+        rooms = list(run.locations.filter(code__startswith="room-").order_by("code")[:2])
+        housekeeper.known_location_codes = sorted(
+            set(housekeeper.known_location_codes) | {room.code for room in rooms},
+        )
+        housekeeper.save(update_fields=["known_location_codes"])
+        tasks = [StaffTask.objects.create(
+            run=run, code=f"room-cleaning:wake-category-{index}",
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=StaffTask.Status.AVAILABLE, target=room,
+            available_at=run.simulation_time, expires_at=run.simulation_time + 3_600,
+        ) for index, room in enumerate(rooms, start=1)]
+
+        boundary = freeze_decisions(
+            run, person_codes=[manager.code], decision_phase_enabled=False,
+        )
+        request = boundary.decisions.get(person=manager)
+        packet = DecisionPacket.model_validate(request.packet)
+        offer = next(option for option in packet.options
+                     if isinstance(option, StaffTaskOfferOption)
+                     and option.task_id is None
+                     and option.task_code == StaffWorkName.GUEST_ROOM_CLEANING
+                     and option.action == StaffTaskOfferActionName.OFFER
+                     and option.target_person_id == housekeeper.code)
+        request.answer = {"option_id": offer.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+        _apply_boundary(boundary.pk)
+
+        sleep_activity.refresh_from_db()
+        self.assertEqual(sleep_activity.status, Activity.Status.INTERRUPTED)
+        self.assertEqual(sleep_activity.remaining_seconds, 18 * 3_600)
+        source_event = run.events.get(
+            kind=StaffWorkEventName.OFFER_CREATED.value, causal_decision=request,
+        )
+        interrupt = run.events.get(
+            kind=ActivityEventName.INTERRUPTED.value, activity_pk=sleep_activity.pk,
+            payload__reason_code="direct_supervisor_offer",
+        )
+        self.assertEqual(interrupt.causal_event_sequence, source_event.sequence)
+        self.assertEqual(interrupt.actors, [housekeeper.code])
+        self.assertEqual(StaffWorkOffer.objects.get(run=run, offered_to=housekeeper).status,
+                         StaffWorkOfferStatusName.PENDING.value)
+        self.assertEqual(StaffTask.objects.filter(pk__in=[task.pk for task in tasks],
+                                                  owner__isnull=False).count(), 0)
 
 
 class StaffRoomReleasePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
