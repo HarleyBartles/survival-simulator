@@ -34,6 +34,11 @@ export interface DashboardQueueItem {
   verified_at?: string
 }
 
+export interface DashboardCompletedItem {
+  work_item: string
+  verified_at: string
+}
+
 export interface DashboardSource {
   available: boolean
   freshness?: string
@@ -57,7 +62,7 @@ export interface DashboardSnapshot {
   manager_queue: DashboardSource & {
     status_counts?: Record<string, number | null>
     items: DashboardQueueItem[]
-    completed: DashboardQueueItem[]
+    completed: DashboardCompletedItem[]
   }
   design_questions: DashboardSource & {
     items: Array<{ question: string; details: string; consequence: string; recommendation: string }>
