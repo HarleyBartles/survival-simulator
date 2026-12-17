@@ -1,6 +1,6 @@
 # Stage 5 JIT: Schedule-aware pre-service meal waiting
 
-Status: implementation in progress for Session 2. This JIT is pinned to `main@c5f091e26bb6ec27b7f6ccb1a52c94e11e59b231`. Independent exact-plan review passed against this base before source edits. The reviewed plan checksum and review evidence are retained in the Session 2 handoff; refresh the plan and review after any material contract change.
+Status: implementation in progress for Session 2. This JIT is pinned to `main@54d3ef53720078a0b83f80f4d3ef3f8d537731e2`. Independent exact-plan reviews passed against `c5f091e26bb6ec27b7f6ccb1a52c94e11e59b231` before source edits; after main advanced with PRs #286 and #287, this plan was refreshed against the new exact base and needs fresh review before further source edits. The reviewed plan checksum and review evidence are retained in the Session 2 handoff.
 
 ## Authority and bounded goal
 
@@ -14,7 +14,7 @@ The old 05c design proposed 81 external decision requests to compare lead time, 
 
 ## Current main evidence
 
-- The exact base is `c5f091e26bb6ec27b7f6ccb1a52c94e11e59b231`; the new worktree is `codex/stage5-pre-service-meal-wait-impl` at that commit.
+- The exact base is `54d3ef53720078a0b83f80f4d3ef3f8d537731e2`; the worktree branch is `codex/stage5-pre-service-meal-wait-impl`. Since the prior reviewed base `c5f091e`, PR #286 added the Stage 6 housekeeping plan and PR #287 added the React manager dashboard/API. Those changes touch dashboard, plan and collaboration files, not meal scheduling, meal options, routes, activity lifecycle or service mechanics. The refreshed source audit confirms the Stage 5 task remains independent of those changes.
 - `Run.schedule` is persisted JSON. `world/run_schedule.py::RunSchedule` currently owns meal windows and staff breaks; `resolve_run_schedule` rejects other sections. Extending this validated run-owned value keeps the lead reproducible without a new Run column.
 - `world/codex.py::meal_service_windows_for` exposes the run meal windows in guest packets. The initial knowledge claim is the existing scenario-level check-in assumption, not an observation, Evidence row, or personal communication event. Reception delivery remains out of scope.
 - `world/rules.py::build_options` offers guest `eat` only when `meal_window_at` says service is open. Its location loop already restricts candidates to locations the person knows, can reach, access and use. `freeze_decisions` passes reachable location codes, while `world/services.py::route_between` returns the shortest route, `[]` when already there, and `None` when unreachable.
@@ -22,7 +22,7 @@ The old 05c design proposed 81 external decision requests to compare lead time, 
 - `world/services.py::_apply_registered_activity_action` creates a persisted `Activity` and recomputes the current route. `Activity` already stores the route, service window, stage and due boundary. `world/restaurant_seating.py::meal_occurrence_opening_at` derives an occurrence opening from the immutable run schedule, service window and activity start time.
 - In `world/engine.py::advance_to_next_boundary`, route legs advance in SimPy and the existing `eat` service path creates the order at restaurant service arrival after seat allocation. The new action needs a distinct activity code so it cannot fall through that `eat` path. An activity with no declared shared resource must not create an implicit capacity-one wait.
 - The existing seat wait is owner-specific, begins only after an open-service `eat` decision, and uses the separate `meal_seat_wait_seconds` patience deadline (300 to 1,800 seconds). Do not apply that timeout to a known pre-service wait.
-- The current main design labels this behavior a candidate, and the Stage 5 row in `.agents/roadmaps/version-two/roadmap.md` makes the five-arm Stage 1 handoff a gate. The manager-approved assignment removes that dependency and treats Stage 1 evidence as optional input to later calibration.
+- The current main design labels this behavior a candidate. The Stage 5 roadmap row already removes the five-arm Stage 1 handoff as an implementation gate; Stage 1 evidence is optional input to later calibration. This assignment implements that bounded schedule/service contract.
 
 ## Chosen behavior contract
 
@@ -69,11 +69,11 @@ Use existing focused rule/contract/engine/service/API tests, then full Django `-
 
 ## Review and handoff gates
 
-- Obtain an independent exact-plan review of this JIT against `main@c5f091e26bb6ec27b7f6ccb1a52c94e11e59b231` before source edits.
+- Obtain an independent exact-plan review of this refreshed JIT against `main@54d3ef53720078a0b83f80f4d3ef3f8d537731e2` before further source edits.
 - After implementation, refresh the feature map and JIT, run focused and full tests, mutation proof, migration/system/static checks, and diff checks.
 - Obtain a fresh independent review of the exact final PR diff; resolve findings and repeat review until green.
 - Publish one finalized draft PR to `main`. Own hosted Django and Frontend checks on the exact head through green review/check handoff. Do not merge or mark ready; serialized integration is manager-owned.
 
 ## Evidence boundary
 
-The current plan state is based on tracked source and documents at `main@c5f091e26bb6ec27b7f6ccb1a52c94e11e59b231`, including the current v40 decision packet, immutable per-run meal schedules, demand-backed order/seat mechanics, and owner-specific seat patience. The Stage 1 five-arm closeout is not evidence required to implement this mechanic. No actual meal-wait preference, cue sensitivity, population calibration, provider behavior, live run outcome, or Stage 1 acceptance is claimed by this code slice.
+The current plan state is based on tracked source and documents at `main@54d3ef53720078a0b83f80f4d3ef3f8d537731e2`, including the current v40 decision packet, immutable per-run meal schedules, demand-backed order/seat mechanics, and owner-specific seat patience. The intervening dashboard/API and Stage 6 planning commits do not change these meal contracts. The Stage 1 five-arm closeout is not evidence required to implement this mechanic. No actual meal-wait preference, cue sensitivity, population calibration, provider behavior, live run outcome, or Stage 1 acceptance is claimed by this code slice.
