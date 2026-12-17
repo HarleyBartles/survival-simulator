@@ -580,6 +580,8 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }: {
 interface SimulationPageProps {
   run: SimulationRun | null
   createRun: () => Promise<void>
+  cleaningDurationOptions: number[]
+  updateCleaningSetting: (seconds: number) => Promise<void>
   busy: boolean
   provider: string
   providerBlocked: boolean | undefined
@@ -620,7 +622,7 @@ interface SimulationPageProps {
   loadOlderEvents: () => Promise<void>
 }
 export default function SimulationPage(props: SimulationPageProps) {
-  const { run, createRun, busy, provider, providerBlocked, runProviderDefinition,
+  const { run, createRun, cleaningDurationOptions, updateCleaningSetting, busy, provider, providerBlocked, runProviderDefinition,
     playing, setPlaying, togglePause, pendingCount, resolve, advance, error, setError, freshClaimedDecisions,
     canApplySavedAnswers, retryableDecisionCount, decisions, activities, floor, setFloor, selectPerson, selectedId,
     selectedPerson, selectedPersonDetail, updatePersonDetail, closePerson, eventPlaybackActive, playbackEvents,
@@ -652,6 +654,17 @@ export default function SimulationPage(props: SimulationPageProps) {
           </button>
         </div>
       </section>
+
+      {run.status === 'ready' && <section className="panel sandbox-settings">
+        <label className="count-wrap">Sandbox setting: guest room cleaning duration
+          <select value={run.guest_room_cleaning_seconds} disabled={busy}
+            onChange={(event) => updateCleaningSetting(Number(event.target.value))}>
+            {cleaningDurationOptions.map((value) =>
+              <option key={value} value={value}>{value / 60} minutes per room</option>)}
+          </select>
+        </label>
+        <small>Frozen when the Run starts. The 10 minute default is not calibrated.</small>
+      </section>}
 
       {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={() => setError('')}>Dismiss</button></div>}
       {(run?.decision_input_signals || []).length > 0 && <section className="repeat-input-panel"

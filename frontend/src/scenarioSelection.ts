@@ -18,6 +18,7 @@ export interface RunCreationInput {
   scenarioDefinition?: ScenarioDefinition | null
   mealSlotCapacity: number
   mealPreparationSeconds: number
+  guestRoomCleaningSeconds?: number
   staffRoomCount?: number
   staffRoomTimeSharingEnabled?: boolean
   seed: string

@@ -34,6 +34,8 @@ export interface ScenarioConfiguration {
   default_meal_preparation_seconds: number
   meal_slot_capacity_values: number[]
   meal_preparation_duration_seconds: number[]
+  default_guest_room_cleaning_seconds: number
+  guest_room_cleaning_duration_seconds: number[]
   population_guidance?: string
 }
 
@@ -155,7 +157,8 @@ function isPlaybackEvent(value: unknown): value is PlaybackEvent {
 function isSimulationRun(value: unknown): value is SimulationRun {
   return hasFields<SimulationRun>(value, (item) => isNumber(item.id) && isString(item.status)
     && isString(item.scenario) && isId(item.seed) && isString(item.bootstrap_ruleset) && isString(item.provider)
-    && isNumber(item.meal_slot_capacity) && isNumber(item.meal_preparation_seconds) && isString(item.clock)
+    && isNumber(item.meal_slot_capacity) && isNumber(item.meal_preparation_seconds)
+    && isNumber(item.guest_room_cleaning_seconds) && isString(item.clock)
     && isNumber(item.day) && isNumber(item.simulation_time) && isNumber(item.revision)
     && hasFields(item.counts, (counts) => ['people', 'events', 'activities', 'evidence'].every((key) => isNumber(counts[key])))
     && isArrayOf(item.pending_decisions, (decision): decision is SimulationRun['pending_decisions'][number] =>
@@ -299,6 +302,8 @@ export function getScenarioConfiguration(): Promise<ScenarioConfiguration> {
       && isNumber(item.default_meal_slot_capacity) && isNumber(item.default_meal_preparation_seconds)
       && isArrayOf(item.meal_slot_capacity_values, isNumber)
       && isArrayOf(item.meal_preparation_duration_seconds, isNumber)
+      && isNumber(item.default_guest_room_cleaning_seconds)
+      && isArrayOf(item.guest_room_cleaning_duration_seconds, isNumber)
       && isStringOrUndefined(item.population_guidance)))
 }
 
@@ -308,6 +313,11 @@ export function getRun(runId: number): Promise<SimulationRun> {
 
 export function createRun(request: Record<string, string | number | boolean>): Promise<SimulationRun> {
   return requestJson('/api/runs/', isSimulationRun, { method: 'POST', body: JSON.stringify(request) })
+}
+
+export function updateRunCleaningSetting(runId: number, seconds: number): Promise<SimulationRun> {
+  return requestJson(`/api/runs/${runId}/sandbox-settings/`, isSimulationRun,
+    { method: 'POST', body: JSON.stringify({ guest_room_cleaning_seconds: seconds }) })
 }
 
 export function advanceRun(runId: number): Promise<{ no_future_work?: boolean }> {

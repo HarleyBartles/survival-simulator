@@ -15,6 +15,7 @@ const run: SimulationRun = {
   provider: 'jev',
   meal_slot_capacity: 4,
   meal_preparation_seconds: 900,
+  guest_room_cleaning_seconds: 600,
   clock: '18:00:00',
   day: 1,
   simulation_time: 64800,
@@ -37,15 +38,33 @@ test('simulation shell and its single playback loop survive dashboard navigation
   let currentRun = { ...run }
   let advanceCalls = 0
   const calls: Array<{ url: string; method: string }> = []
+  const createBodies: Array<Record<string, unknown>> = []
+  const settingBodies: Array<Record<string, unknown>> = []
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     const method = init?.method || 'GET'
     calls.push({ url, method })
-    if (url === '/api/runs/' && method === 'GET') return jsonResponse({ runs: [{ id: 42, clock: currentRun.clock, status: currentRun.status }] })
+    if (url === '/api/runs/' && method === 'POST') {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      createBodies.push(body)
+      currentRun = { ...run, id: 43, status: 'ready', guest_room_cleaning_seconds: Number(body.guest_room_cleaning_seconds) }
+      return jsonResponse(currentRun)
+    }
+    if (url === '/api/runs/43/sandbox-settings/' && method === 'POST') {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      settingBodies.push(body)
+      currentRun = { ...currentRun, guest_room_cleaning_seconds: Number(body.guest_room_cleaning_seconds) }
+      return jsonResponse(currentRun)
+    }
+    if (url === '/api/runs/' && method === 'GET') return jsonResponse({ runs: [
+      { id: 42, clock: run.clock, status: run.status },
+      ...(currentRun.id === 43 ? [{ id: 43, clock: currentRun.clock, status: currentRun.status }] : []),
+    ] })
     if (url === '/api/runs/42/' && method === 'GET') return jsonResponse(currentRun)
     if (url === '/api/scenario-configuration/') return jsonResponse({
       scenarios: [{ code: 'storm_hotel', default: true }], default_meal_slot_capacity: 4,
       default_meal_preparation_seconds: 900, meal_slot_capacity_values: [4], meal_preparation_duration_seconds: [900],
+      default_guest_room_cleaning_seconds: 600, guest_room_cleaning_duration_seconds: [300, 600, 900],
     })
     if (url === '/api/decision-providers/') return jsonResponse({ default_provider: 'jev', providers: [{
       code: 'jev', id: 'jev', label: 'Jev', readiness: 'ready', supported: true, status: 'ready', default: true,
@@ -86,6 +105,14 @@ test('simulation shell and its single playback loop survive dashboard navigation
     expect(screen.getByRole('combobox', { name: 'RUN' })).toHaveValue('42')
     expect(calls.filter((call) => call.url.endsWith('/advance/'))).toHaveLength(2)
     expect(calls.filter((call) => call.url.startsWith('/api/manager-dashboard/') && call.method !== 'GET')).toHaveLength(0)
+    await user.selectOptions(screen.getByRole('combobox', { name: /ROOM CLEANING TIME/ }), '900')
+    await user.click(screen.getByRole('button', { name: /New simulation/ }))
+    expect(await screen.findByRole('option', { name: /Run 43/ })).toBeInTheDocument()
+    expect(createBodies[0].guest_room_cleaning_seconds).toBe(900)
+    await user.selectOptions(screen.getByRole('combobox', {
+      name: /Sandbox setting: guest room cleaning duration/,
+    }), '300')
+    expect(settingBodies).toEqual([{ guest_room_cleaning_seconds: 300 }])
     view.unmount()
     const directClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const directView = render(<QueryClientProvider client={directClient}><MemoryRouter initialEntries={['/dashboard']}><App /></MemoryRouter></QueryClientProvider>)

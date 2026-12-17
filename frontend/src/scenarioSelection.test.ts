@@ -37,6 +37,21 @@ test('run creation sends the selected scenario and exact fixed coverage populati
   })
 })
 
+test('run creation forwards the selected room-cleaning duration', () => {
+  const request = buildRunCreationRequest({
+    provider: 'scripted',
+    scenarioCode: ordinary.code,
+    personCount: 12,
+    scenarioDefinition: ordinary,
+    mealSlotCapacity: 4,
+    mealPreparationSeconds: 900,
+    guestRoomCleaningSeconds: 900,
+    seed: '',
+  })
+
+  assert.equal(request.guest_room_cleaning_seconds, 900)
+})
+
 test('ordinary scenario creation keeps its selected population', () => {
   const request = buildRunCreationRequest({
     provider: 'scripted',

@@ -18,7 +18,8 @@ test('run list parsing accepts a valid response and rejects a malformed nested r
 test('run parsing rejects invalid people before view code can read their needs', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
     id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',
-    meal_slot_capacity: 4, meal_preparation_seconds: 60, clock: '18:00', day: 1, simulation_time: 0, revision: 1,
+    meal_slot_capacity: 4, meal_preparation_seconds: 60, guest_room_cleaning_seconds: 600,
+    clock: '18:00', day: 1, simulation_time: 0, revision: 1,
     counts: { people: 1, events: 0, activities: 0, evidence: 0 }, pending_decisions: [],
     people: [{ id: 4, name: 'Guest', role: 'guest', floor: 1, location_id: 'lobby', location_name: 'Lobby', needs: { hunger: 'unknown' } }],
     locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
@@ -30,7 +31,8 @@ test('run parsing rejects invalid people before view code can read their needs',
 test('run parsing rejects malformed optional service data before the page reads nested totals', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
     id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',
-    meal_slot_capacity: 4, meal_preparation_seconds: 60, clock: '18:00', day: 1, simulation_time: 0, revision: 1,
+    meal_slot_capacity: 4, meal_preparation_seconds: 60, guest_room_cleaning_seconds: 600,
+    clock: '18:00', day: 1, simulation_time: 0, revision: 1,
     counts: { people: 0, events: 0, activities: 0, evidence: 0 }, pending_decisions: [], people: [],
     locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
     meal_service: { unresolved_orders: 0, orders: null, preparations: { preparing: 0 }, seats: [], active_preparations: [] },
@@ -53,7 +55,8 @@ test('person detail parsing rejects malformed meal history records', async () =>
 test('run parsing rejects malformed optional staff task and decision signal fields', async () => {
   const run = {
     id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',
-    meal_slot_capacity: 4, meal_preparation_seconds: 60, clock: '18:00', day: 1, simulation_time: 0, revision: 1,
+    meal_slot_capacity: 4, meal_preparation_seconds: 60, guest_room_cleaning_seconds: 600,
+    clock: '18:00', day: 1, simulation_time: 0, revision: 1,
     counts: { people: 0, events: 0, activities: 0, evidence: 0 }, pending_decisions: [], people: [],
     locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
   }
@@ -74,6 +77,7 @@ test('provider and scenario parsing validates declared optional catalog fields',
     scenarios: [{ code: 'hotel', staff_room_count_options: [1, 'two'] }],
     default_meal_slot_capacity: 4, default_meal_preparation_seconds: 60,
     meal_slot_capacity_values: [4], meal_preparation_duration_seconds: [60],
+    default_guest_room_cleaning_seconds: 600, guest_room_cleaning_duration_seconds: [300, 600, 900],
   })))
 
   await expect(listDecisionProviders()).rejects.toThrow('invalid response')
@@ -83,7 +87,8 @@ test('provider and scenario parsing validates declared optional catalog fields',
 test('run parsing rejects malformed optional pending-decision fields', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
     id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',
-    meal_slot_capacity: 4, meal_preparation_seconds: 60, clock: '18:00', day: 1, simulation_time: 0, revision: 1,
+    meal_slot_capacity: 4, meal_preparation_seconds: 60, guest_room_cleaning_seconds: 600,
+    clock: '18:00', day: 1, simulation_time: 0, revision: 1,
     counts: { people: 0, events: 0, activities: 0, evidence: 0 },
     pending_decisions: [{ id: 1, status: 'pending', claim_age_seconds: 'old' }], people: [],
     locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],

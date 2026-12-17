@@ -50,6 +50,7 @@ export interface SimulationRun {
   provider: string
   meal_slot_capacity: number
   meal_preparation_seconds: number
+  guest_room_cleaning_seconds: number
   clock: string
   day: number
   simulation_time: number
