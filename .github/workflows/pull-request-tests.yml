@@ -113,6 +113,9 @@ jobs:
       - name: Check Django configuration
         run: python manage.py check
 
+      - name: Validate OpenAPI contract
+        run: python tools/check_openapi_contract.py
+
       - name: Check migration state
         run: python manage.py makemigrations --check --dry-run
 
