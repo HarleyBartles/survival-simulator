@@ -151,7 +151,11 @@ class PullRequestWorkflowFilterTests(unittest.TestCase):
 
     def displayed_names(self, payload: dict[str, Any]) -> dict[str, str]:
         return {
-            job: str(_evaluate(name.replace("${{", "").replace("}}", "").strip(), payload))
+            job: (
+                name
+                if "${{" not in name
+                else str(_evaluate(name.replace("${{", "").replace("}}", "").strip(), payload))
+            )
             for job, name in self.job_names.items()
         }
 
@@ -164,8 +168,7 @@ class PullRequestWorkflowFilterTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 payload = _event("edited", changes=changes)
                 self.assert_both(payload, False)
-                for job, name in self.displayed_names(payload).items():
-                    self.assertNotEqual(name, REQUIRED_NAMES[job])
+                self.assertEqual(self.displayed_names(payload), REQUIRED_NAMES)
 
     def test_base_retarget_to_main_runs_both_jobs(self) -> None:
         payload = _event("edited", changes={"base": {"ref": {"from": "release"}, "sha": {"from": "base-sha"}}})

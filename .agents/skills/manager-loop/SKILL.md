@@ -35,6 +35,8 @@ Before shared resource use or cleanup, verify the exact live owner and lease. Se
 
 The PR owner publishes and fixes local/hosted failures until exact-head review and required checks are green. The manager independently verifies the exact base/head, fresh review, both required check results, resource state and current queue/merge rules, then integrates one PR at a time. A failure reproduced on base is still a required failure to resolve. After merge, fetch/fast-forward main, reconcile shared state and verify the dashboard.
 
+Green hosted checks on the exact head are the normal merge gate. For the narrow manager-only exceptions (verified external Actions/runner/service outage, or broken GitHub status aggregation after a full green hosted run on the unchanged exact head), require applicable local validation and fresh independent review on that same head. For aggregation failures, confirm the full hosted run tested that exact SHA and there is no actual test failure. Never waive product/test failures or repository-owned workflow/setup defects. Record the reason and evidence in the manager-owned handoff/coordination record, not the PR description. See [PR testing and integration](../../docs/collaboration/pr-testing-and-integration.md#exceptional-hosted-check-waiver).
+
 Use [PR testing and integration](../../docs/collaboration/pr-testing-and-integration.md) and the [serialized PR integration playbook](../../playbooks/collaboration/serialized-pr-integration.md). Owners use the [owner PR to green playbook](../../playbooks/collaboration/owner-pr-to-green.md).
 
 ## Groom manager work

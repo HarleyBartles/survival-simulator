@@ -25,8 +25,9 @@ concurrency:
 
 jobs:
   frontend-checks:
-    # Skipped metadata jobs use distinct names so they cannot satisfy required checks.
-    name: ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base.ref.from == '' && 'Frontend checks (metadata edit ignored)' || 'Frontend checks' }}
+    # Keep the required check context static; this job-level condition skips
+    # metadata-only edits without allocating a runner.
+    name: Frontend checks
     if: >-
       ${{ github.event_name == 'merge_group' ||
           (github.event_name == 'pull_request' &&
@@ -58,8 +59,9 @@ jobs:
         run: npm run build
 
   django-tests:
-    # Keep the required context name on events that actually execute tests.
-    name: ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base.ref.from == '' && 'Django tests (metadata edit ignored)' || 'Django tests' }}
+    # Keep the required check context static; this job-level condition skips
+    # metadata-only edits without allocating a runner.
+    name: Django tests
     if: >-
       ${{ github.event_name == 'merge_group' ||
           (github.event_name == 'pull_request' &&
