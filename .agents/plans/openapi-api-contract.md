@@ -1,0 +1,94 @@
+# OpenAPI API-contract JIT plan
+
+- Status: reviewed implementation plan pending implementation assignment
+- Refreshed against: `main` / `origin/main` at `cc57102c198a84ea13caceca6b980ca59106804c`
+- Scope: document the existing Django API's request, response, error and authentication contracts, and make representative implementation/schema drift fail CI.
+- This is a plan-only slice. It changes no application behavior, dependencies, workflows, database, Runs, or providers.
+
+## Current contract inventory
+
+The API is a set of Django function views returning `JsonResponse`; there is no Django REST Framework or schema-generation package installed. `config/urls.py` currently exposes these operations:
+
+| Path | Method | Request and success contract | Error/authentication observations |
+| --- | --- | --- | --- |
+| `/api/health/` | GET | service, database, engine and schema status | 503 with unavailable/schema state when migrations cannot be read or are pending |
+| `/api/manager-dashboard/` | GET | allowlisted structured coordination snapshot | 404 unless `DEBUG` and loopback remote address; other methods return 405; `Cache-Control: no-store` |
+| `/api/codex/` | GET | catalog ID/version and typed catalog definitions | no endpoint auth decorator |
+| `/api/staff-roster/validate/` | POST | JSON object parsed as `StaffRosterValidationRequest`; roster coverage result | 400 `invalid_request` with message on malformed/invalid body; explicitly CSRF-exempt |
+| `/api/decision-providers/` | GET | default provider and live provider readiness catalog | readiness fields can vary with local provider/credential state |
+| `/api/scenario-configuration/` | GET | supported scenarios and sandbox defaults/options | values evolve with scenario configuration |
+| `/api/runs/` | GET, POST | list up to 50 newest runs; create accepts scenario/provider/population/seed/settings/roster fields and returns serialized run with 201 | create has structured 400/409/502 errors; explicitly CSRF-exempt |
+| `/api/runs/{run_id}/` | GET | serialized run | 404 `not_found`; CSRF-exempt although read-only |
+| `/api/runs/{run_id}/events/` | GET | bounded event page; `limit` 1-100 and optional `before_sequence` | 400 `invalid_request`, 404 missing run |
+| `/api/runs/{run_id}/people/{person_code}/` | GET | person projection, with `history=bounded` supported | 400 for unsupported history selector; 404 missing person/run; CSRF-exempt |
+| `/api/runs/{run_id}/people/{person_code}/history/{stream}/` | GET | paginated `decisions`, `activities`, or `events` records and stream-specific cursor | 400 invalid stream/query/cursor, 404 missing person |
+| `/api/runs/{run_id}/people/{person_code}/state-at/` | GET | as-of location/activity plus coverage and known/unknown reason | required `at`, optional `through_sequence`; 400 invalid cursor/time, 404 missing run/person |
+| `/api/runs/{run_id}/resolve/` | POST | provider resolution object, status 200 or 202 while awaiting provider | missing run 404; decision/provider errors use `_error`; CSRF-exempt |
+| `/api/runs/{run_id}/advance/` | POST | advance result including possible `no_future_work` | missing run 404 and structured errors; CSRF-exempt |
+| `/api/runs/{run_id}/pause/` | POST | run ID/status | missing run 404; CSRF-exempt |
+| `/api/runs/{run_id}/resume/` | POST | accepts optional `observation_end_seconds`; returns ID/status/time/end | missing run 404, structured validation/conflict/provider errors; CSRF-exempt |
+
+The common application error body from `world.views._error` is `{error, message}`. Request parse/validation failures generally use `{error: "invalid_request", message}` and 400; missing resources use `{error: "not_found"}` and 404. `_error` maps provider/authentication codes to 502, invalid request/provider/configuration/fixed-provider codes to 400, and other domain conflicts to 409. Django-generated 405 responses are a separate framework shape and need to be recorded rather than assumed to use this JSON envelope.
+
+Authentication is currently not enforced by the run/catalog/history routes: Django's session/auth middleware is installed but views do not require a logged-in user. Several mutation views are explicitly `csrf_exempt`. `manager_dashboard` is a distinct local-only contract guarded by both `DEBUG` and loopback address. `README.md` states the server is not production-ready and assumes loopback binding; the documented development command binds `127.0.0.1:8011`, `ALLOWED_HOSTS` defaults to loopback names, and Vite proxies `/api` to that endpoint. Document these boundaries as-is; do not imply that OpenAPI security declarations create or improve enforcement.
+
+The current React code has manually authored interfaces and runtime shape guards in `frontend/src/app/simulationApi.ts` / `simulationTypes.ts` for run list/create/detail, provider and scenario reads, advance/resolve/pause/resume, person detail, paginated history and as-of state. The manager dashboard has a separate manual `DashboardSnapshot` validator/client in `frontend/src/dashboard/dashboardApi.ts` / `dashboardTypes.ts`. Some successful types remain deliberately broad (`unknown`, generic records, optional fields); the schema plan must expose rather than silently narrow these gaps.
+
+PR #293 is public pending work, OPEN and draft at the refreshed base, with housekeeping API and frontend client/type changes. It is not in this plan's base and its worktree is not used. Refresh the inventory and plan if #293 merges before implementation; reconcile its new routes, request fields, response properties, and validation before freezing the implementation plan.
+
+## Approach decision for implementation
+
+Recommend a maintained OpenAPI 3.1 YAML document as the initial explicit contract, paired with executable Django contract tests and generated TypeScript types as a later consumer step. Keep endpoint behavior and the current React fetch wrappers unchanged in the schema slice. Current views hand-parse JSON and construct payload dictionaries, and the project has neither DRF serializers nor schema metadata. DRF Spectacular is specifically a DRF schema generator, so adopting it directly would require an unassigned framework conversion. Django Ninja generates schema from typed operations/Pydantic schemas, but routing the existing API through Ninja would likewise change request parsing, validation errors, status behavior, and potentially auth/CSRF semantics. Neither is a drop-in generator for the current code.
+
+Schema-first maintenance is the smallest behavior-preserving first step, but it is not self-validating: contract tests must make the maintained document drift visible. Generate TypeScript declarations from the OpenAPI source with `openapi-typescript` only after the spec and contract tests stabilize; preserve the existing hand-written request functions, error handling and runtime boundary guards unless a separately scoped client migration is approved. This avoids coupling this API-contract slice to replacement of the current client.
+
+Alternatives to revisit only with evidence:
+
+1. Incremental typed schema metadata/Pydantic response models on the current Django views, followed by OpenAPI emission. This can reduce duplicate declarations but requires a deliberate model for every branch/status/error and may still leave handwritten view behavior out of sync.
+2. Port API operations to Django Ninja or DRF plus drf-spectacular. This offers code-driven schema and request validation, but is a framework/API semantics migration and must be separately justified and gated against current behavior.
+3. Maintain OpenAPI and React types independently. Reject as the default because it duplicates the contract without an enforceable drift check.
+
+## Implementation sequence
+
+1. Rebase this JIT on exact current `main`; inventory every route again, including any merged PR #293 additions. Compare URL methods, body/query parsing, all explicit status/body branches, serializers, decorators, middleware, CSRF policy and actual local serving setup.
+2. Add a versioned OpenAPI 3.1 document under the repository's API-contract docs home (prefer `docs/api/openapi.yaml`). Include every API route/method, path/query/body parameter, success status/body, explicit error status/body, `application/json`, common Django 405 behavior, and security declarations that accurately say the normal API currently has no authentication requirement. Mark manager-dashboard access as loopback + `DEBUG` operational restriction in descriptions/extensions; OpenAPI cannot enforce that condition.
+3. Model contracts from observable payloads, not Django database models. Use reusable components for common `Error`, `RunSummary`, `SimulationRun`, `PersonDetail`, event/history page, provider/scenario and dashboard shapes. Preserve nullable vs optional fields, finite status enums only when source guarantees them, and intentionally open dictionaries such as event payloads/catalog terms. Document 200/201/202 and 400/404/409/502/503 distinctions explicitly. Record 405 as Django's generated response shape/status.
+4. Add focused Django contract tests for representative branches: successful run creation/list/detail; invalid create body and domain conflict; 202 waiting-provider resolve; missing run; history cursor validation and 404; as-of known and unknown projections; health unavailable; roster validation; and dashboard local-only 404/405. Validate representative actual JSON response bodies against the corresponding OpenAPI operation response schema. Assert request/response statuses and bodies where source behavior branches, so these tests can fail if schema or implementation changes independently. Avoid snapshots that merely pin generated code shape.
+5. Validate the OpenAPI document with an OpenAPI 3.1-aware spec validator/linter (for example `openapi-spec-validator`) and add a reproducible CI check. Validate actual response payloads against OpenAPI Schema Objects with a compatible validator (for example `openapi-schema-validator` pinned to its OAS 3.1 validator). Contract tests run with the existing Django suite; document validation runs as a focused docs/API-contract command. Do not treat schema parse validation as behavior drift coverage.
+6. Keep generated TypeScript declarations as a separate additive output from `openapi-typescript`, which accepts YAML and can check whether generated types are current. If included, define the generation command and check committed output equals fresh output, then migrate only shared data type declarations while leaving handwritten transport/client functions intact. Otherwise leave type generation deferred and add no frontend runtime dependency.
+
+## Representative CI boundary
+
+- Schema parse/semantic validation: OpenAPI 3.1 validator/linter against the committed document; fail CI on invalid refs, operations, response content, or unsupported schema features.
+- Server drift: focused Django tests exercise representative success and error branches and validate real response JSON against the schema. Include the dashboard's local-only boundary and explicit 405 method contract.
+- Route inventory: a focused test or check compares the declared API method/path set with `config.urls.urlpatterns` (excluding `/admin/`) to catch added/removed operations. It must report missing/extra path-method pairs, not only compare a checked-in file to itself.
+- Full Django suite: required because endpoint/API contract source tests and code-facing expectations change; run `python manage.py test --parallel 4` per current repository gate. Frontend source stays unchanged unless generated type adoption is expressly in the accepted implementation scope; if it changes, run `npm test`, `npm run typecheck`, `npm run lint`, and `npm run build`.
+- Hosted PR checks: both static required contexts, `Django tests` and `Frontend checks`, must pass on the exact head. For docs-only schema setup before contract tests are introduced, run the schema validator and doc/link checks locally and explain why application behavior tests do not apply.
+
+No DB migration, schema change, Run creation/advance/resolve, provider/model call, or live local simulation endpoint is needed to author or validate this schema. Endpoint contract tests use isolated Django test infrastructure only.
+
+## Acceptance criteria
+
+- Every current-main API path/method has an explicit OpenAPI operation and a declared request/success/error contract, including authentication/CSRF and dashboard boundary semantics.
+- Representative success and failure responses are validated against their operation schemas; route additions/removals and schema invalidity fail CI for a meaningful reason.
+- The schema preserves the existing API surface and status/error meanings. No endpoint, payload behavior, auth enforcement, client transport, simulation semantics, dependency, or runtime behavior changes are smuggled into this slice.
+- React's existing manual client wrappers and runtime validators remain compatible. If a generated type artifact is included, generation is reproducible and CI checks freshness.
+- Full local/hosted gates and independent exact-head review pass before PR handoff; draft PR description and title are finalized before hosted CI.
+
+## Validation and handoff
+
+- Before implementation: refresh this plan against exact current main and obtain independent exact-plan review.
+- Implementation: run the schema validator, route inventory and focused contract tests; full Django suite with `--parallel 4`; frontend checks only if frontend files change; applicable docs/link checks; `git diff --check`.
+- Review: fresh read-only independent review of exact final diff; address findings inside the same goal and re-review changed head.
+- Publish a draft PR to `main` with finalized title/body, no run IDs or head hashes in the description. Keep draft until applicable local validation, independent review and both hosted checks are green on one exact head; then hand the PR URL and live evidence to the manager. Do not merge.
+
+## Source references
+
+- [ADR index](../../docs/decisions/README.md) and [ADR-0001](../../docs/decisions/0001-use-a-django-react-and-mysql-stack.md).
+- [OpenAPI roadmap item](../roadmaps/version-two/roadmap.md#future-work).
+- [Django routes](../../config/urls.py), [Django API views](../../world/views.py), [history views](../../world/history_views.py), [dashboard view](../../world/dashboard_views.py), and [settings](../../config/settings.py).
+- [React simulation client](../../frontend/src/app/simulationApi.ts), [simulation types](../../frontend/src/app/simulationTypes.ts), [dashboard client](../../frontend/src/dashboard/dashboardApi.ts), and [dashboard types](../../frontend/src/dashboard/dashboardTypes.ts).
+- [Developer setup and safety boundary](../../README.md#local-development).
+- [PR #293, pending only](https://github.com/HarleyBartles/survival-simulator/pull/293).
+- [Django Ninja OpenAPI](https://django-ninja.dev/guide/openapi/), [DRF schema tooling](https://www.django-rest-framework.org/topics/documenting-your-api/), [drf-spectacular](https://drf-spectacular.readthedocs.io/en/stable/readme.html), and [OpenAPI Generator TypeScript Fetch](https://openapi-generator.tech/docs/generators/typescript-fetch/).
+- [OpenAPI spec validation](https://openapi-spec-validator.readthedocs.io/en/latest/), [OpenAPI schema/instance validation](https://openapi-schema-validator.readthedocs.io/en/latest/), and [openapi-typescript CLI and freshness check](https://openapi-ts.dev/cli).
