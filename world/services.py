@@ -3979,8 +3979,10 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                     fencing_generation=None, command_id=None):
     catalog = domain_catalog or DOMAIN_CATALOG
     with transaction.atomic():
+        # Match command admission's lock order so both paths serialize on the Run first.
+        boundary_run_id = Boundary.objects.filter(pk=boundary_id).values_list("run_id", flat=True).get()
+        run = Run.objects.select_for_update().get(pk=boundary_run_id)
         boundary = Boundary.objects.select_for_update().select_related("run").get(pk=boundary_id)
-        run = Run.objects.select_for_update().get(pk=boundary.run_id)
         if runtime_owner_id is not None:
             from world.run_runtime_commands import assert_run_lease_locked
             assert_run_lease_locked(run.pk, runtime_owner_id, fencing_generation)

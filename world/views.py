@@ -497,6 +497,11 @@ def _require_pending_decision_boundary(run):
     boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
     if boundary is None or boundary.status == Boundary.Status.APPLIED:
         raise DecisionError("no_pending_boundary", "There is no unapplied decision boundary")
+    if RunCommand.objects.filter(
+            run=run, kind=RunCommand.Kind.RESOLVE,
+            status__in=(RunCommand.Status.QUEUED, RunCommand.Status.RUNNING),
+    ).exists():
+        raise DecisionError("resolve_in_progress", "A decision resolve command is already queued or running")
 
 
 @require_http_methods(["GET"])

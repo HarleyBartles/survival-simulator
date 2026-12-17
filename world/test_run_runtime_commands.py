@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
-from world.models import Run, RunCommand
+from world.models import Boundary, Run, RunCommand
+from world.decision import DecisionError
 from world.run_runtime_commands import (
     RunCommandConflict,
     RunRuntimeOwnershipError,
@@ -45,6 +46,23 @@ class RunCommandTakeoverDecisionTests(SimpleTestCase):
 
         run_manager.select_for_update.return_value.get.assert_called_once_with(pk=run.pk)
         command_manager.create.assert_not_called()
+
+    def test_resolve_precondition_rejects_an_active_resolve(self):
+        from world.views import _require_pending_decision_boundary
+
+        run = SimpleNamespace(pk=11)
+        boundary = SimpleNamespace(status=Boundary.Status.FROZEN)
+        boundary_manager = Mock()
+        boundary_manager.filter.return_value.order_by.return_value.first.return_value = boundary
+        command_manager = Mock()
+        command_manager.filter.return_value.exists.return_value = True
+
+        with (patch("world.views.Boundary.objects", boundary_manager),
+              patch("world.views.RunCommand.objects", command_manager)):
+            with self.assertRaises(DecisionError) as raised:
+                _require_pending_decision_boundary(run)
+
+        self.assertEqual(raised.exception.code, "resolve_in_progress")
 
     def test_unrelated_revision_change_does_not_complete_running_command(self):
         run = SimpleNamespace(pk=11, revision=4, simulation_time=123)

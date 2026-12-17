@@ -1,11 +1,13 @@
 import json
+import threading
 from datetime import timedelta
 from unittest.mock import patch
 from uuid import uuid4
 
 from django.db.models.deletion import RestrictedError
 from django.db import connection
-from django.test import TestCase
+from django.db import close_old_connections
+from django.test import Client, TestCase, TransactionTestCase
 from django.test.utils import CaptureQueriesContext
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -29,6 +31,7 @@ from world.models import (Activity, AdvanceProviderWork, Boundary, DecisionReque
                           RoomVisitRequest, RoomVisitResponse, Run, RunCommand,
                           StaffTask, WorldEvent)
 from world.run_runtime_worker import RunRuntimeWorker
+from world.run_runtime_commands import acquire_run_lease
 from world.knowledge import EvidenceKind, EvidencePredicate
 from world.decision import DecisionError
 from world.services import _snapshot
@@ -362,6 +365,25 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(response.status_code, 409, response.json())
         self.assertEqual(response.json()["error"], "no_pending_boundary")
         self.assertFalse(RunCommand.objects.filter(run=run, idempotency_key="race-resolve").exists())
+
+    def test_resolve_admission_rejects_second_queued_command(self):
+        run = create_run(person_count=12, seed=8215, provider="scripted")
+        first = self.client.post(
+            reverse("run-resolve", args=[run.pk]), data=json.dumps({}),
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="first-resolve",
+        )
+        self.assertEqual(first.status_code, 202, first.json())
+
+        second = self.client.post(
+            reverse("run-resolve", args=[run.pk]), data=json.dumps({}),
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="second-resolve",
+        )
+
+        self.assertEqual(second.status_code, 409, second.json())
+        self.assertEqual(second.json()["error"], "resolve_in_progress")
+        self.assertEqual(
+            RunCommand.objects.filter(run=run, kind=RunCommand.Kind.RESOLVE).count(), 1,
+        )
 
     def test_advance_endpoint_enqueues_idempotent_command_for_worker(self):
         run = Run.objects.create(scenario="storm_hotel", seed=4401)
@@ -2869,3 +2891,120 @@ class HotelRunApiTests(TestCase):
 
         self.assertIn("activities_started", first)
         self.assertIn("activities_started", second)
+
+
+class RunResolveAdmissionConcurrencyTests(TransactionTestCase):
+    def test_inflight_resolve_and_admission_serialize_on_run_before_boundary(self):
+        run = create_run(person_count=12, seed=8216, provider="scripted")
+        boundary = run.boundaries.order_by("-sequence").first()
+        for decision in boundary.decisions.all():
+            decision.status = DecisionRequest.Status.ANSWERED
+            decision.answer = {"option_id": decision.packet["options"][0]["id"]}
+            decision.save(update_fields=["status", "answer"])
+
+        owner_id = uuid4()
+        generation = acquire_run_lease(run.pk, owner_id, lease_seconds=60)
+        command = RunCommand.objects.create(
+            run=run, sequence=1, idempotency_key="inflight-resolve",
+            kind=RunCommand.Kind.RESOLVE, payload={}, payload_hash="0" * 64,
+            status=RunCommand.Status.RUNNING, source_revision=run.revision,
+            owner_generation=generation,
+        )
+
+        apply_has_run_lock = threading.Event()
+        release_apply = threading.Event()
+        admission_has_run_lock = threading.Event()
+        release_admission = threading.Event()
+        boundary_lock_requested = threading.Event()
+        apply_results = []
+        apply_errors = []
+        api_results = []
+        api_errors = []
+        from world import services, views
+
+        original_ruleset_check = services._require_current_ruleset
+        original_admission_check = views._require_pending_decision_boundary
+        boundary_manager = Boundary.objects
+        original_boundary_lock = boundary_manager.select_for_update
+
+        def pause_apply_after_run_lock(current_run):
+            apply_has_run_lock.set()
+            if not release_apply.wait(10):
+                raise TimeoutError("test did not release boundary apply")
+            return original_ruleset_check(current_run)
+
+        def pause_admission_after_run_lock(current_run):
+            admission_has_run_lock.set()
+            if not release_admission.wait(10):
+                raise TimeoutError("test did not release resolve admission")
+            return original_admission_check(current_run)
+
+        def note_boundary_lock(*args, **kwargs):
+            boundary_lock_requested.set()
+            return original_boundary_lock(*args, **kwargs)
+
+        def apply_boundary():
+            close_old_connections()
+            try:
+                apply_results.append(_apply_boundary(
+                    boundary.pk, runtime_owner_id=owner_id,
+                    fencing_generation=generation, command_id=command.pk,
+                ))
+            except Exception as error:
+                apply_errors.append(error)
+            finally:
+                close_old_connections()
+
+        def submit_resolve():
+            close_old_connections()
+            try:
+                response = Client().post(
+                    reverse("run-resolve", args=[run.pk]), data=json.dumps({}),
+                    content_type="application/json", HTTP_IDEMPOTENCY_KEY="racing-resolve",
+                )
+                api_results.append((response.status_code, response.json()))
+            except Exception as error:
+                api_errors.append(error)
+            finally:
+                close_old_connections()
+
+        apply_thread = threading.Thread(target=apply_boundary, daemon=True)
+        request_thread = threading.Thread(target=submit_resolve, daemon=True)
+        try:
+            with (patch("world.services._require_current_ruleset",
+                        side_effect=pause_apply_after_run_lock),
+                  patch("world.views._require_pending_decision_boundary",
+                        side_effect=pause_admission_after_run_lock),
+                  patch.object(boundary_manager, "select_for_update", side_effect=note_boundary_lock)):
+                request_thread.start()
+                self.assertTrue(admission_has_run_lock.wait(5), "admission never acquired the Run lock")
+                apply_thread.start()
+                self.assertFalse(
+                    boundary_lock_requested.wait(0.2),
+                    "boundary apply tried to lock Boundary before obtaining the Run lock",
+                )
+                release_admission.set()
+                request_thread.join(5)
+                self.assertFalse(request_thread.is_alive(), "resolve admission did not finish")
+                self.assertEqual(len(api_results), 1, api_errors)
+                self.assertEqual(api_results[0][0], 409, api_results[0])
+                self.assertEqual(api_results[0][1]["error"], "resolve_in_progress")
+                self.assertTrue(apply_has_run_lock.wait(5), "apply never acquired the Run lock")
+                release_apply.set()
+                apply_thread.join(5)
+                self.assertFalse(apply_thread.is_alive(), "boundary apply did not finish")
+        finally:
+            release_admission.set()
+            release_apply.set()
+            if request_thread.is_alive():
+                request_thread.join(5)
+            if apply_thread.is_alive():
+                apply_thread.join(5)
+
+        self.assertEqual(api_errors, [])
+        self.assertEqual(apply_errors, [])
+        self.assertEqual(len(apply_results), 1)
+        self.assertGreaterEqual(apply_results[0], 0)
+        command.refresh_from_db()
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertFalse(RunCommand.objects.filter(run=run, idempotency_key="racing-resolve").exists())
