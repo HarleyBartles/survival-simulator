@@ -21,13 +21,20 @@ permissions:
   contents: read
 
 concurrency:
-  group: pull-request-tests-${{ github.event.pull_request.number || github.ref }}
+  # A metadata-only workflow must not cancel a test run for the same PR.
+  group: pull-request-tests-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base.ref.from == '' && github.run_id || 'tests' }}
   cancel-in-progress: true
 
 jobs:
   frontend-checks:
-    name: Frontend checks
-    if: ${{ github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
+    # Skipped metadata jobs use distinct names so they cannot satisfy required checks.
+    name: ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base.ref.from == '' && 'Frontend checks (metadata edit ignored)' || 'Frontend checks' }}
+    if: >-
+      ${{ github.event_name == 'merge_group' ||
+          (github.event_name == 'pull_request' &&
+           github.event.pull_request.draft == false &&
+           (github.event.action != 'edited' ||
+            github.event.changes.base.ref.from != '')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -54,8 +61,14 @@ jobs:
         run: npm run build
 
   django-tests:
-    name: Django tests
-    if: ${{ github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
+    # Keep the required context name on events that actually execute tests.
+    name: ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base.ref.from == '' && 'Django tests (metadata edit ignored)' || 'Django tests' }}
+    if: >-
+      ${{ github.event_name == 'merge_group' ||
+          (github.event_name == 'pull_request' &&
+           github.event.pull_request.draft == false &&
+           (github.event.action != 'edited' ||
+            github.event.changes.base.ref.from != '')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
