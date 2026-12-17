@@ -8962,6 +8962,7 @@ def serialize_run(run):
         "revision": run.revision, "provider": run.provider,
         "meal_slot_capacity": run.meal_slot_capacity,
         "meal_preparation_seconds": run.meal_preparation_seconds,
+        "guest_room_cleaning_seconds": run.guest_room_cleaning_seconds,
         "restaurant_tables": [{"code": table.code, "seat_capacity": table.seat_capacity}
                               for table in run.restaurant_tables.order_by("seat_capacity", "code")],
         "people": [{"id": person.code, "name": person.name, "role": person.role,

@@ -291,26 +291,38 @@ class NoticeInterpretationProjectionTests(TestCase):
 
 class HotelRunApiTests(TestCase):
     def test_cleaning_duration_is_run_owned_editable_only_while_ready(self):
-        run = create_storm_hotel_run(person_count=12, seed=2206, provider="scripted")
-        self.assertEqual(run.guest_room_cleaning_seconds, 600)
-        response = self.client.post(
-            reverse("run-sandbox-settings", args=[run.pk]),
-            data=json.dumps({"guest_room_cleaning_seconds": 900}),
+        created = self.client.post(
+            reverse("run-list"),
+            data=json.dumps({"provider": "scripted", "seed": 2206,
+                             "guest_room_cleaning_seconds": 900}),
             content_type="application/json",
         )
-        self.assertEqual(response.status_code, 200, response.json())
-        run.refresh_from_db()
-        self.assertEqual(run.guest_room_cleaning_seconds, 900)
-        run.status = Run.Status.RUNNING
-        run.save(update_fields=["status"])
-        frozen = self.client.post(
+        self.assertEqual(created.status_code, 201, created.json())
+        self.assertEqual(created.json()["guest_room_cleaning_seconds"], 900)
+        run = Run.objects.get(pk=created.json()["id"])
+        detail = self.client.get(reverse("run-detail", args=[run.pk]))
+        self.assertEqual(detail.status_code, 200, detail.json())
+        self.assertEqual(detail.json()["guest_room_cleaning_seconds"], 900)
+
+        response = self.client.post(
             reverse("run-sandbox-settings", args=[run.pk]),
             data=json.dumps({"guest_room_cleaning_seconds": 300}),
             content_type="application/json",
         )
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertEqual(response.json()["guest_room_cleaning_seconds"], 300)
+        run.refresh_from_db()
+        self.assertEqual(run.guest_room_cleaning_seconds, 300)
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["status"])
+        frozen = self.client.post(
+            reverse("run-sandbox-settings", args=[run.pk]),
+            data=json.dumps({"guest_room_cleaning_seconds": 600}),
+            content_type="application/json",
+        )
         self.assertEqual(frozen.status_code, 409)
         run.refresh_from_db()
-        self.assertEqual(run.guest_room_cleaning_seconds, 900)
+        self.assertEqual(run.guest_room_cleaning_seconds, 300)
 
     def test_new_run_persists_one_personal_live_start_baseline_with_coverage_cursor(self):
         run = create_storm_hotel_run(person_count=12, seed=2205, provider="scripted")
