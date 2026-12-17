@@ -582,6 +582,8 @@ interface SimulationPageProps {
   createRun: () => Promise<void>
   cleaningDurationOptions: number[]
   updateCleaningSetting: (seconds: number) => Promise<void>
+  receptionServiceCapacityOptions: number[]
+  updateReceptionServiceCapacity: (capacity: number) => Promise<void>
   busy: boolean
   provider: string
   providerBlocked: boolean | undefined
@@ -622,7 +624,8 @@ interface SimulationPageProps {
   loadOlderEvents: () => Promise<void>
 }
 export default function SimulationPage(props: SimulationPageProps) {
-  const { run, createRun, cleaningDurationOptions, updateCleaningSetting, busy, provider, providerBlocked, runProviderDefinition,
+  const { run, createRun, cleaningDurationOptions, updateCleaningSetting,
+    receptionServiceCapacityOptions, updateReceptionServiceCapacity, busy, provider, providerBlocked, runProviderDefinition,
     playing, setPlaying, togglePause, pendingCount, resolve, advance, error, setError, freshClaimedDecisions,
     canApplySavedAnswers, retryableDecisionCount, decisions, activities, floor, setFloor, selectPerson, selectedId,
     selectedPerson, selectedPersonDetail, updatePersonDetail, closePerson, eventPlaybackActive, playbackEvents,
@@ -663,7 +666,15 @@ export default function SimulationPage(props: SimulationPageProps) {
               <option key={value} value={value}>{value / 60} minutes per room</option>)}
           </select>
         </label>
+        <label className="count-wrap">Sandbox setting: concurrent reception services
+          <select value={run.reception_service?.capacity ?? 1} disabled={busy}
+            onChange={(event) => updateReceptionServiceCapacity(Number(event.target.value))}>
+            {receptionServiceCapacityOptions.map((value) =>
+              <option key={value} value={value}>{value} service slot{value === 1 ? '' : 's'}</option>)}
+          </select>
+        </label>
         <small>Frozen when the Run starts. The 10 minute default is not calibrated.</small>
+        <small>Reception capacity is a maximum; available staff and actual requests still determine service.</small>
       </section>}
 
       {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={() => setError('')}>Dismiss</button></div>}

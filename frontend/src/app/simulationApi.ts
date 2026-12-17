@@ -36,6 +36,8 @@ export interface ScenarioConfiguration {
   meal_preparation_duration_seconds: number[]
   default_guest_room_cleaning_seconds: number
   guest_room_cleaning_duration_seconds: number[]
+  default_reception_service_capacity: number
+  reception_service_capacity_values: number[]
   population_guidance?: string
 }
 
@@ -189,7 +191,8 @@ function isSimulationRun(value: unknown): value is SimulationRun {
         isRecordMatching(preparation, (item) => isString(item.code) && isString(item.location) && isString(item.cook_name)
           && isNumber(item.slot_number) && isNumber(item.remaining_seconds) && isString(item.status)))))
     && isOptional(item.reception_service, (service) => hasFields(service, (record) =>
-      ['queued', 'in_service', 'capacity', 'service_seconds'].every((key) => isNumber(record[key])))))
+      ['queued', 'in_service', 'capacity', 'service_seconds'].every((key) => isNumber(record[key]))
+      && isRecord(record.requests) && Object.values(record.requests).every(isNumber))))
 }
 
 function isMealHistory(value: unknown): value is PersonDetail['meal_history'][number] {
@@ -304,6 +307,8 @@ export function getScenarioConfiguration(): Promise<ScenarioConfiguration> {
       && isArrayOf(item.meal_preparation_duration_seconds, isNumber)
       && isNumber(item.default_guest_room_cleaning_seconds)
       && isArrayOf(item.guest_room_cleaning_duration_seconds, isNumber)
+      && isNumber(item.default_reception_service_capacity)
+      && isArrayOf(item.reception_service_capacity_values, isNumber)
       && isStringOrUndefined(item.population_guidance)))
 }
 
@@ -318,6 +323,11 @@ export function createRun(request: Record<string, string | number | boolean>): P
 export function updateRunCleaningSetting(runId: number, seconds: number): Promise<SimulationRun> {
   return requestJson(`/api/runs/${runId}/sandbox-settings/`, isSimulationRun,
     { method: 'POST', body: JSON.stringify({ guest_room_cleaning_seconds: seconds }) })
+}
+
+export function updateRunReceptionCapacity(runId: number, capacity: number): Promise<SimulationRun> {
+  return requestJson(`/api/runs/${runId}/sandbox-settings/`, isSimulationRun,
+    { method: 'POST', body: JSON.stringify({ reception_service_capacity: capacity }) })
 }
 
 interface RunCommandSubmission { command_id: string; status: string; created: boolean }

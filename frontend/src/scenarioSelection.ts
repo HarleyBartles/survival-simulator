@@ -19,6 +19,7 @@ export interface RunCreationInput {
   mealSlotCapacity: number
   mealPreparationSeconds: number
   guestRoomCleaningSeconds?: number
+  receptionServiceCapacity?: number
   staffRoomCount?: number
   staffRoomTimeSharingEnabled?: boolean
   seed: string
@@ -36,6 +37,7 @@ export function buildRunCreationRequest({
   mealSlotCapacity,
   mealPreparationSeconds,
   guestRoomCleaningSeconds = 600,
+  receptionServiceCapacity = 1,
   staffRoomCount = 0,
   staffRoomTimeSharingEnabled = false,
   seed,
@@ -47,6 +49,7 @@ export function buildRunCreationRequest({
     meal_slot_capacity: mealSlotCapacity,
     meal_preparation_seconds: mealPreparationSeconds,
     guest_room_cleaning_seconds: guestRoomCleaningSeconds,
+    reception_service_capacity: receptionServiceCapacity,
   }
   if (scenarioDefinition?.staff_room_count_options?.includes(staffRoomCount) && staffRoomCount > 0) {
     request.staff_room_count = staffRoomCount

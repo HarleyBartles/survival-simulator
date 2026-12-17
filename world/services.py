@@ -123,6 +123,7 @@ from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO,
                             STORM_HOTEL_SCENARIO,
                             create_storm_hotel_run)
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START,
+                                     DEFAULT_RECEPTION_SERVICE_CAPACITY,
                                      INJECTED_BREAKFAST_REPORT_AT, INJECTED_BREAKFAST_STOCKOUT_AT,
                                      INJECTED_RESTAURANT_ENTRANCE_REOPENED_AT,
                                      INJECTED_RESTAURANT_ENTRANCE_SECURED_AT,
@@ -1537,6 +1538,7 @@ def create_run(*, person_count=12, guest_count=None, seed=None, provider=None,
                meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
                meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
                guest_room_cleaning_seconds=600,
+               reception_service_capacity=DEFAULT_RECEPTION_SERVICE_CAPACITY,
                restaurant_table_capacities=DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                scenario=STORM_HOTEL_SCENARIO, schedule=None, observation_end_seconds=None,
                staff_room_offer_response_seconds=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
@@ -1546,6 +1548,7 @@ def create_run(*, person_count=12, guest_count=None, seed=None, provider=None,
                                  meal_slot_capacity=meal_slot_capacity,
                                  meal_preparation_seconds=meal_preparation_seconds,
                                  guest_room_cleaning_seconds=guest_room_cleaning_seconds,
+                                 reception_service_capacity=reception_service_capacity,
                                  restaurant_table_capacities=restaurant_table_capacities,
                                   scenario=scenario, schedule=schedule,
                                   observation_end_seconds=observation_end_seconds,
@@ -5304,14 +5307,9 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                                 run=run, service_task=task,
                                 status=ReceptionServiceRequest.Status.QUEUED,
                             ).first()
-                            front_code = run.reception_service_requests.filter(
-                                status=ReceptionServiceRequest.Status.QUEUED,
-                            ).order_by("queued_at", "sequence").values_list("code", flat=True).first()
-                            if (reception_request is None or reception_request.code != front_code
-                                    or reception_request.deadline_at <= run.simulation_time
-                                    or run.reception_service_requests.filter(
-                                        status=ReceptionServiceRequest.Status.IN_SERVICE,
-                                    ).exists()):
+                            if (reception_request is None
+                                    or not _reception_request_has_open_slot(run, reception_request)
+                                    or reception_request.deadline_at <= run.simulation_time):
                                 conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
                             elif reception_request is not None:
                                 reception_deadline = reception_request.deadline_at
@@ -5412,10 +5410,7 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                                     run=run, service_task=task,
                                     status=ReceptionServiceRequest.Status.QUEUED,
                                 ).exists()
-                                or task.reception_service_request.deadline_at <= run.simulation_time
-                                or run.reception_service_requests.filter(
-                                    status=ReceptionServiceRequest.Status.IN_SERVICE,
-                                ).exists()):
+                                or task.reception_service_request.deadline_at <= run.simulation_time):
                             conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
                         elif has_open_activity:
                             conflict = StaffTaskOfferConflictName.RECIPIENT_BUSY
@@ -5752,18 +5747,13 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                             run=run, service_task=task,
                             status=ReceptionServiceRequest.Status.QUEUED,
                         ).select_related("inquiry").first()
-                        front_code = run.reception_service_requests.filter(
-                            status=ReceptionServiceRequest.Status.QUEUED,
-                        ).order_by("queued_at", "sequence").values_list("code", flat=True).first()
                         reception_route = route_between(graph, person.location.code, task.target.code)
-                        if (reception_request is None or reception_request.code != front_code
+                        if (reception_request is None
+                                or not _reception_request_has_open_slot(run, reception_request)
                                 or reception_request.deadline_at <= run.simulation_time
                                 or reception_route is None
                                 or run.simulation_time + sum(leg["seconds"] for leg in reception_route)
-                                >= reception_request.deadline_at
-                                or run.reception_service_requests.filter(
-                                    status=ReceptionServiceRequest.Status.IN_SERVICE,
-                                ).exists()):
+                                >= reception_request.deadline_at):
                             reception_conflict = StaffTaskOfferConflictName.TASK_UNAVAILABLE
                         elif person.job_code != StaffJobName.RECEPTIONIST.value:
                             reception_conflict = StaffTaskOfferConflictName.RECIPIENT_JOB_INELIGIBLE
@@ -6819,48 +6809,76 @@ def _claim_advance_provider_work(run, source_revision):
 
 
 def _ensure_front_reception_service_task(run, reception):
-    """Expose one demand-backed task for the oldest live request at the desk."""
-    if run.reception_service_requests.filter(
-            status=ReceptionServiceRequest.Status.IN_SERVICE).exists():
+    """Expose FIFO demand-backed tasks only for currently available service slots."""
+    active_services = run.reception_service_requests.filter(
+        status=ReceptionServiceRequest.Status.IN_SERVICE,
+    ).count()
+    available_slots = max(0, run.reception_service_capacity - active_services)
+    if available_slots == 0:
         return set()
-    request = run.reception_service_requests.filter(
+
+    requests = list(run.reception_service_requests.filter(
         status=ReceptionServiceRequest.Status.QUEUED,
-    ).select_related("causal_event", "service_task").order_by("queued_at", "sequence").first()
-    if request is None:
+    ).select_related("causal_event", "service_task").order_by("queued_at", "sequence"))
+    if not requests:
         return set()
-    if request.service_task_id:
-        task = request.service_task
-        if task.status in (StaffTask.Status.AVAILABLE, StaffTask.Status.OFFERED,
-                           StaffTask.Status.CLAIMED, StaffTask.Status.PAUSED):
-            return set()
+
     definition = STAFF_WORK_DEFINITIONS[StaffWorkName.RECEPTION_SERVICE]
     eligible_codes = _eligible_staff_codes(run, definition)
-    task_code = f"reception:{request.sequence:06}"
-    available_at = run.simulation_time
-    available_event = WorldEvent.objects.create(
-        run=run,
-        sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
-        simulation_time=available_at, kind=StaffWorkEventName.AVAILABLE.value,
-        actors=eligible_codes, location=reception,
-        causal_event_sequence=request.causal_event.sequence,
-        payload={"task_id": task_code,
-                 "task_code": StaffWorkName.RECEPTION_SERVICE.value,
-                 "request_id": request.code, "available_at": available_at},
+    created = False
+    open_task_statuses = (
+        StaffTask.Status.AVAILABLE, StaffTask.Status.OFFERED,
+        StaffTask.Status.CLAIMED, StaffTask.Status.PAUSED,
     )
-    task, _ = StaffTask.objects.update_or_create(
-        run=run, code=task_code,
-        defaults={
-            "template_code": StaffWorkName.RECEPTION_SERVICE.value,
-            "status": StaffTask.Status.AVAILABLE, "target": reception,
-            "available_at": available_at,
-            "expires_at": max(request.deadline_at, available_at + definition.demand_expiry_seconds),
-            "causal_event": available_event, "owner": None, "offered_by": None,
-            "offered_to": None, "offer_expires_at": None,
-        },
-    )
-    request.service_task = task
-    request.save(update_fields=["service_task"])
-    return set(eligible_codes)
+    for request in requests:
+        if available_slots == 0:
+            break
+        if request.service_task_id and request.service_task.status in open_task_statuses:
+            available_slots -= 1
+            continue
+
+        task_code = f"reception:{request.sequence:06}"
+        available_at = run.simulation_time
+        available_event = WorldEvent.objects.create(
+            run=run,
+            sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=available_at, kind=StaffWorkEventName.AVAILABLE.value,
+            actors=eligible_codes, location=reception,
+            causal_event_sequence=request.causal_event.sequence,
+            payload={"task_id": task_code,
+                     "task_code": StaffWorkName.RECEPTION_SERVICE.value,
+                     "request_id": request.code, "available_at": available_at},
+        )
+        task, _ = StaffTask.objects.update_or_create(
+            run=run, code=task_code,
+            defaults={
+                "template_code": StaffWorkName.RECEPTION_SERVICE.value,
+                "status": StaffTask.Status.AVAILABLE, "target": reception,
+                "available_at": available_at,
+                "expires_at": max(request.deadline_at, available_at + definition.demand_expiry_seconds),
+                "causal_event": available_event, "owner": None, "offered_by": None,
+                "offered_to": None, "offer_expires_at": None,
+            },
+        )
+        request.service_task = task
+        request.save(update_fields=["service_task"])
+        created = True
+        available_slots -= 1
+    return set(eligible_codes) if created else set()
+
+
+def _reception_request_has_open_slot(run, request):
+    """Allow acceptance only for queued requests inside the current FIFO slot prefix."""
+    active_services = run.reception_service_requests.filter(
+        status=ReceptionServiceRequest.Status.IN_SERVICE,
+    ).count()
+    available_slots = max(0, run.reception_service_capacity - active_services)
+    if available_slots == 0:
+        return False
+    eligible_codes = list(run.reception_service_requests.filter(
+        status=ReceptionServiceRequest.Status.QUEUED,
+    ).order_by("queued_at", "sequence").values_list("code", flat=True)[:available_slots])
+    return request.code in eligible_codes
 
 
 def _guest_board_notices_before_advance(run):

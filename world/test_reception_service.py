@@ -1356,6 +1356,121 @@ class ReceptionServiceJourneyTests(LegacyJointChoiceServiceTests, TestCase):
             value=request.response, effective_at=10 * 3_600,
         ).exists())
 
+    def test_two_slot_services_complete_before_shared_break_tie_and_replay_once(self):
+        start = 9 * 3_600 + 55 * 60
+        run = Run.objects.create(
+            seed=202612125, simulation_time=start, reception_service_capacity=2,
+        )
+        reception = Location.objects.create(
+            run=run, code='reception', name='Reception', floor=0,
+            x=0, y=0, activities=[], capacities={}, access_roles=['guest', 'staff'],
+        )
+        manager = Person.objects.create(
+            run=run, code='manager', name='Manager', role=Person.Role.STAFF,
+            job_code=StaffJobName.HOTEL_MANAGER.value,
+            staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
+            age=40, gender='female', location=reception,
+        )
+        receptionists = [Person.objects.create(
+            run=run, code=f'receptionist-{index}', name=f'Receptionist {index}',
+            role=Person.Role.STAFF, job_code=StaffJobName.RECEPTIONIST.value,
+            staff_schedule_code=StaffScheduleName.DAY_RECEPTIONIST.value,
+            supervisor=manager, age=31 + index, gender='female', location=reception,
+        ) for index in (1, 2)]
+        requests = []
+        for index, receptionist in enumerate(receptionists, start=1):
+            guest = Person.objects.create(
+                run=run, code=f'guest-{index}', name=f'Guest {index}',
+                role=Person.Role.GUEST, age=31, gender='male', location=reception,
+                known_location_codes=['reception'],
+                traits={'composure': 0.5, 'risk_tolerance': 0.5, 'patience': 0.6,
+                        'social_preference': 0.5},
+            )
+            trigger = WorldEvent.objects.create(
+                run=run, sequence=index, simulation_time=start,
+                kind=ReceptionServiceEventName.REQUEST_ARRIVED.value,
+                actors=[guest.code], location=reception,
+            )
+            inquiry = ReceptionInquiryNeed.objects.create(
+                run=run, requester=guest, code=f'break-tie-question-{index}',
+                question_code='road_status', trigger_event=trigger, created_at=start,
+            )
+            task = StaffTask.objects.create(
+                run=run, code=f'reception:{index:06}',
+                template_code=StaffWorkName.RECEPTION_SERVICE.value,
+                status=StaffTask.Status.CLAIMED, target=reception, available_at=start,
+                expires_at=start + 900, owner=receptionist, causal_event=trigger,
+            )
+            request = ReceptionServiceRequest.objects.create(
+                run=run, inquiry=inquiry, code=f'break-tie-request-{index}', sequence=index,
+                queued_at=start - 120, deadline_at=start + 600,
+                status=ReceptionServiceRequest.Status.IN_SERVICE, service_task=task,
+                service_started_at=start, causal_event=trigger,
+            )
+            Activity.objects.create(
+                run=run, person=receptionist, kind=ActivityKindName.STAFF_WORK.value,
+                activity_code=StaffWorkName.RECEPTION_SERVICE.value,
+                staff_task=task, status=Activity.Status.RUNNING,
+                origin=reception, target=reception, route=[], route_index=0,
+                stage=ActivityStageName.SERVICE.value, created_sequence=index,
+                started_at=start, due_at=10 * 3_600, duration_seconds=300,
+                remaining_seconds=300, open_token=receptionist.code,
+            )
+            requests.append(request)
+
+        engine_results = []
+        original_advance = advance_to_next_boundary
+
+        def capture_result(snapshot, **kwargs):
+            result = original_advance(snapshot, **kwargs)
+            engine_results.append(result)
+            return result
+
+        with patch('world.services.advance_to_next_boundary', side_effect=capture_result):
+            advance_run(run)
+
+        requests = [ReceptionServiceRequest.objects.get(pk=request.pk) for request in requests]
+        self.assertTrue(all(request.status == ReceptionServiceRequest.Status.DELIVERED
+                            for request in requests))
+        completions = list(run.events.filter(
+            kind=ReceptionServiceEventName.SERVICE_COMPLETED.value,
+        ).order_by('sequence'))
+        receptionist_codes = {person.code for person in receptionists}
+        break_events = [event for event in run.events.filter(
+            kind=StaffScheduleEventName.BREAK_OPENED.value,
+        ).order_by('sequence') if receptionist_codes.intersection(event.actors)]
+        self.assertEqual(len(completions), 2)
+        self.assertEqual(len(break_events), 2)
+        self.assertEqual({event.simulation_time for event in completions}, {10 * 3_600})
+        self.assertEqual({event.simulation_time for event in break_events}, {10 * 3_600})
+        self.assertLess(max(event.sequence for event in completions),
+                        min(event.sequence for event in break_events))
+        self.assertEqual(run.events.filter(
+            kind=ReceptionServiceEventName.RESPONSE_DELIVERED.value,
+        ).count(), 2)
+        self.assertEqual(Evidence.objects.filter(
+            run=run, predicate='reception_service_response',
+        ).count(), 2)
+
+        completion_result = next(
+            result for result in reversed(engine_results)
+            if sum(event['kind'] == ReceptionServiceEventName.SERVICE_COMPLETED.value
+                   for event in result['events']) == 2
+        )
+        with patch('world.services.advance_to_next_boundary', return_value=completion_result):
+            with self.assertRaises(DecisionError) as replay_error:
+                advance_run(run)
+        self.assertEqual(replay_error.exception.code, 'stale_reception_service_completion')
+        self.assertEqual(run.events.filter(
+            kind=ReceptionServiceEventName.SERVICE_COMPLETED.value,
+        ).count(), 2)
+        self.assertEqual(run.events.filter(
+            kind=ReceptionServiceEventName.RESPONSE_DELIVERED.value,
+        ).count(), 2)
+        self.assertEqual(Evidence.objects.filter(
+            run=run, predicate='reception_service_response',
+        ).count(), 2)
+
     def test_in_service_guest_is_not_woken_and_absence_cancels_delivery(self):
         start = 9 * 3_600 + 55 * 60
         run = Run.objects.create(seed=202612129, simulation_time=start)
@@ -2214,6 +2329,255 @@ class ReceptionPersistenceContractTests(LegacyJointChoiceServiceTests, TestCase)
         self.assertEqual(first.status, ReceptionServiceRequest.Status.IN_SERVICE)
         self.assertIsNone(second.service_task_id)
         self.assertEqual(self.run.staff_tasks.count(), 1)
+
+    def test_capacity_two_exposes_fifo_front_while_first_request_is_in_service(self):
+        self.run.reception_service_capacity = 2
+        self.run.save(update_fields=['reception_service_capacity'])
+        manager = Person.objects.create(
+            run=self.run, code='manager', name='Manager', role=Person.Role.STAFF,
+            job_code=StaffJobName.HOTEL_MANAGER.value,
+            staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
+            age=45, gender='female', location=self.reception,
+        )
+        first_worker = Person.objects.create(
+            run=self.run, code='receptionist-1', name='Receptionist One',
+            role=Person.Role.STAFF, job_code=StaffJobName.RECEPTIONIST.value,
+            staff_schedule_code=StaffScheduleName.DAY_RECEPTIONIST.value,
+            supervisor=manager, age=32, gender='female', location=self.reception,
+        )
+        first_need = self.create_need()
+        first_task = StaffTask.objects.create(
+            run=self.run, code='reception:000001',
+            template_code=StaffWorkName.RECEPTION_SERVICE.value,
+            status=StaffTask.Status.CLAIMED, target=self.reception,
+            available_at=100, expires_at=400, causal_event=self.trigger,
+            owner=first_worker,
+        )
+        first = self.create_request(
+            need=first_need, status=ReceptionServiceRequest.Status.IN_SERVICE,
+            service_task=first_task, service_started_at=100,
+        )
+        second_trigger = WorldEvent.objects.create(
+            run=self.run, sequence=2, simulation_time=101,
+            kind='reception_inquiry_created', actors=['guest-2'], location=self.reception,
+        )
+        second_guest = Person.objects.create(
+            run=self.run, code='guest-2', name='Guest Two', role=Person.Role.GUEST,
+            age=29, gender='male', location=self.reception,
+            traits={'composure': 0.5, 'risk_tolerance': 0.5, 'patience': 0.6,
+                    'social_preference': 0.5},
+        )
+        second_need = ReceptionInquiryNeed.objects.create(
+            run=self.run, requester=second_guest, code='road-question-2',
+            question_code='road_status', trigger_event=second_trigger, created_at=101,
+        )
+        second = self.create_request(
+            need=second_need, code='road-request-2', sequence=2,
+            queued_at=101, deadline_at=401, causal_event=second_trigger,
+        )
+
+        _ensure_front_reception_service_task(self.run, self.reception)
+
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual(first.status, ReceptionServiceRequest.Status.IN_SERVICE)
+        self.assertEqual(second.status, ReceptionServiceRequest.Status.QUEUED)
+        self.assertIsNotNone(second.service_task_id)
+        self.assertEqual(second.service_task.template_code, StaffWorkName.RECEPTION_SERVICE.value)
+        self.assertEqual(self.run.staff_tasks.count(), 2)
+
+    def test_one_and_two_slots_start_fifo_services_with_distinct_on_shift_receptionists(self):
+        start = 9 * 3_600
+        for capacity, worker_count, expected_in_service in ((1, 2, 1), (2, 2, 2)):
+            with self.subTest(capacity=capacity):
+                run = Run.objects.create(
+                    seed=202612170 + capacity, provider="scripted", simulation_time=start,
+                    reception_service_capacity=capacity,
+                )
+                reception = Location.objects.create(
+                    run=run, code="reception", name="Reception", floor=0,
+                    x=0, y=0, activities=[], capacities={}, access_roles=["guest", "staff"],
+                )
+                manager = Person.objects.create(
+                    run=run, code="manager", name="Manager", role=Person.Role.STAFF,
+                    job_code=StaffJobName.HOTEL_MANAGER.value,
+                    staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
+                    age=45, gender="female", location=reception,
+                    known_location_codes=["reception"],
+                )
+                receptionists = [Person.objects.create(
+                    run=run, code=f"receptionist-{index}", name=f"Receptionist {index}",
+                    role=Person.Role.STAFF, job_code=StaffJobName.RECEPTIONIST.value,
+                    staff_schedule_code=StaffScheduleName.DAY_RECEPTIONIST.value,
+                    supervisor=manager, age=30 + index, gender="female", location=reception,
+                    known_location_codes=["reception"],
+                ) for index in range(1, worker_count + 1)]
+                requests = []
+                for index in (1, 2, 3):
+                    guest = Person.objects.create(
+                        run=run, code=f"guest-{index}", name=f"Guest {index}",
+                        role=Person.Role.GUEST, age=30, gender="male", location=reception,
+                        known_location_codes=["reception"],
+                        traits={"composure": 0.5, "risk_tolerance": 0.5,
+                                "patience": 0.8, "social_preference": 0.5},
+                    )
+                    trigger = WorldEvent.objects.create(
+                        run=run, sequence=index, simulation_time=start,
+                        kind=ReceptionServiceEventName.REQUEST_ARRIVED.value,
+                        actors=[guest.code], location=reception,
+                    )
+                    inquiry = ReceptionInquiryNeed.objects.create(
+                        run=run, requester=guest, code=f"question-{index}",
+                        question_code="road_status", trigger_event=trigger, created_at=start,
+                    )
+                    requests.append(ReceptionServiceRequest.objects.create(
+                        run=run, inquiry=inquiry, code=f"request-{index}", sequence=index,
+                        queued_at=start + index, deadline_at=start + 900,
+                        causal_event=trigger,
+                    ))
+
+                _ensure_front_reception_service_task(run, reception)
+                tasks = list(run.staff_tasks.filter(
+                    template_code=StaffWorkName.RECEPTION_SERVICE.value,
+                ).order_by("code"))
+                self.assertEqual(len(tasks), capacity)
+                participating_receptionists = receptionists[:expected_in_service]
+                boundary = freeze_decisions(
+                    run, person_codes=[person.code for person in participating_receptionists],
+                )
+                self.assertIsNotNone(boundary)
+                assigned = set()
+                for person in participating_receptionists:
+                    decision = boundary.decisions.get(person=person)
+                    available_accepts = [option for option in decision.packet["options"]
+                                         if option.get("kind") == "task"
+                                         and option.get("task_code") == StaffWorkName.RECEPTION_SERVICE.value
+                                         and option.get("action") == "accept"
+                                         and option.get("task_id") not in assigned]
+                    selected = (available_accepts[0] if available_accepts else
+                                next(option for option in decision.packet["options"]
+                                     if option.get("kind") != "task"))
+                    if available_accepts:
+                        assigned.add(selected["task_id"])
+                    decision.answer = {"option_id": selected["id"], "provider": "scripted"}
+                    decision.status = DecisionRequest.Status.ANSWERED
+                    decision.save(update_fields=["answer", "status"])
+                _apply_boundary(boundary.pk)
+
+                for _ in range(12):
+                    active_count = run.reception_service_requests.filter(
+                        status=ReceptionServiceRequest.Status.IN_SERVICE,
+                    ).count()
+                    if active_count >= expected_in_service:
+                        break
+                    pending = run.boundaries.filter(
+                        status=Boundary.Status.FROZEN,
+                    ).order_by("sequence").first()
+                    if pending is not None:
+                        for decision in pending.decisions.all():
+                            options = decision.packet["options"]
+                            selected = next(
+                                (option for option in options if option.get("kind") != "task"),
+                                options[0],
+                            )
+                            decision.answer = {"option_id": selected["id"], "provider": "scripted"}
+                            decision.status = DecisionRequest.Status.ANSWERED
+                            decision.save(update_fields=["answer", "status"])
+                        _apply_boundary(pending.pk)
+                    else:
+                        advance_run(run)
+
+                for request in requests:
+                    request.refresh_from_db()
+                active = [request for request in requests
+                          if request.status == ReceptionServiceRequest.Status.IN_SERVICE]
+                self.assertEqual(len(active), expected_in_service)
+                self.assertEqual(len({request.service_task.owner_id for request in active}),
+                                 expected_in_service)
+                self.assertEqual([request.sequence for request in active],
+                                 [request.sequence for request in requests[:expected_in_service]])
+                self.assertEqual(len([request for request in requests
+                                      if request.status == ReceptionServiceRequest.Status.QUEUED]),
+                                 3 - expected_in_service)
+                self.assertEqual({request.service_started_at for request in active}, {start})
+
+    def test_capacity_two_with_one_receptionist_leaves_second_slot_unused(self):
+        start = 9 * 3_600
+        run = Run.objects.create(
+            seed=202612172, provider='scripted', simulation_time=start,
+            reception_service_capacity=2,
+        )
+        reception = Location.objects.create(
+            run=run, code='reception', name='Reception', floor=0,
+            x=0, y=0, activities=[], capacities={}, access_roles=['guest', 'staff'],
+        )
+        manager = Person.objects.create(
+            run=run, code='manager', name='Manager', role=Person.Role.STAFF,
+            job_code=StaffJobName.HOTEL_MANAGER.value,
+            staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
+            age=45, gender='female', location=reception,
+            known_location_codes=['reception'],
+        )
+        receptionist = Person.objects.create(
+            run=run, code='receptionist-1', name='Receptionist One',
+            role=Person.Role.STAFF, job_code=StaffJobName.RECEPTIONIST.value,
+            staff_schedule_code=StaffScheduleName.DAY_RECEPTIONIST.value,
+            supervisor=manager, age=32, gender='female', location=reception,
+            known_location_codes=['reception'],
+        )
+        requests = []
+        for index in (1, 2):
+            guest = Person.objects.create(
+                run=run, code=f'guest-{index}', name=f'Guest {index}',
+                role=Person.Role.GUEST, age=31, gender='male', location=reception,
+                known_location_codes=['reception'],
+                traits={'composure': 0.5, 'risk_tolerance': 0.5, 'patience': 0.8,
+                        'social_preference': 0.5},
+            )
+            trigger = WorldEvent.objects.create(
+                run=run, sequence=index, simulation_time=start,
+                kind=ReceptionServiceEventName.REQUEST_ARRIVED.value,
+                actors=[guest.code], location=reception,
+            )
+            inquiry = ReceptionInquiryNeed.objects.create(
+                run=run, requester=guest, code=f'one-worker-question-{index}',
+                question_code='road_status', trigger_event=trigger, created_at=start,
+            )
+            requests.append(ReceptionServiceRequest.objects.create(
+                run=run, inquiry=inquiry, code=f'one-worker-request-{index}', sequence=index,
+                queued_at=start - 120 + index, deadline_at=start + 900, causal_event=trigger,
+            ))
+
+        _ensure_front_reception_service_task(run, reception)
+        tasks = list(run.staff_tasks.filter(
+            template_code=StaffWorkName.RECEPTION_SERVICE.value,
+        ).order_by('code'))
+        self.assertEqual(len(tasks), 2)
+        first_boundary = freeze_decisions(run, person_codes=[receptionist.code])
+        first_decision = first_boundary.decisions.get(person=receptionist)
+        first_option = next(option for option in first_decision.packet['options']
+                            if option.get('task_id') == tasks[0].code
+                            and option.get('action') == 'accept')
+        first_decision.answer = {'option_id': first_option['id'], 'provider': 'scripted'}
+        first_decision.status = DecisionRequest.Status.ANSWERED
+        first_decision.save(update_fields=['answer', 'status'])
+        _apply_boundary(first_boundary.pk)
+
+        second_boundary = freeze_decisions(run, person_codes=[receptionist.code])
+
+        tasks[0].refresh_from_db()
+        tasks[1].refresh_from_db()
+        requests[0].refresh_from_db()
+        requests[1].refresh_from_db()
+        self.assertEqual(tasks[0].owner_id, receptionist.pk)
+        self.assertEqual(tasks[1].status, StaffTask.Status.AVAILABLE)
+        self.assertIsNone(tasks[1].owner_id)
+        self.assertIsNone(second_boundary)
+        self.assertEqual(receptionist.activities.filter(
+            status__in=(Activity.Status.RUNNING, Activity.Status.QUEUED,
+                        Activity.Status.WAITING_RESOURCE),
+        ).count(), 1)
+        self.assertEqual(requests[1].status, ReceptionServiceRequest.Status.QUEUED)
 
     def test_delivery_and_answered_need_require_the_response_event(self):
         need = self.create_need()
