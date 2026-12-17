@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { expect, test, vi } from 'vitest'
@@ -65,6 +65,7 @@ test('simulation shell and its single playback loop survive dashboard navigation
       scenarios: [{ code: 'storm_hotel', default: true }], default_meal_slot_capacity: 4,
       default_meal_preparation_seconds: 900, meal_slot_capacity_values: [4], meal_preparation_duration_seconds: [900],
       default_guest_room_cleaning_seconds: 600, guest_room_cleaning_duration_seconds: [300, 600, 900],
+      default_reception_service_capacity: 1, reception_service_capacity_values: [1, 2],
     })
     if (url === '/api/decision-providers/') return jsonResponse({ default_provider: 'jev', providers: [{
       code: 'jev', id: 'jev', label: 'Jev', readiness: 'ready', supported: true, status: 'ready', default: true,
@@ -105,7 +106,13 @@ test('simulation shell and its single playback loop survive dashboard navigation
     expect(screen.getByRole('combobox', { name: 'RUN' })).toHaveValue('42')
     expect(calls.filter((call) => call.url.endsWith('/advance/'))).toHaveLength(2)
     expect(calls.filter((call) => call.url.startsWith('/api/manager-dashboard/') && call.method !== 'GET')).toHaveLength(0)
-    await user.selectOptions(screen.getByRole('combobox', { name: /ROOM CLEANING TIME/ }), '900')
+    const cleaningDurationSelect = screen.getByRole('combobox', { name: /ROOM CLEANING TIME/ })
+    await waitFor(() => {
+      expect(cleaningDurationSelect).toBeEnabled()
+      expect(within(cleaningDurationSelect).getByRole('option', { name: '15 min/room' })).toHaveValue('900')
+    })
+    await user.selectOptions(cleaningDurationSelect, '900')
+    expect(cleaningDurationSelect).toHaveValue('900')
     await user.click(screen.getByRole('button', { name: /New simulation/ }))
     expect(await screen.findByRole('option', { name: /Run 43/ })).toBeInTheDocument()
     expect(createBodies[0].guest_room_cleaning_seconds).toBe(900)
