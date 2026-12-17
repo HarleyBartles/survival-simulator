@@ -46,6 +46,8 @@ The standard single-checkout setup below is unchanged. The generic Marketplace w
    npm run dev
    ```
 
+   `npm run dev` checks the installed packages against `package-lock.json` before starting Vite and runs `npm ci` if the checkout is stale. If either dependency file changes while Vite is running, that server stops; restart it with `npm run dev` so the install is checked before the UI returns. If automatic repair cannot replace a package because another Vite process still holds it, stop that process and rerun `npm run dev`.
+
    The Vite API proxy defaults to `http://127.0.0.1:8011`. To use a separate local API, set `VITE_API_TARGET` before starting Vite, for example:
 
    ```powershell
