@@ -1,7 +1,7 @@
 # OpenAPI API-contract JIT plan
 
 - Status: implementation JIT refreshed for the assigned slice
-- Refreshed against: exact current `origin/main` at `7eaefd1fdb8fef990b4e50549b5cd193a522cbde` (includes merged PR #293 API behavior, documentation-only PRs #297, #299 and #300, and PR #301's compact completed manager-queue summary)
+- Refreshed against: exact current `origin/main` at `cec4b6ec66ae25198a0cde0e5fd40963425636c3` (includes merged PR #293 API behavior, documentation-only PRs #297, #299, #300 and #302, and PR #301's compact completed manager-queue summary)
 - Scope: document the existing Django API's request, response, error and authentication contracts, and make representative implementation/schema drift fail CI. The manager-dashboard completed queue rows use their own compact `{work_item, verified_at?}` shape and must not be conflated with open `DashboardQueueItem` rows.
 - Implementation preserves application behavior, dependency surface beyond the two focused validation packages, React transport/runtime guards, database behavior, Runs, and provider behavior; only the OpenAPI contract/check tooling is added.
 
