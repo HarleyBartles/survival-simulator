@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
-import { floorOptions, floorView } from './floorUtils.js'
+import { floorOptions, floorView } from './floorUtils'
 
 test('floor selector and map view handle numeric floor ten', () => {
   const run = {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
-import { buildRunCreationRequest, scenarioPopulationForDisplay } from './scenarioSelection.js'
+import { buildRunCreationRequest, scenarioPopulationForDisplay } from './scenarioSelection'
 
 const ordinary = { code: 'storm_hotel', person_count: null }
 const experimental = {

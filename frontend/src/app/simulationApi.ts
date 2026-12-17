@@ -1,0 +1,348 @@
+import type { HistoryPage, Person, PersonDetail, RunSummary, SimulationRun } from './simulationTypes'
+import type { PlaybackEvent } from '../eventPlayback'
+
+export interface ProviderDefinition {
+  code: string
+  id: string
+  label: string
+  readiness: string
+  supported: boolean
+  status: string
+  default?: boolean
+  fallback_ready?: boolean
+  loaded_context_tokens?: number
+  action?: string
+  model?: string | null
+  reason?: string
+}
+
+export interface ProviderCatalog { default_provider: string; providers: ProviderDefinition[] }
+export interface ScenarioConfiguration {
+  scenarios: Array<{
+    code: string
+    label?: string
+    default?: boolean
+    guest_count?: number
+    staff_count?: number
+    schedule?: string
+    experimental?: boolean
+    person_count?: number | null
+    staff_room_count_options?: number[]
+    staff_room_time_sharing_supported?: boolean
+  }>
+  default_meal_slot_capacity: number
+  default_meal_preparation_seconds: number
+  meal_slot_capacity_values: number[]
+  meal_preparation_duration_seconds: number[]
+  population_guidance?: string
+}
+
+export type PersonHistoryStream = 'decisions' | 'activities' | 'events'
+export type SimulationAction = 'pause' | 'resume'
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isString(value: unknown): value is string { return typeof value === 'string' }
+function isStringOrUndefined(value: unknown): boolean { return value === undefined || isString(value) }
+function isNumber(value: unknown): value is number { return typeof value === 'number' && Number.isFinite(value) }
+function isId(value: unknown): value is number | string { return isNumber(value) || isString(value) }
+function isNullableNumber(value: unknown): boolean { return value === null || isNumber(value) }
+function isOptionalBoolean(value: unknown): boolean { return value === undefined || typeof value === 'boolean' }
+function isOptional(value: unknown, isValue: (item: unknown) => boolean): boolean {
+  return value === undefined || isValue(value)
+}
+function isArrayOf<T>(value: unknown, isItem: (item: unknown) => item is T): value is T[] {
+  return Array.isArray(value) && value.every(isItem)
+}
+
+function hasFields<T>(value: unknown, isValid: (record: Record<string, unknown>) => boolean): value is T {
+  return isRecord(value) && isValid(value)
+}
+
+function isRecordMatching(value: unknown, isValid: (record: Record<string, unknown>) => boolean): value is Record<string, unknown> {
+  return isRecord(value) && isValid(value)
+}
+
+function isRunSummary(value: unknown): value is RunSummary {
+  return hasFields<RunSummary>(value, (item) => isNumber(item.id) && isString(item.clock) && isString(item.status))
+}
+
+function isProvider(value: unknown): value is ProviderDefinition {
+  return hasFields<ProviderDefinition>(value, (item) => isString(item.code) && isString(item.id)
+    && isString(item.label) && isString(item.readiness) && typeof item.supported === 'boolean' && isString(item.status)
+    && isOptionalBoolean(item.default) && isOptionalBoolean(item.fallback_ready)
+    && (item.loaded_context_tokens === undefined || isNumber(item.loaded_context_tokens))
+    && isStringOrUndefined(item.action) && (item.model === undefined || item.model === null || isString(item.model))
+    && isStringOrUndefined(item.reason))
+}
+
+function isScenario(value: unknown): value is ScenarioConfiguration['scenarios'][number] {
+  return hasFields(value, (item) => isString(item.code)
+    && (item.label === undefined || isString(item.label))
+    && isOptionalBoolean(item.default) && (item.guest_count === undefined || isNumber(item.guest_count))
+    && (item.staff_count === undefined || isNumber(item.staff_count)) && isStringOrUndefined(item.schedule)
+    && isOptionalBoolean(item.experimental)
+    && (item.person_count === undefined || item.person_count === null || isNumber(item.person_count))
+    && (item.staff_room_count_options === undefined || isArrayOf(item.staff_room_count_options, isNumber))
+    && isOptionalBoolean(item.staff_room_time_sharing_supported))
+}
+
+function isPerson(value: unknown): value is Person {
+  return hasFields<Person>(value, (item) => isId(item.id)
+    && isString(item.name) && isString(item.role) && isNumber(item.floor)
+    && isString(item.location_id) && isString(item.location_name)
+    && isRecord(item.needs) && Object.values(item.needs).every(isNumber)
+    && isOptional(item.activity, (activity) => hasFields(activity, (record) =>
+      ['kind', 'status', 'stage', 'target', 'wait_reason'].every((key) => isStringOrUndefined(record[key]))
+      && (record.remaining_seconds === undefined || isNumber(record.remaining_seconds))
+      && (record.route_index === undefined || isNumber(record.route_index))
+      && (record.route === undefined || isArrayOf(record.route, (step): step is { to: string } =>
+        isRecordMatching(step, (routeStep) => isString(routeStep.to))))))
+    && isOptional(item.conditions, (conditions) => hasFields(conditions, (record) =>
+      record.wet === undefined || typeof record.wet === 'boolean'))
+    && (item.age === undefined || isNullableNumber(item.age))
+    && ['intention_label', 'party_code'].every((key) => isStringOrUndefined(item[key]))
+    && isOptional(item.staff_profile, (profile) => hasFields(profile, (record) =>
+      isStringOrUndefined(record.title) && isStringOrUndefined(record.department)
+      && isOptional(record.reports_to, (reportsTo) => hasFields(reportsTo, (manager) => isString(manager.name)))))
+    && isOptional(item.staff_schedule, (schedule) => hasFields(schedule, (record) =>
+      ['status', 'next_shift_label', 'duty_state', 'shift_label'].every((key) => isStringOrUndefined(record[key]))
+      && ['next_shift_at', 'next_break_start', 'next_break_end'].every((key) => record[key] === undefined || isNullableNumber(record[key]))
+      && (record.break_available === undefined || typeof record.break_available === 'boolean')))
+    && isOptional(item.staff_task, (task) => hasFields(task, (record) =>
+      ['code', 'label', 'meaning', 'status', 'room', 'target'].every((key) => isStringOrUndefined(record[key]))
+      && (record.review_at === undefined || isNumber(record.review_at))))
+    && isOptional(item.staff_task_offers, (offers) => isArrayOf(offers, (offer): offer is NonNullable<Person['staff_task_offers']>[number] =>
+      isRecordMatching(offer, (record) => isString(record.id) && isString(record.meaning)
+        && isNumber(record.candidate_count) && isString(record.offered_by_name)
+        && isStringOrUndefined(record.target) && (record.offer_expires_at === undefined || isNumber(record.offer_expires_at)))))
+    && isOptional(item.room_visit, (visit) => hasFields(visit, (record) => isString(record.id)
+      && isString(record.room) && isString(record.status) && isString(record.role) && isString(record.response)
+      && isNumber(record.requested_at) && (record.deadline_at === undefined || isNumber(record.deadline_at))
+      && isStringOrUndefined(record.requester_name)
+      && isOptional(record.latest_outcome, (outcome) => hasFields(outcome, (item) => isString(item.outcome))))))
+}
+
+function isLocation(value: unknown): value is SimulationRun['locations'][number] {
+  return hasFields(value, (item) => isString(item.id) && isNumber(item.floor) && isString(item.name)
+    && isNumber(item.occupant_capacity)
+    && (item.activities === undefined || isArrayOf(item.activities, isString))
+    && (item.map_geometry === undefined || hasFields(item.map_geometry, (box) =>
+      isNumber(box.x) && isNumber(box.y) && isNumber(box.width) && isNumber(box.height)))
+    && (item.marker_grid === undefined || hasFields(item.marker_grid, (grid) =>
+      isArrayOf(grid.slots, (slot): slot is { x: number; y: number } => isRecordMatching(slot, (point) => isNumber(point.x) && isNumber(point.y)))
+      && isNumber(grid.overflow_count) && isNumber(grid.display_count)
+      && isNumber(grid.marker_radius) && isNumber(grid.selected_marker_radius))))
+}
+
+function isConnection(value: unknown): value is SimulationRun['connections'][number] {
+  return hasFields(value, (item) => isString(item.origin) && isString(item.destination)
+    && hasFields(item.door, (door) => isNumber(door.x) && isNumber(door.y)
+      && (door.axis === 'horizontal' || door.axis === 'vertical')))
+}
+
+function isPlaybackEvent(value: unknown): value is PlaybackEvent {
+  return hasFields<PlaybackEvent>(value, (item) => isNumber(item.sequence) && isNumber(item.time)
+    && isString(item.kind) && isString(item.clock) && isArrayOf(item.actors, isString)
+    && (item.location === undefined || item.location === null || isString(item.location))
+    && isOptional(item.payload, (payload) => hasFields(payload, (record) => isStringOrUndefined(record.reason_code)))
+    && (item.causal_event_sequence === undefined || isNullableNumber(item.causal_event_sequence))
+    && (item.causal_decision_id === undefined || isNullableNumber(item.causal_decision_id)))
+}
+
+function isSimulationRun(value: unknown): value is SimulationRun {
+  return hasFields<SimulationRun>(value, (item) => isNumber(item.id) && isString(item.status)
+    && isString(item.scenario) && isId(item.seed) && isString(item.bootstrap_ruleset) && isString(item.provider)
+    && isNumber(item.meal_slot_capacity) && isNumber(item.meal_preparation_seconds) && isString(item.clock)
+    && isNumber(item.day) && isNumber(item.simulation_time) && isNumber(item.revision)
+    && hasFields(item.counts, (counts) => ['people', 'events', 'activities', 'evidence'].every((key) => isNumber(counts[key])))
+    && isArrayOf(item.pending_decisions, (decision): decision is SimulationRun['pending_decisions'][number] =>
+      isRecordMatching(decision, (record) => isNumber(record.id) && isString(record.status)
+        && isOptionalBoolean(record.claim_is_stale)
+        && ['claim_age_seconds', 'attempt_count'].every((key) => record[key] === undefined || isNumber(record[key]))
+        && ['error_code', 'person_name'].every((key) => isStringOrUndefined(record[key]))))
+    && isArrayOf(item.people, isPerson) && isArrayOf(item.locations, isLocation)
+    && isArrayOf(item.connections, isConnection) && isArrayOf(item.events, isPlaybackEvent)
+    && isArrayOf(item.staff_tasks, (task): task is SimulationRun['staff_tasks'][number] => isRecordMatching(task, (record) => isNumber(record.id)
+      && isString(record.label) && isString(record.meaning) && isString(record.status)
+      && ['target', 'offered_by_name', 'offered_to_name', 'owner_name'].every((key) => isStringOrUndefined(record[key]))
+      && (record.offered_to_id === undefined || isNumber(record.offered_to_id))
+      && ['offer_expires_at', 'available_at'].every((key) => record[key] === undefined || isNumber(record[key]))))
+    && isArrayOf(item.decision_input_signals, (signal): signal is SimulationRun['decision_input_signals'][number] =>
+      isRecordMatching(signal, (record) => isNumber(record.boundary_sequence)
+        && isStringOrUndefined(record.owner_name)
+        && (record.current_decision_id === undefined || isNullableNumber(record.current_decision_id))
+        && (record.previous_applied_decision_id === undefined || isNullableNumber(record.previous_applied_decision_id))))
+    && isOptional(item.meal_service, (service) => hasFields(service, (record) =>
+      isNumber(record.unresolved_orders)
+      && hasFields(record.orders, (orders) => isNumber(orders.served) && isNumber(orders.cancelled))
+      && hasFields(record.preparations, (preparations) => isNumber(preparations.preparing))
+      && isArrayOf(record.seats, (seat): seat is NonNullable<SimulationRun['meal_service']>['seats'][number] =>
+        isRecordMatching(seat, (item) => isString(item.location_code) && isString(item.location_name)
+          && isArrayOf(item.occupants, isString) && isNumber(item.in_use) && isNumber(item.capacity)))
+      && isArrayOf(record.active_preparations, (preparation): preparation is NonNullable<SimulationRun['meal_service']>['active_preparations'][number] =>
+        isRecordMatching(preparation, (item) => isString(item.code) && isString(item.location) && isString(item.cook_name)
+          && isNumber(item.slot_number) && isNumber(item.remaining_seconds) && isString(item.status)))))
+    && isOptional(item.reception_service, (service) => hasFields(service, (record) =>
+      ['queued', 'in_service', 'capacity', 'service_seconds'].every((key) => isNumber(record[key])))))
+}
+
+function isMealHistory(value: unknown): value is PersonDetail['meal_history'][number] {
+  return isRecordMatching(value, (item) => isString(item.service_window) && isString(item.status)
+    && isNumber(item.requested_at) && isString(item.activity_status))
+}
+
+function isReceptionHistory(value: unknown): value is PersonDetail['reception_service_history'][number] {
+  return isRecordMatching(value, (item) => isString(item.question_code) && isString(item.status)
+    && isNumber(item.queued_at) && isNumber(item.observed_queue_ahead))
+}
+
+function isRecordOfPrimitiveValues(value: unknown): boolean {
+  return isRecord(value) && Object.values(value).every((item) => item === null || isString(item) || isNumber(item) || typeof item === 'boolean')
+}
+
+function isUnderstanding(value: unknown): value is PersonDetail['known_understanding'][number] {
+  return isRecordMatching(value, (item) => isString(item.subject_kind) && isId(item.subject_id)
+    && isString(item.predicate) && isNumber(item.effective_at)
+    && isArrayOf(item.evidence, (evidence): evidence is Record<string, string | number | boolean | null> => isRecordOfPrimitiveValues(evidence)))
+}
+
+function isEvidence(value: unknown): value is PersonDetail['known_evidence'][number] {
+  return isRecordMatching(value, (item) => isString(item.subject_kind) && isId(item.subject_id)
+    && isString(item.predicate) && isNumber(item.learned_at) && isNumber(item.effective_at))
+}
+
+function isDecisionHistory(value: unknown): value is PersonDetail['decision_history'][number] {
+  return isRecordMatching(value, (item) => isArrayOf(item.reasons, isString))
+}
+
+function isActivityHistory(value: unknown): value is PersonDetail['activities'][number] {
+  return isRecordMatching(value, (item) => isString(item.kind) && isNumber(item.started_at))
+}
+
+function isEventHistory(value: unknown): value is PersonDetail['events'][number] {
+  return isRecordMatching(value, (item) => isString(item.kind) && isNumber(item.time) && isNumber(item.sequence))
+}
+
+function isRoomVisitHistory(value: unknown): value is PersonDetail['room_visits'][number] {
+  return isRecordMatching(value, (item) => isString(item.room) && isString(item.status) && isString(item.role)
+    && isString(item.response) && isNumber(item.requested_at))
+}
+
+function isPressureDeferrals(value: unknown): boolean {
+  return isRecord(value) && Object.values(value).every((deferral) => hasFields(deferral, (item) =>
+    isNumber(item.repeat_count) && (item.review_at === undefined || isNullableNumber(item.review_at))))
+}
+
+function isPersonDetail(value: unknown): value is PersonDetail {
+  return hasFields<PersonDetail>(value, (item) => isId(item.id)
+    && isArrayOf(item.meal_history, isMealHistory)
+    && isArrayOf(item.reception_service_history, isReceptionHistory)
+    && isArrayOf(item.known_understanding, isUnderstanding)
+    && isArrayOf(item.known_evidence, isEvidence)
+    && isPressureDeferrals(item.pressure_deferrals)
+    && isArrayOf(item.decision_history, isDecisionHistory)
+    && isArrayOf(item.activities, isActivityHistory)
+    && isArrayOf(item.events, isEventHistory)
+    && isArrayOf(item.room_visits, isRoomVisitHistory)
+    && isOptional(item.history_has_older, (history) => isRecord(history) && Object.values(history).every((flag) => typeof flag === 'boolean'))
+    && isOptional(item.meal_seat_wait, (wait) => hasFields(wait, (record) => isString(record.status)
+      && isNumber(record.people_ahead) && isNumber(record.deadline_at) && isNumber(record.remaining_seconds)
+      && isStringOrUndefined(record.service_window))))
+}
+
+function parseAs<T>(value: unknown, isValue: (item: unknown) => item is T, path: string): T {
+  if (!isValue(value)) throw new Error(`The server returned an invalid response for ${path}.`)
+  return value
+}
+
+export async function requestJson<T>(path: string, validate: (value: unknown) => value is T, options: RequestInit = {}): Promise<T> {
+  const response = await fetch(path, {
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    ...options,
+  })
+  const body = await response.text()
+  let value: unknown
+  try {
+    value = body ? JSON.parse(body) : {}
+  } catch {
+    if (response.ok) throw new Error(`The server returned an unreadable response (${response.status}).`)
+    value = null
+  }
+  if (!response.ok) {
+    const message = value && typeof value === 'object' && 'message' in value && typeof value.message === 'string'
+      ? value.message
+      : value && typeof value === 'object' && 'error' in value && typeof value.error === 'string'
+        ? value.error
+        : `Request failed (${response.status})`
+    throw new Error(message)
+  }
+  return parseAs(value, validate, path)
+}
+
+export async function listRuns(): Promise<RunSummary[]> {
+  const result = await requestJson('/api/runs/', (value): value is { runs: RunSummary[] } =>
+    hasFields(value, (item) => isArrayOf(item.runs, isRunSummary)))
+  return result.runs
+}
+
+export function listDecisionProviders(): Promise<ProviderCatalog> {
+  return requestJson('/api/decision-providers/', (value): value is ProviderCatalog =>
+    hasFields(value, (item) => isString(item.default_provider) && isArrayOf(item.providers, isProvider)))
+}
+
+export function getScenarioConfiguration(): Promise<ScenarioConfiguration> {
+  return requestJson('/api/scenario-configuration/', (value): value is ScenarioConfiguration =>
+    hasFields(value, (item) => isArrayOf(item.scenarios, isScenario)
+      && isNumber(item.default_meal_slot_capacity) && isNumber(item.default_meal_preparation_seconds)
+      && isArrayOf(item.meal_slot_capacity_values, isNumber)
+      && isArrayOf(item.meal_preparation_duration_seconds, isNumber)
+      && isStringOrUndefined(item.population_guidance)))
+}
+
+export function getRun(runId: number): Promise<SimulationRun> {
+  return requestJson(`/api/runs/${runId}/`, isSimulationRun)
+}
+
+export function createRun(request: Record<string, string | number | boolean>): Promise<SimulationRun> {
+  return requestJson('/api/runs/', isSimulationRun, { method: 'POST', body: JSON.stringify(request) })
+}
+
+export function advanceRun(runId: number): Promise<{ no_future_work?: boolean }> {
+  return requestJson(`/api/runs/${runId}/advance/`, (value): value is { no_future_work?: boolean } =>
+    hasFields(value, (item) => item.no_future_work === undefined || typeof item.no_future_work === 'boolean'),
+  { method: 'POST', body: '{}' })
+}
+
+export function resolveRun(runId: number): Promise<unknown> {
+  return requestJson(`/api/runs/${runId}/resolve/`, isRecord, { method: 'POST', body: '{}' })
+}
+
+export function setRunPaused(runId: number, action: SimulationAction): Promise<unknown> {
+  return requestJson(`/api/runs/${runId}/${action}/`, isRecord, { method: 'POST', body: '{}' })
+}
+
+export function getPersonDetail(runId: number, personId: number | string): Promise<PersonDetail> {
+  return requestJson(`/api/runs/${runId}/people/${personId}/?history=bounded`, isPersonDetail)
+}
+
+export function getPersonHistoryPage(runId: number, personId: number | string, stream: PersonHistoryStream, query: URLSearchParams): Promise<HistoryPage> {
+  return requestJson(`/api/runs/${runId}/people/${personId}/history/${stream}/?${query}`,
+    (value): value is HistoryPage => hasFields(value, (item) => {
+      const isValidStreamRecord = (record: unknown) => stream === 'decisions' ? isDecisionHistory(record)
+        : stream === 'activities' ? isActivityHistory(record) : isEventHistory(record)
+      return Array.isArray(item.records) && item.records.every(isValidStreamRecord) && typeof item.has_older === 'boolean'
+    }))
+}
+
+export function getEventHistoryPage(runId: number, beforeSequence: number): Promise<{ events: PlaybackEvent[]; has_older: boolean }> {
+  return requestJson(`/api/runs/${runId}/events/?limit=50&before_sequence=${beforeSequence}`,
+    (value): value is { events: PlaybackEvent[]; has_older: boolean } => hasFields(value, (item) =>
+      isArrayOf(item.events, isPlaybackEvent) && typeof item.has_older === 'boolean'))
+}
+
+export function getHistoricalPersonState(path: string): Promise<unknown> {
+  return requestJson(path, (value): value is unknown => value !== undefined)
+}

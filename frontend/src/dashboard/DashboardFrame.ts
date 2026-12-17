@@ -1,8 +1,7 @@
-.app-navigation { display: flex; gap: 8px; padding: 10px 30px; border-bottom: 1px solid var(--line); background: #f8fafb; }
-.app-navigation a, .dashboard-tabs button { padding: 8px 12px; border: 1px solid transparent; border-radius: 6px; color: #50636d; background: transparent; font-size: 12px; text-decoration: none; }
-.app-navigation a[aria-current="page"], .dashboard-tabs button[aria-current="page"] { border-color: #cbdde1; color: #1e5964; background: #eaf4f4; font-weight: 700; }
-.app-navigation a:focus-visible, .dashboard-tabs button:focus-visible { outline: 3px solid #3988a3; outline-offset: 2px; }
-.manager-dashboard { padding-bottom: 26px; }
+import styled from 'styled-components'
+
+const DashboardFrame = styled.section`
+padding-bottom: 26px;
 .dashboard-tabs { display: flex; gap: 4px; padding: 12px 30px 0; border-bottom: 1px solid var(--line); background: white; }
 .dashboard-tabs button { cursor: pointer; }
 .manager-dashboard-content { display: grid; gap: 14px; padding: 20px 30px; }
@@ -32,4 +31,10 @@
 .dashboard-updated dl { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0; }
 .dashboard-updated dl div { display: flex; flex-wrap: wrap; gap: 4px; }
 .dashboard-updated dt { color: #607682; }.dashboard-updated dd { margin: 0; overflow-wrap: anywhere; }
-@media (max-width: 820px) { .app-navigation { padding-inline: 14px; }.dashboard-tabs { padding-inline: 14px; }.manager-dashboard-content { padding: 15px 12px; }.dashboard-empty { margin-inline: 12px; }.dashboard-updated { margin-inline: 12px; }.dashboard-heading { align-items: flex-start; flex-direction: column; } }
+.dashboard-tabs button { padding: 8px 12px; border: 1px solid transparent; border-radius: 6px; color: #50636d; background: transparent; font-size: 12px; cursor: pointer; }
+.dashboard-tabs button[aria-current="page"] { border-color: #cbdde1; color: #1e5964; background: #eaf4f4; font-weight: 700; }
+.dashboard-tabs button:focus-visible { outline: 3px solid #3988a3; outline-offset: 2px; }
+@media (max-width: 820px) { .dashboard-tabs { padding-inline: 14px; }.manager-dashboard-content { padding: 15px 12px; }.dashboard-empty, .dashboard-updated { margin-inline: 12px; }.dashboard-heading { align-items: flex-start; flex-direction: column; } }
+`
+
+export default DashboardFrame

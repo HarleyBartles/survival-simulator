@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import {
   createPlaybackRequestFence,
   historicalPersonStateView,
@@ -7,7 +7,7 @@ import {
   personStateAtUrl,
   personStatePlaybackKey,
   requestHistoricalPersonState,
-} from './personStatePlayback.js'
+} from './personStatePlayback'
 
 test('state-at request preserves the selected event time and exact same-time sequence cut', () => {
   const first = personStateAtUrl(12, 'guest 1', { time: 250, sequence: 3 })
@@ -67,7 +67,7 @@ test('unknown coverage remains unknown and is never filled from live state', () 
 
 test('starting playback invalidates a pending paused-cursor response', async () => {
   const fence = createPlaybackRequestFence()
-  let resolveResponse
+  let resolveResponse: (value: unknown) => void = () => {}
   const response = new Promise((resolve) => { resolveResponse = resolve })
   let visible = null
   const cleanup = requestHistoricalPersonState({
@@ -79,12 +79,14 @@ test('starting playback invalidates a pending paused-cursor response', async () 
     onProjection: (value) => { visible = value },
   })
 
+  assert.ok(cleanup)
   cleanup()
   const playingRequestKey = personStatePlaybackKey(12, 'guest-1', { time: 300, sequence: 9 }, true)
   resolveResponse({ known: true, location: { state: 'at_location', value: 'room-a' } })
   await response
   await Promise.resolve()
 
+  assert.ok(playingRequestKey)
   assert.ok(playingRequestKey.endsWith('true]'))
   assert.equal(visible, null)
 })

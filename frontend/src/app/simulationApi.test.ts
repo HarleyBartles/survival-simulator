@@ -1,0 +1,123 @@
+import { afterEach, expect, test, vi } from 'vitest'
+import { getEventHistoryPage, getPersonDetail, getPersonHistoryPage, getRun, getScenarioConfiguration, listDecisionProviders, listRuns, requestJson } from './simulationApi'
+
+afterEach(() => vi.unstubAllGlobals())
+
+function jsonResponse(value: unknown): Response {
+  return new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })
+}
+
+test('run list parsing accepts a valid response and rejects a malformed nested run summary', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({ runs: [{ id: 8, clock: '18:00', status: 'ready' }] }))
+    .mockResolvedValueOnce(jsonResponse({ runs: [{ id: 'eight', clock: 18, status: null }] })))
+
+  await expect(listRuns()).resolves.toEqual([{ id: 8, clock: '18:00', status: 'ready' }])
+  await expect(listRuns()).rejects.toThrow('invalid response')
+})
+
+test('run parsing rejects invalid people before view code can read their needs', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',
+    meal_slot_capacity: 4, meal_preparation_seconds: 60, clock: '18:00', day: 1, simulation_time: 0, revision: 1,
+    counts: { people: 1, events: 0, activities: 0, evidence: 0 }, pending_decisions: [],
+    people: [{ id: 4, name: 'Guest', role: 'guest', floor: 1, location_id: 'lobby', location_name: 'Lobby', needs: { hunger: 'unknown' } }],
+    locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
+  })))
+
+  await expect(getRun(1)).rejects.toThrow('invalid response')
+})
+
+test('run parsing rejects malformed optional service data before the page reads nested totals', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',
+    meal_slot_capacity: 4, meal_preparation_seconds: 60, clock: '18:00', day: 1, simulation_time: 0, revision: 1,
+    counts: { people: 0, events: 0, activities: 0, evidence: 0 }, pending_decisions: [], people: [],
+    locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
+    meal_service: { unresolved_orders: 0, orders: null, preparations: { preparing: 0 }, seats: [], active_preparations: [] },
+  })))
+
+  await expect(getRun(1)).rejects.toThrow('invalid response')
+})
+
+test('person detail parsing rejects malformed meal history records', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    id: 4,
+    meal_history: [{ service_window: 'Dinner', status: 3, requested_at: 100, activity_status: 'waiting' }],
+    reception_service_history: [], known_understanding: [], known_evidence: [], pressure_deferrals: {},
+    decision_history: [], activities: [], events: [], room_visits: [],
+  })))
+
+  await expect(getPersonDetail(1, 4)).rejects.toThrow('invalid response')
+})
+
+test('run parsing rejects malformed optional staff task and decision signal fields', async () => {
+  const run = {
+    id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',
+    meal_slot_capacity: 4, meal_preparation_seconds: 60, clock: '18:00', day: 1, simulation_time: 0, revision: 1,
+    counts: { people: 0, events: 0, activities: 0, evidence: 0 }, pending_decisions: [], people: [],
+    locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
+  }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({
+    ...run, staff_tasks: [{ id: 1, label: 'Work', meaning: 'Task', status: 'active', target: { room: 'lobby' } }],
+  })).mockResolvedValueOnce(jsonResponse({
+    ...run, decision_input_signals: [{ boundary_sequence: 1, owner_name: { secret: 'bad value' } }],
+  })))
+
+  await expect(getRun(1)).rejects.toThrow('invalid response')
+  await expect(getRun(1)).rejects.toThrow('invalid response')
+})
+
+test('provider and scenario parsing validates declared optional catalog fields', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({ default_provider: 'local', providers: [{
+    code: 'local', id: 'local', label: 'Local', readiness: 'ready', supported: true, status: 'ready', fallback_ready: 'yes',
+  }] })).mockResolvedValueOnce(jsonResponse({
+    scenarios: [{ code: 'hotel', staff_room_count_options: [1, 'two'] }],
+    default_meal_slot_capacity: 4, default_meal_preparation_seconds: 60,
+    meal_slot_capacity_values: [4], meal_preparation_duration_seconds: [60],
+  })))
+
+  await expect(listDecisionProviders()).rejects.toThrow('invalid response')
+  await expect(getScenarioConfiguration()).rejects.toThrow('invalid response')
+})
+
+test('run parsing rejects malformed optional pending-decision fields', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',
+    meal_slot_capacity: 4, meal_preparation_seconds: 60, clock: '18:00', day: 1, simulation_time: 0, revision: 1,
+    counts: { people: 0, events: 0, activities: 0, evidence: 0 },
+    pending_decisions: [{ id: 1, status: 'pending', claim_age_seconds: 'old' }], people: [],
+    locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
+  })))
+
+  await expect(getRun(1)).rejects.toThrow('invalid response')
+})
+
+test('person history pagination validates records according to its stream', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    records: [{ id: 1, reasons: 'not an array' }], has_older: false,
+  })))
+
+  await expect(getPersonHistoryPage(1, 4, 'decisions', new URLSearchParams()))
+    .rejects.toThrow('invalid response')
+})
+
+test('event pagination rejects a malformed location field', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    events: [{ sequence: 1, time: 1, kind: 'notice', clock: '18:00', actors: [], location: {} }], has_older: false,
+  })))
+  await expect(getEventHistoryPage(1, 0)).rejects.toThrow('invalid response')
+})
+
+test('event pagination rejects a malformed reason code', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    events: [{ sequence: 1, time: 1, kind: 'notice', clock: '18:00', actors: [], payload: { reason_code: 3 } }], has_older: false,
+  })))
+  await expect(getEventHistoryPage(1, 0)).rejects.toThrow('invalid response')
+})
+
+test('successful responses with invalid JSON fail at the API boundary', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{', { status: 200 })))
+  await expect(requestJson('/api/example/', (value): value is { ok: boolean } =>
+    typeof value === 'object' && value !== null && 'ok' in value && typeof value.ok === 'boolean'))
+    .rejects.toThrow('unreadable response')
+})
