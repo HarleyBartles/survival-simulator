@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "standards": [
+    {
+      "id": "completed-artifact-custody",
+      "source": {
+        "repository": "https://github.com/HarleyBartles/agent-asset-marketplace",
+        "commit": "708377186f72af6d684666ec831e11f75ae38057",
+        "definition": "skills/completed-artifact-custody/references/standard.md"
+      },
+      "certification": ".agents/contracts/standards-certification.md#completed-artifact-custody"
+    }
+  ]
+}

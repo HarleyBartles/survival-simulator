@@ -8,17 +8,18 @@ An audit or merge confirms that a plan, specification, checkpoint or roadmap is 
 
 - Manager procedure: [manager-loop skill](../../skills/manager-loop/SKILL.md).
 - Canonical policy: [session goals and ownership](../../docs/collaboration/session-goals-and-ownership.md) and the current repository roadmap/feature map.
-- Environment capability: when available, use the environment-provided completed-planning-artifact custody skill; do not assume it exists in every clone.
+- Subscription and certification: [Completed Artifact Custody](../../contracts/standards-certification.md#completed-artifact-custody), pinned in [`operating-standards.json`](../../contracts/operating-standards.json). When available, also use the pinned `completing-planning-artifacts` skill.
 - Live truth: full artifact content, current source, merged PR/main, inbound links, roadmap rows and active owner plans.
 
 ## Steps
 
-1. Read the artifact in full and classify its status from current repository evidence, not its filename or a completion marker. Confirm whether any deliverable, decision, unresolved work or useful context remains.
-2. Search for inbound links and duplicate claims. Separate durable decisions, current/future executable work, historical research and completed procedural detail.
-3. Promote remaining durable scope to its canonical owner: roadmap, feature map, ADR, invariant, or a still-active plan. Keep links and ownership clear. Do not move operational receipts into product documentation.
-4. Recheck all linked plans, PRs and the current main revision. Preserve artifacts that are mixed, active, uncertain or needed as a source record.
-5. For a confirmed completed artifact, remove it from the live repo or move it to the established archival location in the same focused PR as the promoted durable content. Update indexes and links; do not leave dead or misleading references.
-6. Run local Markdown link checks and an exact diff review. Report the artifact inventory, promotions, retirements, preserved uncertainties and evidence.
+1. In the completing slice, promote durable decisions and findings in the completing PR and keep the artifact tracked through merge. Do not retire a branch-only artifact.
+2. At the first substantive commit of the successor slice, refresh from current `main` and read each in-scope artifact in full. Confirm the artifact and its promoted durable content are both present in that base. If either is missing, preserve the artifact and resolve the missing merge or promotion before retiring it. If no successor slice has started, a completed artifact may remain tracked without live authority.
+3. Classify the whole scope from current repository evidence, not filename, age, status field or completion marker. Confirm remaining deliverables, decisions, unresolved work, dependencies and useful context.
+4. Search for inbound links and duplicate claims. Separate durable decisions, current/future executable work, historical research and completed procedural detail. The successor slice performs retirement and link cleanup; it does not substitute unmerged promotion for the completing-slice work.
+5. Recheck linked plans, PRs, roadmap rows and active owner plans. Preserve future, mixed, active, uncertain or useful source artifacts. Explicitly record abandonment before treating an artifact as complete.
+6. For an eligible artifact, remove or move it to the established archive and update indexes and inbound links in the first substantive commit of the successor slice. Keep this with that slice's substantive work; do not create a cleanup-only PR.
+7. Run local Markdown link checks and an exact diff review. Report the scoped inventory, promotions already present in the base, retirements, preserved future/mixed/uncertain items and evidence.
 
 ## Stop condition
 

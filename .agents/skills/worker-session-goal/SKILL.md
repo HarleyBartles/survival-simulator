@@ -19,6 +19,8 @@ See [session goals and ownership](../../docs/collaboration/session-goals-and-own
 
 Refresh the assigned JIT against the actual base. Keep work scoped and use a separate worktree. File overlap is merge order, not a blocker; continue independent work and report exact interfaces, conflicts and dependencies. Before claiming blocked, identify the specific operation or acceptance case that cannot proceed, check for a safe in-goal contract, and provide the owner and exact clearing event.
 
+At the first substantive commit of a successor slice, apply [Completed Artifact Custody](../../contracts/standards-certification.md#completed-artifact-custody) to in-scope plans and other planning artifacts. Retain them through their completing PR; retire only after refreshed main contains both the artifact and its promoted durable content and its full scope is complete or explicitly abandoned.
+
 Use [parallel work and unblocking](../../docs/collaboration/parallel-work-and-unblocking.md). For shared resource setup or recovery, use [resource leases and recovery](../../docs/collaboration/resource-leases-and-recovery.md) and the [local simulation operations skill](../local-simulation-operations/SKILL.md).
 
 ## Validate, review and publish
