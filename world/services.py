@@ -1646,7 +1646,6 @@ def create_room_visit_request(*, run, requester, task, activity, requested_at, a
             or activity.status not in OPEN_ACTIVITY_STATUSES):
         raise ValueError("a room visit request must belong to the active task activity at its target")
     if (requested_at != run.simulation_time
-            or not 21_600 <= requested_at % 86_400 < 64_800
             or activity.stage != ActivityStageName.ACCESS_CHECK.value
             or activity.status != Activity.Status.WAITING_ACCESS):
         raise ValueError("a room visit requires a current-time request after the housekeeper reaches the room")
@@ -1654,6 +1653,13 @@ def create_room_visit_request(*, run, requester, task, activity, requested_at, a
         raise ValueError("a housekeeping visit target must be a generated guest room")
     if task.room_visit_requests.filter(active_task=task).exists():
         raise ValueError("this housekeeping task already has a pending room visit")
+
+    if not _cleaning_window_open(requested_at):
+        _record_cleaning_window_skip(
+            run, requester=requester, task=task, activity=activity,
+            causal_event=arrival_event,
+        )
+        return None
 
     occupants = list(Person.objects.select_for_update().filter(
         run=run, location=task.target, role=Person.Role.GUEST,
@@ -3551,20 +3557,61 @@ def _decision_claim_state(decision, now=None):
 
 
 def _release_room_visit_task(run, visit, causal_decision):
-    definition = STAFF_WORK_DEFINITIONS[StaffWorkName(visit.task.template_code)]
-    visit.task.status = (StaffTask.Status.EXPIRED if visit.task.expires_at <= run.simulation_time
-                         else StaffTask.Status.AVAILABLE)
-    visit.task.owner = None
-    visit.task.review_at = None
-    visit.task.review_decision = None
-    visit.task.save(update_fields=["status", "owner", "review_at", "review_decision"])
-    if visit.task.status == StaffTask.Status.AVAILABLE:
-        review_at = min(run.simulation_time + definition.review_interval_seconds,
-                        visit.task.expires_at)
+    _release_cleaning_task(run, visit.task, visit.requester, causal_decision)
+
+
+def _cleaning_window_open(simulation_time):
+    return 21_600 <= simulation_time % 86_400 < 64_800
+
+
+def _release_cleaning_task(run, task, requester, causal_decision):
+    definition = STAFF_WORK_DEFINITIONS[StaffWorkName(task.template_code)]
+    task.status = StaffTask.Status.EXPIRED if task.expires_at <= run.simulation_time else StaffTask.Status.AVAILABLE
+    task.owner = None
+    task.review_at = None
+    task.review_decision = None
+    task.save(update_fields=["status", "owner", "review_at", "review_decision"])
+    if task.status == StaffTask.Status.AVAILABLE:
+        review_at = min(run.simulation_time + definition.review_interval_seconds, task.expires_at)
         StaffTaskResponse.objects.update_or_create(
-            task=visit.task, person=visit.requester,
+            task=task, person=requester,
             defaults={"deferred_until": review_at, "causal_decision": causal_decision},
         )
+
+
+def _record_cleaning_window_skip(run, *, requester, task, activity, causal_event, visit=None,
+                                 causal_decision=None, record_activity_transition=True):
+    """Close a housekeeping approach that can no longer start during the work window."""
+    if visit is not None:
+        visit.status = RoomVisitRequest.Status.RESOLVED
+        visit.active_task = None
+        visit.save(update_fields=["status", "active_task"])
+    activity.status = Activity.Status.CANCELLED
+    activity.remaining_seconds = 0
+    activity.resource_requested_at = None
+    activity.open_token = None
+    activity.save(update_fields=["status", "remaining_seconds", "resource_requested_at", "open_token"])
+    _release_cleaning_task(run, task, requester, causal_decision)
+    sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
+    skipped = WorldEvent.objects.create(
+        run=run, sequence=sequence, simulation_time=run.simulation_time,
+        kind=RoomVisitEventName.SKIPPED.value, actors=[requester.code], location=task.target,
+        causal_event_sequence=causal_event.sequence, causal_decision=causal_decision,
+        payload={"request_id": visit.code if visit is not None else None,
+                 "task_id": task.code, "activity_id": str(activity.pk),
+                 "reason": "cleaning_window_closed", "outcome": "cleaning_window_closed"},
+    )
+    if record_activity_transition:
+        WorldEvent.objects.create(
+            run=run, person=requester, activity_pk=activity.pk, sequence=sequence + 1,
+            simulation_time=run.simulation_time, kind=ActivityEventName.CANCELLED.value,
+            actors=[requester.code], location=requester.location,
+            causal_event_sequence=skipped.sequence, causal_decision=causal_decision,
+            payload={"activity_id": activity.pk, "from_status": Activity.Status.WAITING_ACCESS,
+                     "to_status": Activity.Status.CANCELLED,
+                     "reason_code": "cleaning_window_closed"},
+        )
+    return skipped
 
 
 def _choose_provider(provider, packet):
@@ -6001,35 +6048,48 @@ def _apply_boundary(boundary_id, domain_catalog=None):
                 next_event_sequence += 1
                 retry_person_codes.add(visit.requester.code)
             elif responses and all(item.status == RoomVisitResponse.Status.ALLOWED for item in responses):
-                visit.status = RoomVisitRequest.Status.RESOLVED
-                visit.active_task = None
-                visit.save(update_fields=["status", "active_task"])
-                visit.activity.status = Activity.Status.RUNNING
-                visit.activity.stage = ActivityStageName.SERVICE.value
-                visit.activity.remaining_seconds = visit.activity.duration_seconds
-                visit.activity.due_at = run.simulation_time + visit.activity.duration_seconds
-                visit.activity.interrupted_at = None
-                visit.activity.open_token = visit.requester.code
-                visit.activity.save(update_fields=["status", "stage", "remaining_seconds", "due_at",
-                                                   "interrupted_at", "open_token"])
-                outcome_event = WorldEvent.objects.create(
-                    run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                    kind=RoomVisitEventName.CLEANING_STARTED.value, actors=[visit.requester.code],
-                    location=visit.target, causal_event_sequence=visit.causal_event.sequence,
-                    causal_decision=next((item.causal_decision for item in responses), None),
-                    payload={"request_id": visit.code, "task_id": visit.task.code,
-                             "activity_id": str(visit.activity_id), "outcome": "all_occupants_allowed"},
-                )
-                _record_room_visit_experience(
-                    event=outcome_event, owner=visit.requester, visit=visit,
-                    predicate=EvidencePredicate.ROOM_VISIT_RESULT,
-                    value={"request_id": visit.code,
-                           "outcome": RoomVisitExperienceOutcome.ALL_OCCUPANTS_ALLOWED.value},
-                )
-                activity_history_causes[visit.activity.pk] = (
-                    outcome_event.causal_decision, outcome_event.sequence, "all_occupants_allowed",
-                )
-                next_event_sequence += 1
+                consent_decision = next((item.causal_decision for item in responses), None)
+                if not _cleaning_window_open(run.simulation_time):
+                    outcome_event = _record_cleaning_window_skip(
+                        run, requester=visit.requester, task=visit.task, activity=visit.activity,
+                        causal_event=visit.causal_event, causal_decision=consent_decision, visit=visit,
+                        record_activity_transition=False,
+                    )
+                    activity_history_causes[visit.activity.pk] = (
+                        consent_decision, outcome_event.sequence, "cleaning_window_closed",
+                    )
+                    retry_person_codes.add(visit.requester.code)
+                    next_event_sequence = outcome_event.sequence + 1
+                else:
+                    visit.status = RoomVisitRequest.Status.RESOLVED
+                    visit.active_task = None
+                    visit.save(update_fields=["status", "active_task"])
+                    visit.activity.status = Activity.Status.RUNNING
+                    visit.activity.stage = ActivityStageName.SERVICE.value
+                    visit.activity.remaining_seconds = visit.activity.duration_seconds
+                    visit.activity.due_at = run.simulation_time + visit.activity.duration_seconds
+                    visit.activity.interrupted_at = None
+                    visit.activity.open_token = visit.requester.code
+                    visit.activity.save(update_fields=["status", "stage", "remaining_seconds", "due_at",
+                                                       "interrupted_at", "open_token"])
+                    outcome_event = WorldEvent.objects.create(
+                        run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
+                        kind=RoomVisitEventName.CLEANING_STARTED.value, actors=[visit.requester.code],
+                        location=visit.target, causal_event_sequence=visit.causal_event.sequence,
+                        causal_decision=consent_decision,
+                        payload={"request_id": visit.code, "task_id": visit.task.code,
+                                 "activity_id": str(visit.activity_id), "outcome": "all_occupants_allowed"},
+                    )
+                    _record_room_visit_experience(
+                        event=outcome_event, owner=visit.requester, visit=visit,
+                        predicate=EvidencePredicate.ROOM_VISIT_RESULT,
+                        value={"request_id": visit.code,
+                               "outcome": RoomVisitExperienceOutcome.ALL_OCCUPANTS_ALLOWED.value},
+                    )
+                    activity_history_causes[visit.activity.pk] = (
+                        outcome_event.causal_decision, outcome_event.sequence, "all_occupants_allowed",
+                    )
+                    next_event_sequence += 1
         boundary.status = Boundary.Status.APPLIED
         boundary.save(update_fields=["status"])
         for activity in run.activities.select_related("person").filter(
@@ -8580,6 +8640,7 @@ def advance_run(run, domain_catalog=None):
                     activity=activity, requested_at=item["time"],
                     arrival_event=arrival_events[str(activity.pk)],
                 )
+                task.refresh_from_db()
                 if visit is not None:
                     response_codes = set(visit.responses.values_list("person__code", flat=True))
                     affected.update(response_codes)

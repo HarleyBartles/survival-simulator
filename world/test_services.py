@@ -4329,6 +4329,130 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertEqual(visit.activity.status, Activity.Status.WAITING_ACCESS)
         self.assertEqual(visit.activity.remaining_seconds, visit.activity.duration_seconds)
 
+    def test_advance_at_closing_time_records_and_releases_late_room_arrival(self):
+        run = create_storm_hotel_run(person_count=20, seed=202612341, provider="scripted")
+        housekeeper = run.people.get(job_code="housekeeper")
+        task = _add_room_cleaning_fixture(run)
+        closing = 18 * 3_600
+        run.simulation_time = closing - 10
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["simulation_time", "status"])
+        task.status = StaffTask.Status.CLAIMED
+        task.owner = housekeeper
+        task.save(update_fields=["status", "owner"])
+        activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=task.template_code, status=Activity.Status.RUNNING,
+            origin=housekeeper.location, target=task.target,
+            route=[{"to": task.target.code, "seconds": 10}], route_index=0,
+            stage=ActivityStageName.TRAVEL.value, created_sequence=1,
+            started_at=run.simulation_time, due_at=closing,
+            duration_seconds=600, remaining_seconds=10, open_token=housekeeper.code,
+            staff_task=task,
+        )
+        result = _snapshot(run)
+        result["simulation_time"] = closing
+        next(person for person in result["people"]
+             if person["id"] == housekeeper.code)["location_id"] = task.target.code
+        activity_state = next(item for item in result["activities"] if item["id"] == activity.pk)
+        activity_state.update({"status": Activity.Status.WAITING_ACCESS,
+                               "stage": ActivityStageName.ACCESS_CHECK.value,
+                               "remaining_seconds": activity.duration_seconds})
+        result["events"] = [{
+            "kind": RoomVisitEventName.ARRIVED.value, "time": closing,
+            "person_id": housekeeper.code, "activity_id": activity.pk,
+            "task_id": task.code, "location_id": task.target.code,
+        }]
+
+        with patch("world.services.advance_to_next_boundary", return_value=result):
+            advance_run(run)
+
+        run.refresh_from_db()
+        activity.refresh_from_db()
+        task.refresh_from_db()
+        skipped_events = run.events.filter(kind=RoomVisitEventName.SKIPPED.value)
+        self.assertTrue(skipped_events.exists(), list(run.events.order_by("-sequence")
+                                                     .values_list("kind", flat=True)[:8]))
+        skipped = skipped_events.get()
+        self.assertEqual(run.simulation_time, closing)
+        self.assertEqual(activity.status, Activity.Status.CANCELLED)
+        self.assertEqual(task.status, StaffTask.Status.AVAILABLE)
+        self.assertIsNone(task.owner_id)
+        self.assertEqual(skipped.payload["reason"], "cleaning_window_closed")
+        self.assertEqual(skipped.simulation_time, closing)
+        cancelled, = run.events.filter(activity_pk=activity.pk, kind=ActivityEventName.CANCELLED.value)
+        self.assertEqual(cancelled.causal_event_sequence, skipped.sequence)
+        self.assertFalse(run.events.filter(kind=RoomVisitEventName.CLEANING_STARTED.value).exists())
+        self.assertFalse(RoomVisitRequest.objects.filter(run=run).exists())
+
+    def test_final_room_consent_after_closing_is_preserved_without_cleaning_start(self):
+        run = create_storm_hotel_run(person_count=20, seed=202612342, provider="scripted")
+        self._rewind_fixture_run(run, 18 * 3_600 - 30)
+        housekeeper = run.people.get(job_code="housekeeper")
+        guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        task = _add_room_cleaning_fixture(run)
+        self._rewind_fixture_run(run, 18 * 3_600 - 30)
+        other_room = run.locations.exclude(pk=task.target_id).filter(code__startswith="room-").first()
+        run.people.filter(role=Person.Role.GUEST).exclude(pk=guest.pk).update(location=other_room)
+        guest.location = task.target
+        guest.save(update_fields=["location"])
+        task.status = StaffTask.Status.CLAIMED
+        task.owner = housekeeper
+        task.save(update_fields=["status", "owner"])
+        activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=task.template_code, status=Activity.Status.WAITING_ACCESS,
+            origin=housekeeper.location, target=task.target, route=[], route_index=0,
+            stage=ActivityStageName.ACCESS_CHECK.value, created_sequence=1,
+            started_at=run.simulation_time, due_at=run.simulation_time + ROOM_VISIT_RESPONSE_WINDOW_SECONDS,
+            duration_seconds=600, remaining_seconds=600, open_token=housekeeper.code,
+            staff_task=task,
+        )
+        arrival = WorldEvent.objects.create(
+            run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
+            simulation_time=run.simulation_time, kind=RoomVisitEventName.ARRIVED.value,
+            actors=[housekeeper.code], location=task.target,
+            payload={"activity_id": str(activity.pk), "task_id": task.code},
+        )
+        visit = create_room_visit_request(
+            run=run, requester=housekeeper, task=task, activity=activity,
+            requested_at=run.simulation_time, arrival_event=arrival,
+        )
+        boundary = freeze_legacy_decisions(run, person_codes=[guest.code])
+        decision = boundary.decisions.get(person=guest)
+        packet = DecisionPacket.model_validate(decision.packet)
+        allow = next(option for option in packet.options
+                     if isinstance(option, RoomVisitResponseOption)
+                     and option.action == RoomVisitResponseActionName.ALLOW)
+        decision.answer = {"option_id": allow.id}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        run.simulation_time = 18 * 3_600 + 10
+        run.save(update_fields=["simulation_time"])
+
+        _apply_boundary(boundary.id)
+
+        visit.refresh_from_db()
+        activity.refresh_from_db()
+        task.refresh_from_db()
+        response = visit.responses.get(person=guest)
+        skipped_events = run.events.filter(kind=RoomVisitEventName.SKIPPED.value)
+        self.assertTrue(skipped_events.exists(), list(run.events.order_by("-sequence")
+                                                     .values_list("kind", flat=True)[:8]))
+        skipped = skipped_events.get()
+        self.assertEqual(response.status, RoomVisitResponse.Status.ALLOWED)
+        self.assertEqual(visit.status, RoomVisitRequest.Status.RESOLVED)
+        self.assertIsNone(visit.active_task_id)
+        self.assertEqual(activity.status, Activity.Status.CANCELLED)
+        self.assertEqual(task.status, StaffTask.Status.AVAILABLE)
+        self.assertIsNone(task.owner_id)
+        self.assertEqual(skipped.payload["reason"], "cleaning_window_closed")
+        self.assertEqual(skipped.simulation_time, run.simulation_time)
+        cancellations = run.events.filter(activity_pk=activity.pk, kind=ActivityEventName.CANCELLED.value)
+        self.assertEqual(cancellations.count(), 1)
+        self.assertEqual(cancellations.get().causal_event_sequence, skipped.sequence)
+        self.assertFalse(run.events.filter(kind=RoomVisitEventName.CLEANING_STARTED.value).exists())
+
     def test_empty_room_at_arrival_starts_timed_cleaning_without_a_visit_request(self):
         run = create_storm_hotel_run(person_count=20, seed=20261243, provider="scripted")
         housekeeper = run.people.get(job_code="housekeeper")

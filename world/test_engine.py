@@ -64,6 +64,29 @@ def staff_schedule_snapshot(now, schedule_codes, staff_tasks=None):
 
 
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_housekeeping_due_at_observation_end_is_emitted_when_resumed_at_0600(self):
+        opening = 6 * 3_600
+        state = {
+            "simulation_time": opening - 1,
+            "observation_end_seconds": opening,
+            "observation_interval_start_seconds": opening - 1,
+            "people": [], "locations": [], "connections": [], "activities": [],
+        }
+
+        paused = advance_to_next_boundary(state)
+
+        self.assertEqual(paused["simulation_time"], opening)
+        self.assertEqual([event["kind"] for event in paused["events"]], ["observation_window_ended"])
+
+        paused["observation_end_seconds"] = None
+        paused["observation_boundary_pending_at"] = opening
+        resumed = advance_to_next_boundary(paused)
+
+        demand = [event for event in resumed["events"]
+                  if event["kind"] == HousekeepingDemandEventName.GENERATION_DUE.value]
+        self.assertEqual(len(demand), 1)
+        self.assertEqual(demand[0]["time"], opening)
+
     def test_late_reception_service_arrival_emits_typed_deadline_cancellation(self):
         state = {
             "simulation_time": 100,

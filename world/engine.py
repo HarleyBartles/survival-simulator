@@ -1373,7 +1373,10 @@ def advance_to_next_boundary(snapshot, *, intention_completion_handler=None):
                            ]
     earliest_reception_deadline = min(reception_deadlines, default=float("inf"))
     housekeeping_due = now - (now % SECONDS_PER_DAY) + 6 * 60 * 60
-    if housekeeping_due <= now:
+    housekeeping_resumes_from_exclusive_pause = (
+        state.get("observation_boundary_pending_at") == now and housekeeping_due == now
+    )
+    if housekeeping_due < now or (housekeeping_due == now and not housekeeping_resumes_from_exclusive_pause):
         housekeeping_due += SECONDS_PER_DAY
     next_time = min(physical_next_time, earliest_threshold, earliest_deferral,
                     earliest_task_time, earliest_category_offer, earliest_room_offer,
