@@ -342,12 +342,6 @@ def _decision_packet_fingerprint(packet):
     normalized = {key: value for key, value in packet.items() if key != "request_id"}
     canonical = json.dumps(normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-STAFF_TASK_OFFER_EVENT_NAMES = frozenset({
-    StaffWorkEventName.OFFER_CREATED.value,
-    StaffWorkEventName.OFFER_ACCEPTED.value,
-    StaffWorkEventName.OFFER_DECLINED.value,
-    StaffWorkEventName.OFFER_EXPIRED.value,
-})
 DECISION_CLAIM_LEASE = timedelta(seconds=DECISION_CLAIM_LEASE_SECONDS)
 
 
@@ -9259,53 +9253,6 @@ def serialize_run(run):
 PERSON_HISTORY_PREVIEW_LIMIT = 50
 
 
-def _person_decision_history_payload(item, *, include_id=False):
-    payload = {
-        "time": item.boundary.simulation_time,
-        "status": item.status,
-        "reasons": item.reasons,
-        "answer": item.answer,
-        "selected_option": next((option for option in item.packet.get("options", [])
-                                  if item.answer and option.get("id") ==
-                                  item.answer.get("option_id")), None),
-        "provider_evidence": item.provider_evidence,
-    }
-    if include_id:
-        payload["id"] = item.pk
-    return payload
-
-
-def _person_activity_history_payload(item, *, include_id=False):
-    payload = {
-        "kind": item.kind,
-        "activity_code": item.activity_code,
-        "status": item.status,
-        "started_at": item.started_at,
-        "completed_at": item.completed_at,
-        "causal_decision_id": item.causal_decision_id,
-    }
-    if include_id:
-        payload["id"] = item.pk
-    return payload
-
-
-def _person_event_history_payload(event, *, include_payload=True):
-    payload = {
-        "sequence": event.sequence,
-        "time": event.simulation_time,
-        "kind": event.kind,
-        "causal_event_sequence": event.causal_event_sequence,
-        "causal_decision_id": event.causal_decision_id,
-        "is_staff_task_offer_event": event.kind in STAFF_TASK_OFFER_EVENT_NAMES,
-        "is_pressure_deferral_event": event.kind in {
-            PressureDeferralEventName.REVIEW_DUE.value,
-            PressureDeferralEventName.CLEARED.value,
-        },
-    }
-    if include_payload:
-        payload["payload"] = event.payload
-    return payload
-
 
 def serialize_person(run, code, *, bounded_history=False):
     person = run.people.select_related("location", "supervisor").filter(code=code).first()
@@ -9477,3 +9424,12 @@ def _staff_work_offer_payload(offer):
             "offered_to_id": offer.offered_to.code, "offered_to_name": offer.offered_to.name,
             "offer_expires_at": offer.expires_at, "available_at": offer.created_at,
             "expires_at": offer.expires_at}
+
+# Keep the historical `world.services` lookup surface while owning history payloads separately.
+from world.person_history_payloads import (  # noqa: E402
+    STAFF_TASK_OFFER_EVENT_NAMES as _STAFF_TASK_OFFER_EVENT_NAMES,
+    _person_activity_history_payload,
+    _person_decision_history_payload,
+    _person_event_history_payload,
+)
+STAFF_TASK_OFFER_EVENT_NAMES = _STAFF_TASK_OFFER_EVENT_NAMES
