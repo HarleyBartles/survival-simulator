@@ -109,37 +109,9 @@ def claim_next_run_command(run_id, owner_id, generation, *, now=None):
         ).order_by("sequence").first()
         if command is None:
             return None
-        if (command.status == RunCommand.Status.RUNNING
-                and command.source_revision is not None
-                and run.revision > command.source_revision):
-            command.status = RunCommand.Status.COMPLETE
-            command.result = {
-                "run_id": run.pk,
-                "simulation_time": run.simulation_time,
-                "revision": run.revision,
-                "reconciled_after_owner_takeover": True,
-            }
-            command.completed_at = now
-            command.save(update_fields=["status", "result", "completed_at"])
-            return None
-        if (command.status == RunCommand.Status.RUNNING
-                and command.kind == RunCommand.Kind.PAUSE
-                and run.status == Run.Status.PAUSED):
-            command.status = RunCommand.Status.COMPLETE
-            command.result = {"run_id": run.pk, "status": run.status,
-                              "reconciled_after_owner_takeover": True}
-            command.completed_at = now
-            command.save(update_fields=["status", "result", "completed_at"])
-            return None
-        if (command.status == RunCommand.Status.RUNNING
-                and command.kind == RunCommand.Kind.RESUME
-                and run.status == Run.Status.RUNNING):
-            command.status = RunCommand.Status.COMPLETE
-            command.result = {"run_id": run.pk, "status": run.status,
-                              "reconciled_after_owner_takeover": True}
-            command.completed_at = now
-            command.save(update_fields=["status", "result", "completed_at"])
-            return None
+        # A committed command receipt is written in the same transaction as its
+        # Run mutation. Run revision/status changes alone cannot identify which
+        # command committed, so an unfinished command must be retried by kind.
         command.status = RunCommand.Status.RUNNING
         command.source_revision = run.revision
         command.owner_generation = generation

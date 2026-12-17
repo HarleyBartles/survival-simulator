@@ -200,12 +200,12 @@ class ReconstructedSimPyTests(SimpleTestCase):
             {"id": person_id, "location_id": origin, "needs": {
                 "hunger": 0.1, "thirst": 0.1, "fatigue": 0.1, "recreation": 0.1}}
             for person_id, origin in (("first", "lobby"), ("second", "entrance"),
-                                      ("third", "staff-room"))
+                                      ("third", "staff-room"), ("fourth", "lounge-d"))
         ]
         locations = [
             {"id": code, "activities": ["watch_tv"], "capacities": {"watch_tv": 3}}
             for code in ("lobby", "entrance", "staff-room", "hall", "lounge-a",
-                         "lounge-b", "lounge-c")
+                         "lounge-b", "lounge-c", "lounge-d")
         ]
         activities = [
             {"id": 1, "person_id": "first", "activity_code": "watch_tv",
@@ -224,6 +224,10 @@ class ReconstructedSimPyTests(SimpleTestCase):
              "route": [{"from": "staff-room", "to": "lounge-c", "seconds": 20}],
              "route_index": 0, "stage": "travel", "status": "running",
              "remaining_seconds": 20, "duration_seconds": 600, "created_sequence": 3},
+            {"id": 4, "person_id": "fourth", "activity_code": "watch_tv",
+             "target_location_id": "lounge-d", "route": [], "route_index": 0,
+             "stage": "service", "status": "running", "remaining_seconds": 20,
+             "duration_seconds": 20, "created_sequence": 4, "wait_reason": ""},
         ]
         initial = {"simulation_time": 0, "people": people, "locations": locations,
                    "connections": [], "activities": activities}

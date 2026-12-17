@@ -1,8 +1,10 @@
 from datetime import timedelta
 from uuid import uuid4
-from unittest.mock import patch
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
 from world.models import Run, RunCommand
@@ -18,6 +20,42 @@ from world.run_runtime_commands import (
 )
 from world.run_runtime_worker import RunRuntimeWorker
 from world.services import create_run, resolve_decisions
+
+
+class RunCommandTakeoverDecisionTests(SimpleTestCase):
+    def test_unrelated_revision_change_does_not_complete_running_command(self):
+        run = SimpleNamespace(pk=11, revision=4, simulation_time=123)
+        command = SimpleNamespace(
+            pk=27,
+            status=RunCommand.Status.RUNNING,
+            source_revision=3,
+            owner_generation=5,
+            kind=RunCommand.Kind.ADVANCE,
+            result=None,
+            completed_at=None,
+            save=Mock(),
+        )
+        run_manager = Mock()
+        run_manager.select_for_update.return_value.get.return_value = run
+        command_manager = Mock()
+        command_query = (command_manager.select_for_update.return_value
+                         .filter.return_value.filter.return_value.order_by.return_value)
+        command_query.first.return_value = command
+
+        with (patch.object(Run, "objects", run_manager),
+              patch.object(RunCommand, "objects", command_manager),
+              patch("world.run_runtime_commands.transaction.atomic",
+                    return_value=nullcontext()),
+              patch("world.run_runtime_commands.assert_run_lease_locked")):
+            claimed = claim_next_run_command(11, uuid4(), 6)
+
+        self.assertIs(claimed, command)
+        self.assertEqual(command.status, RunCommand.Status.RUNNING)
+        self.assertEqual(command.source_revision, run.revision)
+        self.assertEqual(command.owner_generation, 6)
+        command.save.assert_called_once_with(
+            update_fields=["status", "source_revision", "owner_generation", "started_at"],
+        )
 
 
 class RunRuntimeLeaseTests(TestCase):
@@ -130,7 +168,7 @@ class RunCommandTests(TestCase):
         self.assertEqual(reclaimed.owner_generation, new_generation)
         self.assertEqual(reclaimed.source_revision, self.run.revision)
 
-    def test_takeover_completes_command_when_boundary_revision_already_committed(self):
+    def test_takeover_skips_command_with_atomic_completion_receipt(self):
         old_owner = uuid4()
         new_owner = uuid4()
         now = timezone.now()
@@ -139,7 +177,17 @@ class RunCommandTests(TestCase):
             self.run.pk, idempotency_key="recover-after-commit", kind=RunCommand.Kind.ADVANCE,
         )
         claim_next_run_command(self.run.pk, old_owner, old_generation, now=now)
-        Run.objects.filter(pk=self.run.pk).update(revision=1, simulation_time=123)
+        result = {"run_id": self.run.pk, "simulation_time": 123, "revision": 1}
+        from django.db import transaction
+
+        with transaction.atomic():
+            run = Run.objects.select_for_update().get(pk=self.run.pk)
+            run.revision = 1
+            run.simulation_time = 123
+            run.save(update_fields=["revision", "simulation_time"])
+            complete_run_command_locked(
+                run, command.pk, old_owner, old_generation, result, now=now,
+            )
         new_generation = acquire_run_lease(
             self.run.pk, new_owner, now=now + timedelta(seconds=2),
         )
@@ -151,8 +199,7 @@ class RunCommandTests(TestCase):
         command.refresh_from_db()
         self.assertIsNone(claimed)
         self.assertEqual(command.status, RunCommand.Status.COMPLETE)
-        self.assertTrue(command.result["reconciled_after_owner_takeover"])
-        self.assertEqual(command.result["revision"], 1)
+        self.assertEqual(command.result, result)
 
     def test_worker_executes_and_completes_pause_under_its_fenced_lease(self):
         command, _ = submit_run_command(
