@@ -2,14 +2,22 @@
 
 The repository has one delivery roadmap: [`../roadmaps/version-two/roadmap.md`](../roadmaps/version-two/roadmap.md). All plan files live directly in this directory; do not create plan subfolders. Plans are bounded just-in-time specifications, not parallel roadmaps or a second status system.
 
+The repository subscribes to [Completed Artifact Custody](../contracts/standards-certification.md#completed-artifact-custody), pinned in [`../contracts/operating-standards.json`](../contracts/operating-standards.json). At the first substantive commit of each successor slice, classify in-scope artifacts from their full scope and current repository evidence. Keep a plan through its completing PR; retire it in the successor slice only after full delivery or explicit abandonment, promotion of durable value, confirmation that the successor base contains that value, and updates to indexes and inbound links. Until a successor slice starts, a completed artifact may remain tracked without live authority.
+
 Keep a plan here while its work is active, future, mixed-scope, or explicitly uncertain. Before execution, refresh it against the current source and assignment, and obtain the required review.
 
 Do not infer a plan status from its age or presence in this directory. Verify its delivery and remaining scope against the current master roadmap, merged code and PR state before using or retiring it.
 
-After a plan is fully delivered or explicitly abandoned:
+Use the [retirement playbook](../playbooks/collaboration/retire-completed-planning-artifact.md) for both work points:
+
+### Completing slice
 
 1. Verify the outcome against merged code, tests, and the accepted decision record.
 2. Promote durable product or architecture decisions to `docs/` or an accepted ADR; promote reusable research and measurement findings to `.agents/research/`; update the single master roadmap only when its sequence, dependency, or future-work disposition changed.
-3. Remove the completed plan from the working tree once its durable value is represented. Git history is the provenance archive; do not keep completed plans as live-looking records or create duplicate archives by default.
+3. Keep the plan tracked through the completing PR and confirm that the merged base contains the plan and promoted durable content. Do not remove it from the completing branch, including when the PR is squash-merged.
+
+### Successor slice
+
+At the first substantive commit of the next slice, refresh from current `main` and classify the plan's full scope. Retire it only after confirming that both the plan and its promoted durable content are present in that successor base and the plan is fully delivered or explicitly abandoned. Remove it and update indexes and inbound links in that first substantive commit. If either item is missing or uncertain, preserve the plan and resolve the gap first. If no successor slice starts, a completed plan may remain tracked without live authority. Git history preserves provenance; do not create duplicate archives or cleanup-only PRs.
 
 Keep plans with remaining, conditional, mixed, or unresolved work until each part has a clear disposition. Do not retire a plan merely because one PR shipped if its stated scope is broader or it still carries an active dependency.

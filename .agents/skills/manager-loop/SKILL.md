@@ -15,6 +15,8 @@ At meaningful checkpoints, refresh `origin/main` and read the current roadmap/fe
 
 Before assigning, verify the owner has no unfinished goal or that its current objective covers the work. Assign only authorized, dependency-ready work with a complete deliverable, stop condition, clearing event, file/resource boundaries and next checkpoint. Before pausing a session, determine the exact blocked operation and triage whether it is file overlap, missing semantic contract, user decision or shared resource. File overlap alone is not a blocker. Check whether the owner can make useful progress or define the smallest safe contract in the same goal.
 
+When assigning a substantive successor slice, identify in-scope completed planning artifacts from refreshed main and route the owner through [Completed Artifact Custody](../../contracts/standards-certification.md#completed-artifact-custody) at the first substantive commit. The completing owner promotes durable knowledge and keeps each artifact through its PR; the successor owner retires it only after refreshed main contains both the artifact and promoted content.
+
 Use [session goals and ownership](../../docs/collaboration/session-goals-and-ownership.md) and [parallel work and unblocking](../../docs/collaboration/parallel-work-and-unblocking.md). Follow the [assign and unblock playbook](../../playbooks/collaboration/assign-and-unblock-session.md) when converting a queue item into an assignment or resolving a dependency. Verify goal-tool state, owner-card mirror and shared register after assignment.
 
 ## Maintain shared state
