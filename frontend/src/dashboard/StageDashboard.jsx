@@ -43,7 +43,8 @@ export default function StageDashboard({ snapshot }) {
     {(roadmap.cross_stage_slices || work.cross_stage_items || []).length > 0 && <section className="panel dashboard-cross-stage">
       <h2>Shared operational work</h2>
       {(roadmap.cross_stage_slices || work.cross_stage_items || []).map((slice) => <div className="dashboard-slice" key={slice.slice_id}>
-        <strong>{slice.sub_slice}</strong><p>{slice.current_goal}</p><small>{slice.assigned_session || 'Unassigned'}</small>
+        <div className="dashboard-card-heading"><strong>{slice.sub_slice}</strong><span className={`dashboard-badge ${slice.status}`}>{statusLabels[slice.status] || slice.status}</span></div>
+        <p>{slice.current_goal}</p><small>{slice.assigned_session || 'Unassigned'}</small>
       </div>)}
     </section>}
   </section>

@@ -162,6 +162,14 @@ Steps:
 - [ ] Publish one draft PR with its title and description final before the first hosted CI run. The PR body must not contain head hashes or run IDs. Own both exact-head Django and Frontend checks through green; do not edit PR metadata after CI starts.
 - [ ] Mark ready and hand off URL, exact base/head, review result, focused/local results, hosted check links, limitations, and confirmation that no simulation run/provider/model/resource was used.
 
+### Manager review correction: cross-stage status badges
+
+- Finding: the manager's review of PR #287 reported that cross-stage slices omitted the status badge shown on ordinary stage slices. This hid active, pending, blocked, and done state despite the snapshot carrying each status.
+- [x] Render each shared operational slice's status with the existing dashboard badge and status-label mapping.
+- [x] Add a focused component test for active, pending, blocked, and done. The new test failed against the prior component because it rendered no status badge, then passed after the fix.
+- [x] Rerun frontend tests, lint, and production build after the correction (21 tests passed; lint/build passed).
+- [ ] Obtain a fresh independent review of the corrected exact head and rerun hosted checks through green before handoff. The earlier review and hosted run apply only to the initial PR head. Keep PR metadata unchanged and do not merge.
+
 ## Acceptance
 
 - Simulation remains the initial view and has a clear Dashboard entry and return link.
