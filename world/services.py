@@ -1046,6 +1046,41 @@ def _interrupt_for_decision(*, run, person, request, context, sequence):
     return event
 
 
+def _interrupt_sleep_for_direct_offer(*, run, recipient, offer_event, sequence):
+    """Wake only the named offer recipient from sleep in their allocated room."""
+    if (recipient.run_id != run.pk or recipient.role != Person.Role.STAFF
+            or offer_event.run_id != run.pk
+            or offer_event.kind != StaffWorkEventName.OFFER_CREATED.value
+            or recipient.code not in (offer_event.actors or ())):
+        raise DecisionError("invalid_direct_offer_wake_source",
+                            "A direct-offer wake must reference its same-run recipient offer")
+    if not StaffRoomAllocation.objects.filter(
+            run=run, person=recipient, room_id=recipient.location_id).exists():
+        return None
+    activity = Activity.objects.select_for_update().filter(
+        run=run, person=recipient, activity_code=ActivityName.SLEEP.value,
+        status=Activity.Status.RUNNING, open_token=recipient.code,
+    ).first()
+    if activity is None:
+        return None
+    activity.status = Activity.Status.INTERRUPTED
+    activity.interrupted_at = run.simulation_time
+    activity.due_at = run.simulation_time
+    activity.open_token = None
+    activity.resource_requested_at = None
+    activity.save(update_fields=["status", "interrupted_at", "due_at", "open_token",
+                                 "resource_requested_at"])
+    return WorldEvent.objects.create(
+        run=run, person=recipient, activity_pk=activity.pk,
+        sequence=sequence, simulation_time=run.simulation_time,
+        kind=ActivityEventName.INTERRUPTED.value, actors=[recipient.code],
+        location=recipient.location, causal_event_sequence=offer_event.sequence,
+        payload={"activity_id": str(activity.pk), "activity_code": ActivityName.SLEEP.value,
+                 "reason_code": ActivityInterruptionReasonName.DIRECT_SUPERVISOR_OFFER.value,
+                 "remaining_seconds": activity.remaining_seconds},
+    )
+
+
 def _record_room_visit_experience(*, event, owner, visit, predicate, value):
     """Append one participant-scoped room-visit fact from its delivered event."""
     if event.run_id != visit.run_id or owner.run_id != visit.run_id:
@@ -3835,6 +3870,12 @@ def _apply_boundary(boundary_id, domain_catalog=None):
                         next_event_sequence += 1
                         offer.causal_event = offer_event
                         offer.save(update_fields=["causal_event"])
+                        wake_event = _interrupt_sleep_for_direct_offer(
+                            run=run, recipient=recipient, offer_event=offer_event,
+                            sequence=next_event_sequence,
+                        )
+                        if wake_event is not None:
+                            next_event_sequence += 1
                         option_payload.update({"category_offer_id": offer.code,
                                                "task_code": offer.template_code,
                                                "task_action": selected.action.value,
@@ -5037,6 +5078,12 @@ def _apply_boundary(boundary_id, domain_catalog=None):
                         task.causal_event = created_event
                         task.save(update_fields=["causal_event"])
                         next_event_sequence += 1
+                        wake_event = _interrupt_sleep_for_direct_offer(
+                            run=run, recipient=recipient, offer_event=created_event,
+                            sequence=next_event_sequence,
+                        )
+                        if wake_event is not None:
+                            next_event_sequence += 1
                         event_kind = StaffWorkEventName.OFFER_CREATED.value
                         event_actors = sorted({person.code, recipient.code})
                         retry_person_codes.add(recipient.code)
@@ -5807,11 +5854,17 @@ def _apply_boundary(boundary_id, domain_catalog=None):
             )
             next_event_sequence += 1
         applied_decision_ids = [item.pk for item in decisions]
+        direct_offer_sequences = run.events.filter(
+            kind=StaffWorkEventName.OFFER_CREATED.value,
+            causal_decision_id__in=applied_decision_ids,
+        ).values("sequence")
         directly_interrupted_activity_ids = set(run.events.filter(
             simulation_time=run.simulation_time,
             kind=ActivityEventName.INTERRUPTED.value,
-            causal_decision_id__in=applied_decision_ids,
             activity_pk__in=activity_state_before.keys(),
+        ).filter(
+            Q(causal_decision_id__in=applied_decision_ids)
+            | Q(causal_event_sequence__in=direct_offer_sequences),
         ).values_list("activity_pk", flat=True))
         for activity in run.activities.select_related("person").filter(
                 pk__in=activity_state_before.keys()).order_by("created_sequence", "id"):
@@ -5822,9 +5875,9 @@ def _apply_boundary(boundary_id, domain_catalog=None):
                 continue
             if (after["status"] == Activity.Status.INTERRUPTED
                     and activity.pk in directly_interrupted_activity_ids):
-                # _interrupt_for_decision persists this typed event at the point
-                # where the accepted choice changes the activity. Do not emit
-                # the same transition again from the snapshot diff below.
+                # Direct decision interruptions and source-linked offer wakes
+                # persist their typed event at the point of the transition. Do
+                # not emit the same transition again from this snapshot diff.
                 continue
             if after["status"] == Activity.Status.COMPLETE:
                 event_kind = ActivityEventName.COMPLETED.value

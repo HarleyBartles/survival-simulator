@@ -111,6 +111,7 @@ class ActivityFailureReason(StrEnum):
 class ActivityInterruptionReasonName(StrEnum):
     DECISION_SELECTED_OTHER_ACTIVITY = "decision_selected_other_activity"
     MEAL_SEAT_PATIENCE_EXPIRED = "meal_seat_patience_expired"
+    DIRECT_SUPERVISOR_OFFER = "direct_supervisor_offer"
 
 
 class ActivityResourceName(StrEnum):
