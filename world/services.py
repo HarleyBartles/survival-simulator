@@ -87,6 +87,7 @@ from world.engine import (PHYSICAL_EXPOSURE_CONTRACT_VERSION,
                           PHYSICAL_EXPOSURE_CONTRACT_VERSION_KEY,
                           PHYSICAL_EXPOSURE_RECIPIENTS_KEY,
                           advance_to_next_boundary)
+from world.run_runtime import RunRuntime
 from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, EvidenceKind,
                              EvidencePredicate, EvidenceRecord, EvidenceSubjectKind,
                              NoticeInterpretationBelief, NoticeInterpretationProjection,
@@ -1585,9 +1586,13 @@ def _record_observation_window_started(run, start_seconds, end_seconds, deferred
 
 
 @transaction.atomic
-def continue_run(run, *, observation_end_seconds=_UNSET):
+def continue_run(run, *, observation_end_seconds=_UNSET, runtime_owner_id=None,
+                 fencing_generation=None, command_id=None):
     """Resume a paused run, explicitly opening another observation interval when needed."""
     current_run = Run.objects.select_for_update().get(pk=run.pk)
+    if runtime_owner_id is not None:
+        from world.run_runtime_commands import assert_run_lease_locked
+        assert_run_lease_locked(run.pk, runtime_owner_id, fencing_generation)
     if current_run.status != Run.Status.PAUSED:
         raise DecisionError("run_not_paused", "Pause the run before continuing it")
     cap = current_run.observation_end_seconds
@@ -1627,6 +1632,14 @@ def continue_run(run, *, observation_end_seconds=_UNSET):
         current_run.save(update_fields=["observation_end_seconds", "observation_boundary_pending_at"])
     current_run.status = Run.Status.RUNNING
     current_run.save(update_fields=["status"])
+    if command_id is not None:
+        from world.run_runtime_commands import complete_run_command_locked
+        complete_run_command_locked(
+            current_run, command_id, runtime_owner_id, fencing_generation,
+            {"id": current_run.pk, "status": current_run.status,
+             "simulation_time": current_run.simulation_time,
+             "observation_end_seconds": current_run.observation_end_seconds},
+        )
     return current_run
 
 
@@ -1768,8 +1781,12 @@ def create_room_visit_request(*, run, requester, task, activity, requested_at, a
 @transaction.atomic
 def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                      allow_open_activity_person_codes=(), meal_seat_observations=None,
-                     decision_phase_enabled=True, domain_catalog=None):
+                     decision_phase_enabled=True, domain_catalog=None,
+                     runtime_owner_id=None, fencing_generation=None, command_id=None):
     run = Run.objects.select_for_update().get(pk=run.pk)
+    if runtime_owner_id is not None:
+        from world.run_runtime_commands import assert_run_lease_locked
+        assert_run_lease_locked(run.pk, runtime_owner_id, fencing_generation)
     _require_current_ruleset(run)
     coallocation_enabled = (run.scenario in MANAGEMENT_COVERAGE_SCENARIOS
                             and bool(run.staff_room_count))
@@ -2476,6 +2493,14 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                 owner=person, request__code=outcome.request_id,
                 packet_delivered_at__isnull=True,
             ).update(packet_delivered_at=run.simulation_time)
+    if command_id is not None:
+        from world.run_runtime_commands import complete_run_command_locked
+        complete_run_command_locked(
+            run, command_id, runtime_owner_id, fencing_generation,
+            {"simulation_time": run.simulation_time, "event_count": 0,
+             "new_decisions": boundary.decisions.count(), "no_future_work": False,
+             "decision_phase": "action"},
+        )
     return boundary
 
 
@@ -3529,11 +3554,14 @@ def _apply_meal_preparation_boundary(run, result, tasks, activities, persisted_e
     return completed_cook_codes
 
 
-def _claim_decision(decision_id):
+def _claim_decision(decision_id, *, runtime_owner_id=None, fencing_generation=None):
     token = str(uuid.uuid4())
     now = timezone.now()
     with transaction.atomic():
         decision = DecisionRequest.objects.select_for_update().get(pk=decision_id)
+        if runtime_owner_id is not None:
+            from world.run_runtime_commands import assert_run_lease_locked
+            assert_run_lease_locked(decision.boundary.run_id, runtime_owner_id, fencing_generation)
         if decision.status in (DecisionRequest.Status.ANSWERED, DecisionRequest.Status.APPLIED):
             return None
         stale_claim = (decision.status == DecisionRequest.Status.CLAIMED
@@ -3692,9 +3720,12 @@ def _provider_failure_evidence(provider, error, elapsed_ms, run):
                                     winner=None).model_dump(mode="json")
 
 
-def _resolve_one(decision_id, provider):
+def _resolve_one(decision_id, provider, *, runtime_owner_id=None, fencing_generation=None):
     decision = DecisionRequest.objects.select_related("person", "boundary__run").get(pk=decision_id)
-    token = _claim_decision(decision.id)
+    token = _claim_decision(
+        decision.id, runtime_owner_id=runtime_owner_id,
+        fencing_generation=fencing_generation,
+    )
     if token is None:
         return False
     provider_started = time.perf_counter()
@@ -3717,6 +3748,11 @@ def _resolve_one(decision_id, provider):
             decision.boundary.run,
         )
         with transaction.atomic():
+            if runtime_owner_id is not None:
+                from world.run_runtime_commands import assert_run_lease_locked
+                assert_run_lease_locked(
+                    decision.boundary.run_id, runtime_owner_id, fencing_generation,
+                )
             DecisionRequest.objects.filter(pk=decision.id, claim_token=token).update(
                 status=DecisionRequest.Status.FAILED,
                 error_code=provider_error.code,
@@ -3725,6 +3761,11 @@ def _resolve_one(decision_id, provider):
         raise
     with transaction.atomic():
         decision = DecisionRequest.objects.select_for_update().get(pk=decision.id)
+        if runtime_owner_id is not None:
+            from world.run_runtime_commands import assert_run_lease_locked
+            assert_run_lease_locked(
+                decision.boundary.run_id, runtime_owner_id, fencing_generation,
+            )
         if decision.claim_token != token or decision.status != DecisionRequest.Status.CLAIMED:
             raise DecisionError("stale_claim", "Decision request ownership changed while Jev was responding")
         decision.answer = answer.model_dump(mode="json")
@@ -3934,11 +3975,15 @@ DOMAIN_CATALOG.register_handler("activity_action_handler", _apply_registered_act
 DOMAIN_CATALOG.validate(require_handlers=True)
 
 
-def _apply_boundary(boundary_id, domain_catalog=None):
+def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
+                    fencing_generation=None, command_id=None):
     catalog = domain_catalog or DOMAIN_CATALOG
     with transaction.atomic():
         boundary = Boundary.objects.select_for_update().select_related("run").get(pk=boundary_id)
         run = Run.objects.select_for_update().get(pk=boundary.run_id)
+        if runtime_owner_id is not None:
+            from world.run_runtime_commands import assert_run_lease_locked
+            assert_run_lease_locked(run.pk, runtime_owner_id, fencing_generation)
         _require_current_ruleset(run)
         staff_break_windows = run_schedule_for(run).staff_breaks
         if boundary.status == Boundary.Status.APPLIED:
@@ -6188,10 +6233,18 @@ def _apply_boundary(boundary_id, domain_catalog=None):
             retry_person_codes.update(reception_retry_codes)
         if retry_person_codes:
             freeze_decisions(run, person_codes=retry_person_codes, domain_catalog=catalog)
+        if command_id is not None:
+            from world.run_runtime_commands import complete_run_command_locked
+            complete_run_command_locked(
+                run, command_id, runtime_owner_id, fencing_generation,
+                {"applied": True, "waiting_for_provider": False,
+                 "activities_started": created},
+            )
         return created
 
 
-def resolve_decisions(run, domain_catalog=None):
+def resolve_decisions(run, domain_catalog=None, *, runtime_owner_id=None,
+                      fencing_generation=None, command_id=None):
     run.refresh_from_db()
     _require_current_ruleset(run)
     boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
@@ -6202,12 +6255,19 @@ def resolve_decisions(run, domain_catalog=None):
         if decision.status not in (DecisionRequest.Status.ANSWERED, DecisionRequest.Status.APPLIED):
             if provider is None:
                 provider = provider_for(run.provider)
-            _resolve_one(decision.id, provider)
+            _resolve_one(
+                decision.id, provider, runtime_owner_id=runtime_owner_id,
+                fencing_generation=fencing_generation,
+            )
     boundary.refresh_from_db()
     if boundary.decisions.exclude(status=DecisionRequest.Status.ANSWERED).exclude(
             status=DecisionRequest.Status.APPLIED).exists():
         return {"applied": False, "waiting_for_provider": True, "activities_started": 0}
-    started = _apply_boundary(boundary.id, domain_catalog=domain_catalog)
+    started = _apply_boundary(
+        boundary.id, domain_catalog=domain_catalog,
+        runtime_owner_id=runtime_owner_id, fencing_generation=fencing_generation,
+        command_id=command_id,
+    )
     if started < 0:
         if started == -1:
             raise DecisionError("room_use_conflict",
@@ -7041,7 +7101,52 @@ def _selected_intentions_requiring_action(run, domain_catalog=None):
     return latest_by_person
 
 
-def advance_run(run, domain_catalog=None):
+def create_run_runtime(run, *, owner_id=None, fencing_generation=None, domain_catalog=None):
+    catalog = domain_catalog or DOMAIN_CATALOG
+    run.refresh_from_db()
+    _require_current_ruleset(run)
+    snapshot = _snapshot(run)
+    engine_context = {"revision": run.revision, "simulation_time": snapshot["simulation_time"]}
+
+    def complete_registered_intention(intention_code, person_state, activity_state):
+        return catalog.complete_intention(intention_code, {
+            "person": person_state,
+            "activity": activity_state,
+            "action_code": f"activity:{activity_state['activity_code']}",
+            "run_id": str(run.pk),
+            "simulation_time": engine_context["simulation_time"],
+            "base_revision": engine_context["revision"],
+        })
+
+    return RunRuntime(
+        run_id=run.pk, revision=run.revision, snapshot=snapshot,
+        intention_completion_handler=complete_registered_intention,
+        owner_id=owner_id, fencing_generation=fencing_generation,
+        engine_context=engine_context,
+    )
+
+
+def _suppress_persisted_restaurant_passage_replays(run, result):
+    """Keep a crossing observation idempotent when a rebuild replays its segment start."""
+    passage_events = [
+        item for item in result.get("events", [])
+        if item.get("kind") == NoticeEventName.PASSAGE_ATTEMPTED.value
+        and isinstance(item.get("attempt_key"), str)
+    ]
+    if not passage_events:
+        return
+    attempt_keys = {item["attempt_key"] for item in passage_events}
+    persisted_keys = set(run.events.filter(
+        kind=NoticeEventName.PASSAGE_ATTEMPTED.value,
+        payload__attempt_key__in=attempt_keys,
+    ).values_list("payload__attempt_key", flat=True))
+    for item in passage_events:
+        if item["attempt_key"] in persisted_keys:
+            item["_skip_persist"] = True
+
+
+def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencing_generation=None,
+                command_id=None):
     catalog = domain_catalog or DOMAIN_CATALOG
     run.refresh_from_db()
     _require_current_ruleset(run)
@@ -7060,8 +7165,14 @@ def advance_run(run, domain_catalog=None):
                    if person.intention == selected_intentions[person.pk]
                    and person.intention in catalog.intentions]
     if ready_codes:
-        phase_boundary = freeze_decisions(run, person_codes=ready_codes, domain_catalog=catalog)
+        phase_boundary = freeze_decisions(
+            run, person_codes=ready_codes, domain_catalog=catalog,
+            runtime_owner_id=owner_id if runtime is not None else None,
+            fencing_generation=fencing_generation, command_id=command_id,
+        )
         if phase_boundary is not None and phase_boundary.decisions.exists():
+            if runtime is not None:
+                runtime.invalidate()
             return {
                 "simulation_time": run.simulation_time,
                 "event_count": 0,
@@ -7070,9 +7181,14 @@ def advance_run(run, domain_catalog=None):
                 "decision_phase": "action",
             }
     source_revision = run.revision
+    if runtime is not None:
+        runtime.assert_current(
+            run_id=run.pk, revision=source_revision, owner_id=owner_id,
+            fencing_generation=fencing_generation,
+        )
     notice_watermark, notices_by_board = _guest_board_notices_before_advance(run)
     typed_notice_posts_before = _current_typed_notice_posts(run, notice_watermark)
-    engine_snapshot = _snapshot(run)
+    engine_snapshot = runtime.state if runtime is not None else _snapshot(run)
     source_activity_arrivals = {
         item["id"]: item.get("resource_requested_at") for item in engine_snapshot["activities"]
     }
@@ -7088,14 +7204,20 @@ def advance_run(run, domain_catalog=None):
             "base_revision": source_revision,
         })
 
-    result = advance_to_next_boundary(
+    result = (runtime.advance_one_boundary(
+        run_id=run.pk, revision=source_revision, owner_id=owner_id,
+        fencing_generation=fencing_generation,
+    ) if runtime is not None else advance_to_next_boundary(
         engine_snapshot, intention_completion_handler=complete_registered_intention,
-    )
+    ))
+    _suppress_persisted_restaurant_passage_replays(run, result)
     provider_work = None
     if _advance_has_notice_provider_work(run, result):
         provider_work, cached_result = _claim_advance_provider_work(run, source_revision)
         if cached_result is not None:
             result = cached_result
+            if runtime is not None:
+                runtime.invalidate()
     if provider_work is not None:
         try:
             _prepare_completed_notice_generation(run, result)
@@ -7131,6 +7253,8 @@ def advance_run(run, domain_catalog=None):
         if result["simulation_time"] > run.simulation_time:
             raise DecisionError("notice_post_conflict",
                                 "The posted notice exists after the replayed engine boundary")
+        if runtime is not None:
+            runtime.invalidate()
         return {"simulation_time": run.simulation_time, "event_count": 0,
                 "new_decisions": 0, "no_future_work": False, "replayed": True}
     if result.get("no_future_work"):
@@ -7138,6 +7262,9 @@ def advance_run(run, domain_catalog=None):
             current_run = Run.objects.select_for_update().get(pk=run.pk)
             if current_run.revision != source_revision:
                 raise DecisionError("stale_state", "The run changed while SimPy was advancing")
+            if runtime is not None and runtime.owner_id is not None:
+                from world.run_runtime_commands import assert_run_lease_locked
+                assert_run_lease_locked(run.pk, owner_id, fencing_generation)
             locations_by_code = {location.code: location for location in current_run.locations.all()}
             created_notice_posts = _persist_manager_notice_distributions(
                 current_run, result.get("_manager_notice_distributions", []), locations_by_code,
@@ -7176,11 +7303,23 @@ def advance_run(run, domain_catalog=None):
                     updates.append("observation_boundary_pending_at")
             if updates:
                 current_run.save(update_fields=updates)
+            command_result = {"simulation_time": current_run.simulation_time,
+                              "event_count": 0, "no_future_work": True}
+            if command_id is not None:
+                from world.run_runtime_commands import complete_run_command_locked
+                complete_run_command_locked(
+                    current_run, command_id, owner_id, fencing_generation, command_result,
+                )
+        if runtime is not None:
+            runtime.invalidate()
         return {"simulation_time": run.simulation_time, "event_count": 0, "no_future_work": True}
     with transaction.atomic():
         current_run = Run.objects.select_for_update().get(pk=run.pk)
         if current_run.revision != source_revision:
             raise DecisionError("stale_state", "The run changed while SimPy was advancing")
+        if runtime is not None and runtime.owner_id is not None:
+            from world.run_runtime_commands import assert_run_lease_locked
+            assert_run_lease_locked(run.pk, owner_id, fencing_generation)
         source_simulation_time = current_run.simulation_time
         source_sequence_cursor = current_run.events.aggregate(value=Max("sequence"))["value"] or 0
         staff_break_windows = run_schedule_for(current_run).staff_breaks
@@ -7808,10 +7947,18 @@ def advance_run(run, domain_catalog=None):
             _advance_person_history_watermark(current_run)
             _finalize_physical_candidate_coverage_cursor(current_run, result)
             persisted_engine_event_count = sum(not item.get("_skip_persist") for item in result["events"])
-            return {"simulation_time": result["simulation_time"],
-                    "event_count": persisted_engine_event_count,
-                    "new_decisions": 0, "no_future_work": False,
-                    "observation_window_ended": True}
+            command_result = {"simulation_time": result["simulation_time"],
+                              "event_count": persisted_engine_event_count,
+                              "new_decisions": 0, "no_future_work": False,
+                              "observation_window_ended": True}
+            if command_id is not None:
+                from world.run_runtime_commands import complete_run_command_locked
+                complete_run_command_locked(
+                    current_run, command_id, owner_id, fencing_generation, command_result,
+                )
+            if runtime is not None:
+                runtime.invalidate()
+            return command_result
         for offer_code, sequence in category_offer_event_sequences.items():
             offer = work_offers[offer_code]
             offer.causal_event = WorldEvent.objects.get(run=current_run, sequence=sequence)
@@ -8755,10 +8902,30 @@ def advance_run(run, domain_catalog=None):
         # advance_run marks completion only from advance_to_next_boundary's explicit signal.
         _advance_person_history_watermark(current_run)
         _finalize_physical_candidate_coverage_cursor(current_run, result)
+        persisted_engine_event_count = sum(not item.get("_skip_persist") for item in result["events"])
+        command_result = {"simulation_time": result["simulation_time"],
+                          "event_count": persisted_engine_event_count,
+                          "new_decisions": new_boundary.decisions.count() if new_boundary else 0,
+                          "no_future_work": False}
+        if command_id is not None:
+            from world.run_runtime_commands import complete_run_command_locked
+            complete_run_command_locked(
+                current_run, command_id, owner_id, fencing_generation, command_result,
+            )
     persisted_engine_event_count = sum(not item.get("_skip_persist") for item in result["events"])
-    return {"simulation_time": result["simulation_time"], "event_count": persisted_engine_event_count,
-            "new_decisions": new_boundary.decisions.count() if new_boundary else 0,
-            "no_future_work": False}
+    if runtime is not None:
+        if command_result["new_decisions"]:
+            runtime.invalidate()
+        else:
+            # freeze_decisions can persist revision-only intention corrections on a
+            # separately loaded Run. That changes the authoritative projection, so
+            # discard this environment instead of blessing it with the newer revision.
+            current_run.refresh_from_db(fields=["revision"])
+            if current_run.revision == source_revision + 1:
+                runtime.mark_committed(current_run.revision)
+            else:
+                runtime.invalidate()
+    return command_result
 
 
 def _room_visit_latest_outcome(visit):

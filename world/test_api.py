@@ -1,6 +1,7 @@
 import json
 from datetime import timedelta
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.db.models.deletion import RestrictedError
 from django.db import connection
@@ -27,6 +28,7 @@ from world.models import (Activity, AdvanceProviderWork, Boundary, DecisionReque
                           ReceptionInquiryNeed, ReceptionServiceRequest,
                           RoomVisitRequest, RoomVisitResponse, Run,
                           StaffTask, WorldEvent)
+from world.run_runtime_worker import RunRuntimeWorker
 from world.knowledge import EvidenceKind, EvidencePredicate
 from world.decision import DecisionError
 from world.services import _snapshot
@@ -323,6 +325,45 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(frozen.status_code, 409)
         run.refresh_from_db()
         self.assertEqual(run.guest_room_cleaning_seconds, 300)
+
+    def execute_runtime_command(self, run_id, action, payload=None):
+        response = self.client.post(
+            reverse(f"run-{action}", args=[run_id]),
+            data=json.dumps(payload or {}), content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY=str(uuid4()),
+        )
+        self.assertEqual(response.status_code, 202, response.json())
+        command_id = response.json()["command_id"]
+        worker = RunRuntimeWorker(run_id, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+        finally:
+            worker.close()
+        status = self.client.get(reverse("run-command-status", args=[run_id, command_id]))
+        self.assertEqual(status.status_code, 200)
+        self.assertEqual(status.json()["status"], "complete", status.json())
+        return status.json()["result"]
+
+    def test_advance_endpoint_enqueues_idempotent_command_for_worker(self):
+        run = Run.objects.create(scenario="storm_hotel", seed=4401)
+        key = str(uuid4())
+        first = self.client.post(
+            reverse("run-advance", args=[run.pk]), data="{}", content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY=key,
+        )
+        replay = self.client.post(
+            reverse("run-advance", args=[run.pk]), data="{}", content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY=key,
+        )
+        self.assertEqual(first.status_code, 202)
+        self.assertEqual(replay.status_code, 202)
+        self.assertTrue(first.json()["created"])
+        self.assertFalse(replay.json()["created"])
+        self.assertEqual(first.json()["command_id"], replay.json()["command_id"])
+        status = self.client.get(reverse(
+            "run-command-status", args=[run.pk, first.json()["command_id"]],
+        ))
+        self.assertEqual(status.json()["status"], "queued")
 
     def test_new_run_persists_one_personal_live_start_baseline_with_coverage_cursor(self):
         run = create_storm_hotel_run(person_count=12, seed=2205, provider="scripted")
@@ -1342,12 +1383,9 @@ class HotelRunApiTests(TestCase):
         run.refresh_from_db()
         self.assertEqual(run.status, Run.Status.PAUSED)
 
-        continued = self.client.post(
-            reverse("run-resume", args=[run.pk]),
-            data=json.dumps({"observation_end_seconds": None}),
-            content_type="application/json",
+        continued = self.execute_runtime_command(
+            run.pk, "resume", {"observation_end_seconds": None},
         )
-        self.assertEqual(continued.status_code, 200, continued.json())
         run.refresh_from_db()
         self.assertEqual(run.status, Run.Status.RUNNING)
         self.assertIsNone(run.observation_end_seconds)
@@ -2739,36 +2777,27 @@ class HotelRunApiTests(TestCase):
             kind=ActivityEventName.STARTED.value,
         ).count()
 
-        resolved = self.client.post(reverse("run-resolve", args=[run_id]),
-                                    data=json.dumps({}),
-                                    content_type="application/json")
-        self.assertEqual(resolved.status_code, 200)
+        resolved = self.execute_runtime_command(run_id, "resolve")
         run = Run.objects.get(pk=run_id)
         self.assertTrue(run.events.filter(kind="decision_applied").exists())
         started_after_first_resolve = run.events.filter(kind=ActivityEventName.STARTED.value).count()
         self.assertEqual(
             started_after_first_resolve - started_before_first_resolve,
-            resolved.json()["activities_started"],
+            resolved["activities_started"],
         )
 
-        action_boundary = self.client.post(
-            reverse("run-advance", args=[run_id]), content_type="application/json",
-        )
-        self.assertEqual(action_boundary.status_code, 200)
-        self.assertEqual(action_boundary.json()["simulation_time"], 18 * 60 * 60)
+        action_boundary = self.execute_runtime_command(run_id, "advance")
+        self.assertEqual(action_boundary["simulation_time"], 18 * 60 * 60)
         started_before_second_resolve = Run.objects.get(pk=run_id).events.filter(
             kind=ActivityEventName.STARTED.value,
         ).count()
-        resolved = self.client.post(reverse("run-resolve", args=[run_id]),
-                                    data=json.dumps({}),
-                                    content_type="application/json")
-        self.assertEqual(resolved.status_code, 200)
+        resolved = self.execute_runtime_command(run_id, "resolve")
         run = Run.objects.get(pk=run_id)
         started = list(run.events.filter(kind=ActivityEventName.STARTED.value).order_by("activity_pk"))
         self.assertGreater(len(started), 0)
         self.assertEqual(
             len(started) - started_before_second_resolve,
-            resolved.json()["activities_started"],
+            resolved["activities_started"],
         )
         self.assertTrue(all(event.person_id == Activity.objects.get(pk=event.activity_pk).person_id
                             and event.payload["activity_code"]
@@ -2796,14 +2825,13 @@ class HotelRunApiTests(TestCase):
         self.assertIn(action_event["payload"]["activity_code"], codex["activities"])
 
         repeated = self.client.post(reverse("run-resolve", args=[run_id]),
-                                    data=json.dumps({}),
-                                    content_type="application/json")
+                                    data=json.dumps({}), content_type="application/json",
+                                    HTTP_IDEMPOTENCY_KEY=str(uuid4()))
         self.assertEqual(repeated.status_code, 409)
 
-        advanced = self.client.post(reverse("run-advance", args=[run_id]), content_type="application/json")
-        self.assertEqual(advanced.status_code, 200)
-        self.assertGreater(advanced.json()["simulation_time"], 18 * 60 * 60)
-        self.assertGreaterEqual(advanced.json()["event_count"], 1)
+        advanced = self.execute_runtime_command(run_id, "advance")
+        self.assertGreater(advanced["simulation_time"], 18 * 60 * 60)
+        self.assertGreaterEqual(advanced["event_count"], 1)
 
     def test_identical_person_codes_in_separate_runs_can_hold_open_activities(self):
         def create_and_resolve():
@@ -2814,15 +2842,11 @@ class HotelRunApiTests(TestCase):
             )
             self.assertEqual(created.status_code, 201)
             run_id = created.json()["id"]
-            resolved = self.client.post(
-                reverse("run-resolve", args=[run_id]),
-                data=json.dumps({}),
-                content_type="application/json",
-            )
+            resolved = self.execute_runtime_command(run_id, "resolve")
             return resolved
 
         first = create_and_resolve()
         second = create_and_resolve()
 
-        self.assertEqual(first.status_code, 200)
-        self.assertEqual(second.status_code, 200)
+        self.assertIn("activities_started", first)
+        self.assertIn("activities_started", second)

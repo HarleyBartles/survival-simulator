@@ -1,3 +1,4 @@
+from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -14,7 +15,8 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInter
                          HousekeepingDemandEventName,
                          MEAL_SERVICE_WINDOWS, ScenarioEventName, PressureName,
                          PRESSURE_DEFINITIONS, meal_seat_wait_seconds)
-from world.engine import NEED_RATES_PER_HOUR, advance_to_next_boundary
+from world.engine import (EngineRuntime, NEED_RATES_PER_HOUR, PHYSICAL_EXPOSURE_RECIPIENTS_KEY,
+                          advance_to_next_boundary)
 from world.history_views import reduce_person_state_events
 
 
@@ -86,6 +88,156 @@ class ReconstructedSimPyTests(SimpleTestCase):
                   if event["kind"] == HousekeepingDemandEventName.GENERATION_DUE.value]
         self.assertEqual(len(demand), 1)
         self.assertEqual(demand[0]["time"], opening)
+
+    def test_run_runtime_reuses_environment_with_rebuild_path_semantic_parity(self):
+        initial = shared_resource_snapshot()
+        runtime = EngineRuntime(initial)
+        baseline = initial
+
+        warm_first = deepcopy(runtime.advance_one_boundary())
+        first_environment = runtime.environment
+        baseline_first = advance_to_next_boundary(baseline)
+        warm_second = deepcopy(runtime.advance_one_boundary())
+        baseline_second = advance_to_next_boundary(baseline_first)
+
+        self.assertIs(runtime.environment, first_environment)
+        self.assertEqual(warm_first["simulation_time"], baseline_first["simulation_time"])
+        self.assertEqual(warm_first["events"], baseline_first["events"])
+        self.assertEqual(warm_second, baseline_second)
+
+        runtime.discard()
+
+    def test_retained_process_deadlines_survive_multiple_semantic_boundaries(self):
+        initial = shared_resource_snapshot()
+        room = {"id": "quiet-room", "activities": ["read"], "capacities": {}}
+        initial["locations"].append(room)
+        for person_id in ("p3", "p4", "p5"):
+            initial["people"].append({
+                "id": person_id, "location_id": "quiet-room", "traits": {"patience": 0.5},
+                "needs": {"hunger": 0.0, "thirst": 0.0, "fatigue": 0.0,
+                          "recreation": 0.0, "danger": 0.0},
+            })
+        for activity_id, person_id, duration in ((3, "p3", 100), (4, "p4", 20),
+                                                  (5, "p5", 50)):
+            initial["activities"].append({
+                "id": activity_id, "person_id": person_id, "activity_code": "read",
+                "target_location_id": "quiet-room", "route": [], "route_index": 0,
+                "stage": "service", "status": "running", "remaining_seconds": duration,
+                "duration_seconds": duration, "created_sequence": activity_id,
+                "wait_reason": "",
+            })
+
+        runtime = EngineRuntime(initial)
+        rebuild_state = initial
+        observed_times = []
+        for _ in range(8):
+            warm_state = runtime.advance_one_boundary()
+            rebuild_state = advance_to_next_boundary(rebuild_state)
+            self.assertEqual(warm_state, rebuild_state)
+            observed_times.append(warm_state["simulation_time"])
+            if warm_state["simulation_time"] >= 50:
+                break
+
+        self.assertIn(20, observed_times)
+        self.assertIn(50, observed_times)
+        activity_at_50 = next(item for item in warm_state["activities"] if item["id"] == 3)
+        self.assertEqual(activity_at_50["remaining_seconds"], 50)
+        self.assertNotIn("_stage_due_at", activity_at_50)
+        runtime.discard()
+
+    def test_retained_and_rebuilt_processes_order_same_time_arrivals_by_creation_sequence(self):
+        initial = {
+            "simulation_time": 0,
+            "people": [
+                {"id": "first", "location_id": "lobby", "needs": {
+                    "hunger": 0.1, "thirst": 0.1, "fatigue": 0.1, "recreation": 0.1}},
+                {"id": "second", "location_id": "lobby", "needs": {
+                    "hunger": 0.1, "thirst": 0.1, "fatigue": 0.1, "recreation": 0.1}},
+            ],
+            "locations": [
+                {"id": "lobby", "activities": [], "capacities": {}},
+                {"id": "hall", "activities": [], "capacities": {}},
+                {"id": "lounge", "activities": ["watch_tv"], "capacities": {"watch_tv": 2}},
+            ],
+            "connections": [],
+            "activities": [
+                {"id": 1, "person_id": "first", "activity_code": "watch_tv",
+                 "target_location_id": "lounge",
+                 "route": [{"from": "lobby", "to": "hall", "seconds": 10},
+                           {"from": "hall", "to": "lounge", "seconds": 10}],
+                 "route_index": 0, "stage": "travel", "status": "running",
+                 "remaining_seconds": 10, "duration_seconds": 600, "created_sequence": 1},
+                {"id": 2, "person_id": "second", "activity_code": "watch_tv",
+                 "target_location_id": "lounge",
+                 "route": [{"from": "lobby", "to": "lounge", "seconds": 20}],
+                 "route_index": 0, "stage": "travel", "status": "running",
+                 "remaining_seconds": 20, "duration_seconds": 600, "created_sequence": 2},
+            ],
+        }
+        runtime = EngineRuntime(initial)
+        rebuild_state = advance_to_next_boundary(initial)
+        warm_first = runtime.advance_one_boundary()
+        self.assertEqual(warm_first, rebuild_state)
+
+        warm_second = runtime.advance_one_boundary()
+        rebuild_second = advance_to_next_boundary(rebuild_state)
+        self.assertEqual(warm_second["simulation_time"], 20)
+        warm_arrivals = [event["person_id"] for event in warm_second["events"]
+                         if event["kind"] == PersonHistoryEventName.ARRIVED.value]
+        rebuild_arrivals = [event["person_id"] for event in rebuild_second["events"]
+                            if event["kind"] == PersonHistoryEventName.ARRIVED.value]
+        self.assertEqual(warm_arrivals, rebuild_arrivals)
+        warm_exposure = warm_second.pop(PHYSICAL_EXPOSURE_RECIPIENTS_KEY, [])
+        rebuild_exposure = rebuild_second.pop(PHYSICAL_EXPOSURE_RECIPIENTS_KEY, [])
+        self.assertEqual({item["event_index"]: item["recipient_codes"] for item in warm_exposure},
+                         {item["event_index"]: item["recipient_codes"] for item in rebuild_exposure})
+        self.assertEqual(warm_second, rebuild_second)
+        self.assertEqual(warm_arrivals, ["first", "second"])
+        runtime.discard()
+
+    def test_retained_and_rebuilt_processes_keep_distinct_destination_callback_order(self):
+        people = [
+            {"id": person_id, "location_id": origin, "needs": {
+                "hunger": 0.1, "thirst": 0.1, "fatigue": 0.1, "recreation": 0.1}}
+            for person_id, origin in (("first", "lobby"), ("second", "entrance"),
+                                      ("third", "staff-room"))
+        ]
+        locations = [
+            {"id": code, "activities": ["watch_tv"], "capacities": {"watch_tv": 3}}
+            for code in ("lobby", "entrance", "staff-room", "hall", "lounge-a",
+                         "lounge-b", "lounge-c")
+        ]
+        activities = [
+            {"id": 1, "person_id": "first", "activity_code": "watch_tv",
+             "target_location_id": "lounge-a",
+             "route": [{"from": "lobby", "to": "hall", "seconds": 10},
+                       {"from": "hall", "to": "lounge-a", "seconds": 10}],
+             "route_index": 0, "stage": "travel", "status": "running",
+             "remaining_seconds": 10, "duration_seconds": 600, "created_sequence": 1},
+            {"id": 2, "person_id": "second", "activity_code": "watch_tv",
+             "target_location_id": "lounge-b",
+             "route": [{"from": "entrance", "to": "lounge-b", "seconds": 20}],
+             "route_index": 0, "stage": "travel", "status": "running",
+             "remaining_seconds": 20, "duration_seconds": 600, "created_sequence": 2},
+            {"id": 3, "person_id": "third", "activity_code": "watch_tv",
+             "target_location_id": "lounge-c",
+             "route": [{"from": "staff-room", "to": "lounge-c", "seconds": 20}],
+             "route_index": 0, "stage": "travel", "status": "running",
+             "remaining_seconds": 20, "duration_seconds": 600, "created_sequence": 3},
+        ]
+        initial = {"simulation_time": 0, "people": people, "locations": locations,
+                   "connections": [], "activities": activities}
+        runtime = EngineRuntime(initial)
+        rebuild_state = advance_to_next_boundary(initial)
+        warm_first = runtime.advance_one_boundary()
+        self.assertEqual(warm_first, rebuild_state)
+
+        warm_second = runtime.advance_one_boundary()
+        rebuild_second = advance_to_next_boundary(rebuild_state)
+
+        self.assertEqual(warm_second["simulation_time"], 20)
+        self.assertEqual(warm_second, rebuild_second)
+        runtime.discard()
 
     def test_late_reception_service_arrival_emits_typed_deadline_cancellation(self):
         state = {

@@ -9,7 +9,8 @@ from django.core.management.base import CommandError
 from django.test import SimpleTestCase
 
 from world.codex import STAFF_SCHEDULE_DEFINITIONS
-from world.management.commands.profile_longitudinal_run import Command
+from world.engine import EngineRuntime
+from world.management.commands.profile_longitudinal_run import Command, _engine_measurement
 from world.models import Run
 from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                             MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO,
@@ -17,6 +18,20 @@ from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
 
 
 class ProfileLongitudinalRunCommandTests(SimpleTestCase):
+    def test_engine_profiler_reaches_the_retained_runtime_advance(self):
+        runtime = EngineRuntime({
+            "simulation_time": 0, "people": [], "locations": [],
+            "connections": [], "activities": [],
+        })
+        timings = []
+
+        with _engine_measurement(timings):
+            result = runtime.advance_one_boundary()
+
+        self.assertTrue(result["no_future_work"])
+        self.assertEqual(len(timings), 1)
+        self.assertGreaterEqual(timings[0], 0)
+
     def parse(self, *args):
         return vars(Command().create_parser("manage.py", "profile_longitudinal_run")
                     .parse_args(args))
@@ -55,7 +70,7 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
         return staff + [{"role": "guest"} for _ in range(person_count - len(staff))]
 
     def run_payload(self, scenario, *, run_id=71, person_count=112, status="paused",
-                    simulation_time=64_800):
+                    simulation_time=64_800, observation_end_seconds=None):
         return {
             "id": run_id,
             "scenario": scenario,
@@ -66,14 +81,17 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
             "latest_boundary": None,
             "pending_decisions": [],
             "bootstrap_ruleset": "test-ruleset",
+            "observation_end_seconds": observation_end_seconds,
         }
 
-    def profile_options(self, output_dir, *, scenario=None, person_count=112):
+    def profile_options(self, output_dir, *, scenario=None, person_count=112, fixed_endpoint=False):
         args = ["--person-count", str(person_count), "--provider", "scripted", "--seed", "7",
                 "--max-simulation-seconds", "300", "--wall-seconds", "60",
                 "--output-dir", str(output_dir)]
         if scenario is not None:
             args.extend(["--scenario", scenario])
+        if fixed_endpoint:
+            args.append("--fixed-endpoint")
         return self.parse(*args)
 
     @staticmethod
@@ -210,13 +228,18 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
             mkdir.assert_not_called()
             self.assertEqual(calls, [("get", "/api/scenario-configuration/")])
 
-    def exercise_profile(self, *, scenario, person_count, requested_scenario, output_dir):
+    def exercise_profile(self, *, scenario, person_count, requested_scenario, output_dir,
+                         fixed_endpoint=False):
         options = self.profile_options(output_dir,
-                                       scenario=requested_scenario, person_count=person_count)
-        created = self.run_payload(scenario, person_count=person_count)
-        detail_initial = self.run_payload(scenario, person_count=person_count)
+                                       scenario=requested_scenario, person_count=person_count,
+                                       fixed_endpoint=fixed_endpoint)
+        endpoint = 64_800 + 300 if fixed_endpoint else None
+        created = self.run_payload(scenario, person_count=person_count,
+                                   observation_end_seconds=endpoint)
+        detail_initial = self.run_payload(scenario, person_count=person_count,
+                                          observation_end_seconds=endpoint)
         detail_complete = self.run_payload(scenario, person_count=person_count,
-                                           status="complete")
+                                           status="complete", observation_end_seconds=endpoint)
         run = SimpleNamespace(
             pk=71, simulation_time=64_800, scenario=scenario,
             meal_slot_capacity=1, meal_preparation_seconds=600,
@@ -284,6 +307,22 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
         self.assertTrue(any(item["shift_code"] == "coverage_day" for item in actual_schedules))
         self.assertTrue(any(item["shift_code"] == "coverage_overnight"
                             for item in actual_schedules))
+
+    def test_fixed_endpoint_is_sent_and_verified_as_run_observation_end(self):
+        with tempfile.TemporaryDirectory() as directory:
+            calls, metadata = self.exercise_profile(
+                scenario=MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
+                person_count=112,
+                requested_scenario=MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
+                output_dir=Path(directory) / "profile-output",
+                fixed_endpoint=True,
+            )
+
+        create = next(data for method, path, data in calls
+                      if method == "post" and path == "/api/runs/")
+        self.assertEqual(create["observation_end_seconds"], 65_100)
+        self.assertTrue(metadata["fixed_endpoint"])
+        self.assertEqual(metadata["observation_end_seconds"], 65_100)
 
     def test_omitted_scenario_is_sent_as_explicit_ordinary_default(self):
         with tempfile.TemporaryDirectory() as directory:

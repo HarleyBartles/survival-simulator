@@ -1,11 +1,34 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { getEventHistoryPage, getPersonDetail, getPersonHistoryPage, getRun, getScenarioConfiguration, listDecisionProviders, listRuns, requestJson } from './simulationApi'
+import { advanceRun, getEventHistoryPage, getPersonDetail, getPersonHistoryPage, getRun, getScenarioConfiguration, listDecisionProviders, listRuns, requestJson } from './simulationApi'
 
 afterEach(() => vi.unstubAllGlobals())
 
 function jsonResponse(value: unknown): Response {
   return new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })
 }
+
+test('advance waits for its durable Run command receipt before resolving', async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(jsonResponse({ command_id: 'c-1', status: 'queued', created: true }))
+    .mockResolvedValueOnce(jsonResponse({ command_id: 'c-1', status: 'complete', result: { no_future_work: true }, error_code: null }))
+  vi.stubGlobal('fetch', fetchMock)
+  vi.stubGlobal('crypto', { randomUUID: () => 'idempotency-1' })
+
+  await expect(advanceRun(17)).resolves.toEqual({ no_future_work: true })
+  expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/runs/17/advance/', expect.objectContaining({
+    method: 'POST', headers: expect.objectContaining({ 'Idempotency-Key': 'idempotency-1' }),
+  }))
+  expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/runs/17/commands/c-1/', expect.any(Object))
+})
+
+test('advance surfaces a failed durable Run command instead of reporting success', async () => {
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(jsonResponse({ command_id: 'c-2', status: 'queued', created: true }))
+    .mockResolvedValueOnce(jsonResponse({ command_id: 'c-2', status: 'failed', result: null, error_code: 'stale_owner' })))
+  vi.stubGlobal('crypto', { randomUUID: () => 'idempotency-2' })
+
+  await expect(advanceRun(18)).rejects.toThrow('stale_owner')
+})
 
 test('run list parsing accepts a valid response and rejects a malformed nested run summary', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({ runs: [{ id: 8, clock: '18:00', status: 'ready' }] }))

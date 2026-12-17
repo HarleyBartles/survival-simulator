@@ -1,6 +1,7 @@
 """Capture bounded, opt-in longitudinal performance evidence for a disposable run."""
 
 from collections import Counter
+import atexit
 import ctypes
 from ctypes import wintypes
 import hashlib
@@ -12,11 +13,14 @@ import statistics
 import subprocess
 import time
 import tracemalloc
+from types import SimpleNamespace
+from uuid import uuid4
 
 from django.apps import apps
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection
+from django.db import transaction
 from django.db.models import F, Sum, TextField
 from django.db.models.functions import Cast, Length
 from django.test import Client
@@ -25,11 +29,12 @@ from world.decision import DecisionError, JevProvider
 from world.codex import (DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
                          STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS)
 from world.models import Boundary, DecisionRequest, Run, WorldEvent
+from world.run_runtime_worker import RunRuntimeWorker
 from world.scenario import (MAX_SUPPORTED_PERSON_COUNT, MINIMUM_PERSON_COUNT,
                             SCENARIO_NAMES, STORM_HOTEL_SCENARIO,
                             staff_roster_for_scenario, validate_scenario_population)
 from world.scenario_contract import (MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
-                                     MEAL_SLOT_CAPACITY_VALUES)
+                                     MEAL_SLOT_CAPACITY_VALUES, LIVE_START)
 
 
 SCRIPTED_WALL_CAP_SECONDS = 28_800
@@ -105,11 +110,13 @@ def _memory_reading():
         process = kernel32.GetCurrentProcess()
         result = psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb)
         if result:
-            return {"metric": "process_working_set_bytes", "value": counters.WorkingSetSize}
+            return {"metric": "process_working_set_bytes", "value": counters.WorkingSetSize,
+                    "peak_value": counters.PeakWorkingSetSize}
     if not tracemalloc.is_tracing():
         tracemalloc.start()
-    current, _ = tracemalloc.get_traced_memory()
-    return {"metric": "python_traced_allocations_bytes", "value": current}
+    current, peak = tracemalloc.get_traced_memory()
+    return {"metric": "python_traced_allocations_bytes", "value": current,
+            "peak_value": peak}
 
 
 def _run_lookup_path(model, run_model, visited=None):
@@ -155,6 +162,85 @@ def _history_size(run):
             "total_rows": sum(counts.values()), "total_json_payload_bytes": sum(payload_bytes.values())}
 
 
+def _semantic_output_document(run):
+    """Return durable semantic output with database-generated identities normalized."""
+    from world.services import _snapshot
+
+    activities = list(run.activities.select_related("person").order_by("created_sequence", "id"))
+    activity_ids = {
+        str(item.pk): f"{item.person.code}:{item.created_sequence}:{item.activity_code}"
+        for item in activities
+    }
+    person_ids = {str(item.pk): item.code for item in run.people.all()}
+    decision_ids = {
+        str(item.pk): f"{item.boundary.sequence}:{item.person.code}"
+        for item in DecisionRequest.objects.filter(boundary__run=run)
+        .select_related("boundary", "person")
+    }
+
+    def normalize(value, key=""):
+        lowered = key.lower()
+        if isinstance(value, dict):
+            return {name: normalize(item, name) for name, item in sorted(value.items())
+                    if name not in {"request_id", "run_id"}}
+        if isinstance(value, list):
+            return [normalize(item, key) for item in value]
+        if "activity" in lowered and lowered.endswith("id"):
+            return activity_ids.get(str(value), value)
+        if "decision" in lowered and lowered.endswith("id"):
+            return decision_ids.get(str(value), value)
+        if lowered == "subject_id":
+            return activity_ids.get(str(value), person_ids.get(str(value), value))
+        if lowered.endswith("person_id"):
+            return person_ids.get(str(value), value)
+        return value
+
+    snapshot = _snapshot(run)
+    for item in snapshot["activities"]:
+        item["id"] = activity_ids.get(str(item["id"]), item["id"])
+    normalized_snapshot = normalize(snapshot)
+    event_rows = []
+    for event in run.events.select_related("person", "location", "causal_decision").order_by("sequence"):
+        event_rows.append({
+            "sequence": event.sequence, "time": event.simulation_time, "kind": event.kind,
+            "person": event.person.code if event.person_id else None,
+            "activity": activity_ids.get(str(event.activity_pk), event.activity_pk)
+            if event.activity_pk is not None else None,
+            "actors": event.actors,
+            "location": event.location.code if event.location_id else None,
+            "causal_event_sequence": event.causal_event_sequence,
+            "causal_decision": (decision_ids.get(str(event.causal_decision_id),
+                                                   event.causal_decision_id)
+                                if event.causal_decision_id else None),
+            "payload": normalize(event.payload),
+        })
+    boundaries = []
+    for boundary in run.boundaries.order_by("sequence"):
+        boundaries.append({
+            "sequence": boundary.sequence, "time": boundary.simulation_time,
+            "status": boundary.status, "base_revision": boundary.base_revision,
+            "decisions": [{
+                "person": item.person.code, "status": item.status,
+                "reasons": normalize(item.reasons), "packet": normalize({
+                    key: value for key, value in item.packet.items()
+                    if key not in {"request_id", "run_id"}
+                }), "answer": normalize(item.answer),
+            } for item in boundary.decisions.select_related("person").order_by("person__code")],
+        })
+    payload = {
+        "scenario": run.scenario, "seed": run.seed, "status": run.status,
+        "revision": run.revision, "simulation_time": run.simulation_time,
+        "snapshot": normalized_snapshot, "events": event_rows, "boundaries": boundaries,
+    }
+    return payload
+
+
+def _semantic_output_sha256(run):
+    payload = _semantic_output_document(run)
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 def _window_for(elapsed_seconds):
     windows = ((900, "00:00-00:15"), (1_800, "00:15-00:30"),
                (3_600, "00:30-01:00"), (7_200, "01:00-02:00"),
@@ -197,7 +283,8 @@ def _split_elapsed_interval(start_seconds, end_seconds):
 def _new_window_sample():
     return {
         "wall_seconds": 0.0, "harness_wall_seconds": 0.0, "api_calls": 0,
-        "engine_seconds": 0.0, "sql_seconds": 0.0, "sql_queries": 0, "sql_writes": 0,
+        "engine_seconds": 0.0, "cpu_seconds": 0.0, "sql_seconds": 0.0,
+        "sql_queries": 0, "sql_writes": 0,
         "simulation_gaps": [], "boundary_gaps": [], "simulation_seconds_advanced": 0,
         "boundaries": 0, "same_time_boundaries": 0, "decisions": 0,
         "provider_attempt_seconds": [], "history": None, "memory": None,
@@ -275,6 +362,8 @@ class Command(BaseCommand):
         parser.add_argument("--scenario")
         parser.add_argument("--validate-only", action="store_true")
         parser.add_argument("--provider", choices=("scripted", "jev"))
+        parser.add_argument("--runtime-mode", choices=("rebuild", "warm"), default="warm",
+                            help="Use the one-shot rebuild service path or the Run-owned worker.")
         parser.add_argument("--seed", type=int)
         parser.add_argument("--meal-slot-capacity", type=int, choices=MEAL_SLOT_CAPACITY_VALUES,
                             default=DEFAULT_MEAL_SLOT_CAPACITY)
@@ -282,6 +371,8 @@ class Command(BaseCommand):
                             choices=MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                             default=DEFAULT_MEAL_PREPARATION_SECONDS)
         parser.add_argument("--max-simulation-seconds", type=int)
+        parser.add_argument("--fixed-endpoint", action="store_true",
+                            help="Set the Run observation end to the requested simulation horizon.")
         parser.add_argument("--wall-seconds", type=int)
         parser.add_argument("--output-dir", type=Path)
         parser.add_argument("--max-choice-requests", type=int, default=JEV_CHOICE_CAP)
@@ -356,12 +447,15 @@ class Command(BaseCommand):
         if any(output_dir.iterdir()):
             raise CommandError("output-dir must be empty so existing evidence cannot be overwritten")
 
+        create_data = {"provider": provider, "person_count": person_count, "seed": seed,
+                       "scenario": scenario,
+                       "meal_slot_capacity": options["meal_slot_capacity"],
+                       "meal_preparation_seconds": options["meal_preparation_seconds"]}
+        if options["fixed_endpoint"]:
+            create_data["observation_end_seconds"] = LIVE_START + sim_limit
         create, create_metrics = self._request(
             client, "post", "/api/runs/",
-            data={"provider": provider, "person_count": person_count, "seed": seed,
-                  "scenario": scenario,
-                  "meal_slot_capacity": options["meal_slot_capacity"],
-                  "meal_preparation_seconds": options["meal_preparation_seconds"]},
+            data=create_data,
             trace_sql=options["trace_sql"],
         )
         if create.status_code != 201:
@@ -377,6 +471,14 @@ class Command(BaseCommand):
         if type(start_simulation_time) is not int:
             raise CommandError(
                 f"run {run_id} was created but its scenario configuration could not be verified; "
+                "no profiling was attempted"
+            )
+        requested_observation_end = (LIVE_START + sim_limit if options["fixed_endpoint"] else None)
+        if (options["fixed_endpoint"]
+                and (start_simulation_time != LIVE_START
+                     or created_payload.get("observation_end_seconds") != requested_observation_end)):
+            raise CommandError(
+                f"run {run_id} did not retain the requested fixed observation endpoint; "
                 "no profiling was attempted"
             )
         data_path = output_dir / f"profile-{run_id}.jsonl"
@@ -402,6 +504,16 @@ class Command(BaseCommand):
                 "no profiling was attempted"
             )
         run = Run.objects.get(pk=run_id)
+        worker = None
+        cleanup_worker = None
+
+        def ensure_worker():
+            nonlocal worker, cleanup_worker
+            if worker is None:
+                worker = RunRuntimeWorker(run_id)
+                cleanup_worker = worker.close
+                atexit.register(cleanup_worker)
+            return worker
         last_event_sequence = 0
         rows = []
         request_calls = [scenario_config_metrics, create_metrics, detail_metrics]
@@ -440,7 +552,38 @@ class Command(BaseCommand):
             before_time = detail["simulation_time"]
             before_boundary = (detail.get("latest_boundary") or {}).get("sequence", 0)
             request_started = time.perf_counter()
-            if action == "resolve":
+            cpu_started = time.process_time()
+            if options["runtime_mode"] == "rebuild":
+                from world import services
+
+                recorder = QueryRecorder()
+                engine_timings = []
+                sql_context = (connection.execute_wrapper(recorder)
+                               if options["trace_sql"] else _null_context())
+                engine_context = (_engine_measurement(engine_timings)
+                                  if action == "advance" else _null_context())
+                provider_context = (
+                    _provider_transport_wrapper(provider_attempts, deadline)
+                    if action == "resolve" else _null_context()
+                )
+                with sql_context:
+                    with engine_context:
+                        with provider_context:
+                            result = (services.resolve_decisions(run)
+                                      if action == "resolve" else services.advance_run(run))
+                action_metrics = {
+                    "method": "SERVICE", "path": f"/api/runs/{run_id}/{action}/",
+                    "status_code": 200, "wall_seconds": time.perf_counter() - request_started,
+                    "response_bytes": 0, "engine_seconds": sum(engine_timings),
+                }
+                if options["trace_sql"]:
+                    action_metrics.update({"sql_seconds": recorder.elapsed_seconds,
+                                           "sql_queries": recorder.count,
+                                           "sql_reads": recorder.reads,
+                                           "sql_writes": recorder.writes,
+                                           "slowest_queries": recorder.slowest_queries})
+                response = SimpleNamespace(status_code=200, json=lambda: result)
+            elif action == "resolve":
                 response, action_metrics = self._request(
                     client, "post", f"/api/runs/{run_id}/resolve/",
                     data={}, trace_sql=options["trace_sql"],
@@ -452,6 +595,7 @@ class Command(BaseCommand):
                     trace_sql=options["trace_sql"],
                 )
             action_metrics["action_wall_seconds"] = time.perf_counter() - request_started
+            action_metrics["cpu_seconds"] = time.process_time() - cpu_started
             request_calls.append(action_metrics)
             pulse_number += 1
             if response.status_code not in (200, 202):
@@ -459,7 +603,58 @@ class Command(BaseCommand):
                              "status_code": response.status_code})
                 terminal_reason = "api_error"
                 break
-            result = response.json()
+            command_payload = response.json()
+            if response.status_code == 202:
+                worker = ensure_worker()
+                command_id = command_payload.get("command_id")
+                worker_recorder = QueryRecorder()
+                worker_engine_timings = []
+                worker_started = time.perf_counter()
+                worker_context = (connection.execute_wrapper(worker_recorder)
+                                  if options["trace_sql"] else _null_context())
+                worker_engine_context = (_engine_measurement(worker_engine_timings)
+                                         if action == "advance" else _null_context())
+                worker_provider_context = (
+                    _provider_transport_wrapper(provider_attempts, deadline)
+                    if action == "resolve" else _null_context()
+                )
+                with worker_context:
+                    with worker_engine_context:
+                        with worker_provider_context:
+                            processed = worker.run_once()
+                    command_response = client.get(
+                        f"/api/runs/{run_id}/commands/{command_id}/",
+                    )
+                worker_wall_seconds = time.perf_counter() - worker_started
+                action_metrics["worker_wall_seconds"] = worker_wall_seconds
+                action_metrics["wall_seconds"] += worker_wall_seconds
+                action_metrics["action_wall_seconds"] += worker_wall_seconds
+                action_metrics["engine_seconds"] = sum(worker_engine_timings)
+                if options["trace_sql"]:
+                    action_metrics["sql_seconds"] = (
+                        action_metrics.get("sql_seconds", 0.0) + worker_recorder.elapsed_seconds
+                    )
+                    action_metrics["sql_queries"] = (
+                        action_metrics.get("sql_queries", 0) + worker_recorder.count
+                    )
+                    action_metrics["sql_writes"] = (
+                        action_metrics.get("sql_writes", 0) + worker_recorder.writes
+                    )
+                if not processed or command_response.status_code != 200:
+                    rows.append({"record_type": "api_error", "action": action,
+                                 "status_code": command_response.status_code,
+                                 "command_processed": processed})
+                    terminal_reason = "command_error"
+                    break
+                command_status = command_response.json()
+                if command_status.get("status") != "complete":
+                    rows.append({"record_type": "command_error", "action": action,
+                                 "command_status": command_status})
+                    terminal_reason = "command_error"
+                    break
+                result = command_status.get("result") or {}
+            else:
+                result = command_payload
 
             detail_response, detail_metrics = self._request(
                 client, "get", f"/api/runs/{run_id}/", trace_sql=options["trace_sql"],
@@ -526,6 +721,7 @@ class Command(BaseCommand):
             pulse_sql_writes = sum(item.get("sql_writes", 0) for item in pulse_requests)
             record = {
                 "record_type": "pulse", "run_id": run_id, "provider": provider, "seed": seed,
+                "runtime_mode": options["runtime_mode"],
                 "code_revision": code_revision, "worktree_dirty": worktree_dirty,
                 "profiler_sha256": profiler_sha256, "ruleset": detail.get("bootstrap_ruleset"),
                 "pulse": pulse_number, "action": action,
@@ -541,6 +737,7 @@ class Command(BaseCommand):
                 "decision_observations": observations,
                 "provider_attempts": list(provider_attempts),
                 "http": pulse_requests,
+                "process_cpu_seconds": action_metrics.get("cpu_seconds", 0.0),
                 "no_future_work": result.get("no_future_work", False),
                 "memory": memory,
                 "history_checkpoint": last_history if measurement_seconds else None,
@@ -568,6 +765,7 @@ class Command(BaseCommand):
             sample["harness_wall_seconds"] += harness_wall_delta
             sample["api_calls"] += len(pulse_requests)
             sample["engine_seconds"] += action_metrics.get("engine_seconds", 0.0)
+            sample["cpu_seconds"] += action_metrics.get("cpu_seconds", 0.0)
             sample["sql_seconds"] += pulse_sql_seconds
             sample["sql_queries"] += pulse_sql_queries
             sample["sql_writes"] += pulse_sql_writes
@@ -593,12 +791,36 @@ class Command(BaseCommand):
             terminal_reason = "wall_limit"
 
         if detail.get("status") not in (Run.Status.PAUSED, Run.Status.COMPLETE):
-            paused, pause_metrics = self._request(
-                client, "post", f"/api/runs/{run_id}/pause/", data={},
-                trace_sql=options["trace_sql"],
-            )
-            request_calls.append(pause_metrics)
-            if paused.status_code == 200:
+            if options["runtime_mode"] == "rebuild":
+                pause_started = time.perf_counter()
+                with transaction.atomic():
+                    current_run = Run.objects.select_for_update().get(pk=run_id)
+                    current_run.status = Run.Status.PAUSED
+                    current_run.save(update_fields=["status"])
+                request_calls.append({
+                    "method": "SERVICE", "path": f"/api/runs/{run_id}/pause/",
+                    "status_code": 200, "wall_seconds": time.perf_counter() - pause_started,
+                    "response_bytes": 0,
+                })
+                paused_status = 200
+            else:
+                paused, pause_metrics = self._request(
+                    client, "post", f"/api/runs/{run_id}/pause/", data={},
+                    trace_sql=options["trace_sql"],
+                )
+                request_calls.append(pause_metrics)
+                paused_status = paused.status_code
+                if paused.status_code == 202:
+                    worker = ensure_worker()
+                    pause_command_id = paused.json().get("command_id")
+                    worker.run_once()
+                    pause_status = client.get(
+                        f"/api/runs/{run_id}/commands/{pause_command_id}/",
+                    )
+                    if (pause_status.status_code != 200
+                            or pause_status.json().get("status") != "complete"):
+                        terminal_reason = "pause_command_error"
+            if paused_status in (200, 202):
                 status_response, status_metrics = self._request(
                     client, "get", f"/api/runs/{run_id}/", trace_sql=options["trace_sql"],
                 )
@@ -606,8 +828,20 @@ class Command(BaseCommand):
                 if status_response.status_code == 200:
                     detail = status_response.json()
 
+        if cleanup_worker is not None:
+            cleanup_worker()
+            atexit.unregister(cleanup_worker)
+
+        if isinstance(run, Run):
+            run.refresh_from_db()
+            semantic_output_sha256 = _semantic_output_sha256(run)
+        else:
+            semantic_output_sha256 = None
+        memory_peaks = [item.get("memory", {}).get("peak_value") for item in rows
+                        if item.get("memory", {}).get("peak_value") is not None]
         metadata = {
-            "run_id": run_id, "provider": provider, "seed": seed,
+            "run_id": run_id, "provider": provider, "runtime_mode": options["runtime_mode"],
+            "seed": seed,
             "person_count": person_count, "scenario": persisted_observation["scenario"],
             "scenario_selection": {
                 "requested_code": requested_scenario,
@@ -622,12 +856,16 @@ class Command(BaseCommand):
             "worktree_dirty": worktree_dirty, "profiler_sha256": profiler_sha256,
             "initial_simulation_time": start_simulation_time,
             "maximum_simulation_seconds": sim_limit, "maximum_wall_seconds": wall_limit,
+            "fixed_endpoint": options["fixed_endpoint"],
+            "observation_end_seconds": requested_observation_end,
             "maximum_choice_requests": choice_limit if provider == "jev" else None,
             "choice_requests_issued": choices,
             "provider_transport_timeout_seconds": provider_timeout_seconds,
             "terminal_reason": terminal_reason, "elapsed_wall_seconds": time.monotonic() - started,
             "final_simulation_time": detail.get("simulation_time"),
             "final_status": detail.get("status"),
+            "semantic_output_sha256": semantic_output_sha256,
+            "peak_memory_bytes": max(memory_peaks, default=None),
             "actual_simulation_seconds": detail.get("simulation_time", start_simulation_time)
             - start_simulation_time,
             "simulation_limit_overrun_seconds": max(
@@ -850,8 +1088,11 @@ class Command(BaseCommand):
                     if method == "get":
                         response = client.get(path)
                     else:
+                        headers = {}
+                        if path.endswith(("/resolve/", "/advance/", "/pause/", "/resume/")):
+                            headers["HTTP_IDEMPOTENCY_KEY"] = str(uuid4())
                         response = client.post(path, data=json.dumps(data or {}),
-                                               content_type="application/json")
+                                               content_type="application/json", **headers)
         elapsed = time.perf_counter() - started
         metrics = {"method": method.upper(), "path": path, "status_code": response.status_code,
                    "wall_seconds": elapsed, "response_bytes": len(response.content)}
@@ -881,6 +1122,7 @@ class Command(BaseCommand):
                                                        window_duration), 4),
                 "boundaries": sample["boundaries"], "decisions": sample["decisions"],
                 "api_actions": sample["api_calls"], "engine_seconds": round(sample["engine_seconds"], 3),
+                "process_cpu_seconds": round(sample["cpu_seconds"], 3),
                 "sql_seconds": round(sample["sql_seconds"], 3),
                 "api_request_seconds_per_simulated_minute": round(
                     sample["wall_seconds"] / (sample["simulation_seconds_advanced"] / 60), 3
@@ -963,23 +1205,47 @@ class _engine_measurement:
     def __enter__(self):
         from unittest.mock import patch
         from world import services
+        from world.run_runtime import EngineRuntime
 
         original = services.advance_to_next_boundary
+        original_create_runtime = services.create_run_runtime
+        original_runtime_advance = EngineRuntime.advance_one_boundary
         timings = self.timings
 
-        def measured(snapshot):
+        def measured(*args, **kwargs):
             started = time.perf_counter()
             try:
-                return original(snapshot)
+                return original(*args, **kwargs)
             finally:
                 timings.append(time.perf_counter() - started)
 
-        self.patch = patch("world.services.advance_to_next_boundary", side_effect=measured)
-        self.patch.start()
+        def measured_runtime(self, *args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return original_runtime_advance(self, *args, **kwargs)
+            finally:
+                timings.append(time.perf_counter() - started)
+
+        def measured_create_runtime(*args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return original_create_runtime(*args, **kwargs)
+            finally:
+                timings.append(time.perf_counter() - started)
+
+        self.patches = [
+            patch("world.services.advance_to_next_boundary", side_effect=measured),
+            patch("world.services.create_run_runtime", side_effect=measured_create_runtime),
+            patch("world.run_runtime.EngineRuntime.advance_one_boundary",
+                  side_effect=measured_runtime, autospec=True),
+        ]
+        for active_patch in self.patches:
+            active_patch.start()
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
-        self.patch.stop()
+        for active_patch in reversed(self.patches):
+            active_patch.stop()
         return False
 
 

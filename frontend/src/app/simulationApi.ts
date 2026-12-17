@@ -320,18 +320,44 @@ export function updateRunCleaningSetting(runId: number, seconds: number): Promis
     { method: 'POST', body: JSON.stringify({ guest_room_cleaning_seconds: seconds }) })
 }
 
-export function advanceRun(runId: number): Promise<{ no_future_work?: boolean }> {
-  return requestJson(`/api/runs/${runId}/advance/`, (value): value is { no_future_work?: boolean } =>
-    hasFields(value, (item) => item.no_future_work === undefined || typeof item.no_future_work === 'boolean'),
-  { method: 'POST', body: '{}' })
+interface RunCommandSubmission { command_id: string; status: string; created: boolean }
+interface RunCommandStatus { command_id: string; status: string; result: Record<string, unknown> | null; error_code: string | null }
+
+function isRunCommandSubmission(value: unknown): value is RunCommandSubmission {
+  return hasFields<RunCommandSubmission>(value, (item) =>
+    isString(item.command_id) && isString(item.status) && typeof item.created === 'boolean')
 }
 
-export function resolveRun(runId: number): Promise<unknown> {
-  return requestJson(`/api/runs/${runId}/resolve/`, isRecord, { method: 'POST', body: '{}' })
+function isRunCommandStatus(value: unknown): value is RunCommandStatus {
+  return hasFields<RunCommandStatus>(value, (item) => isString(item.command_id) && isString(item.status)
+    && (item.result === null || isRecord(item.result))
+    && (item.error_code === null || isString(item.error_code)))
 }
 
-export function setRunPaused(runId: number, action: SimulationAction): Promise<unknown> {
-  return requestJson(`/api/runs/${runId}/${action}/`, isRecord, { method: 'POST', body: '{}' })
+async function runCommand(runId: number, action: string): Promise<Record<string, unknown>> {
+  const submission = await requestJson(`/api/runs/${runId}/${action}/`, isRunCommandSubmission, {
+    method: 'POST', body: '{}', headers: { 'Idempotency-Key': crypto.randomUUID() },
+  })
+  const deadline = Date.now() + 10 * 60 * 1000
+  while (Date.now() < deadline) {
+    const status = await requestJson(`/api/runs/${runId}/commands/${submission.command_id}/`, isRunCommandStatus)
+    if (status.status === 'complete') return status.result || {}
+    if (status.status === 'failed') throw new Error(status.error_code || 'The run command failed.')
+    await new Promise((resolve) => window.setTimeout(resolve, 250))
+  }
+  throw new Error('The run command is still queued or running. Check the run before retrying.')
+}
+
+export async function advanceRun(runId: number): Promise<{ no_future_work?: boolean }> {
+  return await runCommand(runId, 'advance') as { no_future_work?: boolean }
+}
+
+export function resolveRun(runId: number): Promise<Record<string, unknown>> {
+  return runCommand(runId, 'resolve')
+}
+
+export function setRunPaused(runId: number, action: SimulationAction): Promise<Record<string, unknown>> {
+  return runCommand(runId, action)
 }
 
 export function getPersonDetail(runId: number, personId: number | string): Promise<PersonDetail> {

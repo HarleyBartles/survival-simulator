@@ -1,0 +1,199 @@
+from datetime import timedelta
+from uuid import uuid4
+from unittest.mock import patch
+
+from django.test import TestCase
+from django.utils import timezone
+
+from world.models import Run, RunCommand
+from world.run_runtime_commands import (
+    RunCommandConflict,
+    RunRuntimeOwnershipError,
+    acquire_run_lease,
+    assert_run_lease_locked,
+    claim_next_run_command,
+    complete_run_command_locked,
+    renew_run_lease,
+    submit_run_command,
+)
+from world.run_runtime_worker import RunRuntimeWorker
+from world.services import create_run, resolve_decisions
+
+
+class RunRuntimeLeaseTests(TestCase):
+    def setUp(self):
+        self.run = Run.objects.create(scenario="storm_hotel", seed=9917)
+        self.owner_a = uuid4()
+        self.owner_b = uuid4()
+        self.now = timezone.now()
+
+    def test_live_owner_excludes_competing_worker(self):
+        generation = acquire_run_lease(self.run.pk, self.owner_a, now=self.now)
+
+        with self.assertRaises(RunRuntimeOwnershipError):
+            acquire_run_lease(self.run.pk, self.owner_b, now=self.now + timedelta(seconds=1))
+
+        lease = self.run.runtime_lease
+        self.assertEqual(lease.owner_id, self.owner_a)
+        self.assertEqual(lease.fencing_generation, generation)
+
+    def test_takeover_fences_expired_generation_and_old_owner_cannot_renew(self):
+        generation_a = acquire_run_lease(self.run.pk, self.owner_a, lease_seconds=5, now=self.now)
+        takeover_time = self.now + timedelta(seconds=6)
+        generation_b = acquire_run_lease(self.run.pk, self.owner_b, now=takeover_time)
+
+        self.assertGreater(generation_b, generation_a)
+        with self.assertRaises(RunRuntimeOwnershipError):
+            renew_run_lease(self.run.pk, self.owner_a, generation_a, now=takeover_time)
+
+        with self.assertRaises(RunRuntimeOwnershipError):
+            assert_run_lease_locked(self.run.pk, self.owner_a, generation_a, now=takeover_time)
+        lease = self.run.runtime_lease
+        self.assertEqual((lease.owner_id, lease.fencing_generation), (self.owner_b, generation_b))
+
+
+class RunCommandTests(TestCase):
+    def setUp(self):
+        self.run = Run.objects.create(scenario="storm_hotel", seed=9918)
+
+    def test_duplicate_key_returns_one_durable_command_and_payload_mismatch_conflicts(self):
+        first, created = submit_run_command(
+            self.run.pk, idempotency_key="client-1", kind=RunCommand.Kind.ADVANCE,
+            payload={"expected_revision": 0},
+        )
+        replay, replay_created = submit_run_command(
+            self.run.pk, idempotency_key="client-1", kind=RunCommand.Kind.ADVANCE,
+            payload={"expected_revision": 0},
+        )
+
+        self.assertTrue(created)
+        self.assertFalse(replay_created)
+        self.assertEqual(first.pk, replay.pk)
+        self.assertEqual(RunCommand.objects.filter(run=self.run).count(), 1)
+        with self.assertRaises(RunCommandConflict):
+            submit_run_command(
+                self.run.pk, idempotency_key="client-1", kind=RunCommand.Kind.ADVANCE,
+                payload={"expected_revision": 1},
+            )
+
+    def test_worker_claims_commands_in_order_and_records_source_generation(self):
+        lease_owner = uuid4()
+        generation = acquire_run_lease(self.run.pk, lease_owner)
+        later, _ = submit_run_command(
+            self.run.pk, idempotency_key="later", kind=RunCommand.Kind.PAUSE,
+        )
+        first, _ = submit_run_command(
+            self.run.pk, idempotency_key="first", kind=RunCommand.Kind.ADVANCE,
+        )
+
+        claimed = claim_next_run_command(self.run.pk, lease_owner, generation)
+
+        self.assertEqual(claimed.pk, later.pk)
+        self.assertEqual(claimed.owner_generation, generation)
+        self.assertEqual(claimed.source_revision, self.run.revision)
+        self.assertEqual(claim_next_run_command(self.run.pk, lease_owner, generation).pk, first.pk)
+        self.assertIsNone(claim_next_run_command(self.run.pk, lease_owner, generation))
+
+    def test_stale_worker_cannot_claim_after_generation_changes(self):
+        old_owner = uuid4()
+        new_owner = uuid4()
+        old_generation = acquire_run_lease(self.run.pk, old_owner, lease_seconds=1)
+        new_generation = acquire_run_lease(
+            self.run.pk, new_owner, now=timezone.now() + timedelta(seconds=2),
+        )
+        submit_run_command(self.run.pk, idempotency_key="advance", kind=RunCommand.Kind.ADVANCE)
+
+        with self.assertRaises(RunRuntimeOwnershipError):
+            claim_next_run_command(self.run.pk, old_owner, old_generation)
+        claimed = claim_next_run_command(self.run.pk, new_owner, new_generation)
+        self.assertEqual(claimed.owner_generation, new_generation)
+
+    def test_takeover_reclaims_uncommitted_command_under_new_generation(self):
+        old_owner = uuid4()
+        new_owner = uuid4()
+        now = timezone.now()
+        old_generation = acquire_run_lease(self.run.pk, old_owner, lease_seconds=1, now=now)
+        command, _ = submit_run_command(
+            self.run.pk, idempotency_key="recover-before-commit", kind=RunCommand.Kind.ADVANCE,
+        )
+        claimed = claim_next_run_command(self.run.pk, old_owner, old_generation, now=now)
+        self.assertEqual(claimed.pk, command.pk)
+
+        new_generation = acquire_run_lease(
+            self.run.pk, new_owner, now=now + timedelta(seconds=2),
+        )
+        reclaimed = claim_next_run_command(
+            self.run.pk, new_owner, new_generation, now=now + timedelta(seconds=2),
+        )
+
+        self.assertEqual(reclaimed.pk, command.pk)
+        self.assertEqual(reclaimed.owner_generation, new_generation)
+        self.assertEqual(reclaimed.source_revision, self.run.revision)
+
+    def test_takeover_completes_command_when_boundary_revision_already_committed(self):
+        old_owner = uuid4()
+        new_owner = uuid4()
+        now = timezone.now()
+        old_generation = acquire_run_lease(self.run.pk, old_owner, lease_seconds=1, now=now)
+        command, _ = submit_run_command(
+            self.run.pk, idempotency_key="recover-after-commit", kind=RunCommand.Kind.ADVANCE,
+        )
+        claim_next_run_command(self.run.pk, old_owner, old_generation, now=now)
+        Run.objects.filter(pk=self.run.pk).update(revision=1, simulation_time=123)
+        new_generation = acquire_run_lease(
+            self.run.pk, new_owner, now=now + timedelta(seconds=2),
+        )
+
+        claimed = claim_next_run_command(
+            self.run.pk, new_owner, new_generation, now=now + timedelta(seconds=2),
+        )
+
+        command.refresh_from_db()
+        self.assertIsNone(claimed)
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertTrue(command.result["reconciled_after_owner_takeover"])
+        self.assertEqual(command.result["revision"], 1)
+
+    def test_worker_executes_and_completes_pause_under_its_fenced_lease(self):
+        command, _ = submit_run_command(
+            self.run.pk, idempotency_key="pause-1", kind=RunCommand.Kind.PAUSE,
+        )
+        worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+        finally:
+            worker.close()
+
+        self.run.refresh_from_db()
+        command.refresh_from_db()
+        self.assertEqual(self.run.status, Run.Status.PAUSED)
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(command.result["status"], Run.Status.PAUSED)
+
+    def test_boundary_and_command_receipt_roll_back_together_on_receipt_failure(self):
+        run = create_run(person_count=12, seed=9919, provider="scripted")
+        resolve_decisions(run)
+        run.refresh_from_db()
+        before = (run.revision, run.simulation_time, run.events.count())
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="atomic-advance", kind=RunCommand.Kind.ADVANCE,
+        )
+        original_complete = complete_run_command_locked
+
+        def fail_after_receipt_write(*args, **kwargs):
+            original_complete(*args, **kwargs)
+            raise RuntimeError("injected failure after receipt write")
+
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            with patch("world.run_runtime_commands.complete_run_command_locked",
+                       side_effect=fail_after_receipt_write):
+                with self.assertRaisesRegex(RuntimeError, "injected failure"):
+                    worker.run_once()
+        finally:
+            worker.close()
+
+        run.refresh_from_db()
+        command.refresh_from_db()
+        self.assertEqual((run.revision, run.simulation_time, run.events.count()), before)
+        self.assertEqual(command.status, RunCommand.Status.FAILED)

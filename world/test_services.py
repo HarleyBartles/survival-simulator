@@ -44,7 +44,9 @@ from world.provider_catalog import ProviderAttemptOutcome
 from world.rules import DOMAIN_CATALOG
 from world.roster_validation import StaffRosterEntry
 from world.services import (_apply_boundary, _assign_meal_preparations, _person_state, _snapshot, advance_run, create_run,
+                             create_run_runtime,
                              create_room_visit_request, freeze_decisions, resolve_decisions,
+                             _suppress_persisted_restaurant_passage_replays,
                              DECISION_CLAIM_LEASE, OPEN_ACTIVITY_STATUSES,
                              route_between, serialize_person, _adjacency, _knowledge_for_people,
                              _interrupt_sleep_for_direct_offer,
@@ -7049,3 +7051,47 @@ class KnownWaterSourceCompositionTests(TestCase):
         water_travel_ids = [option_id for option_id in water_intentions[0].feasible_action_ids
                             if option_id.startswith("travel-to-water:")]
         self.assertEqual(len(water_travel_ids), 2)
+
+
+class RestaurantPassageReplayTests(TestCase):
+    def test_rebuild_replay_suppresses_only_already_persisted_crossing_attempts(self):
+        run = Run.objects.create()
+        persisted_key = "activity-1:0:lobby:restaurant"
+        fresh_key = "activity-2:0:lobby:restaurant"
+        WorldEvent.objects.create(
+            run=run, sequence=1, simulation_time=64_800,
+            kind=NoticeEventName.PASSAGE_ATTEMPTED.value,
+            payload={"attempt_key": persisted_key},
+        )
+        result = {"events": [
+            {"kind": NoticeEventName.PASSAGE_ATTEMPTED.value, "attempt_key": persisted_key},
+            {"kind": NoticeEventName.PASSAGE_ATTEMPTED.value, "attempt_key": fresh_key},
+        ]}
+
+        _suppress_persisted_restaurant_passage_replays(run, result)
+
+        self.assertTrue(result["events"][0]["_skip_persist"])
+        self.assertNotIn("_skip_persist", result["events"][1])
+
+
+class RunRuntimeRevisionReconciliationTests(TestCase):
+    def test_revision_only_decision_derivation_invalidates_warm_runtime(self):
+        run = create_run(person_count=12, seed=202612171, provider="scripted")
+        resolve_decisions(run)
+        runtime = create_run_runtime(run)
+
+        def freeze_with_revision_only_update(current_run, **kwargs):
+            authoritative_run = Run.objects.get(pk=current_run.pk)
+            authoritative_run.revision += 2
+            authoritative_run.save(update_fields=["revision"])
+            return None
+
+        with patch("world.services._selected_intentions_requiring_action", return_value={}):
+            with patch("world.services.freeze_decisions",
+                       side_effect=freeze_with_revision_only_update):
+                result = advance_run(run, runtime=runtime)
+
+        self.assertFalse(result.get("no_future_work", False))
+        persisted_revision = Run.objects.get(pk=run.pk).revision
+        self.assertNotEqual(runtime.revision, persisted_revision)
+        self.assertTrue(runtime.invalidated)

@@ -20,7 +20,8 @@ from world.capacity_study import (CAPACITY_STUDY_GUEST_COUNTS, CAPACITY_STUDY_SC
                                   capacity_study_configuration,
                                   validate_capacity_study_roster)
 from world.decision import DecisionError
-from world.models import Run
+from world.models import Run, RunCommand
+from world.models import Boundary
 from world.middleware import pending_migrations
 from world.provider_catalog import (DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER,
                                     DecisionProviderCode)
@@ -31,8 +32,8 @@ from world.scenario_contract import (MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
                                      GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS,
                                      MEAL_SLOT_CAPACITY_VALUES)
-from world.services import (advance_run, clock_label, continue_run, create_run, resolve_decisions,
-                            serialize_person, serialize_run)
+from world.services import clock_label, create_run, serialize_person, serialize_run
+from world.run_runtime_commands import RunCommandConflict, submit_run_command
 from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                             MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO,
                             INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO,
@@ -400,9 +401,12 @@ def run_resolve(request, run_id):
         body = _body(request)
         if "provider" in body:
             raise DecisionError("provider_fixed_to_run", "Decision provider is fixed when a run is created")
-        result = resolve_decisions(run)
-        return JsonResponse(result, status=202 if result["waiting_for_provider"] else 200)
-    except (DecisionError, ValueError, ValidationError) as error:
+        boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
+        if boundary is None or boundary.status == Boundary.Status.APPLIED:
+            raise DecisionError("no_pending_boundary", "There is no unapplied decision boundary")
+        command = _enqueue_run_command(request, run, RunCommand.Kind.RESOLVE, body)
+        return JsonResponse(command, status=202)
+    except (DecisionError, RunCommandConflict, ValueError, ValidationError) as error:
         return _error(error)
 
 
@@ -413,10 +417,17 @@ def run_advance(request, run_id):
     if run is None:
         return JsonResponse({"error": "not_found"}, status=404)
     try:
-        result = advance_run(run)
-        result["clock"] = clock_label(result["simulation_time"])
-        return JsonResponse(result)
-    except (DecisionError, ValueError) as error:
+        body = _body(request)
+        if body:
+            raise ValueError("advance does not accept a request body")
+        if run.status == Run.Status.PAUSED:
+            raise DecisionError("run_paused", "Resume the run before advancing it")
+        boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
+        if boundary and boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+            raise DecisionError("decision_pending", "Resolve the frozen decision boundary before advancing")
+        command = _enqueue_run_command(request, run, RunCommand.Kind.ADVANCE, {})
+        return JsonResponse(command, status=202)
+    except (DecisionError, RunCommandConflict, ValueError) as error:
         return _error(error)
 
 
@@ -426,9 +437,13 @@ def run_pause(request, run_id):
     run = Run.objects.filter(pk=run_id).first()
     if run is None:
         return JsonResponse({"error": "not_found"}, status=404)
-    run.status = Run.Status.PAUSED
-    run.save(update_fields=["status"])
-    return JsonResponse({"id": run.pk, "status": run.status})
+    try:
+        body = _body(request)
+        if body:
+            raise ValueError("pause does not accept a request body")
+        return JsonResponse(_enqueue_run_command(request, run, RunCommand.Kind.PAUSE, {}), status=202)
+    except (RunCommandConflict, ValueError) as error:
+        return _error(error)
 
 
 @csrf_exempt
@@ -444,9 +459,44 @@ def run_resume(request, run_id):
             raise ValueError("resume accepts only observation_end_seconds")
         kwargs = ({"observation_end_seconds": body["observation_end_seconds"]}
                   if "observation_end_seconds" in body else {})
-        run = continue_run(run, **kwargs)
-        return JsonResponse({"id": run.pk, "status": run.status,
-                             "simulation_time": run.simulation_time,
-                             "observation_end_seconds": run.observation_end_seconds})
-    except (DecisionError, ValueError, ValidationError) as error:
+        if run.status != Run.Status.PAUSED:
+            raise DecisionError("run_not_paused", "Pause the run before continuing it")
+        ended = (run.observation_end_seconds is not None
+                 and run.simulation_time >= run.observation_end_seconds)
+        if ended and "observation_end_seconds" not in body:
+            raise DecisionError("observation_window_ended",
+                                "Choose a later observation end or explicitly continue without an end")
+        if ended and kwargs.get("observation_end_seconds") is not None and (
+                type(kwargs["observation_end_seconds"]) is not int
+                or kwargs["observation_end_seconds"] <= run.simulation_time):
+            raise ValueError("observation_end_seconds must be null or a later integer simulation time")
+        if not ended and "observation_end_seconds" in body:
+            requested_end = kwargs["observation_end_seconds"]
+            if (run.observation_end_seconds is not None
+                    and requested_end != run.observation_end_seconds):
+                raise DecisionError("observation_window_active",
+                                    "An observation end can change only after its boundary is reached")
+            if run.observation_end_seconds is None and requested_end is not None and (
+                    type(requested_end) is not int or requested_end <= run.simulation_time):
+                raise ValueError("observation_end_seconds must be null or a later integer simulation time")
+        return JsonResponse(_enqueue_run_command(request, run, RunCommand.Kind.RESUME, kwargs), status=202)
+    except (DecisionError, RunCommandConflict, ValueError, ValidationError) as error:
         return _error(error)
+
+
+def _enqueue_run_command(request, run, kind, payload):
+    key = request.headers.get("Idempotency-Key") or payload.pop("idempotency_key", None)
+    command, created = submit_run_command(
+        run.pk, idempotency_key=key, kind=kind, payload=payload,
+    )
+    return {"command_id": str(command.command_id), "status": command.status,
+            "created": created}
+
+
+@require_http_methods(["GET"])
+def run_command_status(request, run_id, command_id):
+    command = RunCommand.objects.filter(run_id=run_id, command_id=command_id).first()
+    if command is None:
+        return JsonResponse({"error": "not_found"}, status=404)
+    return JsonResponse({"command_id": str(command.command_id), "status": command.status,
+                         "result": command.result, "error_code": command.error_code})
