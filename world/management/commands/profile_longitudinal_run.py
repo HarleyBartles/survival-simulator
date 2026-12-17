@@ -1082,15 +1082,24 @@ class Command(BaseCommand):
         )
         if normalized_counts != expected_counts:
             cls._capacity_study_mismatch(run_id, source, "staff schedule counts")
+        reporting_counts = Counter(
+            (item["job_code"], item["supervisor_job_code"])
+            for item in actual_staff.values()
+        )
         return {
             "scenario": CAPACITY_STUDY_SCENARIO,
             "person_count": selection["person_count"],
             "guest_count": expected["guest_count"],
             "staff_count": selection["staff_count"],
             "staff_schedule_counts": expected["staff_schedule_counts"],
+            "staff_reporting_counts": [
+                {"job_code": job_code, "supervisor_job_code": supervisor_job_code,
+                 "count": count}
+                for (job_code, supervisor_job_code), count in sorted(reporting_counts.items())
+            ],
             "resolved_schedule": expected["resolved_schedule"],
             "sandbox_settings": sandbox,
-            "typed_staff_roster": expected["staff_roster"],
+            "verification_status": "verified",
         }
 
     @classmethod
@@ -1121,6 +1130,7 @@ class Command(BaseCommand):
             cls._capacity_study_mismatch(run_id, "read-only persisted Run", "restaurant_table_capacities")
 
         actual_roster = []
+        reporting_counts = Counter()
         guest_count = 0
         total_count = 0
         for person in run.people.select_related("supervisor").order_by("code"):
@@ -1128,12 +1138,16 @@ class Command(BaseCommand):
             if person.role == "guest":
                 guest_count += 1
                 continue
+            supervisor_code = person.supervisor.code if person.supervisor_id else None
+            supervisor_job_code = person.supervisor.job_code if person.supervisor_id else None
             actual_roster.append({
                 "code": person.code,
                 "job_code": person.job_code,
                 "schedule_code": person.staff_schedule_code,
-                "supervisor_code": person.supervisor.code if person.supervisor_id else None,
+                "supervisor_code": supervisor_code,
             })
+            reporting_counts[(person.job_code, person.staff_schedule_code,
+                              supervisor_job_code)] += 1
         if (total_count != selection["person_count"]
                 or guest_count != expected["guest_count"]
                 or actual_roster != expected["staff_roster"]):
@@ -1144,9 +1158,15 @@ class Command(BaseCommand):
             "guest_count": guest_count,
             "staff_count": len(actual_roster),
             "staff_schedule_counts": expected["staff_schedule_counts"],
+            "staff_reporting_counts": [
+                {"job_code": job_code, "schedule_code": schedule_code,
+                 "supervisor_job_code": supervisor_job_code, "count": count}
+                for (job_code, schedule_code, supervisor_job_code), count
+                in sorted(reporting_counts.items())
+            ],
             "resolved_schedule": expected["resolved_schedule"],
             "sandbox_settings": sandbox,
-            "typed_staff_roster": actual_roster,
+            "verification_status": "verified",
         }
 
     @staticmethod

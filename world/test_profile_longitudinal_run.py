@@ -293,7 +293,11 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
             82, payload, selection, 7, "scripted", "synthetic run detail",
         )
         self.assertEqual(observation["guest_count"], 60)
-        self.assertEqual(len(observation["typed_staff_roster"]), len(config["staff_roster"]))
+        self.assertEqual(observation["verification_status"], "verified")
+        observation_text = json.dumps(observation)
+        self.assertTrue(observation["staff_reporting_counts"])
+        self.assertFalse(any(member["code"] in observation_text
+                             for member in config["staff_roster"]))
 
         payload["reception_service"]["capacity"] = 2
         with self.assertRaisesMessage(CommandError, "mismatched reception_service_capacity"):
@@ -345,7 +349,100 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
                 return self
 
             def order_by(self, *_args):
+                return sorted(self, key=lambda person: person.code)
+
+        class Tables:
+            def __init__(self, capacities):
+                self.capacities = capacities
+
+            def order_by(self, *_args):
                 return self
+
+            def values_list(self, _field, flat=False):
+                self.assert_flat = flat
+                return self.capacities
+
+        config = self.capacity_study_config()
+        manager = next(member["code"] for member in config["staff_roster"]
+                       if member["job_code"] == "hotel_manager")
+        supervisor_jobs = {member["code"]: member["job_code"]
+                           for member in config["staff_roster"]}
+        for mismatch in ("code", "schedule", "supervisor"):
+            with self.subTest(mismatch=mismatch), tempfile.TemporaryDirectory() as directory:
+                config_path = Path(directory) / "capacity.json"
+                config_path.write_text(json.dumps(config), encoding="utf-8")
+                output_dir = Path(directory) / "profile"
+                options = self.parse(
+                    "--scenario", CAPACITY_STUDY_SCENARIO,
+                    "--capacity-study-config", str(config_path),
+                    "--provider", "scripted", "--seed", "7",
+                    "--max-simulation-seconds", "300", "--wall-seconds", "60",
+                    "--output-dir", str(output_dir),
+                )
+                payload = self.capacity_payload(config)
+                people = []
+                for member in config["staff_roster"]:
+                    code = member["code"]
+                    schedule_code = member["schedule_code"]
+                    supervisor_code = member["supervisor_code"]
+                    if code == "staff-security-day":
+                        if mismatch == "code":
+                            code = "staff-security-day-mismatch"
+                        elif mismatch == "schedule":
+                            schedule_code = "overnight_security"
+                    if mismatch == "supervisor" and code == "staff-cook-day":
+                        supervisor_code = manager
+                    people.append(SimpleNamespace(
+                        role="staff", code=code, job_code=member["job_code"],
+                        staff_schedule_code=schedule_code,
+                        supervisor_id=1 if supervisor_code else None,
+                        supervisor=(SimpleNamespace(
+                            code=supervisor_code, job_code=supervisor_jobs[supervisor_code],
+                        ) if supervisor_code else None),
+                    ))
+                people.extend(SimpleNamespace(role="guest", code=f"guest-{number:03d}")
+                              for number in range(1, config["guest_count"] + 1))
+                run = SimpleNamespace(
+                    scenario=CAPACITY_STUDY_SCENARIO, guest_count=config["guest_count"], seed=7,
+                    provider="scripted", schedule=resolve_run_schedule({}).model_dump(mode="json"),
+                    meal_slot_capacity=config["meal_slot_capacity"],
+                    meal_preparation_seconds=config["meal_preparation_seconds"],
+                    guest_room_cleaning_seconds=config["guest_room_cleaning_seconds"],
+                    reception_service_capacity=config["reception_service_capacity"],
+                    staff_room_offer_response_seconds=config["staff_room_offer_response_seconds"],
+                    staff_room_count=config["staff_room_count"],
+                    staff_room_time_sharing_enabled=config["staff_room_time_sharing_enabled"],
+                    restaurant_tables=Tables(sorted(config["restaurant_table_capacities"])),
+                    people=Rows(people),
+                )
+                calls = []
+
+                def request(_client, method, path, **kwargs):
+                    calls.append((method, path))
+                    if path == "/api/scenario-configuration/":
+                        result = self.scenario_configuration()
+                    elif path in ("/api/runs/", "/api/runs/82/"):
+                        result = payload
+                    else:
+                        self.fail(f"unexpected request after ORM mismatch: {method} {path}")
+                    return self.response(201 if method == "post" else 200, result), self.metrics(path)
+
+                with mock.patch.object(Command, "_request", side_effect=request), \
+                        mock.patch.object(Run.objects, "get", return_value=run):
+                    with self.assertRaisesMessage(CommandError, "mismatched typed roster"):
+                        Command().handle(**options)
+
+                self.assertFalse(any(path.endswith(("/resolve/", "/advance/"))
+                                     for _, path in calls))
+                self.assertFalse((output_dir / "summary-82.json").exists())
+
+    def test_capacity_study_saved_summary_contains_no_staff_or_supervisor_codes(self):
+        class Rows(list):
+            def select_related(self, *_args):
+                return self
+
+            def order_by(self, *_args):
+                return sorted(self, key=lambda person: person.code)
 
         class Tables:
             def __init__(self, capacities):
@@ -371,21 +468,24 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
                 "--output-dir", str(output_dir),
             )
             payload = self.capacity_payload(config)
-            people = []
+            supervisor_jobs = {member["code"]: member["job_code"]
+                               for member in config["staff_roster"]}
+            staff_people = []
             for member in config["staff_roster"]:
                 supervisor_code = member["supervisor_code"]
-                people.append(SimpleNamespace(
+                staff_people.append(SimpleNamespace(
                     role="staff", code=member["code"], job_code=member["job_code"],
                     staff_schedule_code=member["schedule_code"],
                     supervisor_id=1 if supervisor_code else None,
-                    supervisor=(SimpleNamespace(code=supervisor_code)
+                    supervisor=(SimpleNamespace(
+                        code=supervisor_code, job_code=supervisor_jobs[supervisor_code],
+                    )
                                 if supervisor_code else None),
                 ))
-            people.extend(SimpleNamespace(role="guest", code=f"guest-{number:03d}")
-                          for number in range(1, config["guest_count"] + 1))
-            next(person for person in people if person.code == "staff-security-day").staff_schedule_code = (
-                "overnight_security"
-            )
+            guest_people = [
+                SimpleNamespace(role="guest", code=f"guest-{number:03d}")
+                for number in range(1, config["guest_count"] + 1)
+            ]
             run = SimpleNamespace(
                 scenario=CAPACITY_STUDY_SCENARIO, guest_count=config["guest_count"], seed=7,
                 provider="scripted", schedule=resolve_run_schedule({}).model_dump(mode="json"),
@@ -397,7 +497,8 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
                 staff_room_count=config["staff_room_count"],
                 staff_room_time_sharing_enabled=config["staff_room_time_sharing_enabled"],
                 restaurant_tables=Tables(sorted(config["restaurant_table_capacities"])),
-                people=Rows(people),
+                people=Rows([*staff_people, *guest_people]),
+                bootstrap_ruleset="test-ruleset",
             )
             calls = []
 
@@ -405,19 +506,34 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
                 calls.append((method, path))
                 if path == "/api/scenario-configuration/":
                     result = self.scenario_configuration()
-                elif path == "/api/runs/":
+                elif method == "post" and path == "/api/runs/":
                     result = payload
-                elif path == "/api/runs/82/":
+                elif method == "get" and path == "/api/runs/82/":
                     result = payload
                 else:
-                    self.fail(f"unexpected request after ORM mismatch: {method} {path}")
-                return self.response(201 if method == "post" else 200, result), self.metrics(path)
+                    self.fail(f"unexpected API request while building synthetic summary: {method} {path}")
+                status_code = 201 if method == "post" else 200
+                return self.response(status_code, result), self.metrics(path)
 
+            clock = SimpleNamespace(monotonic=mock.Mock(side_effect=(100.0, 161.0, 162.0, 163.0)))
             with mock.patch.object(Command, "_request", side_effect=request), \
-                    mock.patch.object(Run.objects, "get", return_value=run):
-                with self.assertRaisesMessage(CommandError, "mismatched typed roster"):
-                    Command().handle(**options)
+                    mock.patch.object(Run.objects, "get", return_value=run), \
+                    mock.patch("world.management.commands.profile_longitudinal_run.time", clock):
+                Command().handle(**options)
 
+            summary_text = (output_dir / "summary-82.json").read_text(encoding="utf-8")
+            summary = json.loads(summary_text)
+
+        for member in config["staff_roster"]:
+            self.assertNotIn(member["code"], summary_text)
+            if member["supervisor_code"] is not None:
+                self.assertNotIn(member["supervisor_code"], summary_text)
+        persisted = summary["scenario_selection"]["persisted"]
+        self.assertEqual(persisted["verification_status"], "verified")
+        self.assertEqual(persisted["staff_count"], len(config["staff_roster"]))
+        self.assertEqual(persisted["staff_schedule_counts"],
+                         summary["scenario_selection"]["expected_staff_schedule_counts"])
+        self.assertTrue(persisted["staff_reporting_counts"])
         self.assertFalse(any(path.endswith(("/resolve/", "/advance/")) for _, path in calls))
 
     def test_ordinary_hundred_person_selection_is_not_an_unsupported_80_20_roster(self):
