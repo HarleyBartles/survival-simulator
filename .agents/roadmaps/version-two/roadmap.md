@@ -50,6 +50,11 @@ These are bounded queue items, not blanket stage gates. The manager can assign a
 
 - **Known-water travel:** in Session 3 PR #249 now; becomes integrated on that PR's reviewed merge.
 - **Schedule-aware pre-service waiting:** wait for the exact Session 1 five-arm dinner evidence handoff described above; refresh and assign 05c after the handoff, not while that evidence is still being collected.
+
+### Cross-stage tooling
+
+- **React manager dashboard (queued after the PR metadata-CI rerun fix).** Integrate the local stages/sessions dashboard into the simulation React UI with a header link and a separate dashboard view. Use one local read-only structured-data endpoint backed by the existing parser; preserve source freshness and warnings, keep coordination data loopback/development-only, and remove the standalone HTML renderer after parity. The source survey and executable JIT are in [`react-manager-dashboard.md`](../../plans/react-manager-dashboard.md). This is user-approved tooling work, not a simulation stage gate; refresh the JIT against current main before assigning implementation.
+
 ## Current session work
 
 The live work-slice register is operational coordination data maintained in the shared coordination directory as `work-slices.md`. The dashboard reads assignments and verified goal states from that shared file; this roadmap retains stage scope, dependencies, and durable product decisions.
@@ -68,7 +73,6 @@ The following ideas remain available after the calm-hotel work is sensible. Thei
 - **Character language research:** retain the existing Qwen3.5:4b notice-writing recommendation and revisit adapters only for a demonstrated need.
 - **Character appraisal and model roles:** keep needs and event mechanics deterministic; evaluate bounded typed D1 ratings, then use Qwen only for source-grounded language or a separately blind corroboration experiment. Define satisfaction and return/recommendation loyalty before implementation. See [character appraisal and local model roles](../../../docs/v2/character-appraisal-and-model-roles.md).
 
-- **Python module organization within `world` (late, dependency-checked).** After active Stage 1-7 interfaces have stabilized and recurring maintenance or test-isolation evidence identifies a specific `world` responsibility that would benefit, assess organizing the existing Python package into cohesive internal modules or subpackages. Preserve the current Django application boundary and the separate simulation-package boundary in [ADR-0001](../../../docs/decisions/0001-use-a-django-react-and-mysql-stack.md); a Django-app split remains deferred. A future JIT must map imports, Django model discovery, migrations, worker/API boundaries and focused validation before proposing moves. This is a deferred organization assessment, not authorization to restructure or a performance claim.
 
 ## Completed history
 
