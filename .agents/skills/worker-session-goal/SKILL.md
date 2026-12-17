@@ -7,6 +7,10 @@ description: Use when carrying out an assigned Survival Simulator goal across a 
 
 The worker owns their goal, isolated branch/worktree, validation, independent review/fixes, PR publication and hosted CI through a green handoff. The manager owns shared assignment reconciliation and serialized merge.
 
+## Routine owner-run work
+
+An active owner goal authorizes its stated scope. Ordinary bounded Django tests, an owner-isolated disposable test helper, and routine local API, Run or provider work within that scope are BAU; they do not need separate manager clearance. Record and verify helper identity, use one runner at a time, keep workloads finite, and clean only the exact owned helper. This does not override a goal or user/product instruction that excludes a test, API, Run, provider/model call or resource. Escalate only for unusual shared-resource pressure, cross-session impact, credential/access changes or an explicit user/product boundary.
+
 ## Establish the actual goal
 
 In your own thread, call `goals__get_goal` before task-specific inspection or worktree creation. If none exists and the assignment is authorized, create one and verify the returned status and objective. Do not create a second goal when an unfinished goal exists. Report the actual result and mirror it on the owner card. A chat assignment or card heading does not create a goal.
