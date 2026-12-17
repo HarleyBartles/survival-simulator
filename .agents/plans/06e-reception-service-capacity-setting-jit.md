@@ -1,6 +1,6 @@
 # Stage 6 Reception service-capacity setting JIT
 
-Status: ACTIVE implementation JIT refreshed against exact `main@a7a0e28d38eb55f890fa03747f3cff415e9f79ed` after PR #307 merged. The active Session 1 goal authorizes only this bounded Run-owned Reception service-capacity setting and its mechanics/API/UI/ADR implementation. PR #307 supplies the independent guest-count and typed-roster creation contract; consume it without editing its owned behavior. No capacity-study arms, calibration claims, or study execution are included. Obtain fresh independent exact-plan review before source changes. Study execution remains governed by the [parent roster-first study JIT](06e-roster-first-capacity-study-jit.md) and requires its own reviewed goal and authorization.
+Status: ACTIVE implementation JIT refreshed against exact `main@a7a0e28d38eb55f890fa03747f3cff415e9f79ed` after PR #307 merged. The active Session 1 goal authorizes only this bounded Run-owned Reception service-capacity setting and its mechanics/API/UI/ADR implementation. PR #307 supplies the independent guest-count and typed-roster creation contract; consume it without editing its owned behavior. No capacity-study arms, calibration claims, or study execution are included. Obtain fresh independent exact-plan review before source changes. Any later capacity study needs its own reviewed goal and execution JIT; ordinary owner-isolated tests and scoped local/provider work are BAU and do not need manager authorization solely for that reason.
 
 This is the narrow Receptionist-capacity prerequisite for the [Stage 6 capacity-study implementation plan](06e-capacity-study-prerequisites-implementation-jit.md), which covers the initial Cook pilot. Keep that parent plan and the study design; do not duplicate their guest-count, typed-roster, profiler, or whole-study scope here. The separate [guest-count and typed-roster contract](06e-capacity-study-prerequisites-implementation-jit.md) is merged in PR #307 at this base. Consume its actual interface without editing its owned behavior, files, or worktree.
 
@@ -75,7 +75,11 @@ No guest-count, typed-roster, supervisor-graph, population-limit, provider polic
 1. Refresh current `main`, this source audit, the parent Cook prerequisite, roster-first study plan, Stage 6 roadmap/feature map, ADR index and relevant ADRs. PR #307 is merged at this base; consume its actual guest-count/typed-roster API and persistence contract without editing its owned scope.
 2. Obtain independent exact-plan review before implementation. Resolve actionable findings and repeat review on the final exact plan/base.
 3. Implement only the bounded setting/plumbing/contract/UI/mechanics behavior and ADR-0037 reconciliation above. Follow repository local/CI validation and exact-head review requirements; no study execution or provider/model call.
-4. After implementation merges, refresh the parent roster-first study JIT against current main. A separate reviewed execution JIT, goal and manager clearance are required before any capacity study.
+4. After implementation merges, refresh the parent roster-first study JIT against current main. Any study execution belongs to a separate goal and reviewed execution JIT, with the normal finite-workload, ownership and cleanup controls. Routine scoped work does not gain an extra manager-approval gate solely because it uses local simulation or a provider.
+
+## Local validation and resource boundary
+
+Use the exact implementation worktree's ordinary owner-isolated helper for Django tests. The manager confirmed that helpers have distinct projects and ports; there is no need to wait for another session's helper. Record and verify the exact helper identity before use, keep one runner per helper, and coordinate only if actual machine pressure or a resource identity collision appears. Clean the exact helper through the named worktree lifecycle and verify its resources are absent. No live study Run or provider call is part of this implementation goal.
 
 ## References
 
