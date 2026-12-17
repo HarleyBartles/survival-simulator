@@ -81,11 +81,11 @@ Interfaces:
 
 Steps:
 
-- [ ] Add snapshot tests using temporary coordination files and a pinned synthetic roadmap. Assert stage counts and completed grouping, cross-stage status, owner-card mismatch and unrostered warnings, session ordering/focus/freshness, 7-cell and legacy 6-cell manager queues, completed queue rows, and all open-question cells.
-- [ ] Add malformed and missing-source cases. Assert invalid rows are excluded and warnings remain visible while raw rows, private card-body markers, local paths, resource-ledger markers and secret markers do not appear anywhere in the snapshot serialization.
-- [ ] Preserve the existing canonical_roadmap test proving the fetched origin/main revision wins over a dirty checkout. Add a test proving API snapshot selection remains on fetched origin/main even when the checkout-preview environment variable is set.
-- [ ] Run python -m unittest tools.test_roadmap_dashboard. Expected: all existing parser tests and new snapshot tests pass.
-- [ ] Refactor the old renderer to consume the same snapshot and confirm its section text and status counts match the existing output for the same synthetic fixture. This is the parity bridge, not permission to expose old source-detail fields through JSON.
+- [x] Add snapshot tests using temporary coordination files and a pinned synthetic roadmap. Assert stage counts and completed grouping, cross-stage status, owner-card mismatch and unrostered warnings, session ordering/focus/freshness, 7-cell and legacy 6-cell manager queues, completed queue rows, and all open-question cells.
+- [x] Add malformed and missing-source cases. Assert invalid rows are excluded and warnings remain visible while raw rows, private card-body markers, local paths, resource-ledger markers and secret markers do not appear anywhere in the snapshot serialization.
+- [x] Preserve the existing canonical_roadmap test proving the fetched origin/main revision wins over a dirty checkout. Add a test proving API snapshot selection remains on fetched origin/main even when the checkout-preview environment variable is set.
+- [x] Run python -m unittest tools.test_roadmap_dashboard. Expected: all existing parser tests and new snapshot tests pass.
+- [x] Refactor the old renderer to consume the same snapshot and confirm its section text and status counts match the existing output for the same synthetic fixture. This is the parity bridge, not permission to expose old source-detail fields through JSON.
 
 ### Task 2: Add the guarded read-only Django endpoint
 

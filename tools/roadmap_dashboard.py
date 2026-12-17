@@ -280,9 +280,12 @@ def manager_queue_card(rows, source, errors):
     )
 
 
-def canonical_roadmap():
+def canonical_roadmap(source=None):
     """Read fetched main, or the working tree when explicitly previewing a change."""
-    if os.environ.get("SURVIVAL_DASHBOARD_ROADMAP_SOURCE", "main").lower() == "checkout":
+    preview = source == "checkout" or (
+        source is None and os.environ.get("SURVIVAL_DASHBOARD_ROADMAP_SOURCE", "main").lower() == "checkout"
+    )
+    if preview:
         try:
             revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT,
                                       check=True, capture_output=True, text=True).stdout.strip()
@@ -403,7 +406,349 @@ def progress_bar(done, total, label):
             f'<span style="width:{value}%"></span></div>')
 
 
-def render_dashboard(view="stages"):
+LOCAL_PATH_PATTERNS = (
+    re.compile(r"(?:\b[A-Za-z]:[\\/]|\\\\[^\\\s]+\\[^\\\s]+)[^\s|<>]*"),
+    re.compile(r"(?<![:/\w])/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+"),
+    re.compile(r"(?<![\w])~[\\/][^\s|<>]*"),
+    re.compile(r"(?<![\w])(?:\.\.?[\\/])+(?:[^\s|<>]+)"),
+)
+SENSITIVE_ASSIGNMENT = re.compile(
+    r"(?i)\b([A-Za-z0-9_-]*(?:api[_ -]?key|token|secret|password|credential)[A-Za-z0-9_-]*)\s*[:=]\s*[^\s,;|]+"
+)
+
+
+def _safe_display_text(value):
+    """Keep shared-register display text while preventing path disclosure."""
+    text = str(value or "").replace("\x00", "")
+    for pattern in LOCAL_PATH_PATTERNS:
+        text = pattern.sub("[local path omitted]", text)
+    return SENSITIVE_ASSIGNMENT.sub(r"\1=[redacted]", text)
+
+
+def _modified_at(path):
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime).astimezone().isoformat(timespec="seconds")
+    except OSError:
+        return None
+
+
+def _warning(code, message, line=None):
+    result = {"code": code, "message": message}
+    if isinstance(line, int):
+        result["line"] = line
+    return result
+
+
+def _safe_work_slice_warnings(errors):
+    warnings = []
+    for error in errors:
+        reason = str(error.get("reason", "")).casefold()
+        line = error.get("line")
+        if "missing `## work slice register`" in reason:
+            code, message = "missing_register_section", "Work-slice register section is missing."
+        elif "duplicate slice ids" in reason:
+            code, message = "duplicate_slice_ids", "Rows with duplicate slice IDs were excluded."
+        elif "expected" in reason and "cells" in reason:
+            code, message = "invalid_row", "A malformed work-slice row was excluded."
+        elif "missing required fields" in reason:
+            code, message = "invalid_row", "A work-slice row missing required fields was excluded."
+        else:
+            code, message = "invalid_row", "An invalid work-slice row was excluded."
+        warnings.append(_warning(code, message, line if isinstance(line, int) else None))
+    return warnings
+
+
+def _safe_queue_warnings(errors):
+    warnings = []
+    for error in errors:
+        match = re.match(r"line (\d+):", str(error))
+        line = int(match.group(1)) if match else None
+        if "section or table header is missing" in str(error):
+            code, message = "invalid_queue", "Manager queue section or table header is missing."
+        else:
+            code, message = "invalid_queue", "An invalid manager-queue row was excluded."
+        warnings.append(_warning(code, message, line))
+    return warnings
+
+
+def _design_question_snapshot(directory):
+    path = directory / "design-questions.md"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return None, [_warning("source_unavailable", "Open design-question source is unavailable.")]
+    rows = []
+    warnings = []
+    in_open_section = False
+    for line_number, line in enumerate(lines, start=1):
+        if line.startswith("## "):
+            if in_open_section:
+                break
+            in_open_section = line.strip().lower() == "## open questions"
+            continue
+        if not in_open_section or not line.strip().startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        lowered = [cell.lower() for cell in cells]
+        if lowered == ["details", "question", "consequence", "recommendation"]:
+            continue
+        if all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
+            continue
+        if len(cells) != 4:
+            warnings.append(_warning("invalid_row", "A malformed design-question row was excluded.", line_number))
+            continue
+        rows.append(dict(zip(("details", "question", "consequence", "recommendation"),
+                             (_safe_display_text(cell) for cell in cells))))
+    if not in_open_section:
+        return None, [_warning("missing_question_section", "Open design-question section is missing.")]
+    return rows, warnings
+
+
+def _session_roster(directory):
+    roster = directory / "current-sessions.txt"
+    if not (directory / "sessions").is_dir():
+        return None
+    try:
+        lines = roster.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return None
+    entries = []
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        cells = [cell.strip() for cell in line.split("|", 1)]
+        if len(cells) == 2 and cells[0] and cells[1]:
+            entries.append({"session": cells[0], "owner_card": cells[1]})
+        else:
+            entries.append({"session": cells[0] or "Session ID unavailable", "owner_card": ""})
+    return entries
+
+
+def _slice_display_status(item):
+    lifecycle = item["slice status"]
+    goal = item["goal status"]
+    if lifecycle == "merged":
+        return "done"
+    if lifecycle == "blocked" or goal == "blocked":
+        return "blocked"
+    if lifecycle == "active" and goal == "active":
+        return "active"
+    return "pending"
+
+
+def _snapshot_slice(item):
+    return {
+        "slice_id": _safe_display_text(item["slice id"]),
+        "stage": _safe_display_text(item["stage"]),
+        "sub_slice": _safe_display_text(item["sub-slice"]),
+        "lifecycle_status": item["slice status"],
+        "goal_status": item["goal status"],
+        "status": _slice_display_status(item),
+        "current_goal": _safe_display_text(item["current goal"]),
+        "assigned_session": _safe_display_text(item["assigned session"]),
+        "evidence": _safe_display_text(item["evidence"]),
+        "blocker": _safe_display_text(item["blocker / clears when"]),
+        "verified_at": _safe_display_text(item["verified at (utc)"]),
+    }
+
+
+def build_dashboard_snapshot(coordination_root=None):
+    """Compose a path-free, allowlisted dashboard view from current sources."""
+    directory = Path(COORDINATION if coordination_root is None else coordination_root)
+    generated = datetime.now().astimezone().isoformat(timespec="seconds")
+    roadmap_text, roadmap_source = canonical_roadmap(source="main")
+    roadmap_revision_match = re.search(r"\b[0-9a-f]{40}\b", roadmap_source or "")
+    roadmap_rows = roadmap_records(roadmap_text or "")
+    roadmap_available = roadmap_text is not None and bool(roadmap_rows)
+    roadmap_warnings = []
+    if not roadmap_available:
+        roadmap_warnings.append(_warning("roadmap_unavailable", "Fetched roadmap source is unavailable or has no valid stages."))
+
+    register_text, _register_source = current_work_slice_register(directory)
+    valid_stage_ids = {row["stage_id"] for row in roadmap_rows}
+    if register_text is None:
+        slices = []
+        slice_warnings = [_warning("source_unavailable", "Work-slice register is unavailable.")]
+        register_available = False
+    else:
+        slices, errors = work_slice_records(register_text, valid_stage_ids)
+        slice_warnings = _safe_work_slice_warnings(errors)
+        register_available = not any(
+            error.get("line") == "source" and "missing `## work slice register`" in error.get("reason", "")
+            for error in errors
+        )
+    snapshots = [_snapshot_slice(item) for item in slices]
+    stage_slices = [item for item in snapshots if item["stage"].casefold() != "cross-stage"]
+    cross_slices = [item for item in snapshots if item["stage"].casefold() == "cross-stage"]
+
+    status_names = ("active", "pending", "blocked", "done")
+    for row in roadmap_rows:
+        row_slices = [item for item in snapshots if item["stage"] == row["stage_id"]]
+        row["slices"] = row_slices
+        row["slice_counts"] = ({status: sum(item["status"] == status for item in row_slices)
+                                for status in status_names} if register_available else None)
+        row["stage_status"] = {"complete": "done", "active": "active", "paused": "blocked"}.get(
+            row["status"], "blocked" if register_available and row["slice_counts"]["blocked"] else "pending")
+        row["stage"] = _safe_display_text(row["stage"])
+        row["scope"] = _safe_display_text(row["scope"])
+        row["evidence"] = _safe_display_text(row["evidence"])
+    stage_status_counts = {status: sum(row["stage_status"] == status for row in roadmap_rows)
+                           for status in ("active", "pending", "blocked", "done")}
+
+    work_status_counts = ({status: sum(item["status"] == status for item in snapshots)
+                           for status in status_names} if register_available else None)
+    work_slice_snapshot = {
+        "available": register_available,
+        "status_counts": work_status_counts,
+        "stage_status_counts": {
+            row["stage_id"]: {status: row["slice_counts"][status] for status in status_names}
+            for row in roadmap_rows
+        } if register_available else None,
+        "items": stage_slices,
+        "cross_stage_items": cross_slices,
+        "warnings": slice_warnings,
+        "freshness": _modified_at(directory / "work-slices.md"),
+    }
+
+    roster = _session_roster(directory)
+    card_entries = session_cards(directory) if roster is not None else None
+    if roster is None:
+        session_snapshot = {
+            "available": False, "summary": "Session status unknown", "status_counts": {},
+            "items": [], "warnings": [_warning("source_unavailable", "Session roster or cards directory is unavailable.")],
+            "freshness": None,
+        }
+    else:
+        cards_by_session = {card["session"]: card for card in (card_entries or [])}
+        session_items = []
+        session_warnings = []
+        for entry in roster:
+            session_name = _safe_display_text(entry["session"])
+            card = cards_by_session.get(entry["session"])
+            current_card = Path(card["path"]).name.casefold() if card else ""
+            declared_card = Path(entry["owner_card"].replace("\\", "/")).name.casefold()
+            assigned = [item for item in slices
+                        if item["assigned session"] == entry["session"]
+                        and item["goal status"] in {"active", "blocked", "assigned", "idle"}
+                        and entry["session"] != "Session Manager"]
+            matched = []
+            mismatched = []
+            for item in assigned:
+                if declared_card and declared_card == current_card and item["owner card"].replace("\\", "/").split("/")[-1].casefold() == current_card:
+                    matched.append(item)
+                else:
+                    mismatched.append(item)
+            if not card:
+                session_warnings.append(_warning("owner_card_missing", "A rostered owner card is missing."))
+            if mismatched:
+                session_warnings.append(_warning("owner_card_mismatch", "A work-slice owner card does not match the current roster card."))
+            if card and not declared_card:
+                session_warnings.append(_warning("owner_card_unrecorded", "A roster entry has no owner-card filename."))
+            status_rows = sorted(matched, key=lambda item: item["verified at (utc)"], reverse=True)
+            if mismatched:
+                state, focus, verified = "needs_check", "Work assignment needs manager verification.", None
+            elif status_rows:
+                latest = status_rows[0]
+                tied = [item for item in status_rows if item["verified at (utc)"] == latest["verified at (utc)"]]
+                if len({item["goal status"] for item in tied}) > 1:
+                    state, focus, verified = "needs_check", "Work assignment needs manager verification.", latest["verified at (utc)"] or None
+                else:
+                    state = latest["goal status"]
+                    focus = ("No active assignment" if state == "idle" else
+                             ("Cross-stage: " if latest["stage"].casefold() == "cross-stage" else f"Stage {latest['stage']}: ")
+                             + (latest["sub-slice"] or latest["current goal"] or "Assigned work"))
+                    verified = latest["verified at (utc)"] or None
+            else:
+                state, focus, verified = "unknown", "No current assignment recorded", None
+            session_items.append({"session": session_name, "status": state,
+                                  "focus": _safe_display_text(focus), "verified_at": verified})
+        unrostered = [item for item in slices if item["assigned session"]
+                      and item["assigned session"] not in {entry["session"] for entry in roster}
+                      and item["goal status"] in {"active", "blocked", "assigned", "idle"}
+                      and item["assigned session"] != "Session Manager"]
+        unassigned = [item for item in slices if not item["assigned session"]
+                      and item["goal status"] in {"active", "blocked", "assigned", "idle"}]
+        if unrostered:
+            session_warnings.append(_warning("unrostered_assignment", "Work is assigned to a session absent from the current roster."))
+        if unassigned:
+            session_warnings.append(_warning("unassigned_work", "Current work has no assigned session."))
+        session_warnings.extend(slice_warnings)
+        session_status_counts = {status: sum(item["status"] == status for item in session_items)
+                                 for status in ("active", "blocked", "assigned", "idle", "needs_check", "unknown")}
+        count_parts = [f"{len(session_items)} sessions"]
+        for state, label in (("active", "working"), ("assigned", "assigned"), ("blocked", "blocked"),
+                             ("idle", "idle"), ("needs_check", "need status"), ("unknown", "need status")):
+            if session_status_counts[state]:
+                count_parts.append(f"{session_status_counts[state]} {label}")
+        verified_values = [item["verified_at"] for item in session_items if item["verified_at"]]
+        session_snapshot = {
+            "available": True,
+            "summary": " · ".join(count_parts),
+            "status_counts": session_status_counts,
+            "items": session_items,
+            "warnings": session_warnings,
+            "freshness": max(verified_values, default=None),
+        }
+
+    queue_rows, _queue_source, queue_errors = manager_queue(directory)
+    queue_warnings = _safe_queue_warnings(queue_errors)
+    queue_available = queue_rows is not None and not queue_errors
+    queue_rows = queue_rows if queue_available else []
+    queue_snapshot = {
+        "available": queue_available,
+        "status_counts": {status: sum(row["status"] == status for row in queue_rows)
+                          for status in ("active", "queued", "blocked", "done")},
+        "items": [{
+            "status": row["status"], "work_item": _safe_display_text(row["work item"]),
+            "why_it_matters": _safe_display_text(row["why it matters"]),
+            "next_action": _safe_display_text(row["next action"]),
+            "clears_when": _safe_display_text(row["clears when"]),
+        } for row in queue_rows if row["status"] != "done"],
+        "completed": [{"work_item": _safe_display_text(row["work item"]),
+                       "verified_at": _safe_display_text(row["verified at (utc)"])}
+                      for row in queue_rows if row["status"] == "done"],
+        "warnings": queue_warnings if queue_rows is not None else [
+            _warning("source_unavailable", "Manager queue source is unavailable.")],
+        "freshness": _modified_at(directory / "manager-queue.md") if queue_available else None,
+    }
+    if not queue_available and not queue_snapshot["warnings"]:
+        queue_snapshot["warnings"] = [_warning("invalid_queue", "Manager queue needs verification.")]
+
+    question_rows, question_warnings = _design_question_snapshot(directory)
+    question_snapshot = {
+        "available": question_rows is not None,
+        "items": question_rows or [],
+        "warnings": question_warnings,
+        "freshness": _modified_at(directory / "design-questions.md") if question_rows is not None else None,
+    }
+
+    return {
+        "generated_at": generated,
+        "roadmap": {
+            "available": roadmap_available,
+            "revision": roadmap_revision_match.group() if roadmap_revision_match else None,
+            "source": "Fetched origin/main" if roadmap_revision_match else "Fetched origin/main unavailable",
+            "stages": roadmap_rows,
+            "status_counts": stage_status_counts,
+            "cross_stage_slices": cross_slices,
+            "warnings": roadmap_warnings,
+        },
+        "work_slices": work_slice_snapshot,
+        "sessions": session_snapshot,
+        "manager_queue": queue_snapshot,
+        "design_questions": question_snapshot,
+        "sources": {
+            "roadmap_revision": roadmap_revision_match.group() if roadmap_revision_match else None,
+            "generated_at": generated,
+            "work_slices_modified_at": _modified_at(directory / "work-slices.md"),
+            "sessions_roster_modified_at": _modified_at(directory / "current-sessions.txt"),
+            "manager_queue_modified_at": _modified_at(directory / "manager-queue.md"),
+            "design_questions_modified_at": _modified_at(directory / "design-questions.md"),
+        },
+    }
+
+
+def _render_dashboard_legacy(view="stages"):
     if view not in {"stages", "sessions"}:
         view = "stages"
     roadmap_text, roadmap_source = canonical_roadmap()
@@ -845,6 +1190,112 @@ def render_dashboard(view="stages"):
 </main>
 </body>
 </html>'''
+
+
+def render_dashboard(view="stages"):
+    """Render the transitional HTML view from the same allowlisted snapshot as React."""
+    view = view if view in {"stages", "sessions"} else "stages"
+    snapshot = build_dashboard_snapshot()
+    roadmap = snapshot["roadmap"]
+    stage_cards = []
+    for stage in roadmap["stages"]:
+        counts = stage["slice_counts"]
+        summary = " · ".join(f"{counts[name]} {name}" for name in ("active", "pending", "blocked", "done")
+                             if counts[name]) or "No sub-slices recorded"
+        rows = []
+        for item in stage["slices"]:
+            rows.append(
+                f'<li class="slice-row {escape(item["status"])}"><span>{escape(item["sub_slice"])}</span>'
+                f'<span class="badge {escape(item["status"])}">{escape(item["status"])}</span>'
+                f'<details><summary>Details</summary><p><strong>Slice:</strong> {escape(item["slice_id"])}</p>'
+                f'<p><strong>Goal:</strong> {escape(item["current_goal"] or "No current goal recorded")}</p>'
+                f'<p><strong>Evidence:</strong> {escape(item["evidence"] or "No acceptance evidence recorded.")}</p>'
+                f'<p><strong>Owner:</strong> {escape(item["assigned_session"] or "Unassigned")}</p>'
+                f'<small>Last verified: {escape(item["verified_at"] or "not recorded")}</small></details></li>'
+            )
+        done_rows = [row for row, item in zip(rows, stage["slices"]) if item["status"] == "done"]
+        active_rows = [row for row, item in zip(rows, stage["slices"]) if item["status"] != "done"]
+        scope = (f'<details><summary>Stage scope</summary><p>{escape(stage["scope"])}</p>'
+                 f'<p>{escape(stage["evidence"])}</p></details>')
+        card = (f'<article class="stage-card"><h3>Stage {escape(stage["stage_id"])}: '
+                f'{escape(re.sub(r"^\d+\.\s*", "", stage["stage"]))}</h3>'
+                f'<p>{escape(summary)}</p><ul>{"".join(active_rows)}</ul>')
+        if done_rows:
+            card += f'<details><summary>Completed sub-slices ({len(done_rows)})</summary><ul>{"".join(done_rows)}</ul></details>'
+        stage_cards.append(card + scope + "</article>")
+
+    session = snapshot["sessions"]
+    session_cards_html = "".join(
+        f'<article class="session-card"><h3>{escape(item["session"])}</h3>'
+        f'<p class="badge">{escape(item["status"].replace("_", " "))}</p>'
+        f'<p>{escape(item["focus"])}</p><small>Last verified: {escape(item["verified_at"] or "not recorded")}</small></article>'
+        for item in session["items"]
+    )
+    if not session["available"]:
+        session_cards_html = '<p class="unknown">Session roster unavailable. Current assignments are unknown.</p>'
+    elif not session["items"]:
+        session_cards_html = '<p class="unknown">No sessions are listed.</p>'
+    warnings = roadmap["warnings"] + snapshot["work_slices"]["warnings"] + session["warnings"]
+    warnings += snapshot["manager_queue"]["warnings"] + snapshot["design_questions"]["warnings"]
+    warning_html = "".join(f'<li>{escape(item["message"])}' +
+                           (f' (line {item["line"]})' if "line" in item else "") + "</li>"
+                           for item in warnings)
+    manager = snapshot["manager_queue"]
+    manager_html = ""
+    if not manager["available"]:
+        manager_html = '<p class="unknown">Manager queue needs attention.</p>'
+    else:
+        manager_html = "".join(
+            f'<article class="session-card"><h3>{escape(item["work_item"])}</h3>'
+            f'<p>{escape(item["why_it_matters"])}</p><p><strong>Next:</strong> {escape(item["next_action"])}</p>'
+            f'<p><strong>Clears when:</strong> {escape(item["clears_when"])}</p></article>'
+            for item in manager["items"]
+        )
+        if manager["completed"]:
+            manager_html += '<details><summary>Completed manager work (' + str(len(manager["completed"])) + ")</summary><ul>"
+            manager_html += "".join(f'<li>{escape(item["work_item"])} {escape(item["verified_at"])}</li>'
+                                     for item in manager["completed"])
+            manager_html += "</ul></details>"
+        if not manager["items"] and not manager["completed"]:
+            manager_html += "<p>No queued manager work</p>"
+    questions = snapshot["design_questions"]
+    question_html = "".join("<tr>" + "".join(
+        f'<td>{escape(item[key])}</td>' for key in ("details", "question", "consequence", "recommendation")
+    ) + "</tr>" for item in questions["items"])
+    question_table = (
+        "<p>Design question queue unavailable. Check the shared coordination directory.</p>"
+        if not questions["available"] else
+        ("<table><tbody>" + question_html + "</tbody></table>" if question_html else "<p>No unanswered design questions.</p>")
+    )
+    cross = snapshot["work_slices"]["cross_stage_items"]
+    cross_html = "".join(f'<li>{escape(item["sub_slice"])} - {escape(item["status"])}</li>' for item in cross)
+    source_revision = roadmap["revision"] or "unknown"
+    source_freshness = {
+        "Work-slice register": snapshot["sources"]["work_slices_modified_at"],
+        "Session assignments": session["freshness"],
+        "Manager queue": manager["freshness"],
+        "Open design questions": questions["freshness"],
+    }
+    freshness_html = "".join(
+        f'<li>{escape(label)}: {escape(value or "not available")}</li>'
+        for label, value in source_freshness.items()
+    )
+    return f'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="30"><title>Survival Simulator manager dashboard</title>
+<style>body{{font:15px/1.5 system-ui,sans-serif;background:#f4f7f8;color:#18242d;margin:24px auto;max-width:1200px;padding:0 16px}}.nav,.summary{{display:flex;gap:12px;flex-wrap:wrap;margin:14px 0}}.stage-grid,.session-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}}.stage-card,.session-card,.panel{{background:white;border:1px solid #dce3e8;border-radius:12px;padding:16px;margin:12px 0}}.slice-row{{display:grid;grid-template-columns:1fr auto auto;gap:10px;padding:8px;border-top:1px solid #eee}}.badge{{background:#eaf2f7;border-radius:8px;padding:2px 7px}}.unknown{{border:1px dashed #888;padding:10px}}.warning{{background:#fff4e5;padding:10px}}table{{width:100%;border-collapse:collapse}}td{{padding:7px;border-top:1px solid #ddd}}details{{margin:8px 0}}@media(max-width:600px){{.slice-row{{grid-template-columns:1fr auto}}.slice-row details{{grid-column:1/-1}}}}</style></head>
+<body><main><h1>Manager dashboard</h1><nav class="nav" aria-label="Dashboard views">
+<a href="/?view=stages" aria-current="{'page' if view == 'stages' else 'false'}">Stages</a>
+<a href="/?view=sessions" aria-current="{'page' if view == 'sessions' else 'false'}">Sessions</a></nav>
+<p>Fetched roadmap revision: {escape(source_revision)}. Generated {escape(snapshot["generated_at"])}.</p>
+<section class="panel"><h2>Stages</h2><p>{escape(str(roadmap["status_counts"]))}</p><div class="stage-grid">{"".join(stage_cards)}</div>
+<details class="cross-stage"><summary>Shared operational work ({len(cross)})</summary><ul>{cross_html}</ul></details></section>
+<section class="panel"><h2>Sessions</h2><p>{escape(session["summary"])}</p><div class="session-grid">{session_cards_html}</div>
+<h3>Session Manager queue</h3><div class="session-grid">{manager_html}</div></section>
+<section class="panel"><h2>Open design questions</h2>{question_table}</section>
+<section class="panel warning" role="status"><h2>Source warnings</h2>{'<ul>' + warning_html + '</ul>' if warning_html else '<p>All sources parsed without warnings.</p>'}</section>
+<details class="panel"><summary>Source freshness</summary><ul>{freshness_html}</ul></details>
+<footer>Read-only snapshot. Dashboard polling refreshes every 30 seconds.</footer></main></body></html>'''
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
