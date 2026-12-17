@@ -19,7 +19,7 @@ The decomposition plan identifies `HotelMap` as a local presentation boundary an
 
 The component does not fetch data, mutate run state, own routing, advance playback, issue provider work, or write simulation state. `App` retains selected-person identity, run/session state and the sole playback timer. `SimulationPage` continues to own map panel composition and passes the same inputs. The existing `SimulationPageFrame` styled-components wrapper remains in place, so existing descendant class selectors continue to apply without changing `SimulationPage.styles.ts` or adding CSS.
 
-The current `appShell.test.tsx` covers the persistent simulation shell, playback loop and route navigation, but no frontend RTL test covers hotel-map marker interaction. Add focused behavior coverage for the accessible current-person marker: the rendered SVG identifies its floor, the marker label exposes person/role/activity, and both mouse click and Enter-key activation call the typed selection callback with the original person ID. These are separate handlers and both must be asserted. This is a real user-facing contract gap, not a file/import test. Establish the test against the current component before moving it; demonstrate sensitivity by temporarily breaking each handler independently and confirming the focused test fails for each mutation before restoring the code.
+The current `appShell.test.tsx` covers the persistent simulation shell, playback loop and route navigation, but no frontend RTL test covers hotel-map marker interaction. Add focused behavior coverage for the accessible current-person marker: the rendered SVG identifies its floor, the marker label exposes person/role/activity, and mouse click plus Enter- and Space-key activation call the typed selection callback with the original person ID. For the custom `role="button"` SVG marker, Space keydown prevents its default page-scroll behavior and Space keyup activates the marker once. Keep the existing Enter behavior. Assert the callback and default prevention through the rendered marker, not source shape. Establish the test against the current component before changing its handlers; demonstrate sensitivity by temporarily removing the Space handling and confirming the focused test fails for the missing activation/default prevention before restoring the code.
 
 ## Exact changes
 
@@ -33,9 +33,9 @@ The current `appShell.test.tsx` covers the persistent simulation shell, playback
 ## Acceptance and stop conditions
 
 - `HotelMap` has an explicit typed prop boundary and remains under the simulation feature.
-- Dimensioned SVG floor, occupants, route/stair annotations, zoom controls, selected marker size, mouse activation and Enter activation retain their current behavior.
+- Dimensioned SVG floor, occupants, route/stair annotations, zoom controls, selected marker size, mouse activation, Enter activation, and accessible Space activation retain their intended behavior.
 - A non-dimensioned run still renders the current status message.
-- The focused RTL test passes before and after extraction and fails when either the mouse-click or Enter-key handler is independently broken.
+- The focused RTL test passes after extraction and fails when mouse click, Enter, or Space activation is independently broken; Space keydown also cancels default scrolling.
 - Existing app-shell route/playback test passes unchanged; no second playback timer/controller is introduced.
 - No API request, endpoint/schema, scenario, persistence, simulation behavior, stylesheet, or App ownership changes appear in the diff.
 - Run focused map plus app-shell tests, then full `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`, and `git diff --check`.

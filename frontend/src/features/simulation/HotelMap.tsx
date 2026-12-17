@@ -153,7 +153,13 @@ export default function HotelMap({ run, floor, onSelectPerson, selectedId }: Hot
             return <g key={person.id} className="person-marker" role="button" tabIndex={0}
               aria-label={`${person.name}, ${person.role === 'staff' ? person.staff_profile?.title || 'Staff' : 'Guest'}, ${person.activity?.stage || person.intention_label || 'available'}`}
               onClick={() => onSelectPerson(person.id)}
-              onKeyDown={(event) => event.key === 'Enter' && onSelectPerson(person.id)}>
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') onSelectPerson(person.id)
+                if (event.key === ' ' || event.code === 'Space') event.preventDefault()
+              }}
+              onKeyUp={(event) => {
+                if (event.key === ' ' || event.code === 'Space') onSelectPerson(person.id)
+              }}>
               <title>{person.name} · {person.role === 'staff' ? person.staff_profile?.title : 'Guest'} · At {person.location_name}
                 {person.activity?.stage === 'travel' ? ` · Going to ${person.activity.target}` : ''}
                 {person.intention_label ? ` · ${person.intention_label}` : ' · No current intention'}</title>

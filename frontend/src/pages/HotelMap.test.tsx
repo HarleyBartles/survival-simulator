@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from 'vitest'
 import HotelMap from '../features/simulation/HotelMap'
@@ -49,7 +49,7 @@ const run: SimulationRun = {
   decision_input_signals: [],
 }
 
-test('hotel map marker selects its person by mouse and Enter', async () => {
+test('hotel map marker selects its person by mouse, Enter, and Space', async () => {
   class ResizeObserverMock {
     observe = vi.fn()
     disconnect = vi.fn()
@@ -67,7 +67,14 @@ test('hotel map marker selects its person by mouse and Enter', async () => {
     marker.focus()
     await user.keyboard('{Enter}')
     expect(selectPerson).toHaveBeenNthCalledWith(2, 7)
+
+    marker.focus()
+    const spaceKeydownWasNotCancelled = fireEvent.keyDown(marker, { key: ' ', code: 'Space' })
     expect(selectPerson).toHaveBeenCalledTimes(2)
+    fireEvent.keyUp(marker, { key: ' ', code: 'Space' })
+    expect(selectPerson).toHaveBeenNthCalledWith(3, 7)
+    expect(spaceKeydownWasNotCancelled).toBe(false)
+    expect(selectPerson).toHaveBeenCalledTimes(3)
   } finally {
     view.unmount()
     vi.unstubAllGlobals()
