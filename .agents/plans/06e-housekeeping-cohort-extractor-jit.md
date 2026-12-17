@@ -22,6 +22,7 @@
 - Output aggregate counts/distributions only. Exclude person names/codes, room codes/IDs, task codes/IDs, event actors, raw payloads, decision/provider packet data, and any person-level rows. Run ID and explicit measured simulation bounds are allowed for traceability.
 - Do not infer eligible-room history from a final `Person.location`, task count, profiler event totals, or an uncovered history interval. If required history/coverage or event/task joins are missing or contradictory, report the affected aggregate as unavailable with a stable reason and nonzero command exit; never invent a denominator.
 - Treat a cohort as observed only when its persisted generation-due event establishes it; a valid cohort may have zero eligible rooms and zero tasks. Do not synthesize a cohort from wall-clock expectation, horizon, or an exclusive observation cap.
+- Define `completion_fraction` only for a reconciled positive denominator. For a valid zero-obligation cohort, emit JSON `null` with `completion_fraction_reason: "no_obligations"`; for an unreconciled/unavailable cohort, emit JSON `null` with `completion_fraction_reason: "integrity_unavailable"` and a specific stable cohort-level unavailable reason. Never encode 0/0 as zero, one, NaN, or an omitted field.
 - Keep each generation cohort separate by exact `available_at`; do not merge first-generation outcomes with the second generation's replacement obligations.
 - Do not add meal or reception aggregates in this slice. Report them as `not_included` with follow-up dependencies. Mark truthful on-duty idle `unavailable` until complete worker-state intervals exist.
 - Preserve the parent JIT's 48-hour Housekeeper window and its first/second 06:00 boundary interpretation. This extractor alone does not authorize a study arm or clear any parent gate.
@@ -32,7 +33,7 @@
 - Same-time arrivals and cleaning completions can change eligibility at 06:00; the test covers ordered `(simulation_time, sequence)` and requires complete same-tick history coverage before producing a denominator.
 - An exact observation cap at 06:00 may leave generation due but unprocessed; the test proves the command emits no cohort for a missing generation event.
 - A missed-clean link can point to the wrong room, Run, or generation; tests require both task IDs to resolve to same-run cleaning tasks for the same room and exact replacement boundary.
-- A completion row can disagree with its event time or terminal status; tests require `COMPLETE`, non-null `completed_at`, and a matching same-run `staff_task_completed` event before it counts as completed.
+- A completion row can disagree with its event time or terminal status, and a valid cohort may have zero obligations; tests require matching completion evidence and distinguish valid `null/no_obligations` from invalid `null/integrity_unavailable` without producing NaN or inventing a ratio.
 
 ---
 
@@ -58,7 +59,7 @@ The parent study's Housekeeper horizon starts at 18:00, crosses generation bound
 **Interfaces:**
 - Consumes: one required positional `run_id` parsed as an integer primary key.
 - Produces: one stdout JSON object with `schema_version`, `run_id`, `status`, `unavailable_reasons`, `observed_cohorts`, and `excluded_measures`. `status` is `complete` only when every observed cohort passes reconstruction and reconciliation; otherwise it is `unavailable` and command exit is nonzero.
-- Each cohort object contains only `generation_at`, `eligible_room_count`, `generated_task_count`, `overdue_count`, `task_status_counts`, `completed_count`, `completion_fraction`, `completion_latency_seconds` summary (`count`, `median`, `p95`), `replacement_link_count`, and integrity status. No identifier arrays or raw event values are emitted.
+- Each cohort object contains only `generation_at`, `eligible_room_count`, `generated_task_count`, `overdue_count`, `task_status_counts`, `completed_count`, `completion_fraction`, `completion_fraction_reason`, `completion_latency_seconds` summary (`count`, `median`, `p95`), `replacement_link_count`, `integrity`, and `integrity_reason`. `completion_fraction` is numeric only for a valid positive denominator; it is `null` with `no_obligations` for a valid empty cohort, or `null` with `integrity_unavailable` plus a specific `integrity_reason` if evidence cannot be reconciled. `integrity_reason` is null for valid cohorts and a stable code (for example `history_coverage_incomplete`, `task_generation_mismatch`, or `completion_evidence_mismatch`) when unavailable. No identifier arrays or raw event values are emitted.
 
 Example of the public output shape (the command includes only aggregate values and the selected Run ID):
 
@@ -77,9 +78,25 @@ Example of the public output shape (the command includes only aggregate values a
       "task_status_counts": {"AVAILABLE": 6, "COMPLETE": 2},
       "completed_count": 2,
       "completion_fraction": 0.25,
+      "completion_fraction_reason": null,
       "completion_latency_seconds": {"count": 2, "median": 1800, "p95": 2400},
       "replacement_link_count": 0,
-      "integrity": "valid"
+      "integrity": "valid",
+      "integrity_reason": null
+    },
+    {
+      "generation_at": 194400,
+      "eligible_room_count": 0,
+      "generated_task_count": 0,
+      "overdue_count": 0,
+      "task_status_counts": {},
+      "completed_count": 0,
+      "completion_fraction": null,
+      "completion_fraction_reason": "no_obligations",
+      "completion_latency_seconds": {"count": 0, "median": null, "p95": null},
+      "replacement_link_count": 0,
+      "integrity": "valid",
+      "integrity_reason": null
     }
   ],
   "excluded_measures": {
@@ -132,10 +149,10 @@ Use no `Client`, API route, `Run.objects.all()`, provider factory, output path, 
 - Consumes: each reconstructed cohort from Task 2 and same-Run cleaning tasks/events at that generation boundary.
 - Produces: expected-vs-generated counts, aggregate task-state counts, overdue count, exact old-to-new replacement-link count, and completion/latency summaries. Integrity mismatches make the affected cohort unavailable and the overall command nonzero.
 
-- [ ] **Step 1: Add positive and negative reconciliation tests.** Cover exactly one generated guest-room-cleaning task per eligible room; an ineligible or missing/duplicate task; a same-time generation task with the wrong room/Run/template; a missed event with valid old/new codes; dangling, duplicate, wrong-room, wrong-Run, or wrong-boundary replacement references; a completed task with matching event/time; and mismatches for status, missing time, wrong event time, or duplicate completion events.
+- [ ] **Step 1: Add positive and negative reconciliation tests.** Cover exactly one generated guest-room-cleaning task per eligible room; a valid persisted generation event with zero eligible rooms, zero tasks, integrity `valid`, `completion_fraction=null`, `completion_fraction_reason="no_obligations"`, and null `integrity_reason`; positive-denominator fraction calculation; and an incomplete/malformed zero-task cohort with `completion_fraction=null`, `completion_fraction_reason="integrity_unavailable"`, and a specific non-null stable `integrity_reason`. Also cover an ineligible or missing/duplicate task; a same-time generation task with the wrong room/Run/template; a missed event with valid old/new codes; dangling, duplicate, wrong-room, wrong-Run, or wrong-boundary replacement references; a completed task with matching event/time; and mismatches for status, missing time, wrong event time, or duplicate completion events. Assert no output contains NaN and the valid zero-obligation case does not set a command failure.
 - [ ] **Step 2: Run the reconciliation tests and confirm failures are for absent validation.** Run `python manage.py test world.test_management_commands.AggregateHousekeepingCohortsCommandTests --parallel 4`. Expected before implementation: the command does not yet report the asserted aggregate or reject malformed evidence.
 - [ ] **Step 3: Implement exact same-Run reconciliation.** Match availability evidence to tasks using same-Run event payload task ID and task code, and require task template `guest_room_cleaning`, target room in that Run, and `available_at == generation_at`. Match `housekeeping_clean_missed` using payload `task_id` and `replacement_task_id`; require both tasks are same-Run cleaning tasks for the same target, old task is `EXPIRED`, and replacement task is available at the missed event's generation time. Count replacements on the new cohort, not as completed work in either cohort. For each completed task require status `COMPLETE`, non-null `completed_at`, and exactly one matching same-Run `staff_task_completed` event for the task at that exact time.
-- [ ] **Step 4: Implement overdue and summary calculations.** Mirror the current priority boundary: overdue at generation if no earlier completed clean exists for that room, or latest successful cleaning `completed_at < generation_at - 86400`; equality is not overdue. Include nonterminal, failed, expired, and incomplete tasks in status denominators. Completion fraction is completed generated tasks divided by eligible obligations only when integrity is complete; otherwise null with an unavailable reason. Latency is `completed_at - generation_at`, summarized deterministically with count, median, and p95 using the nearest-rank percentile convention over matched completed tasks. Keep first and second daily cohorts in separate output records.
+- [ ] **Step 4: Implement overdue and summary calculations.** Mirror the current priority boundary: overdue at generation if no earlier completed clean exists for that room, or latest successful cleaning `completed_at < generation_at - 86400`; equality is not overdue. Include nonterminal, failed, expired, and incomplete tasks in status denominators. For a reconciled cohort with `eligible_room_count > 0`, set `completion_fraction = completed_count / eligible_room_count`, `completion_fraction_reason = null`, and `integrity_reason = null`. For a reconciled cohort with zero eligible rooms and zero generated tasks, set `completion_fraction = null`, `completion_fraction_reason = "no_obligations"`, zero completion-latency count, `integrity = "valid"`, and `integrity_reason = null`. For an unavailable cohort, set `completion_fraction = null`, `completion_fraction_reason = "integrity_unavailable"`, `integrity = "unavailable"`, and a specific stable `integrity_reason`; these cases must not be collapsed. Never produce NaN or substitute zero/one for a zero denominator. Latency is `completed_at - generation_at`, summarized deterministically with count, median, and p95 using the nearest-rank percentile convention over matched completed tasks. Keep first and second daily cohorts in separate output records.
 - [ ] **Step 5: Test the strict overdue cutoff and cohort independence.** Test one completed clean just below, exactly at, and just above the 24-hour threshold; test a 48-hour horizon with first and second 06:00 generations and unresolved first-cohort tasks replaced at the second boundary. Assert the output retains two distinct denominators and does not mark second-cohort replacements as first-cohort completions.
 
 ### Task 4: Enforce aggregate-only output and document the complete acceptance boundary
@@ -162,6 +179,7 @@ Use no `Client`, API route, `Run.objects.all()`, provider factory, output path, 
 - The command is demonstrably read-only, has no API/provider/model side effects, and emits JSON to stdout only.
 - Every reported eligible denominator comes from a persisted 06:00 generation cohort with complete required history coverage; absent, capped, or incomplete evidence is not inferred.
 - Expected eligible rooms reconcile with same-run generated task rows; replacement events link exact same-room old/new tasks; completion status/time reconcile against exact completion events.
+- A valid zero-obligation cohort is a successful cohort with zero eligible/generated/completed counts, `completion_fraction: null`, `completion_fraction_reason: "no_obligations"`, and `integrity_reason: null`; unavailable evidence uses `completion_fraction_reason: "integrity_unavailable"` plus a stable non-null `integrity_reason`. Positive denominators use a numeric fraction. No NaN or invented ratio is emitted.
 - First and second 06:00 cohorts remain separately attributable over the parent's 48-hour Housekeeper horizon.
 - Output is aggregate-only and excludes identity, room/task codes, actors, raw event/request/decision data, and row-level records.
 - Meals and reception are explicitly out of scope for this slice; truthful on-duty idle is explicitly unavailable without full worker-state interval evidence.
