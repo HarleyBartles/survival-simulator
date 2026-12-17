@@ -13,6 +13,12 @@ export interface FloorRun {
   connections: MapConnection[]
 }
 
+export function floorWithMostPeople(run: { people: Array<{ floor: number }> }): number {
+  const counts = new Map<number, number>()
+  for (const person of run.people) counts.set(person.floor, (counts.get(person.floor) || 0) + 1)
+  return [...counts].sort((left, right) => right[1] - left[1] || left[0] - right[0])[0]?.[0] ?? 0
+}
+
 export function floorOptions<T extends MapLocation>(locations: T[]): Array<{ value: number; label: string }> {
   return [...new Set(locations.map((location) => location.floor))]
     .sort((a, b) => a - b)

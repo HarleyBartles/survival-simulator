@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { fetchManagerDashboard } from './dashboardApi'
 import SessionDashboard from './SessionDashboard'
 import StageDashboard from './StageDashboard'
+import DashboardFrame from './DashboardFrame'
 
 export default function ManagerDashboard() {
   const { data: snapshot, error, isPending } = useQuery({
@@ -13,7 +14,7 @@ export default function ManagerDashboard() {
   const [view, setView] = useState('stages')
   const errorMessage = error instanceof Error ? error.message : 'Manager dashboard unavailable.'
 
-  return <section className="manager-dashboard" aria-label="Manager dashboard">
+  return <DashboardFrame className="manager-dashboard" aria-label="Manager dashboard">
     <nav className="dashboard-tabs" aria-label="Dashboard sections">
       <button type="button" aria-current={view === 'stages' ? 'page' : undefined} onClick={() => setView('stages')}>Stages</button>
       <button type="button" aria-current={view === 'sessions' ? 'page' : undefined} onClick={() => setView('sessions')}>Sessions</button>
@@ -31,5 +32,5 @@ export default function ManagerDashboard() {
         <div><dt>Design questions</dt><dd>{snapshot.design_questions.freshness || 'Unavailable'}</dd></div>
       </dl>
     </footer>}
-  </section>
+  </DashboardFrame>
 }

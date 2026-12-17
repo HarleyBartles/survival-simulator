@@ -73,6 +73,32 @@ export interface SimulationRun {
 }
 
 export interface RunSummary { id: number; clock: string; status: string }
+export interface EventHistory {
+  runId: number | null
+  events: PlaybackEvent[]
+  limit: number
+  hasOlder: boolean | null
+  loading: boolean
+}
+export interface EventPlayback {
+  runId: number | null
+  events: readonly PlaybackEvent[]
+  cursorSequence: number | null
+  playing: boolean
+}
+export interface EventHistory {
+  runId: number | null
+  events: PlaybackEvent[]
+  limit: number
+  hasOlder: boolean | null
+  loading: boolean
+}
+export interface EventPlayback {
+  runId: number | null
+  events: readonly PlaybackEvent[]
+  cursorSequence: number | null
+  playing: boolean
+}
 export interface HistoryRecord {
   id?: string | number
   kind?: string
