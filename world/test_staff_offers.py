@@ -170,6 +170,13 @@ class StaffTaskOfferPacketTests(LegacyJointChoiceServiceTests, TestCase):
         room_tasks = list(run.staff_tasks.filter(
             template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
         ).order_by("code"))
+        for index, room in enumerate(run.locations.filter(party_code__gt="").order_by("code")[:2], start=1):
+            room_tasks.append(StaffTask.objects.create(
+                run=run, code=f"fixture:room-offer:{index}",
+                template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+                status=StaffTask.Status.AVAILABLE, target=room,
+                available_at=run.simulation_time, expires_at=run.simulation_time + 3_600,
+            ))
         self.assertGreater(len(room_tasks), 1)
         for task in room_tasks:
             task.status = StaffTask.Status.AVAILABLE
@@ -223,13 +230,14 @@ class StaffTaskOfferPacketTests(LegacyJointChoiceServiceTests, TestCase):
         Person.objects.filter(run=self.run).update(
             hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0,
         )
-        task = self.run.staff_tasks.filter(
+        task = StaffTask.objects.create(
+            run=self.run, code="fixture:scheduled-housekeeping",
             template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
-        ).order_by("code").first()
-        task.status = StaffTask.Status.SCHEDULED
-        task.available_at = self.run.simulation_time + 60
-        task.expires_at = task.available_at + 86_400
-        task.save(update_fields=["status", "available_at", "expires_at"])
+            status=StaffTask.Status.SCHEDULED,
+            target=self.run.locations.filter(party_code__gt="").order_by("code").first(),
+            available_at=self.run.simulation_time + 60,
+            expires_at=self.run.simulation_time + 86_460,
+        )
 
         result = advance_run(self.run)
 

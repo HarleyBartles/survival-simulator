@@ -9,7 +9,7 @@ import SimulationPage from './pages/SimulationPage'
 import { AppFrame, GlobalStyle } from './app/styles'
 import { advanceRun as advanceRunRequest, createRun as createRunRequest, getEventHistoryPage,
   getPersonDetail, getRun, getScenarioConfiguration, listDecisionProviders, listRuns,
-  resolveRun as resolveRunRequest, setRunPaused } from './app/simulationApi'
+  resolveRun as resolveRunRequest, setRunPaused, updateRunCleaningSetting } from './app/simulationApi'
 import type { EventHistory, EventPlayback, PersonDetail, SimulationRun } from './app/simulationTypes'
 
 function errorMessage(reason: unknown): string {
@@ -38,6 +38,7 @@ export default function App() {
   const [staffRoomTimeSharingEnabled, setStaffRoomTimeSharingEnabled] = useState(false)
   const [mealSlotCapacity, setMealSlotCapacity] = useState<number | null>(null)
   const [mealPreparationSeconds, setMealPreparationSeconds] = useState<number | null>(null)
+  const [guestRoomCleaningSeconds, setGuestRoomCleaningSeconds] = useState<number | null>(null)
   const [seed, setSeed] = useState('')
   const [busy, setBusy] = useState(false)
   const [playing, setPlaying] = useState(false)
@@ -140,6 +141,7 @@ export default function App() {
       const request = buildRunCreationRequest({
         provider, scenarioCode: activeScenarioCode, personCount, scenarioDefinition: selectedScenarioDefinition,
         mealSlotCapacity: activeMealSlotCapacity, mealPreparationSeconds: activeMealPreparationSeconds,
+        guestRoomCleaningSeconds: activeGuestRoomCleaningSeconds,
         staffRoomCount, staffRoomTimeSharingEnabled, seed,
       })
       const value = await createRunMutation.mutateAsync(request)
@@ -148,6 +150,18 @@ export default function App() {
       historyRunId.current = value.id
       setEventHistory({ runId: value.id, events: [], limit: 16, hasOlder: null, loading: false })
       setEventPlayback({ runId: value.id, events: [], cursorSequence: null, playing: false })
+      await refreshRuns()
+    } catch (reason: unknown) { setError(errorMessage(reason)) }
+    finally { setBusy(false) }
+  }
+
+  const changeRunCleaningSetting = async (seconds: number) => {
+    if (!run) return
+    setBusy(true); setError('')
+    try {
+      const updated = await updateRunCleaningSetting(run.id, seconds)
+      queryClient.setQueryData(['run', run.id], updated)
+      setRun(updated)
       await refreshRuns()
     } catch (reason: unknown) { setError(errorMessage(reason)) }
     finally { setBusy(false) }
@@ -324,6 +338,8 @@ export default function App() {
   const activeScenarioCode = scenarioCode || scenarioConfiguration?.scenarios?.find((item) => item.default)?.code || 'storm_hotel'
   const activeMealSlotCapacity = mealSlotCapacity ?? scenarioConfiguration?.default_meal_slot_capacity ?? 4
   const activeMealPreparationSeconds = mealPreparationSeconds ?? scenarioConfiguration?.default_meal_preparation_seconds ?? 900
+  const activeGuestRoomCleaningSeconds = guestRoomCleaningSeconds
+    ?? scenarioConfiguration?.default_guest_room_cleaning_seconds ?? 600
   const selectedScenarioDefinition = scenarioConfiguration?.scenarios?.find(
     (item) => item.code === activeScenarioCode,
   )
@@ -412,6 +428,15 @@ export default function App() {
               <option value={value} key={value}>{value / 60} min/order</option>)}
           </select>
         </label>
+        <label className="count-wrap"><span>ROOM CLEANING TIME</span>
+          <select value={activeGuestRoomCleaningSeconds}
+            onChange={(event) => setGuestRoomCleaningSeconds(Number(event.target.value))}
+            disabled={!scenarioConfiguration}>
+            {(scenarioConfiguration?.guest_room_cleaning_duration_seconds || []).map((value) =>
+              <option value={value} key={value}>{value / 60} min/room</option>)}
+          </select>
+          <small>Default 10 minutes is a working assumption, not calibrated.</small>
+        </label>
         <label className="seed-wrap"><span>SEED · blank is random</span>
           <input inputMode="numeric" type="number" min="0" max="2147483647" value={seed}
             onChange={(event) => setSeed(event.target.value)} placeholder="Random" />
@@ -431,6 +456,8 @@ export default function App() {
       <Route path="/dashboard" element={<ManagerDashboard />} />
       <Route path="/" element={<SimulationPage
         run={run} createRun={createRun} busy={busy} provider={provider} providerBlocked={providerBlocked}
+        cleaningDurationOptions={scenarioConfiguration?.guest_room_cleaning_duration_seconds || []}
+        updateCleaningSetting={changeRunCleaningSetting}
         runProviderDefinition={runProviderDefinition} playing={playing} setPlaying={setPlaying} togglePause={togglePause}
         pendingCount={pendingCount} resolve={resolve} advance={advance} error={error} setError={setError}
         freshClaimedDecisions={freshClaimedDecisions} canApplySavedAnswers={canApplySavedAnswers}

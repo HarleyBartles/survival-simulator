@@ -11,6 +11,7 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInter
                          StaffScheduleEventName, StaffScheduleName, StaffTaskOfferExpiryOutcomeName,
                          StaffWorkEventName, StaffWorkName, STAFF_SCHEDULE_DEFINITIONS,
                          NoticeEventName, PersonHistoryEventName,
+                         HousekeepingDemandEventName,
                          MEAL_SERVICE_WINDOWS, ScenarioEventName, PressureName,
                          PRESSURE_DEFINITIONS, meal_seat_wait_seconds)
 from world.engine import NEED_RATES_PER_HOUR, advance_to_next_boundary
@@ -63,6 +64,29 @@ def staff_schedule_snapshot(now, schedule_codes, staff_tasks=None):
 
 
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_housekeeping_due_at_observation_end_is_emitted_when_resumed_at_0600(self):
+        opening = 6 * 3_600
+        state = {
+            "simulation_time": opening - 1,
+            "observation_end_seconds": opening,
+            "observation_interval_start_seconds": opening - 1,
+            "people": [], "locations": [], "connections": [], "activities": [],
+        }
+
+        paused = advance_to_next_boundary(state)
+
+        self.assertEqual(paused["simulation_time"], opening)
+        self.assertEqual([event["kind"] for event in paused["events"]], ["observation_window_ended"])
+
+        paused["observation_end_seconds"] = None
+        paused["observation_boundary_pending_at"] = opening
+        resumed = advance_to_next_boundary(paused)
+
+        demand = [event for event in resumed["events"]
+                  if event["kind"] == HousekeepingDemandEventName.GENERATION_DUE.value]
+        self.assertEqual(len(demand), 1)
+        self.assertEqual(demand[0]["time"], opening)
+
     def test_late_reception_service_arrival_emits_typed_deadline_cancellation(self):
         state = {
             "simulation_time": 100,
@@ -1419,7 +1443,10 @@ class ReconstructedSimPyTests(SimpleTestCase):
                                             "recreation": 0.95, "danger": 0.05}}],
                       "locations": [], "connections": [], "activities": []}
         idle_result = advance_to_next_boundary(idle_guest)
-        self.assertTrue(idle_result["no_future_work"])
+        self.assertEqual(idle_result["simulation_time"], 30 * 3_600)
+        self.assertIn(HousekeepingDemandEventName.GENERATION_DUE.value,
+                      [event["kind"] for event in idle_result["events"]])
+        self.assertFalse(idle_result.get("no_future_work", False))
 
     def test_offer_expiry_returns_reserved_task_to_available_pool_at_deadline(self):
         state = {
@@ -2634,3 +2661,14 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertEqual(result["simulation_time"], 66)
         self.assertEqual([(event["person_id"], event["pressure"]) for event in thresholds],
                          [("p1", "hunger"), ("p2", "hunger")])
+
+class HousekeepingDemandBoundaryTests(SimpleTestCase):
+    def test_daily_0600_generation_event_is_a_reachable_engine_boundary(self):
+        result = advance_to_next_boundary({
+            "simulation_time": 18 * 3_600,
+            "people": [], "locations": [], "connections": [],
+            "activities": [], "staff_tasks": [],
+        })
+        self.assertEqual(result["simulation_time"], 24 * 3_600 + 6 * 3_600)
+        self.assertIn(HousekeepingDemandEventName.GENERATION_DUE.value,
+                      {event["kind"] for event in result["events"]})
