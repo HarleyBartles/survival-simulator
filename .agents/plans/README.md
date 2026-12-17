@@ -4,7 +4,7 @@ The repository has one delivery roadmap: [`../roadmaps/version-two/roadmap.md`](
 
 Keep a plan here while its work is active, future, mixed-scope, or explicitly uncertain. Before execution, refresh it against the current source and assignment, and obtain the required review.
 
-Older plans still present in the directory are cleanup candidates, not evidence of active work. Verify their delivery and any remaining scope against the current master roadmap, merged code and PR state before using or retiring them.
+Do not infer a plan status from its age or presence in this directory. Verify its delivery and remaining scope against the current master roadmap, merged code and PR state before using or retiring it.
 
 After a plan is fully delivered or explicitly abandoned:
 

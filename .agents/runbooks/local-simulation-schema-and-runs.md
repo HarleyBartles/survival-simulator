@@ -2,7 +2,13 @@
 
 Use this runbook whenever starting the local v2 app after pulling code, changing Django models or migrations, debugging run creation or selection, or refreshing data after a schema or ruleset change.
 
-For linked worktrees, [the local simulation operations skill](../skills/local-simulation-operations/SKILL.md) links the worktree lifecycle plan. It provisions separate loopback ports and a project-scoped database; do not point a worktree at another checkout's database.
+For linked worktrees, use the lifecycle below. Each worktree has separate loopback ports and a project-scoped database; do not point one checkout at another checkout's database.
+
+## Linked-worktree environment lifecycle
+
+- Bootstrap only the exact target worktree with `python tools/run.py worktree-bootstrap --apply`. Run Django commands through `python tools/run.py worktree-python -- ...`; Django tests use the ordinary test-database create/destroy lifecycle. Keep one test runner per helper schema.
+- The generated ignored `.env` and ownership marker belong to that worktree. Never copy credentials or resource identifiers from another checkout. Before the first API/test use, derive the lease from this worktree and verify the live Compose project, database/user, container, volume, network and ports match. A mismatch is a hold point.
+- Before removal, confirm the exact helper is disposable and contains no run/evidence state that must be retained. Use `python tools/run.py worktree-remove --check --worktree-root <path>` and then `--apply` for that same verified path. Verify only that project's containers, volume, network and listeners are gone. Never use broad Docker pruning.
 
 ## Sequential study runs and completion evidence
 

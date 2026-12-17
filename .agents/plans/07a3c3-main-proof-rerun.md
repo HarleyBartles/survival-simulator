@@ -1,5 +1,7 @@
 # Stage 7a.3c.3: Fresh main proof after current engine fixes
 
+> **Status:** Historical, incomplete proof record; this file does not authorize another run. Run 6 remains paused/incomplete, and no successful 24-hour proof is established. Any future proof needs a new owner assignment and a current-main JIT. Preserve all referenced run evidence and resources.
+
 Simulation-behavior baseline for the next proof: `main@30e3552f49937cd2c02f515662784bd3ff24e246`, including PR #117's category-level housekeeping choices and manager offers. PR #117 merged after independent exact-head review and focused verification. It replaces per-room candidate packets with category offers, then selects and atomically claims a specific task after acceptance. Earlier fixes include PR #112's pressure-deferral option assembly, PR #115's same-boundary restaurant-table claim persistence, PR #109's typed party-meal provider serialization, PR #100's engine-side singleton resolution, PR #104's voluntary-offer application and warning-only exact-repeat diagnostics, and PR #107's empty-provider-evidence person panel. Record the exact source SHA used by the new run, and re-review if any later change affects simulation behavior or run interpretation.
 
 ## Goal
