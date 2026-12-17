@@ -1,35 +1,25 @@
-import React, { useEffect, useState } from 'react'
-import { fetchManagerDashboard } from './dashboardApi.js'
-import SessionDashboard from './SessionDashboard.jsx'
-import StageDashboard from './StageDashboard.jsx'
-import './dashboard.css'
+import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
+import { fetchManagerDashboard } from './dashboardApi'
+import SessionDashboard from './SessionDashboard'
+import StageDashboard from './StageDashboard'
 
 export default function ManagerDashboard() {
-  const [snapshot, setSnapshot] = useState(null)
-  const [error, setError] = useState('')
+  const { data: snapshot, error, isPending } = useQuery({
+    queryKey: ['manager-dashboard'],
+    queryFn: fetchManagerDashboard,
+    refetchInterval: 30000,
+  })
   const [view, setView] = useState('stages')
-  useEffect(() => {
-    let active = true
-    const refresh = async () => {
-      try {
-        const value = await fetchManagerDashboard()
-        if (active) { setSnapshot(value); setError('') }
-      } catch (reason) {
-        if (active) setError(reason.message || 'Manager dashboard unavailable.')
-      }
-    }
-    void refresh()
-    const timer = window.setInterval(refresh, 30000)
-    return () => { active = false; window.clearInterval(timer) }
-  }, [])
+  const errorMessage = error instanceof Error ? error.message : 'Manager dashboard unavailable.'
 
   return <section className="manager-dashboard" aria-label="Manager dashboard">
     <nav className="dashboard-tabs" aria-label="Dashboard sections">
       <button type="button" aria-current={view === 'stages' ? 'page' : undefined} onClick={() => setView('stages')}>Stages</button>
       <button type="button" aria-current={view === 'sessions' ? 'page' : undefined} onClick={() => setView('sessions')}>Sessions</button>
     </nav>
-    {error && <p className="dashboard-empty dashboard-error" role="alert">{error}</p>}
-    {!snapshot ? !error && <p className="dashboard-empty" role="status">Loading manager dashboard…</p>
+    {error && <p className="dashboard-empty dashboard-error" role="alert">{errorMessage}</p>}
+    {!snapshot ? !error && isPending && <p className="dashboard-empty" role="status">Loading manager dashboard…</p>
       : view === 'stages' ? <StageDashboard snapshot={snapshot} /> : <SessionDashboard snapshot={snapshot} />}
     {snapshot?.generated_at && <footer className="dashboard-updated">
       <span>Snapshot refreshed {snapshot.generated_at} · refreshes every 30 seconds</span>

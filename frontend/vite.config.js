@@ -8,6 +8,12 @@ export default defineConfig(({ mode }) => {
   const apiTarget = env.VITE_API_TARGET || `http://127.0.0.1:${env.DJANGO_PORT || 8011}`
   return {
     plugins: [react()],
+    test: {
+      environment: 'jsdom',
+      setupFiles: ['./src/testSetup.ts'],
+      restoreMocks: true,
+      clearMocks: true,
+    },
     server: {
       host: '127.0.0.1',
       port: Number(env.VITE_PORT || 5175),

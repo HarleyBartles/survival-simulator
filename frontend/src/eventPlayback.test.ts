@@ -1,38 +1,38 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
+import { advancePlayback, freezeEventWindow, movePlaybackCursor, type PlaybackEvent } from './eventPlayback'
 
-let helpers = {}
-try {
-  helpers = await import('./eventPlayback.js')
-} catch (error) {
-  if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
-}
+const helpers = { advancePlayback, freezeEventWindow, movePlaybackCursor }
 
-const requireHelper = (name) => {
+const requireHelper = <Name extends keyof typeof helpers>(name: Name) => {
   assert.equal(typeof helpers[name], 'function', `${name} must be exported`)
   return helpers[name]
 }
 
-const event = (sequence, time = 100) => ({ sequence, time, kind: `event_${sequence}` })
+const event = (sequence: number, time = 100): PlaybackEvent => ({ sequence, time, kind: `event_${sequence}`, clock: '18:00', actors: [] })
 
 test('freezes a copied event window in persisted sequence order', () => {
   const freezeEventWindow = requireHelper('freezeEventWindow')
-  const loaded = [
+  const loaded: PlaybackEvent[] = [
     { ...event(9), actors: ['P9'], payload: { reason_code: 'late' } },
     event(3), event(5),
   ]
   const window = freezeEventWindow(loaded)
 
   loaded.push(event(11))
-  loaded[0].actors.push('P10')
-  loaded[0].payload.reason_code = 'changed'
+  const lastLoaded = loaded[0]
+  assert.ok(lastLoaded)
+  lastLoaded.actors.push('P10')
+  if (lastLoaded.payload) lastLoaded.payload.reason_code = 'changed'
 
   assert.notEqual(window, loaded)
   assert.deepEqual(window.map((item) => item.sequence), [3, 5, 9])
   assert.ok(Object.isFrozen(window))
-  assert.ok(Object.isFrozen(window.at(-1)))
-  assert.ok(Object.isFrozen(window.at(-1).actors))
-  assert.equal(window.at(-1).payload.reason_code, 'late')
+  const lastFrozen = window.at(-1)
+  assert.ok(lastFrozen)
+  assert.ok(Object.isFrozen(lastFrozen))
+  assert.ok(Object.isFrozen(lastFrozen.actors))
+  assert.equal(lastFrozen.payload?.reason_code, 'late')
 })
 
 test('steps same-time events by sequence and clamps at both window ends', () => {

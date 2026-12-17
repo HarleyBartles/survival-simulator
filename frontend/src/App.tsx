@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { advancePlayback, freezeEventWindow, movePlaybackCursor } from './eventPlayback.js'
-import { floorOptions, floorView } from './floorUtils.js'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, Navigate, Route, Routes, useLocation } from 'react-router'
+import { advancePlayback, freezeEventWindow, movePlaybackCursor } from './eventPlayback'
+import { floorOptions, floorView } from './floorUtils'
 import {
   createPlaybackRequestFence,
   historicalPersonStateView,
@@ -8,31 +10,43 @@ import {
   personStateAtUrl,
   personStatePlaybackKey,
   requestHistoricalPersonState,
-} from './personStatePlayback.js'
-import { buildRunCreationRequest, scenarioPopulationForDisplay } from './scenarioSelection.js'
-import ManagerDashboard from './dashboard/ManagerDashboard.jsx'
+} from './personStatePlayback'
+import { buildRunCreationRequest, scenarioPopulationForDisplay } from './scenarioSelection'
+import ManagerDashboard from './dashboard/ManagerDashboard'
+import SimulationPage from './pages/SimulationPage'
+import GlobalStyle from './app/styles'
+import { advanceRun as advanceRunRequest, createRun as createRunRequest, getEventHistoryPage, getHistoricalPersonState,
+  getPersonDetail, getPersonHistoryPage, getRun, getScenarioConfiguration, listDecisionProviders, listRuns,
+  resolveRun as resolveRunRequest, setRunPaused } from './app/simulationApi'
+import type { HistoryRecord, MapGeometry, MarkerGrid, Person, PersonDetail, SimulationLocation, SimulationRun } from './app/simulationTypes'
+import type { PlaybackEvent } from './eventPlayback'
+import type { ProjectionResult } from './personStatePlayback'
+import type { HistoricalProjection } from './personStatePlayback'
 
-async function api(path, options = {}) {
-  const response = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    ...options,
-  })
-  const body = await response.text()
-  let value
-  try {
-    value = body ? JSON.parse(body) : {}
-  } catch {
-    value = { message: `The server returned an unreadable response (${response.status}).` }
-  }
-  if (!response.ok) throw new Error(value.message || value.error || `Request failed (${response.status})`)
-  return value
+interface EventHistory {
+  runId: number | null
+  events: PlaybackEvent[]
+  limit: number
+  hasOlder: boolean | null
+  loading: boolean
 }
 
-function displayPressure(value) {
+interface EventPlayback {
+  runId: number | null
+  events: readonly PlaybackEvent[]
+  cursorSequence: number | null
+  playing: boolean
+}
+
+function errorMessage(reason: unknown): string {
+  return reason instanceof Error ? reason.message : 'The request failed.'
+}
+
+function displayPressure(value: number) {
   return `${Math.round(value * 100)}%`
 }
 
-function formatClock(value) {
+function formatClock(value: number | undefined | null) {
   const total = Math.max(0, Math.floor(value || 0))
   const day = Math.floor(total / 86400) + 1
   const withinDay = total % 86400
@@ -42,29 +56,41 @@ function formatClock(value) {
   return `Day ${day} · ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:${String(second).padStart(2, '0')}`
 }
 
-function formatSimulationTime(value) {
-  const day = Math.floor(value / 86400) + 1
-  const secondsIntoDay = ((value % 86400) + 86400) % 86400
+function formatSimulationTime(value: number | null | undefined) {
+  const time = value ?? 0
+  const day = Math.floor(time / 86400) + 1
+  const secondsIntoDay = ((time % 86400) + 86400) % 86400
   const hour = Math.floor(secondsIntoDay / 3600)
   const minute = Math.floor((secondsIntoDay % 3600) / 60)
   const second = secondsIntoDay % 60
   return `Day ${day} ${[hour, minute, second].map((part) => String(part).padStart(2, '0')).join(':')}`
 }
 
-function floorWithMostPeople(run) {
+function floorWithMostPeople(run: SimulationRun): number {
   const counts = new Map()
   for (const person of run.people) counts.set(person.floor, (counts.get(person.floor) || 0) + 1)
   return [...counts].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0] ?? 0
 }
 
-function HotelMap({ run, floor, onSelectPerson, selectedId }) {
+function hasDimensionedMap(location: SimulationLocation): location is SimulationLocation & { map_geometry: MapGeometry; marker_grid: MarkerGrid } {
+  const { map_geometry: geometry, marker_grid: grid } = location
+  return Boolean(geometry && grid && Array.isArray(grid.slots)
+    && [geometry.x, geometry.y, geometry.width, geometry.height].every(Number.isFinite))
+}
+
+function HotelMap({ run, floor, onSelectPerson, selectedId }: {
+  run: SimulationRun
+  floor: number
+  onSelectPerson: (id: number | string) => void
+  selectedId: number | string | null
+}) {
   const mapScrollRef = useRef(null)
   const [containerWidth, setContainerWidth] = useState(800)
-  const [zoom, setZoom] = useState(null)
+  const [zoom, setZoom] = useState<number | null>(null)
   const locations = useMemo(() => new Map(run.locations.map((item) => [item.id, item])), [run.locations])
   const { visibleLocations, visibleConnections: visibleEdges } = floorView(run, floor)
-  const mapReady = visibleLocations.every(({ map_geometry: box, marker_grid: grid }) => box && grid &&
-    Array.isArray(grid.slots) && ['x', 'y', 'width', 'height'].every((key) => Number.isFinite(box[key])))
+  const mapLocations = visibleLocations.filter(hasDimensionedMap)
+  const mapReady = mapLocations.length > 0 && mapLocations.length === visibleLocations.length
   const membersByLocation = useMemo(() => {
     const groups = new Map()
     for (const person of run.people) {
@@ -87,7 +113,7 @@ function HotelMap({ run, floor, onSelectPerson, selectedId }) {
       This run predates the dimensioned floor plan. Create a new run to view its hotel layout.
     </div>
   }
-  const bounds = visibleLocations.map(({ map_geometry: box }) => box)
+  const bounds = mapLocations.map(({ map_geometry: box }) => box)
   const minX = Math.min(...bounds.map((box) => box.x))
   const minY = Math.min(...bounds.map((box) => box.y))
   const maxX = Math.max(...bounds.map((box) => box.x + box.width))
@@ -98,10 +124,10 @@ function HotelMap({ run, floor, onSelectPerson, selectedId }) {
   const fitScale = Math.min(1, containerWidth / viewWidth)
   const scale = zoom ?? fitScale
   const selectedPerson = run.people.find((person) => person.id === selectedId)
-  const routeSegments = []
-  const stairTransitions = []
+  const routeSegments: Array<{ from: SimulationRun['locations'][number]; to: SimulationRun['locations'][number]; door: SimulationRun['connections'][number]['door']; current: boolean }> = []
+  const stairTransitions: Array<{ location: SimulationRun['locations'][number]; label: string }> = []
   const selectedActivity = selectedPerson?.activity
-  if (selectedActivity?.stage === 'travel' && Array.isArray(selectedActivity.route)) {
+  if (selectedPerson && selectedActivity?.stage === 'travel' && Array.isArray(selectedActivity.route)) {
     let fromId = selectedPerson.location_id
     selectedActivity.route.slice(selectedActivity.route_index).forEach((segment, index) => {
       const from = locations.get(fromId)
@@ -136,7 +162,7 @@ function HotelMap({ run, floor, onSelectPerson, selectedId }) {
           </pattern>
         </defs>
         <rect x={minX - padding} y={minY - padding} width={viewWidth} height={viewHeight} fill="url(#grid)" />
-        {visibleLocations.map((location) => {
+        {mapLocations.map((location) => {
           const box = location.map_geometry
           const occupants = membersByLocation.get(location.id) || []
           const grid = location.marker_grid
@@ -153,14 +179,16 @@ function HotelMap({ run, floor, onSelectPerson, selectedId }) {
             {grid.overflow_count > 0 && <text x={box.x + box.width - 12} y={box.y + 32} textAnchor="end"
               className="occupancy-label over-capacity">{grid.overflow_count} markers exceed footprint</text>}
             {(location.activities || []).length > 0 && <text x={box.x + 12} y={box.y + box.height - 12}
-              className="activity-label">{location.activities.join(' · ')}</text>}
+              className="activity-label">{(location.activities || []).join(' · ')}</text>}
           </g>
         })}
         {visibleEdges.map((edge) => {
           const door = edge.door
-          const from = locations.get(edge.origin).map_geometry
-          const inwardX = from.x + from.width / 2 > door.x ? -1 : 1
-          const inwardY = from.y + from.height / 2 > door.y ? -1 : 1
+          const from = locations.get(edge.origin)
+          if (!from?.map_geometry) return null
+          const fromGeometry = from.map_geometry
+          const inwardX = fromGeometry.x + fromGeometry.width / 2 > door.x ? -1 : 1
+          const inwardY = fromGeometry.y + fromGeometry.height / 2 > door.y ? -1 : 1
           return <g key={`door-${edge.origin}-${edge.destination}`}>
             <line x1={door.x - (door.axis === 'horizontal' ? 10 : 0)}
               y1={door.y - (door.axis === 'vertical' ? 10 : 0)}
@@ -172,23 +200,25 @@ function HotelMap({ run, floor, onSelectPerson, selectedId }) {
           </g>
         })}
         {routeSegments.map(({ from, to, door, current }, index) => {
-          const fromGeometry = from.map_geometry
-          const toGeometry = to.map_geometry
+          const fromGeometry = from.map_geometry!
+          const toGeometry = to.map_geometry!
           return <path key={`planned-route-${index}`}
             d={`M ${fromGeometry.x + fromGeometry.width / 2} ${fromGeometry.y + fromGeometry.height / 2} L ${door.x} ${door.y} L ${toGeometry.x + toGeometry.width / 2} ${toGeometry.y + toGeometry.height / 2}`}
             className={`planned-route${current ? ' current-leg' : ''}`} />
         })}
         {stairTransitions.map(({ location, label }, index) => {
-          const box = location.map_geometry
+          const box = location.map_geometry!
           return <text key={`planned-stair-${index}`} x={box.x + box.width / 2}
             y={box.y + box.height + 16} textAnchor="middle" className="planned-stair-label">{label}</text>
         })}
-        {visibleLocations.map((location) => {
+        {mapLocations.map((location) => {
           const grid = location.marker_grid
           const occupants = membersByLocation.get(location.id) || []
-          return occupants.slice(0, grid.display_count).map((person, index) => {
-            const { x: cx, y: cy } = grid.slots[index]
-            return <g key={person.id} className="person-marker" role="button" tabIndex="0"
+          return occupants.slice(0, grid.display_count).map((person: Person, index: number) => {
+            const slot = grid.slots[index]
+            if (!slot) return null
+            const { x: cx, y: cy } = slot
+            return <g key={person.id} className="person-marker" role="button" tabIndex={0}
               aria-label={`${person.name}, ${person.role === 'staff' ? person.staff_profile?.title || 'Staff' : 'Guest'}, ${person.activity?.stage || person.intention_label || 'available'}`}
               onClick={() => onSelectPerson(person.id)}
               onKeyDown={(event) => event.key === 'Enter' && onSelectPerson(person.id)}>
@@ -208,8 +238,15 @@ function HotelMap({ run, floor, onSelectPerson, selectedId }) {
   )
 }
 
-function PlaybackPersonState({ runId, person, event, isPlaying, locations }) {
-  const [projection, setProjection] = useState(null)
+function PlaybackPersonState({ runId, person, event, isPlaying, locations }: {
+  runId: number
+  person?: SimulationRun['people'][number]
+  event: PlaybackEvent
+  isPlaying: boolean
+  locations: SimulationRun['locations']
+}) {
+  const [projection, setProjection] = useState<ProjectionResult | null>(null)
+  const queryClient = useQueryClient()
   const requestFence = useMemo(() => createPlaybackRequestFence(), [])
   const personCode = personHistoryCode(person)
   const requestKey = personStatePlaybackKey(runId, personCode, event, isPlaying)
@@ -217,27 +254,30 @@ function PlaybackPersonState({ runId, person, event, isPlaying, locations }) {
 
   useEffect(() => {
     return requestHistoricalPersonState({
-      requestUrl, requestKey, isPlaying, api, requestFence, onProjection: setProjection,
+      requestUrl, requestKey, isPlaying,
+      api: (url) => queryClient.fetchQuery({ queryKey: ['historical-person-state', url], queryFn: () => getHistoricalPersonState(url), staleTime: Infinity }),
+      requestFence, onProjection: setProjection,
     })
-  }, [event, isPlaying, requestFence, requestKey, requestUrl])
+  }, [event, isPlaying, queryClient, requestFence, requestKey, requestUrl])
 
   if (!event) return null
   const currentProjection = projection?.key === requestKey ? projection : null
   const view = currentProjection?.status === 'loaded'
-    ? historicalPersonStateView(currentProjection.value, locations) : null
+    ? historicalPersonStateView(currentProjection.value as HistoricalProjection, locations) : null
 
   return <section className="historical-person-state" aria-label="Historical person state">
     <div className="historical-person-state-head">
       <strong>Selected person at this event</strong>
-      <small>{formatClock(event.time)} · through sequence {event.sequence}</small>
+      <small>{formatClock(event.time ?? 0)} · through sequence {event.sequence}</small>
     </div>
     {!personCode ? <p>Select a person to inspect their covered historical state.</p>
               : isPlaying ? <p>Pause playback to inspect the selected person at this cursor.</p>
                 : !requestUrl ? <p role="status">The selected event has no valid history cursor.</p>
                 : currentProjection?.status === 'error' ? <p role="status">Historical state unavailable: {currentProjection.message}</p>
                   : !currentProjection ? <p role="status">Loading covered history…</p>
-                    : !view.known ? <p role="status">Historical state unknown: {view.reason}.</p>
-                      : <div className="historical-person-state-facts" aria-live="polite">
+                    : !view ? <p role="status">Historical state unavailable.</p>
+                      : !view.known ? <p role="status">Historical state unknown: {view.reason}.</p>
+                        : <div className="historical-person-state-facts" aria-live="polite">
                         <span><small>LOCATION</small><strong>{view.location}</strong></span>
                         <span><small>ACTIVITY</small><strong>{view.activity}</strong></span>
                         {view.coverage && <small className="historical-person-state-coverage">
@@ -251,26 +291,35 @@ function PlaybackPersonState({ runId, person, event, isPlaying, locations }) {
   </section>
 }
 
-function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }) {
-  const [historyLoading, setHistoryLoading] = useState({})
+function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }: {
+  person?: SimulationRun['people'][number]
+  detail: PersonDetail | null
+  onClose: () => void
+  runId: number
+  onDetailUpdate: (updater: React.SetStateAction<PersonDetail | null>) => void
+}) {
+  const queryClient = useQueryClient()
+  const [historyLoading, setHistoryLoading] = useState<Record<string, boolean>>({})
   const [historyError, setHistoryError] = useState('')
-  const [visibleHistoryCount, setVisibleHistoryCount] = useState({
+  const [visibleHistoryCount, setVisibleHistoryCount] = useState<Record<string, number>>({
     decision_history: 6, activities: 6, events: 8,
   })
   const selectedPersonKey = `${runId}:${person?.id || ''}`
   const selectedPersonKeyRef = useRef(selectedPersonKey)
   useEffect(() => { selectedPersonKeyRef.current = selectedPersonKey }, [selectedPersonKey])
 
-  const loadOlder = async (stream) => {
-    if (!detail || historyLoading[stream]) return
-    const field = { decisions: 'decision_history', activities: 'activities', events: 'events' }[stream]
+  const loadOlder = async (stream: 'decisions' | 'activities' | 'events') => {
+    if (!detail || !person || historyLoading[stream]) return
+    const field: 'decision_history' | 'activities' | 'events' = stream === 'decisions'
+      ? 'decision_history' : stream
+    const records = detail[field]
     const pageSize = stream === 'events' ? 8 : 6
     const visibleCount = visibleHistoryCount[field] || pageSize
-    if (visibleCount < (detail[field]?.length || 0)) {
+    if (visibleCount < records.length) {
       setVisibleHistoryCount((previous) => ({ ...previous, [field]: visibleCount + pageSize }))
       return
     }
-    const first = detail[field]?.[0]
+    const first = records[0]
     if (!first || !detail.history_has_older?.[field]) return
 
     const query = new URLSearchParams({ limit: '50' })
@@ -285,18 +334,22 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }) {
     setHistoryLoading((previous) => ({ ...previous, [stream]: true }))
     setHistoryError('')
     try {
-      const page = await api(`/api/runs/${runId}/people/${person.id}/history/${stream}/?${query}`)
+      const page = await queryClient.fetchQuery({
+        queryKey: ['person-history-page', runId, person.id, stream, query.toString()],
+        queryFn: () => getPersonHistoryPage(runId, person.id, stream, query), staleTime: Infinity,
+      })
       if (selectedPersonKeyRef.current !== requestKey) return
       onDetailUpdate((previous) => {
-        if (previous?._runId !== runId || previous?._personCode !== person.id) return previous
-        const keyFor = (record) => stream === 'decisions' ? record.id
+        if (!previous || previous.id !== person.id) return previous
+        const previousRecords = previous[field]
+        const keyFor = (record: HistoryRecord) => stream === 'decisions' ? record.id
           : stream === 'activities' ? record.id : record.sequence
-        const seen = new Set((previous[field] || []).map(keyFor))
-        const merged = [...page.records.filter((record) => !seen.has(keyFor(record))), ...(previous[field] || [])]
+        const seen = new Set(previousRecords.map(keyFor))
+        const merged = [...page.records.filter((record) => !seen.has(keyFor(record))), ...previousRecords]
         merged.sort((left, right) => {
-          if (stream === 'decisions') return left.id - right.id
-          if (stream === 'activities') return left.created_sequence - right.created_sequence || left.id - right.id
-          return left.sequence - right.sequence
+          if (stream === 'decisions') return Number(left.id) - Number(right.id)
+          if (stream === 'activities') return Number(left.created_sequence) - Number(right.created_sequence) || Number(left.id) - Number(right.id)
+          return Number(left.sequence) - Number(right.sequence)
         })
         return {
           ...previous,
@@ -305,8 +358,8 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }) {
         }
       })
       setVisibleHistoryCount((previous) => ({ ...previous, [field]: visibleCount + page.records.length }))
-    } catch (reason) {
-      if (selectedPersonKeyRef.current === requestKey) setHistoryError(reason.message)
+    } catch (reason: unknown) {
+      if (selectedPersonKeyRef.current === requestKey) setHistoryError(errorMessage(reason))
     } finally {
       if (selectedPersonKeyRef.current === requestKey) {
         setHistoryLoading((previous) => ({ ...previous, [stream]: false }))
@@ -327,10 +380,10 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }) {
   const waitLabel = {
     seating: 'Waiting for a meal seat',
     meal_preparation: 'Waiting for food preparation',
-  }[activity?.wait_reason] || activity?.wait_reason?.replaceAll('_', ' ')
+  }[activity?.wait_reason || ''] || activity?.wait_reason?.replaceAll('_', ' ')
   const dutyStateLabel = {
     on_shift: 'On shift', off_shift: 'Off shift', break_available: 'Break window open',
-  }[staffSchedule?.duty_state]
+  }[staffSchedule?.duty_state || '']
 
   return <section className="panel person-panel">
     <div className="panel-heading">
@@ -340,7 +393,7 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }) {
     </div>
     <div className="profile-tags">
       <span>{person.age} years</span>{party && <span>{party}</span>}
-      {person.staff_profile && <span>{person.staff_profile.department.replaceAll('_', ' ')}</span>}
+      {person.staff_profile?.department && <span>{person.staff_profile.department.replaceAll('_', ' ')}</span>}
       {person.staff_profile?.reports_to && <span>Reports to {person.staff_profile.reports_to.name}</span>}
       {person.conditions?.wet && <span className="wet-tag">Wet from the storm</span>}
       <span>{person.location_name}</span>
@@ -429,7 +482,7 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }) {
                 {request.observed_queue_ahead === 1 ? ' person' : ' people'} ahead when you joined
                 {request.remaining_seconds != null && ` · ${request.remaining_seconds}s wait budget left`}</div>
               {request.service_started_at != null && <div className="fact-source">Service began {formatSimulationTime(request.service_started_at)}</div>}
-              {request.response && <div className="fact-source">{request.response.result === 'reported_status'
+              {request.response && typeof request.response === 'object' && <div className="fact-source">{request.response.result === 'reported_status'
                 ? `Latest report known to reception: ${request.response.status} · describes ${formatSimulationTime(request.response.effective_at)}`
                 : request.response.message}</div>}
               {request.source_event_sequence && <div className="fact-source">Source event {request.source_event_sequence}</div>}
@@ -446,7 +499,7 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }) {
               <div className="fact-source">Describes {formatSimulationTime(claim.effective_at)}</div>
               {claim.evidence.map((source, sourceIndex) =>
                 <div className="fact-source" key={`${source.source}-${sourceIndex}`}>
-                  {source.value} · {source.kind} by {source.source} · learned {formatSimulationTime(source.learned_at)}
+                  {source.value} · {source.kind} by {source.source} · learned {formatSimulationTime(typeof source.learned_at === 'number' ? source.learned_at : undefined)}
                   {source.source_event_sequence ? ` · event ${source.source_event_sequence}` : ''}
                   {source.corrects_event_sequence ? ` · corrects event ${source.corrects_event_sequence}` : ''}
                 </div>)}</article>)}</div>}
@@ -487,7 +540,7 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }) {
           const winnerTitle = evidence?.resolution === 'engine_sole_option'
             ? 'Engine resolved the sole eligible option (100%)'
             : winnerProvider
-              ? `Selected by ${winnerProvider}${typeof winner.model === 'string' && winner.model ? ` · ${winner.model}` : ''}`
+              ? `Selected by ${winnerProvider}${typeof winner?.model === 'string' && winner.model ? ` · ${winner.model}` : ''}`
               : Array.isArray(rawAttempts) && rawAttempts.length > 0 && attempts.length !== rawAttempts.length
                 ? 'Provider evidence incomplete'
                 : rawAttempts === undefined || Array.isArray(rawAttempts)
@@ -496,7 +549,7 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }) {
           return <article className="fact-card" key={`d-${item.id ?? index}`}>
             <div className="fact-main"><strong>{item.selected_option?.label || item.answer?.option_id || 'Choice pending'}</strong>
               <span>{item.status} · {item.time}s</span></div>
-            <div className="fact-source">{item.reasons.join(' · ')}</div>
+            <div className="fact-source">{item.reasons?.join(' · ')}</div>
             {evidence && <div className="provider-attempt-list">
               <strong>{winnerTitle}</strong>
               {rawAttempts === undefined || (Array.isArray(rawAttempts) && rawAttempts.length === 0)
@@ -521,7 +574,7 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }) {
         </article>)}
         {detail.events.slice(-visibleHistoryCount.events).reverse().map((item) =>
           <article className="fact-card" key={`person-event-${item.sequence}`}>
-            <div className="fact-main"><strong>{item.kind.replaceAll('_', ' ')}</strong>
+          <div className="fact-main"><strong>{item.kind?.replaceAll('_', ' ')}</strong>
               <span>{formatSimulationTime(item.time)}</span></div>
             <div className="fact-source">Recorded event involving this person
               {item.is_staff_task_offer_event ? ' · staff-work offer event' : ''}
@@ -546,7 +599,7 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }) {
         </button>}
         {historyError && <p className="error-message">{historyError}</p>}
       </div>}
-      {detail?.room_visits?.length > 0 && <>
+      {detail && detail.room_visits.length > 0 && <>
         <h3>Housekeeping visits</h3>
         <div className="fact-list">{[...detail.room_visits].reverse().map((visit, index) =>
           <article className="fact-card" key={`${visit.id}-${visit.role}-${index}`}>
@@ -562,37 +615,76 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }) {
 }
 
 export default function App() {
-  const [view, setView] = useState('simulation')
-  const [run, setRun] = useState(null)
-  const [runs, setRuns] = useState([])
-  const [personDetail, setPersonDetail] = useState(null)
-  const [selectedId, setSelectedId] = useState(null)
+  const location = useLocation()
+  const queryClient = useQueryClient()
+  const [run, setRun] = useState<SimulationRun | null>(null)
+  const [selectedId, setSelectedId] = useState<number | string | null>(null)
   const [floor, setFloor] = useState(0)
-  const [providerCatalog, setProviderCatalog] = useState(null)
-  const [scenarioConfiguration, setScenarioConfiguration] = useState(null)
-  const [providerOverride, setProviderOverride] = useState(null)
+  const { data: runs = [], error: runsError, refetch: refreshRuns } = useQuery({
+    queryKey: ['runs'], queryFn: listRuns,
+  })
+  const { data: providerCatalog = null, error: providerCatalogError, refetch: refreshProviderCatalog } = useQuery({
+    queryKey: ['decision-providers'], queryFn: listDecisionProviders,
+  })
+  const { data: scenarioConfiguration = null, error: scenarioConfigurationError } = useQuery({
+    queryKey: ['scenario-configuration'], queryFn: getScenarioConfiguration,
+  })
+  const [providerOverride, setProviderOverride] = useState<string | null>(null)
   const [personCount, setPersonCount] = useState(12)
-  const [scenarioCode, setScenarioCode] = useState('storm_hotel')
+  const [scenarioCode, setScenarioCode] = useState('')
   const [staffRoomCount, setStaffRoomCount] = useState(0)
   const [staffRoomTimeSharingEnabled, setStaffRoomTimeSharingEnabled] = useState(false)
-  const [mealSlotCapacity, setMealSlotCapacity] = useState(4)
-  const [mealPreparationSeconds, setMealPreparationSeconds] = useState(900)
+  const [mealSlotCapacity, setMealSlotCapacity] = useState<number | null>(null)
+  const [mealPreparationSeconds, setMealPreparationSeconds] = useState<number | null>(null)
   const [seed, setSeed] = useState('')
   const [busy, setBusy] = useState(false)
   const [playing, setPlaying] = useState(false)
-  const [eventPlayback, setEventPlayback] = useState({
+  const [eventPlayback, setEventPlayback] = useState<EventPlayback>({
     runId: null, events: [], cursorSequence: null, playing: false,
   })
   const [error, setError] = useState('')
-  const [eventHistory, setEventHistory] = useState({
+  const createRunMutation = useMutation({
+    mutationFn: createRunRequest,
+    retry: false,
+  })
+  const advanceMutation = useMutation({
+    mutationFn: advanceRunRequest,
+    retry: false,
+  })
+  const resolveMutation = useMutation({
+    mutationFn: resolveRunRequest,
+    retry: false,
+  })
+  const pauseMutation = useMutation({
+    mutationFn: ({ runId, action }: { runId: number; action: 'pause' | 'resume' }) =>
+      setRunPaused(runId, action),
+    retry: false,
+  })
+  const advanceRun = advanceMutation.mutateAsync
+  const resolveRun = resolveMutation.mutateAsync
+  const [eventHistory, setEventHistory] = useState<EventHistory>({
     runId: null, events: [], limit: 16, hasOlder: null, loading: false,
   })
   const playLock = useRef(false)
-  const historyRunId = useRef(null)
+  const historyRunId = useRef<number | null>(null)
   const selectedPerson = run?.people.find((person) => person.id === selectedId)
   const runId = run?.id
-  const selectedPersonDetail = personDetail?.id === selectedId && personDetail?._runId === runId
-    ? personDetail : null
+  const personDetailQueryKey = ['person-detail', runId, selectedId, run?.revision] as const
+  const { data: selectedPersonDetail = null, error: personDetailError } = useQuery({
+    queryKey: personDetailQueryKey,
+    queryFn: async () => {
+      if (runId == null || selectedId == null) throw new Error('Select a person in an active run.')
+      return { ...await getPersonDetail(runId, selectedId),
+        _runId: runId, _personCode: selectedId }
+    },
+    enabled: runId != null && selectedId != null,
+  })
+  const updatePersonDetail: React.Dispatch<React.SetStateAction<PersonDetail | null>> = (updater) => {
+    queryClient.setQueryData<PersonDetail>(personDetailQueryKey, (previous) => {
+      const value = typeof updater === 'function' ? updater(previous ?? null) : updater
+      return value ?? undefined
+    })
+  }
   const currentEventPlayback = eventPlayback.runId === runId ? eventPlayback : null
   const playbackEvents = currentEventPlayback?.events || []
   const selectedPlaybackEvent = playbackEvents.find((event) =>
@@ -600,9 +692,9 @@ export default function App() {
   const playbackCursorIndex = playbackEvents.findIndex((event) =>
     event.sequence === currentEventPlayback?.cursorSequence)
   const playbackAtStart = !playbackEvents.length
-    || currentEventPlayback.cursorSequence === playbackEvents[0].sequence
+    || currentEventPlayback?.cursorSequence === playbackEvents[0]?.sequence
   const playbackAtEnd = !playbackEvents.length
-    || currentEventPlayback.cursorSequence === playbackEvents.at(-1).sequence
+    || currentEventPlayback?.cursorSequence === playbackEvents.at(-1)?.sequence
   const eventPlaybackActive = Boolean(currentEventPlayback?.playing)
   const currentEventHistory = eventHistory.runId === runId
     ? eventHistory
@@ -617,95 +709,49 @@ export default function App() {
     run && run.counts.events > timelineEvents.length,
   )
 
-  const refreshRuns = useCallback(async () => {
-    const value = await api('/api/runs/')
-    setRuns(value.runs)
-  }, [])
-
-  const refreshProviderCatalog = useCallback(async () => {
-    const value = await api('/api/decision-providers/')
-    setProviderCatalog(value)
-  }, [])
-
-  useEffect(() => {
-    let active = true
-    api('/api/scenario-configuration/')
-      .then((value) => {
-        if (!active) return
-        setScenarioConfiguration(value)
-        setScenarioCode(value.scenarios?.find((item) => item.default)?.code || 'storm_hotel')
-        setMealSlotCapacity(value.default_meal_slot_capacity)
-        setMealPreparationSeconds(value.default_meal_preparation_seconds)
-      })
-      .catch((reason) => active && setError(reason.message))
-    return () => { active = false }
-  }, [])
-
-  const loadRun = useCallback(async (id) => {
-    const value = await api(`/api/runs/${id}/`)
+  const loadRun = useCallback(async (id: number) => {
+    const value = await queryClient.fetchQuery({
+      queryKey: ['run', id], queryFn: () => getRun(id), staleTime: 0,
+    })
     setRun(value)
     setFloor(value.locations.some((item) => item.floor === floor) ? floor : 0)
     if (selectedId && !value.people.some((person) => person.id === selectedId)) setSelectedId(null)
     await refreshRuns()
-  }, [floor, refreshRuns, selectedId])
+  }, [floor, queryClient, refreshRuns, selectedId])
 
-  const selectRun = async (id) => {
+  const selectRun = async (id: string) => {
     if (!id) return
+    const runId = Number(id)
     setError('')
     try {
-      await loadRun(id)
-      historyRunId.current = id
-      setEventHistory({ runId: id, events: [], limit: 16, hasOlder: null, loading: false })
-      setEventPlayback({ runId: id, events: [], cursorSequence: null, playing: false })
+      await loadRun(runId)
+      historyRunId.current = runId
+      setEventHistory({ runId, events: [], limit: 16, hasOlder: null, loading: false })
+      setEventPlayback({ runId, events: [], cursorSequence: null, playing: false })
     }
-    catch (reason) { setError(reason.message) }
+    catch (reason: unknown) { setError(errorMessage(reason)) }
   }
-
-  useEffect(() => {
-    let active = true
-    const load = async () => {
-      try { await refreshRuns() }
-      catch (reason) { if (active) setError(reason.message) }
-    }
-    void load()
-    return () => { active = false }
-  }, [refreshRuns])
-  useEffect(() => {
-    let active = true
-    const load = async () => {
-      try { await refreshProviderCatalog() }
-      catch (reason) { if (active) setError(reason.message) }
-    }
-    void load()
-    return () => { active = false }
-  }, [refreshProviderCatalog])
-  useEffect(() => {
-    if (!selectedId || !runId) return undefined
-    let active = true
-    api(`/api/runs/${runId}/people/${selectedId}/?history=bounded`)
-      .then((value) => active && setPersonDetail({ ...value, _runId: runId, _personCode: selectedId }))
-      .catch((reason) => active && setError(reason.message))
-    return () => { active = false }
-  }, [selectedId, runId, run?.revision])
 
   const createRun = async () => {
     setBusy(true); setError(''); setPlaying(false)
     try {
       const request = buildRunCreationRequest({
-        provider, scenarioCode, personCount, scenarioDefinition: selectedScenarioDefinition,
-        mealSlotCapacity, mealPreparationSeconds, staffRoomCount, staffRoomTimeSharingEnabled, seed,
+        provider, scenarioCode: activeScenarioCode, personCount, scenarioDefinition: selectedScenarioDefinition,
+        mealSlotCapacity: activeMealSlotCapacity, mealPreparationSeconds: activeMealPreparationSeconds,
+        staffRoomCount, staffRoomTimeSharingEnabled, seed,
       })
-      const value = await api('/api/runs/', { method: 'POST', body: JSON.stringify(request) })
-      setRun(value); setFloor(floorWithMostPeople(value)); setSelectedId(null); setPersonDetail(null)
+      const value = await createRunMutation.mutateAsync(request)
+      queryClient.setQueryData(['run', value.id], value)
+      setRun(value); setFloor(floorWithMostPeople(value)); setSelectedId(null)
       historyRunId.current = value.id
       setEventHistory({ runId: value.id, events: [], limit: 16, hasOlder: null, loading: false })
       setEventPlayback({ runId: value.id, events: [], cursorSequence: null, playing: false })
       await refreshRuns()
-    } catch (reason) { setError(reason.message) }
+    } catch (reason: unknown) { setError(errorMessage(reason)) }
     finally { setBusy(false) }
   }
 
-  const selectScenario = (code) => {
+  const selectScenario = (code: string) => {
     setScenarioCode(code)
     setStaffRoomCount(0)
     setStaffRoomTimeSharingEnabled(false)
@@ -715,10 +761,10 @@ export default function App() {
     if (!run) return
     setBusy(true); setError('')
     try {
-      await api(`/api/runs/${run.id}/resolve/`, { method: 'POST', body: '{}' })
+      await resolveRun(run.id)
       await loadRun(run.id)
       if (run.provider === 'system_one') await refreshProviderCatalog().catch(() => {})
-    } catch (reason) { setError(reason.message) }
+    } catch (reason: unknown) { setError(errorMessage(reason)) }
     finally { setBusy(false) }
   }
 
@@ -726,9 +772,9 @@ export default function App() {
     if (!run) return
     setBusy(true); setError('')
     try {
-      await api(`/api/runs/${run.id}/advance/`, { method: 'POST', body: '{}' })
+      await advanceRun(run.id)
       await loadRun(run.id)
-    } catch (reason) { setError(reason.message) }
+    } catch (reason: unknown) { setError(errorMessage(reason)) }
     finally { setBusy(false) }
   }
 
@@ -743,21 +789,23 @@ export default function App() {
       const allAnswered = decisions.length > 0 && decisions.every((decision) => decision.status === 'answered')
       const freshClaimed = decisions.some((decision) => decision.status === 'claimed' && !decision.claim_is_stale)
       if (outstanding || allAnswered) {
-        await api(`/api/runs/${run.id}/resolve/`, { method: 'POST', body: '{}' })
+        await resolveRun(run.id)
         resolvedWave = true
       } else if (freshClaimed) {
         // A live provider call owns this boundary. Refresh its state without advancing simulation time.
       } else {
-        const result = await api(`/api/runs/${run.id}/advance/`, { method: 'POST', body: '{}' })
+        const result = await advanceRun(run.id)
         if (result.no_future_work) setPlaying(false)
       }
-      const value = await api(`/api/runs/${run.id}/`)
+      const value = await queryClient.fetchQuery({
+        queryKey: ['run', run.id], queryFn: () => getRun(run.id), staleTime: 0,
+      })
       setRun(value)
       await refreshRuns()
       if (resolvedWave && run.provider === 'system_one') await refreshProviderCatalog().catch(() => {})
-    } catch (reason) { setError(reason.message); setPlaying(false) }
+    } catch (reason: unknown) { setError(errorMessage(reason)); setPlaying(false) }
     finally { playLock.current = false }
-  }, [run, refreshRuns, refreshProviderCatalog])
+  }, [run, refreshRuns, refreshProviderCatalog, queryClient, resolveRun, advanceRun])
 
   useEffect(() => {
     if (!playing) return undefined
@@ -779,8 +827,8 @@ export default function App() {
   const togglePause = async () => {
     if (!run) return
     const action = run.status === 'paused' ? 'resume' : 'pause'
-    try { await api(`/api/runs/${run.id}/${action}/`, { method: 'POST', body: '{}' }); await loadRun(run.id) }
-    catch (reason) { setError(reason.message) }
+    try { await pauseMutation.mutateAsync({ runId: run.id, action }); await loadRun(run.id) }
+    catch (reason: unknown) { setError(errorMessage(reason)) }
   }
 
   const loadOlderEvents = async () => {
@@ -790,7 +838,11 @@ export default function App() {
     if (!cursor) return
     setEventHistory({ ...currentEventHistory, runId: activeRunId, loading: true })
     try {
-      const page = await api(`/api/runs/${activeRunId}/events/?limit=50&before_sequence=${cursor}`)
+      const page = await queryClient.fetchQuery({
+        queryKey: ['event-history-page', activeRunId, cursor],
+        queryFn: () => getEventHistoryPage(activeRunId, cursor),
+        staleTime: Infinity,
+      })
       if (historyRunId.current !== activeRunId) return
       setEventHistory((previous) => {
         const existing = previous.runId === activeRunId ? previous.events : []
@@ -806,7 +858,7 @@ export default function App() {
     } catch (reason) {
       if (historyRunId.current !== activeRunId) return
       setEventHistory((previous) => ({ ...previous, runId: activeRunId, loading: false }))
-      setError(reason.message)
+      setError(errorMessage(reason))
     }
   }
 
@@ -821,7 +873,7 @@ export default function App() {
     })
   }
 
-  const stepEventPlayback = (direction) => {
+  const stepEventPlayback = (direction: number) => {
     if (!run) return
     setEventPlayback((previous) => {
       const events = previous.runId === run.id && previous.events.length
@@ -844,7 +896,7 @@ export default function App() {
     setEventPlayback((previous) => {
       if (previous.runId !== run.id || previous.events.length < 2) return previous
       if (previous.playing) return { ...previous, playing: false }
-      if (previous.cursorSequence === previous.events.at(-1).sequence) {
+      if (previous.cursorSequence === previous.events.at(-1)?.sequence) {
         return {
           ...previous,
           cursorSequence: previous.events[0].sequence,
@@ -855,7 +907,7 @@ export default function App() {
     })
   }
 
-  const selectPerson = (id) => { setSelectedId(id); setPersonDetail(null) }
+  const selectPerson = (id: number | string) => { setSelectedId(id) }
   const decisions = run?.pending_decisions || []
   const pendingCount = decisions.filter((item) => item.status !== 'applied').length
   const retryableDecisionCount = decisions.filter((item) => ['pending', 'failed'].includes(item.status) ||
@@ -867,16 +919,21 @@ export default function App() {
   const provider = providerOverride || providerCatalog?.default_provider || ''
   const providerDefinitions = providerCatalog?.providers || []
   const selectedProviderDefinition = providerDefinitions.find((item) => item.code === provider)
+  const activeScenarioCode = scenarioCode || scenarioConfiguration?.scenarios?.find((item) => item.default)?.code || 'storm_hotel'
+  const activeMealSlotCapacity = mealSlotCapacity ?? scenarioConfiguration?.default_meal_slot_capacity ?? 4
+  const activeMealPreparationSeconds = mealPreparationSeconds ?? scenarioConfiguration?.default_meal_preparation_seconds ?? 900
   const selectedScenarioDefinition = scenarioConfiguration?.scenarios?.find(
-    (item) => item.code === scenarioCode,
+    (item) => item.code === activeScenarioCode,
   )
   const displayedPersonCount = scenarioPopulationForDisplay(selectedScenarioDefinition, personCount)
   const runProviderDefinition = providerDefinitions.find((item) => item.code === run?.provider)
   const providerBlocked = selectedProviderDefinition
     && !['ready', 'not_loaded'].includes(selectedProviderDefinition.status)
     && !selectedProviderDefinition.fallback_ready
+  const startupError = runsError || providerCatalogError || scenarioConfigurationError || personDetailError
 
   return <main className="app-shell">
+    <GlobalStyle />
     <header className="topbar">
       <a className="brand" href="#top" aria-label="Hotel simulation">
         <span className="brand-mark">H</span><span>STORM HOTEL <small>SIMULATION LAB</small></span>
@@ -905,7 +962,7 @@ export default function App() {
           </small>}
         </label>
         <label className="select-wrap"><span>SCENARIO</span>
-          <select value={scenarioCode} onChange={(event) => selectScenario(event.target.value)}
+          <select value={activeScenarioCode} onChange={(event) => selectScenario(event.target.value)}
             disabled={!scenarioConfiguration}>
             {(scenarioConfiguration?.scenarios || []).map((item) =>
               <option value={item.code} key={item.code}>{item.label}</option>)}
@@ -925,10 +982,10 @@ export default function App() {
           </select>
           <small>{scenarioConfiguration?.population_guidance}</small>
         </label>
-        {selectedScenarioDefinition?.staff_room_count_options?.length > 1 &&
+        {(selectedScenarioDefinition?.staff_room_count_options?.length || 0) > 1 &&
           <label className="count-wrap"><span>STAFF BEDROOMS</span>
             <select value={staffRoomCount} onChange={(event) => setStaffRoomCount(Number(event.target.value))}>
-              {selectedScenarioDefinition.staff_room_count_options.map((count) =>
+              {selectedScenarioDefinition?.staff_room_count_options?.map((count) =>
                 <option value={count} key={count}>{count === 0 ? 'Standard allocation' : count}</option>)}
             </select>
           </label>}
@@ -939,14 +996,14 @@ export default function App() {
             <small>Experimental. Each logical sleeping place is shared only after both staff agree and a holder explicitly hands it over.</small>
           </label>}
         <label className="count-wrap"><span>COOK SLOTS</span>
-          <select value={mealSlotCapacity} onChange={(event) => setMealSlotCapacity(Number(event.target.value))}
+          <select value={activeMealSlotCapacity} onChange={(event) => setMealSlotCapacity(Number(event.target.value))}
             disabled={!scenarioConfiguration}>
             {(scenarioConfiguration?.meal_slot_capacity_values || []).map((value) =>
               <option value={value} key={value}>{value} per cook</option>)}
           </select>
         </label>
         <label className="count-wrap"><span>PREP TIME</span>
-          <select value={mealPreparationSeconds}
+          <select value={activeMealPreparationSeconds}
             onChange={(event) => setMealPreparationSeconds(Number(event.target.value))}
             disabled={!scenarioConfiguration}>
             {(scenarioConfiguration?.meal_preparation_duration_seconds || []).map((value) =>
@@ -962,13 +1019,15 @@ export default function App() {
     </header>
 
     <nav className="app-navigation" aria-label="Primary">
-      <a href="#simulation" aria-current={view === 'simulation' ? 'page' : undefined}
-        onClick={(event) => { event.preventDefault(); setView('simulation') }}>Simulation</a>
-      <a href="#dashboard" aria-current={view === 'dashboard' ? 'page' : undefined}
-        onClick={(event) => { event.preventDefault(); setView('dashboard') }}>Dashboard</a>
+      <Link to="/" aria-current={location.pathname === '/' ? 'page' : undefined}>Simulation</Link>
+      <Link to="/dashboard" aria-current={location.pathname === '/dashboard' ? 'page' : undefined}>Dashboard</Link>
     </nav>
 
-    {view === 'dashboard' ? <ManagerDashboard /> : !run ? <section className="welcome panel">
+    {startupError && <div className="error-banner" role="alert">{errorMessage(startupError)}</div>}
+
+    <Routes>
+      <Route path="/dashboard" element={<ManagerDashboard />} />
+      <Route path="/" element={<SimulationPage>{!run ? <section className="welcome panel">
       <div className="eyebrow">DISCRETE EVENT HOTEL MODEL</div>
       <h1>A small world,<br />under pressure.</h1>
       <p>Build a procedurally generated hotel, seed the start-of-evening history, and inspect what each person knows and chooses.</p>
@@ -1145,7 +1204,7 @@ export default function App() {
                 </div>
                 {playbackEvents.length > 0 && <p className="recorded-playback-boundary">
                   Frozen window: {playbackEvents.length} events, sequence {playbackEvents[0].sequence}
-                  {' to '}{playbackEvents.at(-1).sequence}.
+                  {' to '}{playbackEvents.at(-1)?.sequence}.
                 </p>}
                 {selectedPlaybackEvent && <div className="recorded-playback-current" aria-live="polite">
                   <small>EVENT {playbackCursorIndex + 1} OF {playbackEvents.length} · SEQUENCE {selectedPlaybackEvent.sequence}</small>
@@ -1193,14 +1252,16 @@ export default function App() {
           </div>
         </section>
         <aside className="side-column">
-          <PersonPanel key={`${runId}:${selectedId}`} runId={runId} person={selectedPerson}
-            detail={selectedPersonDetail} onDetailUpdate={setPersonDetail}
+          <PersonPanel key={`${run.id}:${selectedId}`} runId={run.id} person={selectedPerson}
+            detail={selectedPersonDetail} onDetailUpdate={updatePersonDetail}
             onClose={() => setSelectedId(null)} />
         </aside>
       </div>
       <footer className="app-footer"><span>SIMPY CLOCK · {run.simulation_time}s</span>
         <span>REVISION {run.revision} · {run.counts.activities} recorded activities · {run.counts.evidence} evidence records</span>
       </footer>
-    </>}
+    </>}</SimulationPage>} />
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
   </main>
 }

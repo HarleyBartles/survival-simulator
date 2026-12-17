@@ -1,13 +1,13 @@
-import React from 'react'
+import type { DashboardSnapshot, DashboardWarning } from './dashboardTypes'
 
-const statusLabels = { active: 'Active', pending: 'Pending', blocked: 'Blocked', done: 'Done' }
+const statusLabels: Record<string, string> = { active: 'Active', pending: 'Pending', blocked: 'Blocked', done: 'Done' }
 
-function Warnings({ items = [] }) {
+function Warnings({ items = [] }: { items?: DashboardWarning[] }) {
   if (!items.length) return null
   return <ul className="dashboard-warnings">{items.map((warning, index) => <li key={`${warning.code}-${index}`}>{warning.message}</li>)}</ul>
 }
 
-export default function StageDashboard({ snapshot }) {
+export default function StageDashboard({ snapshot }: { snapshot: DashboardSnapshot }) {
   const roadmap = snapshot.roadmap
   const work = snapshot.work_slices
   return <section className="manager-dashboard-content" aria-labelledby="stage-dashboard-title">
@@ -29,7 +29,7 @@ export default function StageDashboard({ snapshot }) {
           <span className={`dashboard-badge ${stage.stage_status}`}>{statusLabels[stage.stage_status] || stage.stage_status}</span></div>
         <p>{stage.scope}</p>
         <div className="dashboard-counts">{stage.slice_counts
-          ? Object.entries(statusLabels).map(([key, label]) => <span key={key}>{stage.slice_counts[key]} {label.toLowerCase()}</span>)
+          ? Object.entries(statusLabels).map(([key, label]) => <span key={key}>{stage.slice_counts?.[key]} {label.toLowerCase()}</span>)
           : <span>Slice counts unknown</span>}</div>
         {stage.evidence && <small className="dashboard-muted">{stage.evidence}</small>}
         {(stage.slices || []).length > 0 && <div className="dashboard-slices">{stage.slices.map((slice) => <article className="dashboard-slice" key={slice.slice_id}>

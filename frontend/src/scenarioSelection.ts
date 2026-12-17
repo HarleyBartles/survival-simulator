@@ -1,4 +1,29 @@
-export function scenarioPopulationForDisplay(scenarioDefinition, currentCount) {
+export interface ScenarioDefinition {
+  code: string
+  label?: string
+  default?: boolean
+  guest_count?: number
+  staff_count?: number
+  schedule?: string
+  experimental?: boolean
+  person_count?: number | null
+  staff_room_count_options?: number[]
+  staff_room_time_sharing_supported?: boolean
+}
+
+export interface RunCreationInput {
+  provider: string
+  scenarioCode: string
+  personCount: number
+  scenarioDefinition?: ScenarioDefinition | null
+  mealSlotCapacity: number
+  mealPreparationSeconds: number
+  staffRoomCount?: number
+  staffRoomTimeSharingEnabled?: boolean
+  seed: string
+}
+
+export function scenarioPopulationForDisplay(scenarioDefinition: ScenarioDefinition | null | undefined, currentCount: number): number {
   return scenarioDefinition?.person_count ?? currentCount
 }
 
@@ -12,8 +37,8 @@ export function buildRunCreationRequest({
   staffRoomCount = 0,
   staffRoomTimeSharingEnabled = false,
   seed,
-}) {
-  const request = {
+}: RunCreationInput): Record<string, string | number | boolean> {
+  const request: Record<string, string | number | boolean> = {
     provider,
     scenario: scenarioCode,
     person_count: scenarioDefinition?.person_count || personCount,

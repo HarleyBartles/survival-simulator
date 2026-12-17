@@ -1,11 +1,11 @@
-import React from 'react'
+import type { DashboardSnapshot, DashboardWarning } from './dashboardTypes'
 
-function Warnings({ items = [] }) {
+function Warnings({ items = [] }: { items?: DashboardWarning[] }) {
   if (!items.length) return null
   return <ul className="dashboard-warnings">{items.map((warning, index) => <li key={`${warning.code}-${index}`}>{warning.message}</li>)}</ul>
 }
 
-function Queue({ queue }) {
+function Queue({ queue }: { queue: DashboardSnapshot['manager_queue'] }) {
   return <section className="panel dashboard-section" aria-labelledby="manager-queue-title">
     <div className="dashboard-card-heading"><h2 id="manager-queue-title">Session Manager queue</h2>
       <span>{queue.available ? `${queue.items.length} open` : 'Unavailable'}</span></div>
@@ -29,7 +29,7 @@ function Queue({ queue }) {
   </section>
 }
 
-function Questions({ source }) {
+function Questions({ source }: { source: DashboardSnapshot['design_questions'] }) {
   return <section className="panel dashboard-section" aria-labelledby="design-questions-title">
     <div className="dashboard-card-heading"><h2 id="design-questions-title">Open design questions</h2>
       <span>{source.available ? `${source.items.length} open` : 'Unavailable'}</span></div>
@@ -43,7 +43,7 @@ function Questions({ source }) {
   </section>
 }
 
-export default function SessionDashboard({ snapshot }) {
+export default function SessionDashboard({ snapshot }: { snapshot: DashboardSnapshot }) {
   const sessions = snapshot.sessions
   return <section className="manager-dashboard-content" aria-labelledby="session-dashboard-title">
     <header className="dashboard-heading"><div><p className="eyebrow">LIVE OWNERSHIP</p><h1 id="session-dashboard-title">Current sessions</h1></div>
