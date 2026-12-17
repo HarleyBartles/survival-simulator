@@ -8,12 +8,15 @@ from unittest import mock
 from django.core.management.base import CommandError
 from django.test import SimpleTestCase
 
+from world.capacity_study import CAPACITY_STUDY_SCENARIO, capacity_study_configuration
 from world.codex import STAFF_SCHEDULE_DEFINITIONS
 from world.management.commands.profile_longitudinal_run import Command
 from world.models import Run
+from world.run_schedule import resolve_run_schedule
 from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                             MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO,
-                            STORM_HOTEL_SCENARIO, staff_roster_for_scenario)
+                            MAX_SUPPORTED_PERSON_COUNT, STORM_HOTEL_SCENARIO,
+                            staff_roster_for_scenario)
 
 
 class ProfileLongitudinalRunCommandTests(SimpleTestCase):
@@ -40,6 +43,112 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
                  "person_count": 112, "guest_count": 100, "staff_count": 12,
                  "schedule": "Manager 08:00-20:00; deputy 20:00-08:00"},
             ],
+            "profiler_scenarios": [capacity_study_configuration(MAX_SUPPORTED_PERSON_COUNT)],
+            "meal_slot_capacity_values": [1, 2, 3, 4, 6],
+            "meal_preparation_duration_seconds": [600, 900, 1200],
+            "guest_room_cleaning_duration_seconds": [300, 600, 900],
+            "reception_service_capacity_values": [1, 2],
+        }
+
+    @staticmethod
+    def capacity_study_config():
+        manager = "staff-manager"
+        chef = "staff-head-chef"
+        return {
+            "guest_count": 60,
+            "staff_roster": [
+                {"code": manager, "job_code": "hotel_manager", "schedule_code": "day_manager",
+                 "supervisor_code": None},
+                {"code": "staff-security-day", "job_code": "security_officer",
+                 "schedule_code": "day_security", "supervisor_code": manager},
+                {"code": "staff-security-night", "job_code": "security_officer",
+                 "schedule_code": "overnight_security", "supervisor_code": manager},
+                {"code": chef, "job_code": "head_chef", "schedule_code": "day_head_chef",
+                 "supervisor_code": manager},
+                {"code": "staff-reception-day", "job_code": "receptionist",
+                 "schedule_code": "day_receptionist", "supervisor_code": manager},
+                {"code": "staff-reception-night", "job_code": "receptionist",
+                 "schedule_code": "overnight_receptionist", "supervisor_code": manager},
+                {"code": "staff-housekeeper", "job_code": "housekeeper",
+                 "schedule_code": "day_housekeeper", "supervisor_code": manager},
+                {"code": "staff-cook-day", "job_code": "cook", "schedule_code": "day_cook_early",
+                 "supervisor_code": chef},
+                {"code": "staff-cook-night", "job_code": "cook",
+                 "schedule_code": "overnight_cook_early", "supervisor_code": chef},
+            ],
+            "schedule": {},
+            "meal_slot_capacity": 4,
+            "meal_preparation_seconds": 900,
+            "guest_room_cleaning_seconds": 600,
+            "reception_service_capacity": 1,
+            "staff_room_offer_response_seconds": 900,
+            "staff_room_count": 0,
+            "staff_room_time_sharing_enabled": False,
+            "restaurant_table_capacities": [2, 4],
+        }
+
+    @classmethod
+    def capacity_people(cls, config):
+        manager = next(member["code"] for member in config["staff_roster"]
+                       if member["job_code"] == "hotel_manager")
+        supervisor_jobs = {member["code"]: member["job_code"] for member in config["staff_roster"]}
+        staff = []
+        for member in config["staff_roster"]:
+            supervisor_code = member["supervisor_code"]
+            staff.append({
+                "id": member["code"],
+                "role": "staff",
+                "staff_profile": {
+                    "job_code": member["job_code"],
+                    "reports_to": ({"id": supervisor_code,
+                                    "job_code": supervisor_jobs[supervisor_code]}
+                                   if supervisor_code else None),
+                },
+                "staff_schedule": {"shift_code": member["schedule_code"]},
+            })
+        guests = [{"id": f"guest-{number:03d}", "role": "guest"}
+                  for number in range(1, config["guest_count"] + 1)]
+        return [*staff, *guests]
+
+    @classmethod
+    def capacity_payload(cls, config, *, run_id=82, status="paused"):
+        staff_counts = {}
+        for member in config["staff_roster"]:
+            key = (member["job_code"], member["schedule_code"])
+            staff_counts[key] = staff_counts.get(key, 0) + 1
+        schedule = resolve_run_schedule(config["schedule"]).model_dump(mode="json")
+        return {
+            "id": run_id,
+            "scenario": CAPACITY_STUDY_SCENARIO,
+            "selected_guest_count": config["guest_count"],
+            "guest_count": config["guest_count"],
+            "staff_count": len(config["staff_roster"]),
+            "total_count": config["guest_count"] + len(config["staff_roster"]),
+            "staff_counts_by_job_schedule": [
+                {"job_code": job, "schedule_code": schedule_code, "count": count}
+                for (job, schedule_code), count in sorted(staff_counts.items())
+            ],
+            "seed": 7,
+            "provider": "scripted",
+            "schedule": schedule,
+            "simulation_time": 64_800,
+            "clock": "18:00",
+            "status": status,
+            "latest_boundary": None,
+            "pending_decisions": [],
+            "bootstrap_ruleset": "test-ruleset",
+            "people": cls.capacity_people(config),
+            "meal_slot_capacity": config["meal_slot_capacity"],
+            "meal_preparation_seconds": config["meal_preparation_seconds"],
+            "guest_room_cleaning_seconds": config["guest_room_cleaning_seconds"],
+            "staff_room_offer_response_seconds": config["staff_room_offer_response_seconds"],
+            "staff_room_count": config["staff_room_count"],
+            "staff_room_time_sharing_enabled": config["staff_room_time_sharing_enabled"],
+            "restaurant_tables": [
+                {"code": f"table-{number:03d}", "seat_capacity": capacity}
+                for number, capacity in enumerate(sorted(config["restaurant_table_capacities"]), start=1)
+            ],
+            "reception_service": {"capacity": config["reception_service_capacity"]},
         }
 
     @staticmethod
@@ -122,6 +231,194 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
             with self.assertRaisesMessage(CommandError, "requires an explicit --scenario"):
                 Command().handle(**options)
         request.assert_not_called()
+
+    def test_capacity_study_validate_only_checks_catalog_with_one_get_and_no_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "capacity.json"
+            config = self.capacity_study_config()
+            config_path.write_text(json.dumps(config), encoding="utf-8")
+            options = self.parse("--validate-only", "--scenario", CAPACITY_STUDY_SCENARIO,
+                                 "--capacity-study-config", str(config_path))
+            calls = []
+
+            def request(_client, method, path, **kwargs):
+                calls.append((method, path, kwargs.get("data")))
+                return (self.response(200, self.scenario_configuration()),
+                        self.metrics(path))
+
+            output = io.StringIO()
+            with mock.patch.object(Command, "_request", side_effect=request), \
+                    mock.patch.object(Path, "mkdir") as mkdir:
+                Command(stdout=output).handle(**options)
+            selection = json.loads(output.getvalue())
+
+        self.assertEqual(calls, [("get", "/api/scenario-configuration/", None)])
+        self.assertEqual(selection["scenario"], CAPACITY_STUDY_SCENARIO)
+        self.assertEqual(selection["guest_count"], 60)
+        self.assertNotIn("person_count", selection["create_data"])
+        self.assertEqual(selection["capacity_study"]["resolved_schedule"],
+                         resolve_run_schedule({}).model_dump(mode="json"))
+        mkdir.assert_not_called()
+
+    def test_capacity_study_requires_config_and_rejects_person_count_before_get(self):
+        with mock.patch.object(Command, "_request") as request:
+            options = self.parse("--scenario", CAPACITY_STUDY_SCENARIO)
+            with self.assertRaisesMessage(CommandError, "requires --capacity-study-config"):
+                Command().handle(**options)
+            options = self.parse("--scenario", CAPACITY_STUDY_SCENARIO,
+                                 "--person-count", "69", "--capacity-study-config", "unused.json")
+            with self.assertRaisesMessage(CommandError, "--person-count is not accepted"):
+                Command().handle(**options)
+        request.assert_not_called()
+
+    def test_ordinary_scenario_still_requires_person_count_when_argument_is_omitted(self):
+        options = self.parse("--validate-only", "--scenario", STORM_HOTEL_SCENARIO)
+        with mock.patch.object(Command, "_request") as request:
+            with self.assertRaisesMessage(CommandError, "require --person-count"):
+                Command().handle(**options)
+        request.assert_not_called()
+
+    def test_capacity_study_response_verification_checks_guest_roster_schedule_and_settings(self):
+        command = Command()
+        config = self.capacity_study_config()
+        with mock.patch.object(
+                Command, "_request",
+                return_value=(self.response(200, self.scenario_configuration()),
+                              self.metrics("/api/scenario-configuration/"))):
+            selection, _metrics = command._resolve_capacity_study_selection(
+                mock.sentinel.client, config,
+            )
+        payload = self.capacity_payload(config)
+        observation = command._verify_capacity_study_observation(
+            82, payload, selection, 7, "scripted", "synthetic run detail",
+        )
+        self.assertEqual(observation["guest_count"], 60)
+        self.assertEqual(len(observation["typed_staff_roster"]), len(config["staff_roster"]))
+
+        payload["reception_service"]["capacity"] = 2
+        with self.assertRaisesMessage(CommandError, "mismatched reception_service_capacity"):
+            command._verify_capacity_study_observation(
+                82, payload, selection, 7, "scripted", "synthetic run detail",
+            )
+
+    def test_capacity_study_initial_detail_mismatch_stops_before_profile_action(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = self.capacity_study_config()
+            config_path = Path(directory) / "capacity.json"
+            config_path.write_text(json.dumps(config), encoding="utf-8")
+            output_dir = Path(directory) / "profile"
+            options = self.parse(
+                "--scenario", CAPACITY_STUDY_SCENARIO,
+                "--capacity-study-config", str(config_path),
+                "--provider", "scripted", "--seed", "7",
+                "--max-simulation-seconds", "300", "--wall-seconds", "60",
+                "--output-dir", str(output_dir),
+            )
+            created = self.capacity_payload(config)
+            detail = self.capacity_payload(config)
+            detail["guest_room_cleaning_seconds"] = 300
+            calls = []
+
+            def request(_client, method, path, **kwargs):
+                calls.append((method, path))
+                if path == "/api/scenario-configuration/":
+                    payload = self.scenario_configuration()
+                elif method == "post" and path == "/api/runs/":
+                    payload = created
+                elif method == "get" and path == "/api/runs/82/":
+                    payload = detail
+                else:
+                    self.fail(f"unexpected request after config mismatch: {method} {path}")
+                return self.response(201 if method == "post" else 200, payload), self.metrics(path)
+
+            with mock.patch.object(Command, "_request", side_effect=request), \
+                    mock.patch.object(Run.objects, "get") as get_run:
+                with self.assertRaisesMessage(CommandError, "mismatched guest_room_cleaning_seconds"):
+                    Command().handle(**options)
+
+        get_run.assert_not_called()
+        self.assertFalse(any(path.endswith(("/resolve/", "/advance/")) for _, path in calls))
+
+    def test_capacity_study_orm_roster_mismatch_stops_before_profile_action(self):
+        class Rows(list):
+            def select_related(self, *_args):
+                return self
+
+            def order_by(self, *_args):
+                return self
+
+        class Tables:
+            def __init__(self, capacities):
+                self.capacities = capacities
+
+            def order_by(self, *_args):
+                return self
+
+            def values_list(self, _field, flat=False):
+                self.assert_flat = flat
+                return self.capacities
+
+        with tempfile.TemporaryDirectory() as directory:
+            config = self.capacity_study_config()
+            config_path = Path(directory) / "capacity.json"
+            config_path.write_text(json.dumps(config), encoding="utf-8")
+            output_dir = Path(directory) / "profile"
+            options = self.parse(
+                "--scenario", CAPACITY_STUDY_SCENARIO,
+                "--capacity-study-config", str(config_path),
+                "--provider", "scripted", "--seed", "7",
+                "--max-simulation-seconds", "300", "--wall-seconds", "60",
+                "--output-dir", str(output_dir),
+            )
+            payload = self.capacity_payload(config)
+            people = []
+            for member in config["staff_roster"]:
+                supervisor_code = member["supervisor_code"]
+                people.append(SimpleNamespace(
+                    role="staff", code=member["code"], job_code=member["job_code"],
+                    staff_schedule_code=member["schedule_code"],
+                    supervisor_id=1 if supervisor_code else None,
+                    supervisor=(SimpleNamespace(code=supervisor_code)
+                                if supervisor_code else None),
+                ))
+            people.extend(SimpleNamespace(role="guest", code=f"guest-{number:03d}")
+                          for number in range(1, config["guest_count"] + 1))
+            next(person for person in people if person.code == "staff-security-day").staff_schedule_code = (
+                "overnight_security"
+            )
+            run = SimpleNamespace(
+                scenario=CAPACITY_STUDY_SCENARIO, guest_count=config["guest_count"], seed=7,
+                provider="scripted", schedule=resolve_run_schedule({}).model_dump(mode="json"),
+                meal_slot_capacity=config["meal_slot_capacity"],
+                meal_preparation_seconds=config["meal_preparation_seconds"],
+                guest_room_cleaning_seconds=config["guest_room_cleaning_seconds"],
+                reception_service_capacity=config["reception_service_capacity"],
+                staff_room_offer_response_seconds=config["staff_room_offer_response_seconds"],
+                staff_room_count=config["staff_room_count"],
+                staff_room_time_sharing_enabled=config["staff_room_time_sharing_enabled"],
+                restaurant_tables=Tables(sorted(config["restaurant_table_capacities"])),
+                people=Rows(people),
+            )
+            calls = []
+
+            def request(_client, method, path, **kwargs):
+                calls.append((method, path))
+                if path == "/api/scenario-configuration/":
+                    result = self.scenario_configuration()
+                elif path == "/api/runs/":
+                    result = payload
+                elif path == "/api/runs/82/":
+                    result = payload
+                else:
+                    self.fail(f"unexpected request after ORM mismatch: {method} {path}")
+                return self.response(201 if method == "post" else 200, result), self.metrics(path)
+
+            with mock.patch.object(Command, "_request", side_effect=request), \
+                    mock.patch.object(Run.objects, "get", return_value=run):
+                with self.assertRaisesMessage(CommandError, "mismatched typed roster"):
+                    Command().handle(**options)
+
+        self.assertFalse(any(path.endswith(("/resolve/", "/advance/")) for _, path in calls))
 
     def test_ordinary_hundred_person_selection_is_not_an_unsupported_80_20_roster(self):
         options = self.parse("--validate-only", "--scenario", STORM_HOTEL_SCENARIO,
