@@ -14,7 +14,7 @@ Execution Strategy: executing-plans - the snapshot, API and React work share one
 
 ## Global Constraints
 
-- Base for this refresh: main at c5f091e26bb6ec27b7f6ccb1a52c94e11e59b231, PR #285.
+- Base for this refresh: main at c5f091e26bb6ec27b7f6ccb1a52c94e11e59b231, PR #285. Before final validation, main advanced to `7000b3608ed8f6e8474d8d1ebc074d350917f2c6` with the unrelated Stage 6 housekeeping demand plan (#286); the dashboard implementation contracts and source findings below remain unchanged.
 - Keep the Simulation view as the initial/default view and add a clearly labeled Dashboard link plus a return link.
 - Keep all simulation state and the existing auto-advance scheduler in the mounted App shell. View selection must not stop or duplicate it.
 - The Dashboard is read-only. It must not call POST endpoints, especially /advance/ or /resolve/, and must not create a simulation scheduler.
@@ -28,7 +28,7 @@ Execution Strategy: executing-plans - the snapshot, API and React work share one
 
 ## Current Source Findings
 
-Source pin: main at c5f091e26bb6ec27b7f6ccb1a52c94e11e59b231.
+Source pin at initial refresh: main at c5f091e26bb6ec27b7f6ccb1a52c94e11e59b231. Final candidate was merged with `7000b3608ed8f6e8474d8d1ebc074d350917f2c6`; inspection found only `.agents/plans/stage6-housekeeping-demand.md`, which does not change the dashboard source contracts or implementation scope.
 
 - tools/roadmap_dashboard.py owns the roadmap, work-slice, session-roster, manager-queue, design-question, and resource snapshot parsers, plus status aggregation, HTML rendering, and the standalone HTTP server. canonical_roadmap() invokes Git for every render. The existing HTTP tests exercise the old HTML route. session_cards() reads card contents, although rendered session status is derived from the work-slice register and card filename matching.
 - The current register schemas are checked in tools/roadmap_dashboard.py: work-slice rows have 11 cells; manager-queue rows have 7 cells, with a supported 6-cell legacy reader. Invalid work-slice rows are excluded and produce warning details. Those raw details must be reduced to safe line numbers and reason text in the JSON contract.
