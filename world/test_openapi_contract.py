@@ -120,16 +120,19 @@ class OpenApiResponseContractTests(TestCase):
         response = self.client.post(
             reverse("run-list"),
             data=json.dumps({"provider": "scripted", "scenario": "storm_hotel",
-                             "person_count": 12, "seed": 81103}),
+                             "person_count": 12, "seed": 81103,
+                             "guest_room_cleaning_seconds": 300}),
             content_type="application/json",
         )
         created = self.assert_json_contract(response, "/api/runs/", "post", 201)
+        self.assertEqual(created["guest_room_cleaning_seconds"], 300)
         run_id = created["id"]
         run = Run.objects.get(pk=run_id)
 
         listed = self.client.get(reverse("run-list"))
         listed_body = self.assert_json_contract(listed, "/api/runs/", "get", 200)
-        self.assertTrue(any(item["id"] == run_id for item in listed_body["runs"]))
+        listed_run = next(item for item in listed_body["runs"] if item["id"] == run_id)
+        self.assertEqual(listed_run["guest_room_cleaning_seconds"], 300)
 
         detail = self.client.get(reverse("run-detail", args=[run_id]))
         self.assert_json_contract(detail, "/api/runs/{run_id}/", "get", 200)
@@ -140,6 +143,42 @@ class OpenApiResponseContractTests(TestCase):
         person_code = run.people.order_by("id").first().code
         person = self.client.get(reverse("person-detail", args=[run_id, person_code]) + "?history=bounded")
         self.assert_json_contract(person, "/api/runs/{run_id}/people/{person_code}/", "get", 200)
+
+    def test_sandbox_settings_post_updates_and_returns_the_run_contract(self):
+        request_schema = self.document["components"]["schemas"]["RunSandboxSettingsRequest"]
+        self.assertEqual(request_schema["required"], ["guest_room_cleaning_seconds"])
+        self.assertEqual(
+            request_schema["properties"]["guest_room_cleaning_seconds"]["enum"],
+            [300, 600, 900],
+        )
+
+        created = self.client.post(
+            reverse("run-list"),
+            data=json.dumps({"provider": "scripted", "scenario": "storm_hotel",
+                             "person_count": 12, "seed": 81107,
+                             "guest_room_cleaning_seconds": 300}),
+            content_type="application/json",
+        )
+        created_payload = json.loads(created.content)
+        self.assertEqual(created_payload.get("guest_room_cleaning_seconds"), 300)
+        run_body = self.assert_json_contract(created, "/api/runs/", "post", 201)
+        run_id = run_body["id"]
+        self.assertEqual(run_body["guest_room_cleaning_seconds"], 300)
+
+        response = self.client.post(
+            reverse("run-sandbox-settings", args=[run_id]),
+            data=json.dumps({"guest_room_cleaning_seconds": 900}),
+            content_type="application/json",
+        )
+        updated = self.assert_json_contract(
+            response, "/api/runs/{run_id}/sandbox-settings/", "post", 200,
+        )
+        self.assertEqual(updated["id"], run_id)
+        self.assertEqual(updated["guest_room_cleaning_seconds"], 900)
+        self.assertEqual(
+            Run.objects.get(pk=run_id).guest_room_cleaning_seconds,
+            900,
+        )
 
     def test_history_query_error_and_as_of_result_match_the_schema(self):
         run = create_storm_hotel_run(person_count=12, seed=81104, provider="scripted")

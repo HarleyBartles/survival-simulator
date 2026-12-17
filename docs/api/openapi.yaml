@@ -157,6 +157,29 @@ paths:
               schema: { $ref: '#/components/schemas/SimulationRun' }
         '404': { $ref: '#/components/responses/NotFound' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
+  /api/runs/{run_id}/sandbox-settings/:
+    parameters:
+      - $ref: '#/components/parameters/RunId'
+    post:
+      operationId: updateRunSandboxSettings
+      summary: Update cleaning duration on a READY Run
+      description: The setting is frozen after the Run leaves READY.
+      x-csrf-exempt: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RunSandboxSettingsRequest' }
+      responses:
+        '200':
+          description: Updated serialized Run state.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SimulationRun' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/DomainConflict' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
   /api/runs/{run_id}/events/:
     parameters:
       - $ref: '#/components/parameters/RunId'
@@ -443,7 +466,7 @@ components:
       additionalProperties: false
     RunListItem:
       type: object
-      required: [id, scenario, status, simulation_time, clock, provider, seed]
+      required: [id, scenario, status, simulation_time, clock, provider, seed, guest_room_cleaning_seconds]
       properties:
         id: { type: integer }
         scenario: { type: string }
@@ -454,6 +477,7 @@ components:
         seed: { type: [integer, string] }
         meal_slot_capacity: { type: integer }
         meal_preparation_seconds: { type: integer }
+        guest_room_cleaning_seconds: { type: integer, enum: [300, 600, 900] }
         schedule: { type: object, additionalProperties: true }
         observation_end_seconds: { type: [integer, 'null'] }
         staff_room_offer_response_seconds: { type: integer }
@@ -472,6 +496,7 @@ components:
         seed: { type: integer, minimum: 0, maximum: 2147483647 }
         meal_slot_capacity: { type: integer }
         meal_preparation_seconds: { type: integer }
+        guest_room_cleaning_seconds: { type: integer, enum: [300, 600, 900] }
         staff_room_offer_response_seconds: { type: integer, minimum: 1 }
         staff_room_count: { type: integer, minimum: 0 }
         staff_room_time_sharing_enabled: { type: boolean }
@@ -484,9 +509,15 @@ components:
           type: array
           items: { $ref: '#/components/schemas/StaffRosterEntry' }
       additionalProperties: true
+    RunSandboxSettingsRequest:
+      type: object
+      required: [guest_room_cleaning_seconds]
+      properties:
+        guest_room_cleaning_seconds: { type: integer, enum: [300, 600, 900] }
+      additionalProperties: false
     SimulationRun:
       type: object
-      required: [id, scenario, status, simulation_time, clock, seed, bootstrap_ruleset, provider, day, revision, people, locations, connections, pending_decisions, events]
+      required: [id, scenario, status, simulation_time, clock, seed, bootstrap_ruleset, provider, day, revision, people, locations, connections, pending_decisions, events, guest_room_cleaning_seconds]
       properties:
         id: { type: integer }
         scenario: { type: string }
@@ -496,6 +527,7 @@ components:
         seed: { type: [integer, string] }
         bootstrap_ruleset: { type: string }
         provider: { type: string }
+        guest_room_cleaning_seconds: { type: integer, enum: [300, 600, 900] }
         day: { type: integer }
         revision: { type: integer }
         people: { type: array, items: { type: object, required: [id, name, role, location_id, needs], properties: { id: { type: [integer, string] }, name: { type: string }, role: { type: string }, location_id: { type: string }, needs: { type: object, additionalProperties: { type: number } } }, additionalProperties: true } }
@@ -639,7 +671,7 @@ components:
       additionalProperties: false
     ScenarioConfiguration:
       type: object
-      required: [scenarios, meal_slot_capacity_values, meal_preparation_duration_seconds, default_meal_slot_capacity, default_meal_preparation_seconds]
+      required: [scenarios, meal_slot_capacity_values, meal_preparation_duration_seconds, default_meal_slot_capacity, default_meal_preparation_seconds, guest_room_cleaning_duration_seconds, default_guest_room_cleaning_seconds]
       properties:
         population_guidance: { type: string }
         scenarios:
@@ -661,6 +693,10 @@ components:
             additionalProperties: true
         meal_slot_capacity_values: { type: array, items: { type: integer } }
         meal_preparation_duration_seconds: { type: array, items: { type: integer } }
+        guest_room_cleaning_duration_seconds:
+          type: array
+          items: { type: integer, enum: [300, 600, 900] }
+        default_guest_room_cleaning_seconds: { type: integer, enum: [300, 600, 900] }
         default_meal_slot_capacity: { type: integer }
         default_meal_preparation_seconds: { type: integer }
         default_staff_room_offer_response_seconds: { type: integer }
