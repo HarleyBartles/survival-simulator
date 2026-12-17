@@ -1,0 +1,44 @@
+# Stage 7 SimulationPage HotelMap extraction JIT
+
+## Status and authority
+
+This is a narrow source-refactor JIT routed from the merged [repository source and test decomposition plan](repository-source-decomposition-plan.md). It covers one presentational extraction only. It does not authorize a second component, shell/state redesign, API/schema/backend/simulation change, styling-system change, CSS file, or capacity-study work.
+
+- Exact source base: `main@d0a2339bb1b21d5be3868d04bb1dabd31421c7c0` (2026-12-17).
+- Worktree: `C:\Users\hbart\.codex\worktrees\stage7-sim-page-presentation\survival-simulator`.
+- Branch: `codex/stage7-sim-page-presentation`.
+- Source target: `frontend/src/pages/SimulationPage.tsx`.
+- Target component: `frontend/src/features/simulation/HotelMap.tsx`.
+- Current source count: 888 lines. `HotelMap` occupies lines 44-201 with its `hasDimensionedMap` guard; the page imports only React map hooks plus `floorView` and typed simulation payloads for that component.
+
+The JIT is not executable until an independent exact-plan review passes. No implementation source edits or tests will occur before that review.
+
+## Seam and ownership evidence
+
+The decomposition plan identifies `HotelMap` as a local presentation boundary and directs hotel-map ownership to remain within the simulation feature. The current map accepts four explicit inputs: the read-only `SimulationRun`, selected floor, selected person ID, and a callback that requests selection. It derives geometry, occupants, route overlays, accessible marker labels and SVG from those inputs. Its only local state is zoom/container width, with a `ResizeObserver` scoped to the map element.
+
+The component does not fetch data, mutate run state, own routing, advance playback, issue provider work, or write simulation state. `App` retains selected-person identity, run/session state and the sole playback timer. `SimulationPage` continues to own map panel composition and passes the same inputs. The existing `SimulationPageFrame` styled-components wrapper remains in place, so existing descendant class selectors continue to apply without changing `SimulationPage.styles.ts` or adding CSS.
+
+The current `appShell.test.tsx` covers the persistent simulation shell, playback loop and route navigation, but no frontend RTL test covers hotel-map marker interaction. Add focused behavior coverage for the accessible current-person marker: the rendered SVG identifies its floor, the marker label exposes person/role/activity, and both mouse click and Enter-key activation call the typed selection callback with the original person ID. These are separate handlers and both must be asserted. This is a real user-facing contract gap, not a file/import test. Establish the test against the current component before moving it; demonstrate sensitivity by temporarily breaking each handler independently and confirming the focused test fails for each mutation before restoring the code.
+
+## Exact changes
+
+1. Move `HotelMap` and its map-only `hasDimensionedMap` type guard to `frontend/src/features/simulation/HotelMap.tsx`.
+2. Declare an explicit `HotelMapProps` interface with `run: SimulationRun`, `floor: number`, `onSelectPerson: (id: number | string) => void`, and `selectedId: number | string | null`.
+3. Keep the implementation and JSX behavior unchanged. Keep imports limited to React map hooks, `floorView`, and map/person/run types.
+4. Import the extracted component into `SimulationPage.tsx`, remove only the original local component/helper and now-unused imports, and retain the same `<HotelMap ... />` call and placement.
+5. Add the focused RTL behavior test described above. Do not add test-only production branches or change the test to assert module/file structure.
+6. Leave `App.tsx`, `SimulationPage.styles.ts`, API contracts, router/playback state, all backend/runtime files and other sessions' resources untouched. No ADR or feature-map disposition change is expected for a behavior-preserving ownership move; revisit only if code review finds a durable product/architecture decision changed.
+
+## Acceptance and stop conditions
+
+- `HotelMap` has an explicit typed prop boundary and remains under the simulation feature.
+- Dimensioned SVG floor, occupants, route/stair annotations, zoom controls, selected marker size, mouse activation and Enter activation retain their current behavior.
+- A non-dimensioned run still renders the current status message.
+- The focused RTL test passes before and after extraction and fails when either the mouse-click or Enter-key handler is independently broken.
+- Existing app-shell route/playback test passes unchanged; no second playback timer/controller is introduced.
+- No API request, endpoint/schema, scenario, persistence, simulation behavior, stylesheet, or App ownership changes appear in the diff.
+- Run focused map plus app-shell tests, then full `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`, and `git diff --check`.
+- Obtain a fresh independent exact-head review and green required hosted Django and Frontend checks before handoff. Keep PR draft, with title/body frozen before the first hosted run.
+
+Stop and return to the manager if implementation requires changing App's state/playback ownership, API/data contract, route behavior, or any active other-session source boundary. Keep the parent decomposition plan and this JIT until the completing PR merges; retire planning artifacts only after merged main contains the completed scope and its durable findings.
