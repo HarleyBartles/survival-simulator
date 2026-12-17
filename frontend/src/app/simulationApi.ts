@@ -45,8 +45,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isString(value: unknown): value is string { return typeof value === 'string' }
+function isStringOrUndefined(value: unknown): boolean { return value === undefined || isString(value) }
 function isNumber(value: unknown): value is number { return typeof value === 'number' && Number.isFinite(value) }
 function isId(value: unknown): value is number | string { return isNumber(value) || isString(value) }
+function isNullableNumber(value: unknown): boolean { return value === null || isNumber(value) }
+function isOptional(value: unknown, isValue: (item: unknown) => boolean): boolean {
+  return value === undefined || isValue(value)
+}
 function isArrayOf<T>(value: unknown, isItem: (item: unknown) => item is T): value is T[] {
   return Array.isArray(value) && value.every(isItem)
 }
@@ -78,12 +83,42 @@ function isPerson(value: unknown): value is Person {
   return hasFields<Person>(value, (item) => isId(item.id)
     && isString(item.name) && isString(item.role) && isNumber(item.floor)
     && isString(item.location_id) && isString(item.location_name)
-    && isRecord(item.needs) && Object.values(item.needs).every(isNumber))
+    && isRecord(item.needs) && Object.values(item.needs).every(isNumber)
+    && isOptional(item.activity, (activity) => hasFields(activity, (record) =>
+      ['kind', 'status', 'stage', 'target', 'wait_reason'].every((key) => isStringOrUndefined(record[key]))
+      && (record.remaining_seconds === undefined || isNumber(record.remaining_seconds))
+      && (record.route_index === undefined || isNumber(record.route_index))
+      && (record.route === undefined || isArrayOf(record.route, (step): step is { to: string } =>
+        isRecordMatching(step, (routeStep) => isString(routeStep.to))))))
+    && isOptional(item.conditions, (conditions) => hasFields(conditions, (record) =>
+      record.wet === undefined || typeof record.wet === 'boolean'))
+    && (item.age === undefined || isNullableNumber(item.age))
+    && ['intention_label', 'party_code'].every((key) => isStringOrUndefined(item[key]))
+    && isOptional(item.staff_profile, (profile) => hasFields(profile, (record) =>
+      isStringOrUndefined(record.title) && isStringOrUndefined(record.department)
+      && isOptional(record.reports_to, (reportsTo) => hasFields(reportsTo, (manager) => isString(manager.name)))))
+    && isOptional(item.staff_schedule, (schedule) => hasFields(schedule, (record) =>
+      ['status', 'next_shift_label', 'duty_state', 'shift_label'].every((key) => isStringOrUndefined(record[key]))
+      && ['next_shift_at', 'next_break_start', 'next_break_end'].every((key) => record[key] === undefined || isNullableNumber(record[key]))
+      && (record.break_available === undefined || typeof record.break_available === 'boolean')))
+    && isOptional(item.staff_task, (task) => hasFields(task, (record) =>
+      ['code', 'label', 'meaning', 'status', 'room', 'target'].every((key) => isStringOrUndefined(record[key]))
+      && (record.review_at === undefined || isNumber(record.review_at))))
+    && isOptional(item.staff_task_offers, (offers) => isArrayOf(offers, (offer): offer is NonNullable<Person['staff_task_offers']>[number] =>
+      isRecordMatching(offer, (record) => isString(record.id) && isString(record.meaning)
+        && isNumber(record.candidate_count) && isString(record.offered_by_name)
+        && isStringOrUndefined(record.target) && (record.offer_expires_at === undefined || isNumber(record.offer_expires_at)))))
+    && isOptional(item.room_visit, (visit) => hasFields(visit, (record) => isString(record.id)
+      && isString(record.room) && isString(record.status) && isString(record.role) && isString(record.response)
+      && isNumber(record.requested_at) && (record.deadline_at === undefined || isNumber(record.deadline_at))
+      && isStringOrUndefined(record.requester_name)
+      && isOptional(record.latest_outcome, (outcome) => hasFields(outcome, (item) => isString(item.outcome))))))
 }
 
 function isLocation(value: unknown): value is SimulationRun['locations'][number] {
   return hasFields(value, (item) => isString(item.id) && isNumber(item.floor) && isString(item.name)
     && isNumber(item.occupant_capacity)
+    && (item.activities === undefined || isArrayOf(item.activities, isString))
     && (item.map_geometry === undefined || hasFields(item.map_geometry, (box) =>
       isNumber(box.x) && isNumber(box.y) && isNumber(box.width) && isNumber(box.height)))
     && (item.marker_grid === undefined || hasFields(item.marker_grid, (grid) =>
@@ -116,7 +151,19 @@ function isSimulationRun(value: unknown): value is SimulationRun {
     && isArrayOf(item.staff_tasks, (task): task is SimulationRun['staff_tasks'][number] => isRecordMatching(task, (record) => isNumber(record.id)
       && isString(record.label) && isString(record.meaning) && isString(record.status)))
     && isArrayOf(item.decision_input_signals, (signal): signal is SimulationRun['decision_input_signals'][number] =>
-      isRecordMatching(signal, (record) => isNumber(record.boundary_sequence))))
+      isRecordMatching(signal, (record) => isNumber(record.boundary_sequence)))
+    && isOptional(item.meal_service, (service) => hasFields(service, (record) =>
+      isNumber(record.unresolved_orders)
+      && hasFields(record.orders, (orders) => isNumber(orders.served) && isNumber(orders.cancelled))
+      && hasFields(record.preparations, (preparations) => isNumber(preparations.preparing))
+      && isArrayOf(record.seats, (seat): seat is NonNullable<SimulationRun['meal_service']>['seats'][number] =>
+        isRecordMatching(seat, (item) => isString(item.location_code) && isString(item.location_name)
+          && isArrayOf(item.occupants, isString) && isNumber(item.in_use) && isNumber(item.capacity)))
+      && isArrayOf(record.active_preparations, (preparation): preparation is NonNullable<SimulationRun['meal_service']>['active_preparations'][number] =>
+        isRecordMatching(preparation, (item) => isString(item.code) && isString(item.location) && isString(item.cook_name)
+          && isNumber(item.slot_number) && isNumber(item.remaining_seconds) && isString(item.status)))))
+    && isOptional(item.reception_service, (service) => hasFields(service, (record) =>
+      ['queued', 'in_service', 'capacity', 'service_seconds'].every((key) => isNumber(record[key])))))
 }
 
 function isPersonDetail(value: unknown): value is PersonDetail {

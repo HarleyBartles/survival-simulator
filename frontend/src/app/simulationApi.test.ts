@@ -27,6 +27,18 @@ test('run parsing rejects invalid people before view code can read their needs',
   await expect(getRun(1)).rejects.toThrow('invalid response')
 })
 
+test('run parsing rejects malformed optional service data before the page reads nested totals', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',
+    meal_slot_capacity: 4, meal_preparation_seconds: 60, clock: '18:00', day: 1, simulation_time: 0, revision: 1,
+    counts: { people: 0, events: 0, activities: 0, evidence: 0 }, pending_decisions: [], people: [],
+    locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
+    meal_service: { unresolved_orders: 0, orders: null, preparations: { preparing: 0 }, seats: [], active_preparations: [] },
+  })))
+
+  await expect(getRun(1)).rejects.toThrow('invalid response')
+})
+
 test('successful responses with invalid JSON fail at the API boundary', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{', { status: 200 })))
   await expect(requestJson('/api/example/', (value): value is { ok: boolean } =>
