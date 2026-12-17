@@ -29,7 +29,8 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          MealPreparationStatusName, MealRequestStatusName,
                          MealServiceEventName, MealWindowName,
                          DecisionEventName,
-                         DecisionOption, DecisionPacket, DecisionPhaseName, IntentionChoiceOption,
+                         DecisionOption, PreServiceMealWaitOption, DecisionPacket,
+                         DecisionPhaseName, IntentionChoiceOption,
                          IntentionName,
                          NEED_MODEL_FIELDS, PersonState,
                          MealSeatWaitContext, MealSeatWaitOption, meal_seat_wait_seconds,
@@ -73,6 +74,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          PRESSURE_DEFINITIONS,
                          staff_duty_context, staff_work_fits_shift,
                          staff_work_fits_shift_and_break, next_staff_shift_start)
+from world.codex import meal_window_at, next_meal_opening_after
 from world.decision import DecisionError, provider_for
 from world.communication import (NoticeGenerationError, generate_notice,
                                  generate_notice_distribution, interpret_notice)
@@ -2071,6 +2073,11 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                     )
         visible_locations = _reachable_locations(person, locations, graph)
         reachable_codes = {location.code for location in visible_locations}
+        route_duration_estimates = {}
+        for location in visible_locations:
+            route = route_between(graph, person.location.code, location.code)
+            if route is not None:
+                route_duration_estimates[location.code] = sum(leg["seconds"] for leg in route)
         state = _person_state(person, activity=active_activity, simulation_time=run.simulation_time,
                               run_schedule=run_schedule)
         state.traits.pop(TraitName.COOKING_SKILL.value, None)
@@ -2185,6 +2192,9 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                                 reachable_location_codes=reachable_codes,
                                 simulation_time=run.simulation_time, staff_tasks=person_tasks,
                                 meal_windows=meal_windows, staff_break_windows=staff_break_windows,
+                                pre_service_meal_wait_lead_seconds=(
+                                    run_schedule.pre_service_meal_wait_lead_seconds),
+                                route_duration_estimates=route_duration_estimates,
                                 direct_reports=direct_reports,
                                 staff_work_offers=work_offers_by_recipient.get(person.pk, []),
                                 room_visit_requests=person_room_visits,
@@ -2286,7 +2296,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                 for option in options):
             continue
         request_id = str(uuid.uuid4())
-        candidate_contexts.append((person, state, visible_locations, reachable_codes, person_tasks,
+        candidate_contexts.append((person, state, visible_locations, reachable_codes,
+                                   route_duration_estimates, person_tasks,
                                    direct_reports, person_room_visits, person_room_access,
                                    party_meal_proposal, person_party_invites,
                                    person_cancellable_plans,
@@ -2320,6 +2331,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         request_id, run.simulation_time, state,
         [_location_state(location) for location in visible_locations], knowledge_by_person[person.code],
         reachable_location_codes=reachable_codes,
+        pre_service_meal_wait_lead_seconds=run_schedule_for(run).pre_service_meal_wait_lead_seconds,
+        route_duration_estimates=route_duration_estimates,
         current_evidence=understanding_evidence_by_person[person.code],
         staff_tasks=person_tasks,
         direct_reports=direct_reports,
@@ -2361,7 +2374,8 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
         meal_preparation_seconds=run.meal_preparation_seconds,
         meal_windows=meal_windows,
         staff_break_windows=staff_break_windows,
-    )) for person, state, visible_locations, reachable_codes, person_tasks, direct_reports,
+    )) for person, state, visible_locations, reachable_codes, route_duration_estimates,
+           person_tasks, direct_reports,
            person_room_visits, person_room_access, party_meal_proposal,
            person_party_invites, person_cancellable_plans, current_activity, meal_seat_wait,
            reception_inquiry_need, reception_service_wait, staff_room_offer, relay_context,
@@ -2657,6 +2671,8 @@ def _snapshot(run):
         "simulation_time": run.simulation_time,
         "meal_windows": run_schedule_data["meal_windows"],
         "staff_breaks": run_schedule_data["staff_breaks"],
+        "pre_service_meal_wait_lead_seconds": (
+            run_schedule_data["pre_service_meal_wait_lead_seconds"]),
         "observation_end_seconds": run.observation_end_seconds,
         "observation_interval_start_seconds": (observation_start.simulation_time
                                                 if observation_start is not None else run.simulation_time),
@@ -3592,6 +3608,33 @@ def _apply_registered_activity_action(selected, context):
     next_event_sequence = context["next_event_sequence"]
     next_activity_sequence = context["next_activity_sequence"]
     created = context["created"]
+
+    if isinstance(selected, PreServiceMealWaitOption):
+        schedule = run_schedule_for(run)
+        opening = next_meal_opening_after(run.simulation_time, schedule.meal_windows)
+        restaurant = Location.objects.filter(run=run, code="restaurant").first()
+        deferral = person.pressure_deferrals.get(PressureName.HUNGER.value)
+        deferral_review_at = (deferral.get("review_at") if isinstance(deferral, dict)
+                              else getattr(deferral, "review_at", None))
+        if (person.role != Person.Role.GUEST
+                or pressure_decimal(person.hunger)
+                < pressure_decimal(PRESSURE_DEFINITIONS[PressureName.HUNGER].offers_at)
+                or (deferral_review_at is not None and deferral_review_at > run.simulation_time)
+                or schedule.pre_service_meal_wait_lead_seconds == 0
+                or opening is None
+                or (selected.opening_at, selected.service_window) != opening
+                or selected.opening_at - run.simulation_time
+                > schedule.pre_service_meal_wait_lead_seconds
+                or meal_window_at(run.simulation_time, schedule.meal_windows) is not None
+                or restaurant is None or selected.target_location_id != restaurant.code
+                or selected.service_location_code != restaurant.code
+                or ActivityName.EAT.value not in restaurant.activities
+                or person.location_id is None
+                or restaurant.code not in person.known_location_codes
+                or Person.Role.GUEST not in (restaurant.access_roles or [Person.Role.GUEST, Person.Role.STAFF])
+                or route_between(graph, person.location.code, restaurant.code) is None):
+            raise DecisionError("stale_pre_service_meal_wait",
+                                "The scheduled opening or restaurant route is no longer eligible")
 
     person.intention = selected.intention_code.value
     pressure = ACTIVITY_DEFINITIONS[ActivityName(selected.activity_code)].pressure.value

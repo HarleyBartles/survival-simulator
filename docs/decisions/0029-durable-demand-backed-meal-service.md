@@ -1,6 +1,6 @@
 # ADR-0029: Persist meal demand and production work as run state
 
-- Status: Accepted, amended by [ADR-0031](0031-purposeful-meal-seat-waiting.md), [ADR-0032](0032-assign-meal-batches-after-cook-acceptance.md) and [ADR-0034](0034-independent-meal-preparation-slots.md)
+- Status: Accepted, amended by [ADR-0031](0031-purposeful-meal-seat-waiting.md), [ADR-0032](0032-assign-meal-batches-after-cook-acceptance.md), [ADR-0034](0034-independent-meal-preparation-slots.md) and [ADR-0052](0052-schedule-aware-pre-service-meal-wait.md)
 - Date: 2026-12-11
 - Supersedes: None
 - Amends: [ADR-0003](0003-record-runs-for-replay-and-intervention.md), [ADR-0010](0010-shared-staff-tasks-and-housekeeping-entry.md), [ADR-0022](0022-record-engine-owned-activity-outcomes.md), [ADR-0025](0025-recurring-staff-shift-schedules.md)

@@ -49,7 +49,7 @@ These are bounded queue items, not blanket stage gates. The manager can assign a
 ### Stage 5
 
 - **Known-water travel:** in Session 3 PR #249 now; becomes integrated on that PR's reviewed merge.
-- **Schedule-aware pre-service waiting:** wait for the exact Session 1 five-arm dinner evidence handoff described above; refresh and assign 05c after the handoff, not while that evidence is still being collected.
+- **Schedule-aware pre-service waiting (Session 2):** implement the bounded voluntary known-opening wait from the reviewed 05c JIT. Stage 1 evidence is optional input to later calibration and is not an implementation gate. Deterministic tests establish eligibility at the configured lead, route/revalidation behavior, no demand or seat claim before opening, completion at opening and a fresh voluntary eat choice; they do not establish D1 preference or cue sensitivity. Any lead-time/patience/cue comparison requires a separately reviewed and authorized empirical plan.
 
 ### Stage 7
 

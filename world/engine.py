@@ -485,11 +485,14 @@ def advance_to_next_boundary(snapshot, *, intention_completion_handler=None):
     meal_window_closes = {}
     for activity in active:
         if (activity.get("staff_task_id") is None
-                and activity["activity_code"] == ActivityName.EAT.value
+                and activity["activity_code"] in {ActivityName.EAT.value,
+                                                   ActivityName.PRE_SERVICE_MEAL_WAIT.value}
                 and str(activity["id"]) not in meal_requests):
             activity["_engine_now"] = now
             target = locations.get(activity["target_location_id"])
-            if target and activity["activity_code"] in target.get("activities", []):
+            if target and (activity["activity_code"] in target.get("activities", [])
+                           or (activity["activity_code"] == ActivityName.PRE_SERVICE_MEAL_WAIT.value
+                               and ActivityName.EAT.value in target.get("activities", []))):
                 meal_window_closes[activity["id"]] = _meal_window_close_at(
                     people[activity["person_id"]], activity, meal_windows, staff_break_windows,
                 )
@@ -731,7 +734,11 @@ def advance_to_next_boundary(snapshot, *, intention_completion_handler=None):
                 })
                 return
 
-            if not staff_task and activity["activity_code"] not in target.get("activities", []):
+            offered_here = activity["activity_code"] in target.get("activities", [])
+            if (activity["activity_code"] == ActivityName.PRE_SERVICE_MEAL_WAIT.value
+                    and ActivityName.EAT.value in target.get("activities", [])):
+                offered_here = True
+            if not staff_task and not offered_here:
                 record_activity_change(activity, status=ActivityStatusName.FAILED.value)
                 activity["remaining_seconds"] = 0
                 activity["resource_requested_at"] = None
@@ -988,8 +995,16 @@ def advance_to_next_boundary(snapshot, *, intention_completion_handler=None):
                         "location_id": activity["target_location_id"],
                     })
             remaining = activity.get("remaining_seconds")
-            duration = (remaining if remaining is not None and (remaining > 0 or process_current_deadlines)
-                        else activity["duration_seconds"])
+            if (not staff_task
+                    and activity["activity_code"] == ActivityName.PRE_SERVICE_MEAL_WAIT.value):
+                opening_at = meal_occurrence_opening_at(activity, meal_windows)
+                if opening_at is None:
+                    raise ValueError("A pre-service meal wait must retain its scheduled opening")
+                duration = max(0, opening_at - env.now)
+            else:
+                duration = (remaining if remaining is not None
+                            and (remaining > 0 or process_current_deadlines)
+                            else activity["duration_seconds"])
             activity["remaining_seconds"] = duration
             activity["_stage_started_at"] = env.now
             activity["_stage_due_at"] = env.now + duration

@@ -1,6 +1,6 @@
 # ADR-0043: Persist per-run schedules and observation windows
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0052](0052-schedule-aware-pre-service-meal-wait.md)
 - Date: 2026-12-13
 - Supersedes: None
 - Amends: [ADR-0003](0003-record-runs-for-replay-and-intervention.md)

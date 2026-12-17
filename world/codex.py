@@ -4,7 +4,7 @@ from enum import StrEnum
 from typing import Annotated, Literal
 
 from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator,
-                      model_validator)
+                      model_serializer, model_validator)
 
 from world.knowledge import (EvidencePredicate, KnownEvidence, KnownUnderstanding,
                              NoticeInterpretationProjection, NoticeObservationProjection)
@@ -14,7 +14,7 @@ from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIO
 
 PREVIOUS_CONTRACT_VERSION = 39
 MIN_SUPPORTED_CONTRACT_VERSION = 36
-CONTRACT_VERSION = 40
+CONTRACT_VERSION = 41
 STAFF_ROOM_RELEASE_CONTRACT_VERSION = 37
 STAFF_WORK_COMMITMENT_CONTRACT_VERSION = 39
 CONTRACT_ID = "hotel-person-decision"
@@ -22,6 +22,8 @@ CONTRACT_ID = "hotel-person-decision"
 DEFAULT_MEAL_SLOT_CAPACITY = 4
 DEFAULT_MEAL_PREPARATION_SECONDS = 15 * 60
 DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS = 900
+DEFAULT_PRE_SERVICE_MEAL_WAIT_LEAD_SECONDS = 3_600
+PRE_SERVICE_MEAL_WAIT_LEAD_SECONDS_OPTIONS = (0, 900, 1_800, 3_600)
 
 
 class PressureName(StrEnum):
@@ -34,6 +36,7 @@ class PressureName(StrEnum):
 
 class ActivityName(StrEnum):
     EAT = "eat"
+    PRE_SERVICE_MEAL_WAIT = "pre_service_meal_wait"
     DRINK_WATER = "drink_water"
     TRAVEL_TO_WATER_SOURCE = "travel_to_water_source"
     REST = "rest"
@@ -747,6 +750,24 @@ def meal_window_at(simulation_time: int, meal_windows=None) -> MealWindowName | 
                            if isinstance(window, dict) else None)), None)
 
 
+def next_meal_opening_after(simulation_time: int, meal_windows=None):
+    """Return the next guest meal opening as (absolute time, window), strictly after now."""
+    windows = MEAL_SERVICE_WINDOWS if meal_windows is None else meal_windows
+    day_start = simulation_time - simulation_time % SECONDS_PER_DAY
+    openings = []
+    for raw_name, window in windows.items():
+        name = MealWindowName(raw_name)
+        if name == MealWindowName.STAFF_BREAK:
+            continue
+        start = getattr(window, "start_seconds", window.get("start_seconds")
+                        if isinstance(window, dict) else None)
+        opening = day_start + start
+        if opening <= simulation_time:
+            opening += SECONDS_PER_DAY
+        openings.append((opening, name))
+    return min(openings, default=None)
+
+
 class SettingDefinition(TypedModel):
     meaning: str
     privacy: NormalizedScalar
@@ -1017,6 +1038,12 @@ ACTIVITY_DEFINITIONS = {
                                              ActivityContextEligibility(role="staff", settings=[SettingName.STAFF_ONLY]),
                                          ],
                                          local_label="Eat here", remote_label="Eat at {location}"),
+    ActivityName.PRE_SERVICE_MEAL_WAIT: ActivityDefinition(
+        pressure=PressureName.HUNGER, duration_seconds=1, effect={},
+        eligible_contexts=[ActivityContextEligibility(role="guest", settings=[SettingName.DINING])],
+        verb="Wait for meal service", local_label="Travel to the restaurant and wait for opening",
+        remote_label="Travel to {location} and wait for meal service",
+    ),
     ActivityName.DRINK_WATER: ActivityDefinition(pressure=PressureName.THIRST, duration_seconds=5,
                                                  effect={PressureName.THIRST: -1.0}, local_only=True,
                                                  may_precede_due_work=True,
@@ -1855,6 +1882,22 @@ class DecisionOption(TypedModel):
         return self
 
 
+class PreServiceMealWaitOption(DecisionOption):
+    kind: Literal["pre_service_meal_wait"]
+    opening_at: StrictInt = Field(gt=0)
+    route_duration_estimate_seconds: StrictInt = Field(ge=0)
+
+    @model_validator(mode="after")
+    def meal_wait_metadata_is_typed(self):
+        if (self.activity_code != ActivityName.PRE_SERVICE_MEAL_WAIT.value
+                or self.target_location_id != "restaurant"
+                or self.service_location_code != "restaurant"
+                or self.service_window in (None, MealWindowName.STAFF_BREAK)
+                or self.estimated_duration_seconds != 0):
+            raise ValueError("pre-service meal waiting requires a guest restaurant opening and no activity duration")
+        return self
+
+
 class StaffWorkDemandContext(TypedModel):
     pending_orders: StrictInt = Field(ge=0)
     orders_in_preparation: StrictInt = Field(ge=0)
@@ -2212,6 +2255,7 @@ class DecisionPacket(TypedModel):
     simulation_time: int = Field(ge=0)
     meal_slot_capacity: StrictInt = Field(ge=1, le=6)
     meal_preparation_seconds: StrictInt = Field(gt=0)
+    pre_service_meal_wait_lead_seconds: StrictInt = Field(default=0, ge=0)
     terms: dict[str, str]
     person: PersonState
     active_activity: "ActivityInterruptionContext | None" = None
@@ -2242,7 +2286,7 @@ class DecisionPacket(TypedModel):
     room_visit_requests: list[RoomVisitPrompt] = Field(default_factory=list, max_length=255)
     room_visit_access: list[RoomVisitAccessPrompt] = Field(default_factory=list, max_length=255)
     party_meal_invitations: list[PartyMealInvitationContext] = Field(default_factory=list, max_length=255)
-    options: list[IntentionChoiceOption | DecisionOption | PressureDeferralOption | MealSeatWaitOption | NoticeReadOption |
+    options: list[IntentionChoiceOption | PreServiceMealWaitOption | DecisionOption | PressureDeferralOption | MealSeatWaitOption | NoticeReadOption |
                   RestaurantEntranceSignReadOption |
                   NoticeDistributionOption | StaffNoticeCheckOption |
                   StaffWorkOption | StaffTaskOfferOption | RoomVisitResponseOption | RoomVisitAccessOption |
@@ -2254,8 +2298,17 @@ class DecisionPacket(TypedModel):
         min_length=1, max_length=255,
     )
 
+    @model_serializer(mode="wrap")
+    def serialize_contract_fields(self, handler):
+        data = handler(self)
+        if self.contract_version < 41:
+            data.pop("pre_service_meal_wait_lead_seconds", None)
+        return data
+
     @model_validator(mode="after")
     def intention_activity_pairs_are_supported(self):
+        if self.pre_service_meal_wait_lead_seconds not in PRE_SERVICE_MEAL_WAIT_LEAD_SECONDS_OPTIONS:
+            raise ValueError("pre-service meal wait lead must be a declared run setting")
         expected_interruption = self.active_activity
         envelope = self.decision_envelope
         if envelope is not None:
@@ -2322,6 +2375,26 @@ class DecisionPacket(TypedModel):
             raise ValueError("room visit prompt identifiers must be unique within one packet")
         for option in self.options:
             if isinstance(option, IntentionChoiceOption):
+                continue
+            if isinstance(option, PreServiceMealWaitOption):
+                next_opening = next_meal_opening_after(self.simulation_time, self.meal_service_windows)
+                hunger_threshold = self.pressure_definitions[PressureName.HUNGER].offers_at
+                activity = self.activity_definitions.get(ActivityName.PRE_SERVICE_MEAL_WAIT)
+                if (self.contract_version < 41 or self.person.role != "guest"
+                        or self.person.needs.get(PressureName.HUNGER.value, 0) < hunger_threshold
+                        or self.pre_service_meal_wait_lead_seconds == 0
+                        or activity is None or activity.pressure != PressureName.HUNGER
+                        or not any(context.role == "guest" and SettingName.DINING in context.settings
+                                   for context in activity.eligible_contexts)
+                        or option.intention_code != IntentionName.OBTAIN_FOOD
+                        or option.setting != SettingName.DINING.value
+                        or option.service_window is None or next_opening is None
+                        or (option.opening_at, option.service_window) != next_opening
+                        or not 0 < option.opening_at - self.simulation_time
+                        <= self.pre_service_meal_wait_lead_seconds
+                        or option.target_location_id not in self.person.known_location_codes
+                        or option.interrupts_activity != expected_interruption):
+                    raise ValueError("pre-service meal wait must match this hungry guest's known upcoming opening")
                 continue
             if isinstance(option, DecisionOption) and option.kind == "travel_to_water":
                 if (option.intention_code != IntentionName.GET_WATER
@@ -2642,7 +2715,8 @@ class DecisionPacket(TypedModel):
                     raise ValueError(
                         f"Option {option.id!r} does not match this person's current meal service"
                     )
-            elif option.service_window is not None or option.service_location_code is not None:
+            elif (option.service_window is not None or option.service_location_code is not None) and not (
+                    isinstance(option, PreServiceMealWaitOption)):
                 raise ValueError(f"Option {option.id!r} includes metadata for a non-meal activity")
         offer_target_ids = {
             option.target_person_id for option in self.options

@@ -11,7 +11,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          IntentionChoiceOption, DecisionEnvelope, DecisionPhaseName,
                          NOTICE_CLAIM_BUNDLES, NOTICE_INTENT_LABELS,
                          PRESSURE_DEFINITIONS, SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS,
-                         meal_window_at, meal_service_windows_for,
+                         meal_window_at, meal_service_windows_for, next_meal_opening_after,
                          PRESSURE_DEFERRAL_POLICY, PressureDeferralOption, PressureDeferralState,
                          pressure_deferral_review_interval,
                          LIVE_START,
@@ -36,7 +36,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          PartyMealProposalContext, PartyMealProposalOption,
                          PartyMealResponseOption, PartyMealCancellationOption,
                          activity_is_interruptible,
-                         DecisionOption, SettingName,
+                         DecisionOption, PreServiceMealWaitOption, SettingName,
                           DecisionPacket, PersonState, RoomVisitAccessActionName, WaterRouteLeg,
                          RoomVisitAccessOption, StaffJobName, StaffWorkActionName,
                           StaffWorkCommitmentName,
@@ -377,6 +377,12 @@ def _build_domain_catalog():
         DecisionOption, lambda item, _context: f"activity:{item.activity_code}",
         lambda item, _context: item.intention_code.value,
     ))
+    # DomainCatalog dispatches by exact payload type, so the typed wait subclass
+    # needs an adapter to its already-registered activity action.
+    catalog.register_adapter(ActionAdapter(
+        PreServiceMealWaitOption, lambda item, _context: f"activity:{item.activity_code}",
+        lambda item, _context: item.intention_code.value,
+    ))
     catalog.validate()
     return catalog
 
@@ -546,6 +552,7 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                   staff_work_offers=None,
                   room_visit_requests=None, room_visit_access=None, include_pressure_deferral=True,
                   meal_windows=None, staff_break_windows=None,
+                  pre_service_meal_wait_lead_seconds=0, route_duration_estimates=None,
                   current_activity=None, meal_seat_wait=None, notice_read_reason=None,
                   reception_inquiry_need=None, reception_service_wait=None, staff_room_offer=None,
                   staff_room_coallocation_enabled=False,
@@ -560,7 +567,7 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                   restaurant_sign_event_sequence=None,
                   restaurant_sign_already_read=False,
                   staff_notice_check_available=False,
-                  ) -> list[DecisionOption | StaffWorkOption | StaffTaskOfferOption |
+                  ) -> list[PreServiceMealWaitOption | DecisionOption | StaffWorkOption | StaffTaskOfferOption |
                             RoomVisitResponseOption | RoomVisitAccessOption | MealSeatWaitOption |
                             NoticeReadOption | RestaurantEntranceSignReadOption |
                             NoticeDistributionOption | StaffNoticeCheckOption | ReceptionInquiryOption | PartyMealProposalOption |
@@ -570,6 +577,7 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                             StaffRoomTimeSharingRequestOption]:
     """Match pressures to catalogued activities in accessible, reachable spaces."""
     options = []
+    route_duration_estimates = route_duration_estimates or {}
     if (person.role == "staff" and person.staff_profile is not None
             and person.staff_profile.job_code == StaffJobName.HOTEL_MANAGER.value):
         options.extend(_notice_distribution_options(notice_distribution_report_sequence))
@@ -865,12 +873,22 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             meal_service = definition.meal_service
             service_window = None
             service_location_code = None
+            pre_service_opening_at = None
+            route_duration_estimate = None
             if meal_service is not None:
                 if person.role == "guest":
                     service_window = meal_window_at(simulation_time, meal_windows)
                     service_location_code = meal_service.guest_location_code
                     if service_window is None:
-                        continue
+                        next_opening = next_meal_opening_after(simulation_time, meal_windows)
+                        if (activity_name != ActivityName.EAT or next_opening is None
+                                or pre_service_meal_wait_lead_seconds == 0
+                                or next_opening[0] - simulation_time > pre_service_meal_wait_lead_seconds):
+                            continue
+                        pre_service_opening_at, service_window = next_opening
+                        route_duration_estimate = route_duration_estimates.get(service_location_code)
+                        if route_duration_estimate is None:
+                            continue
                 else:
                     profile = person.staff_profile
                     if (profile is None or not meal_service.requires_staff_break
@@ -887,6 +905,37 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                 continue
             if not any(eligibility.role == person.role and setting_name in eligibility.settings
                        for eligibility in definition.eligible_contexts):
+                continue
+            if pre_service_opening_at is not None:
+                pressure_name = definition.pressure
+                deferral = person.pressure_deferrals.get(pressure_name)
+                if deferral is not None and deferral.review_at is not None and deferral.review_at > simulation_time:
+                    continue
+                threshold = PRESSURE_DEFINITIONS[pressure_name].offers_at
+                pressure = person.needs.get(pressure_name)
+                if pressure is None or not threshold <= pressure <= 1:
+                    continue
+                intention_name = INTENTION_FOR_PRESSURE[pressure_name]
+                setting = setting_name.value
+                options.append(PreServiceMealWaitOption(
+                    id=(f"pre-service-meal-wait:{service_window.value}:"
+                        f"{pre_service_opening_at}"),
+                    kind="pre_service_meal_wait", target_location_id=service_location_code,
+                    service_window=service_window, service_location_code=service_location_code,
+                    activity_code=ActivityName.PRE_SERVICE_MEAL_WAIT.value,
+                    interrupts_activity=interruption, intention_code=intention_name,
+                    setting=setting,
+                    reason=(f"{pressure_name.value} pressure is {pressure:.2f}, meeting threshold "
+                            f"{threshold:.2f}; the check-in meal schedule shows {service_window.value} "
+                            f"opening at simulated second {pre_service_opening_at}, within the configured "
+                            f"{pre_service_meal_wait_lead_seconds}-second look-ahead. The restaurant route "
+                            f"estimate is {route_duration_estimate} seconds. Choosing this travels and waits "
+                            "until opening; it does not place an order or reserve a seat."),
+                    label=f"Travel to the restaurant and wait for {service_window.value} service to open",
+                    estimated_duration_seconds=0,
+                    opening_at=pre_service_opening_at,
+                    route_duration_estimate_seconds=route_duration_estimate,
+                ))
                 continue
             same_location = location["id"] == person.location_id
             if definition.local_only and not same_location:
@@ -1449,7 +1498,9 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                  cancellable_party_meal_plans=None,
                  meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
                   meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
-                  meal_windows=None, staff_break_windows=None, decision_phase_enabled=False,
+                  meal_windows=None, staff_break_windows=None,
+                  pre_service_meal_wait_lead_seconds=0, route_duration_estimates=None,
+                  decision_phase_enabled=False,
                  predecessor_boundary_sequence=None, candidate_context=None, domain_catalog=None,
                  composition=None):
     options = build_options(person, locations, reachable_location_codes=reachable_location_codes,
@@ -1459,6 +1510,9 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
                             room_visit_requests=room_visit_requests,
                             room_visit_access=room_visit_access, current_activity=current_activity,
                             meal_seat_wait=meal_seat_wait, notice_read_reason=notice_read_reason,
+                            pre_service_meal_wait_lead_seconds=(
+                                pre_service_meal_wait_lead_seconds if decision_phase_enabled else 0),
+                            route_duration_estimates=route_duration_estimates,
                             notice_distribution_report_sequence=notice_distribution_report_sequence,
                             notice_read_posted_event_sequence=notice_read_posted_event_sequence,
                             restaurant_sign_event_sequence=restaurant_sign_event_sequence,
@@ -1575,6 +1629,7 @@ def build_packet(request_id, simulation_time, person, locations, evidence, *,
         trait_definitions=TRAIT_DEFINITIONS,
         meal_slot_capacity=meal_slot_capacity,
         meal_preparation_seconds=meal_preparation_seconds,
+        pre_service_meal_wait_lead_seconds=pre_service_meal_wait_lead_seconds,
         condition_definitions=CONDITION_DEFINITIONS,
         intention_definitions={code: INTENTION_DEFINITIONS[code] for code in phase_intentions},
         activity_definitions={
