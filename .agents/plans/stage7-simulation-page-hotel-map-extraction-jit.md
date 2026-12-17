@@ -4,7 +4,7 @@
 
 This is a narrow source-refactor JIT routed from the merged [repository source and test decomposition plan](repository-source-decomposition-plan.md). It covers one presentational extraction only. It does not authorize a second component, shell/state redesign, API/schema/backend/simulation change, styling-system change, CSS file, or capacity-study work.
 
-- Exact source base: `main@5d6b24c853044eae0153035efca156cb3dd0a2ce` (2026-12-17), refreshed after PR #317 merged. #317 assigns the first backend person-history projection extraction and changes `world/services.py` plus its JIT; the only frontend-relevant repository-plan addition points to that backend JIT. `SimulationPage.tsx`, its styles, `App.tsx`, and frontend tests are unchanged from d0a2339.
+- Exact source base: `main@535e42b44b9849634f6e964380c8fee94bdd325b` (2026-12-17), refreshed after PR #319 merged. #319 changes only `frontend/src/appShell.test.tsx` to wait for the cleaning-duration option, resolving the previously reproduced base-only readiness failure; it does not change the HotelMap seam. #317 assigns the first backend person-history projection extraction and changes `world/services.py` plus its JIT; the only frontend-relevant repository-plan addition points to that backend JIT. `SimulationPage.tsx`, its styles, `App.tsx`, and HotelMap source remain unchanged from d0a2339.
 - Worktree: `C:\Users\hbart\.codex\worktrees\stage7-sim-page-presentation\survival-simulator`.
 - Branch: `codex/stage7-sim-page-presentation`.
 - Source target: `frontend/src/pages/SimulationPage.tsx`.
@@ -36,7 +36,7 @@ The current `appShell.test.tsx` covers the persistent simulation shell, playback
 - Dimensioned SVG floor, occupants, route/stair annotations, zoom controls, selected marker size, mouse activation, Enter activation, and accessible Space activation retain their intended behavior.
 - A non-dimensioned run still renders the current status message.
 - The focused RTL test passes after extraction and fails when mouse click, Enter, or Space activation is independently broken; Space keydown also cancels default scrolling.
-- Existing app-shell route/playback test passes unchanged; no second playback timer/controller is introduced.
+- Current app-shell route/playback test, including #319's readiness wait for option 900, passes; no second playback timer/controller is introduced.
 - No API request, endpoint/schema, scenario, persistence, simulation behavior, stylesheet, or App ownership changes appear in the diff.
 - Run focused map plus app-shell tests, then full `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`, and `git diff --check`.
 - Obtain a fresh independent exact-head review and green required hosted Django and Frontend checks before handoff. Keep PR draft, with title/body frozen before the first hosted run.
