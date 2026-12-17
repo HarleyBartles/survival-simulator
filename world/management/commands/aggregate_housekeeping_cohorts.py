@@ -395,6 +395,12 @@ class Command(BaseCommand):
                 integrity_reason = reason
                 unavailable_reasons.add(reason)
 
+            latency_summary = (
+                _latency_summary(latencies)
+                if reason is None
+                else {"count": None, "median": None, "p95": None}
+            )
+
             cohorts.append(
                 {
                     "generation_at": at,
@@ -405,7 +411,7 @@ class Command(BaseCommand):
                     "completed_count": len(completed_tasks) if reason is None else None,
                     "completion_fraction": completion_fraction,
                     "completion_fraction_reason": fraction_reason,
-                    "completion_latency_seconds": _latency_summary(latencies),
+                    "completion_latency_seconds": latency_summary,
                     "replacement_link_count": len(replacement_links),
                     "integrity": integrity,
                     "integrity_reason": integrity_reason,

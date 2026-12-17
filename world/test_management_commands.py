@@ -198,6 +198,11 @@ class AggregateHousekeepingCohortsCommandTests(TestCase):
         cohort = result["observed_cohorts"][0]
         self.assertEqual(cohort["integrity_reason"], "completion_evidence_mismatch")
         self.assertIsNone(cohort["completion_fraction"])
+        self.assertEqual(cohort["completion_latency_seconds"], {
+            "count": None,
+            "median": None,
+            "p95": None,
+        })
 
     def test_duplicate_generation_tasks_cannot_inflate_a_room_denominator(self):
         run = self.make_run()
@@ -237,6 +242,11 @@ class AggregateHousekeepingCohortsCommandTests(TestCase):
 
         self.assertEqual(result["observed_cohorts"][0]["integrity_reason"],
                          "completion_evidence_mismatch")
+        self.assertEqual(result["observed_cohorts"][0]["completion_latency_seconds"], {
+            "count": None,
+            "median": None,
+            "p95": None,
+        })
 
     def test_completion_before_task_availability_fails_closed(self):
         run = self.make_run()
