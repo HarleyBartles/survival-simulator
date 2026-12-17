@@ -7,6 +7,7 @@ import json
 import logging
 import time
 import uuid
+from collections import Counter
 from datetime import timedelta
 
 from asgiref.sync import async_to_sync
@@ -75,6 +76,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          staff_duty_context, staff_work_fits_shift,
                          staff_work_fits_shift_and_break, next_staff_shift_start)
 from world.codex import meal_window_at, next_meal_opening_after
+from world.capacity_study import CAPACITY_STUDY_SCENARIO
 from world.decision import DecisionError, provider_for
 from world.communication import (NoticeGenerationError, generate_notice,
                                  generate_notice_distribution, interpret_notice)
@@ -1530,7 +1532,7 @@ def _reachable_locations(person, locations, graph):
 
 @transaction.atomic
 @transaction.atomic
-def create_run(*, person_count=12, seed=None, provider=None,
+def create_run(*, person_count=12, guest_count=None, seed=None, provider=None,
                meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
                meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
                guest_room_cleaning_seconds=600,
@@ -1538,7 +1540,8 @@ def create_run(*, person_count=12, seed=None, provider=None,
                scenario=STORM_HOTEL_SCENARIO, schedule=None, observation_end_seconds=None,
                staff_room_offer_response_seconds=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
                staff_room_count=None, staff_room_time_sharing_enabled=False, staff_roster=None):
-    run = create_storm_hotel_run(person_count=person_count, seed=seed, provider=provider,
+    run = create_storm_hotel_run(person_count=person_count, guest_count=guest_count,
+                                 seed=seed, provider=provider,
                                  meal_slot_capacity=meal_slot_capacity,
                                  meal_preparation_seconds=meal_preparation_seconds,
                                  guest_room_cleaning_seconds=guest_room_cleaning_seconds,
@@ -8942,8 +8945,23 @@ def serialize_run(run):
             "total_bedroom_count": len(bedrooms),
             "bedroom_floor_count": max((location.floor for location in bedrooms), default=0),
         }
+    capacity_study_summary = {}
+    if run.scenario == CAPACITY_STUDY_SCENARIO:
+        staff = [person for person in people if person.role == Person.Role.STAFF]
+        staff_counts = Counter((person.job_code, person.staff_schedule_code) for person in staff)
+        capacity_study_summary = {
+            "selected_guest_count": run.guest_count,
+            "guest_count": sum(person.role == Person.Role.GUEST for person in people),
+            "total_count": len(people),
+            "staff_count": len(staff),
+            "staff_counts_by_job_schedule": [
+                {"job_code": job_code, "schedule_code": schedule_code, "count": count}
+                for (job_code, schedule_code), count in sorted(staff_counts.items())
+            ],
+        }
     return {
         **ratio_summary,
+        **capacity_study_summary,
         "id": run.pk, "scenario": run.scenario, "status": run.status,
         "simulation_time": run.simulation_time, "clock": clock_label(run.simulation_time),
         "seed": run.seed, "bootstrap_ruleset": run.bootstrap_ruleset,

@@ -29,6 +29,7 @@ class ScenarioName(StrEnum):
     MANAGEMENT_COVERAGE_CONTROL = "management_coverage_control"
     MANAGEMENT_COVERAGE_EXPERIMENTAL = "management_coverage_experimental"
     RATIO_STAFFED_HOTEL = "ratio_staffed_hotel"
+    CAPACITY_STUDY = "capacity_study"
     INJECTED_LOCKED_RESTAURANT_ENTRANCE = "injected_locked_restaurant_entrance"
     INJECTED_LOCKED_RECEPTION_DOOR = "injected_locked_reception_door"
 

@@ -11,6 +11,7 @@ from django.db import transaction
 from faker import Faker
 
 from world.bootstrap import EVENT as BOOTSTRAP_EVENT, simulate_bootstrap_day
+from world.capacity_study import CAPACITY_STUDY_SCENARIO, validate_capacity_study_roster
 from world.codex import (ActivityName, DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
                          DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
                          ScenarioEventName, PersonHistoryEventName,
@@ -328,7 +329,7 @@ def _ordered_event_specs(event_specs):
 
 
 @transaction.atomic
-def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
+def create_storm_hotel_run(*, person_count=12, guest_count=None, seed=None, provider=None,
                            meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
                            meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
                            guest_room_cleaning_seconds=DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
@@ -340,12 +341,37 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
     if not isinstance(scenario, str) or scenario not in SCENARIO_NAMES:
         raise ValueError("scenario must be one of the supported storm-hotel variants")
     ratio_scenario = scenario == RATIO_STAFFED_HOTEL_SCENARIO
+    capacity_study_scenario = scenario == CAPACITY_STUDY_SCENARIO
+    selected_guest_count = None
     if ratio_scenario:
+        if guest_count is not None:
+            raise ValueError("guest_count is derived from staff_roster for ratio runs")
         if person_count is not None:
             raise ValueError("person_count is derived from staff_roster for ratio runs")
         roster, roster_analysis = _ratio_roster_members(staff_roster, schedule)
         person_count = roster_analysis.total_count
+    elif capacity_study_scenario:
+        if person_count is not None:
+            raise ValueError("person_count cannot be supplied for capacity_study")
+        resolved_schedule = resolve_run_schedule(schedule)
+        typed_roster = validate_capacity_study_roster(
+            staff_roster, guest_count=guest_count, schedule=resolved_schedule,
+            population_limit=MAX_SUPPORTED_PERSON_COUNT,
+        )
+        roster = _supervisor_first_roster([
+            StaffRosterMember(
+                code=member.code, job_code=member.job_code, schedule_code=member.schedule_code,
+                gender="", post_code=_RATIO_STAFF_POSTS[member.job_code],
+                supervisor_code=member.supervisor_code,
+            )
+            for member in typed_roster
+        ])
+        selected_guest_count = guest_count
+        person_count = guest_count + len(roster)
+        roster_analysis = None
     else:
+        if guest_count is not None:
+            raise ValueError("guest_count is supported only for capacity_study")
         if staff_roster is not None:
             raise ValueError("staff_roster is supported only for ratio_staffed_hotel")
         roster = staff_roster_for_scenario(scenario)
@@ -405,6 +431,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
         raise ValueError("observation_end_seconds must be an integer later than the 18:00 live start")
     restaurant_tables = restaurant_table_definitions(restaurant_table_capacities)
     run = Run.objects.create(scenario=scenario, seed=seed, provider=provider,
+                             guest_count=selected_guest_count,
                              meal_slot_capacity=meal_slot_capacity,
                              meal_preparation_seconds=meal_preparation_seconds,
                              guest_room_cleaning_seconds=guest_room_cleaning_seconds,
@@ -430,6 +457,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
     fake.seed_instance(name_seed)
 
     guest_count = (roster_analysis.guest_count if ratio_scenario
+                   else selected_guest_count if capacity_study_scenario
                    else person_count - len(roster))
     parties = []
     remaining = guest_count
@@ -649,7 +677,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
     profile_roster = _supervisor_first_roster(roster) if ratio_scenario else roster
     for member in profile_roster:
         gender = (profile_rng.choice(["female", "male", "nonbinary"])
-                  if ratio_scenario else member.gender)
+                  if ratio_scenario or capacity_study_scenario else member.gender)
         name = (fake.name_female() if gender == "female" else
                 fake.name_male() if gender == "male" else fake.name())
         traits = {trait: round(profile_rng.uniform(0.1, 0.95), 3)
