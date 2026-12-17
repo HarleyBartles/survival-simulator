@@ -101,12 +101,17 @@ test('person history pagination validates records according to its stream', asyn
     .rejects.toThrow('invalid response')
 })
 
-test('event pagination rejects malformed optional fields consumed by the timeline', async () => {
+test('event pagination rejects a malformed location field', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
-    events: [{ sequence: 1, time: 1, kind: 'notice', clock: '18:00', actors: [], location: {}, payload: { reason_code: 3 } }],
-    has_older: false,
+    events: [{ sequence: 1, time: 1, kind: 'notice', clock: '18:00', actors: [], location: {} }], has_older: false,
   })))
+  await expect(getEventHistoryPage(1, 0)).rejects.toThrow('invalid response')
+})
 
+test('event pagination rejects a malformed reason code', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    events: [{ sequence: 1, time: 1, kind: 'notice', clock: '18:00', actors: [], payload: { reason_code: 3 } }], has_older: false,
+  })))
   await expect(getEventHistoryPage(1, 0)).rejects.toThrow('invalid response')
 })
 
