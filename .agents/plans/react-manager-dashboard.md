@@ -24,7 +24,7 @@ Provide an integrated React dashboard backed by one read-only local data source,
 
 - Build a structured snapshot from the existing dashboard parser; do not duplicate status rules in JavaScript.
 - Serve the snapshot through a read-only local Django endpoint already reachable through Vite's `/api` proxy. It must be disabled outside local development and accept only loopback requests. Return only allowlisted display fields; never expose raw owner-card bodies, resource-ledger contents, credentials, or arbitrary filesystem paths.
-- Render the Stages and Sessions dashboard as separate React components and add a Dashboard navigation link to the simulation header. The dashboard view must not mount the simulation's polling/playback UI while selected.
+- Render the Stages and Sessions dashboard as separate React components and add a Dashboard navigation link to the simulation header. Keep playback state and scheduling at the persistent application-shell level: navigating to Dashboard must not stop a run that is already playing. The Dashboard view is read-only and must not start or duplicate simulation `/advance/` or `/resolve/` calls.
 - Keep the fetched `origin/main` roadmap source, shared-register freshness, warning behavior, roster order, and 30-second refresh. Preserve useful responsive and keyboard-accessible behavior.
 - Reproduce the console flash before attributing it to Git. On Windows, ensure the final local path does not show console windows during manual or periodic refresh.
 - Retire the standalone HTML dashboard server only after parity is demonstrated. Do not leave two independently maintained HTML/React dashboards.
@@ -43,13 +43,14 @@ Provide an integrated React dashboard backed by one read-only local data source,
 1. Refresh this plan against exact current `main`, current UI/API settings, and current shared coordination format. Reproduce the console flash and identify its actual process path before choosing its fix.
 2. Extract a typed/structured dashboard snapshot builder from the standalone renderer. Preserve the existing parser tests and add observable snapshot assertions for the stage/session/manager/question data and warnings.
 3. Add the read-only local endpoint. Verify that it uses the shared coordination-root override, reads fetched `origin/main`, rejects non-loopback or non-development access, and serializes only allowlisted dashboard fields.
-4. Add the React dashboard view and top navigation. Preserve the existing Stages/Sessions distinction, status counts, manager queue, design questions, freshness and warning states. Confirm selecting Dashboard stops the simulation UI's live polling and returning restores normal simulation navigation.
-5. Validate with the existing dashboard tests, endpoint tests, frontend tests/lint/build, and local browser walkthrough. Refresh manually and wait through one automatic refresh while observing that no console window appears. Compare each current dashboard section against the old output before retiring the standalone HTML server.
+4. Add the React dashboard view and top navigation. Preserve the existing Stages/Sessions distinction, status counts, manager queue, design questions, freshness and warning states. Keep the playback scheduler and its single mutation-request owner above view selection so an already-playing run continues at its existing cadence while Dashboard is open. A paused run stays paused. The Dashboard itself sends no simulation mutation requests; returning to the Simulation view renders the latest authoritative state without restarting or duplicating playback.
+5. Validate with the existing dashboard tests, endpoint tests, frontend tests/lint/build, and local browser walkthrough. Add a focused mounted-app navigation test with a request spy: while already playing, switch to Dashboard and show that existing playback continues with no extra `/advance/` or `/resolve/` request attributable to navigation; when paused, switching views must not start playback. The test must fail if view selection pauses the shared scheduler or adds a second scheduler. Refresh manually and wait through one automatic refresh while observing that no console window appears. Compare each current dashboard section against the old output before retiring the standalone HTML server.
 6. Run the full Django suite with `--parallel 4` if Django code changed. Obtain a fresh independent exact-head review, publish a draft PR, mark it ready when complete, and own hosted-check fixes through green exact-head Django and Frontend results before handoff.
 
 ## Acceptance
 
 - The simulation UI has a clear Dashboard link; opening it shows the integrated React view and a clear link back.
+- Switching views preserves the user's existing playback state: an already-playing run keeps progressing at one cadence, and a paused run remains paused.
 - Current Stages and Sessions data and manager panels remain correct, including stale/invalid-source warnings and source freshness.
 - The browser reads structured JSON only; it does not parse Markdown or access the shared filesystem.
 - The local endpoint cannot be used to read coordination data outside the local development/loopback boundary and does not return raw private source files.
@@ -59,4 +60,4 @@ Provide an integrated React dashboard backed by one read-only local data source,
 
 ## Review focus
 
-Check that local-only exposure is enforced server-side, dashboard freshness and parser warnings are not hidden, dashboard selection does not trigger simulation work, and the old renderer is not left as a competing implementation. Confirm the Windows refresh behavior is tested from observed evidence rather than an assumed cause.
+Check that local-only exposure is enforced server-side, dashboard freshness and parser warnings are not hidden, and navigation does not pause or duplicate application-level playback. Confirm the Windows refresh behavior is tested from observed evidence rather than an assumed cause, and the old renderer is not left as a competing implementation.
