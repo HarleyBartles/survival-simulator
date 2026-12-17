@@ -294,7 +294,6 @@ class OpenApiOperationalResponseTests(SimpleTestCase):
             "design_questions": {"available": True, "items": []},
             "sources": {},
         }
-        from unittest.mock import patch
         from django.test import RequestFactory
         from world.dashboard_views import manager_dashboard
 
