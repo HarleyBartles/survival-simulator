@@ -11,6 +11,8 @@ A Django test or local workflow needs an isolated MySQL helper rather than the s
 - Canonical policy: [resource leases and recovery](../../docs/collaboration/resource-leases-and-recovery.md).
 - Live truth: resource ledger, exact owner worktree/manifest, process tree, Docker objects and ports.
 
+The assigned test owner decides whether a database-backed test needs this helper and may provision an ordinary owner-isolated helper under the active goal without separate manager clearance. Record the bounded lease and exact manifest first. One test runner per helper schema remains mandatory; cleanup is limited to that verified helper. This procedure grants no study Run, provider/model or out-of-scope operation that the active goal or an explicit user/product boundary excludes.
+
 ## Steps
 
 1. Decide whether a DB-backed test is actually required. Use a DB-free test where it proves the contract; do not provision a helper for convenience alone.
