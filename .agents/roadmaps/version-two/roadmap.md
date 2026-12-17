@@ -54,6 +54,7 @@ These are bounded queue items, not blanket stage gates. The manager can assign a
 ### Stage 7
 
 - **Long-lived run-owned SimPy Runtime (future, blocked).** The source-grounded spike and implementation JIT are in [stage7-long-lived-runruntime.md](../../plans/stage7-long-lived-runruntime.md). Do not assign runtime implementation until current-main performance evidence shows rebuild/resource setup is a material cost, an isolated comparison threshold/resources are approved, and the user reviews and approves the plan. A later goal must refresh from current main, preserve SQL authority and exact boundary semantics, and keep the synchronous rebuild path as rollback. No worker framework or broker is selected by this roadmap entry.
+- **Shared-resource mapping (future after the RunRuntime foundation).** Add SimPy resource behavior in bounded slices, with MySQL remaining durable authority, SimPy state rebuilt per Run, and D1 retaining person choices. The sequence evaluates cook slots, raw-food stock, tables (including a Store/FilterStore comparison, not a preselected replacement), housekeeping slots, reception slots, later zombie corridor congestion, and water stock only after a water-off event. See [07f resource-mapping sequence](../../plans/07f-simpy-shared-resource-mapping-sequence.md). Refresh each slice JIT against its current feature/ADR; preserve measured defaults as hypotheses until representative runs support changes.
 
 ### Cross-stage tooling
 
