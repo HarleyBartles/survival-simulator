@@ -4209,6 +4209,42 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertFalse(replay.staff_tasks.filter(
             template_code=StaffWorkName.GUEST_ROOM_CLEANING.value).exists())
 
+    def test_stale_same_tick_history_sequence_fails_closed_only_for_empty_rooms(self):
+        run = create_run(person_count=12, seed=202612182, provider="scripted")
+        guest = run.people.filter(role=Person.Role.GUEST,
+                                  location__party_code__gt="").order_by("code").first()
+        occupied_room_ids = set(Person.objects.filter(
+            run=run, role=Person.Role.GUEST, location__party_code__gt="",
+        ).values_list("location_id", flat=True))
+        empty_room = run.locations.filter(code__startswith="room-", party_code="").exclude(
+            pk__in=occupied_room_ids,
+        ).order_by("code").first()
+        self.assertIsNotNone(empty_room)
+        empty_room.party_code = "party-stale-history-sequence"
+        empty_room.save(update_fields=["party_code"])
+
+        tick = SECONDS_PER_DAY + 6 * 3_600
+        stale_sequence = run.events.aggregate(value=Max("sequence"))["value"] or 0
+        run.simulation_time = tick
+        run.history_coverage_through = tick
+        run.history_coverage_through_sequence = stale_sequence
+        run.save(update_fields=["simulation_time", "history_coverage_through",
+                                "history_coverage_through_sequence"])
+        WorldEvent.objects.create(
+            run=run, sequence=stale_sequence + 1, simulation_time=tick,
+            kind=PersonHistoryEventName.ARRIVED.value, person=guest, location=empty_room,
+            actors=[guest.code], payload={"destination_code": empty_room.code},
+        )
+        WorldEvent.objects.create(
+            run=run, sequence=stale_sequence + 2, simulation_time=tick,
+            kind="housekeeping_demand_generation_due",
+        )
+
+        tasks, _actors = _ensure_housekeeping_work(run)
+
+        self.assertEqual({task.target_id for task in tasks}, occupied_room_ids)
+        self.assertNotIn(empty_room.pk, {task.target_id for task in tasks})
+
     def test_daily_housekeeping_retry_is_idempotent_and_replaces_missed_work(self):
         run = create_run(person_count=12, seed=20261231, provider="scripted")
         tick = SECONDS_PER_DAY + 6 * 3_600

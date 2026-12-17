@@ -3185,11 +3185,18 @@ def _ensure_housekeeping_work(run):
     if (now % 86_400 != 21_600 or not run.events.filter(
             simulation_time=now, kind=HousekeepingDemandEventName.GENERATION_DUE.value).exists()):
         return [], set()
+    same_tick_use_sequence = run.events.filter(
+        simulation_time=now,
+        kind__in=(PersonHistoryEventName.INITIALIZED.value, PersonHistoryEventName.ARRIVED.value),
+        person__role=Person.Role.GUEST, location__party_code__gt="",
+    ).aggregate(value=Max("sequence"))["value"] or 0
     history_complete = (run.history_contract_version == 1
                         and run.history_coverage_from is not None
                         and run.history_coverage_from <= LIVE_START
                         and run.history_coverage_through is not None
-                        and run.history_coverage_through >= now)
+                        and run.history_coverage_through >= now
+                        and run.history_coverage_through_sequence is not None
+                        and run.history_coverage_through_sequence >= same_tick_use_sequence)
     created, actors = [], set()
     for room in Location.objects.filter(run=run).exclude(party_code="").order_by("code"):
         occupied = Person.objects.filter(run=run, role=Person.Role.GUEST, location=room).exists()
