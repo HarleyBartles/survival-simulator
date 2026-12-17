@@ -4,14 +4,14 @@
 
 This is a narrow source-refactor JIT routed from the merged [repository source and test decomposition plan](repository-source-decomposition-plan.md). It covers one presentational extraction only. It does not authorize a second component, shell/state redesign, API/schema/backend/simulation change, styling-system change, CSS file, or capacity-study work.
 
-- Exact source base: `main@d0a2339bb1b21d5be3868d04bb1dabd31421c7c0` (2026-12-17).
+- Exact source base: `main@5d6b24c853044eae0153035efca156cb3dd0a2ce` (2026-12-17), refreshed after PR #317 merged. #317 assigns the first backend person-history projection extraction and changes `world/services.py` plus its JIT; the only frontend-relevant repository-plan addition points to that backend JIT. `SimulationPage.tsx`, its styles, `App.tsx`, and frontend tests are unchanged from d0a2339.
 - Worktree: `C:\Users\hbart\.codex\worktrees\stage7-sim-page-presentation\survival-simulator`.
 - Branch: `codex/stage7-sim-page-presentation`.
 - Source target: `frontend/src/pages/SimulationPage.tsx`.
 - Target component: `frontend/src/features/simulation/HotelMap.tsx`.
 - Current source count: 888 lines. `HotelMap` occupies lines 44-201 with its `hasDimensionedMap` guard; the page imports only React map hooks plus `floorView` and typed simulation payloads for that component.
 
-The JIT is not executable until an independent exact-plan review passes. No implementation source edits or tests will occur before that review.
+The original source slice was implemented and reviewed at d0a2339. After the base refresh, obtain a fresh independent exact-plan review before any further implementation source changes or final handoff; the rebase itself left this slice's source diff unchanged.
 
 ## Seam and ownership evidence
 
