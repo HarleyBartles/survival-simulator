@@ -244,3 +244,37 @@ class RunCommandTests(TestCase):
         command.refresh_from_db()
         self.assertEqual((run.revision, run.simulation_time, run.events.count()), before)
         self.assertEqual(command.status, RunCommand.Status.FAILED)
+
+    def test_worker_ack_failure_after_boundary_commit_does_not_advance_again_on_takeover(self):
+        run = create_run(person_count=12, seed=9920, provider="scripted")
+        resolve_decisions(run)
+        run.refresh_from_db()
+        before = (run.revision, run.simulation_time, run.events.count())
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="ack-lost-after-commit", kind=RunCommand.Kind.ADVANCE,
+        )
+        first_worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            with patch("world.run_runtime_worker.complete_run_command",
+                       side_effect=RuntimeError("injected acknowledgement loss")):
+                self.assertTrue(first_worker.run_once())
+        finally:
+            first_worker.close()
+
+        run.refresh_from_db()
+        command.refresh_from_db()
+        committed = (run.revision, run.simulation_time, run.events.count())
+        self.assertGreater(committed[0], before[0])
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(command.owner_generation, first_worker.generation)
+
+        next_worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertFalse(next_worker.run_once())
+        finally:
+            next_worker.close()
+
+        run.refresh_from_db()
+        command.refresh_from_db()
+        self.assertEqual((run.revision, run.simulation_time, run.events.count()), committed)
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)

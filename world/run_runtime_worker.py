@@ -60,7 +60,18 @@ class RunRuntimeWorker:
             result = self._execute(command)
             if self._lease_lost.is_set():
                 raise RunRuntimeOwnershipError("Worker lost its Run lease during command execution")
-            complete_run_command(command.pk, self.owner_id, self.generation, result)
+            try:
+                complete_run_command(command.pk, self.owner_id, self.generation, result)
+            except Exception:
+                # A boundary service may have committed both the Run state and
+                # this exact receipt before the acknowledgement failed. Trust
+                # only that command-specific durable result, never Run revision
+                # or status alone, so a takeover cannot apply the boundary twice.
+                command.refresh_from_db(fields=["status", "owner_generation", "result"])
+                if (command.status != RunCommand.Status.COMPLETE
+                        or command.owner_generation != self.generation
+                        or command.result != result):
+                    raise
         except DecisionError as error:
             if self.runtime is not None:
                 self.runtime.invalidate()

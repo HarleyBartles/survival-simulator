@@ -241,6 +241,11 @@ def _semantic_output_sha256(run):
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def _semantic_output_json(payload):
+    """Serialize the full canonical output for private exact-difference diagnosis."""
+    return json.dumps(payload, indent=2, sort_keys=True, default=str) + "\n"
+
+
 def _window_for(elapsed_seconds):
     windows = ((900, "00:00-00:15"), (1_800, "00:15-00:30"),
                (3_600, "00:30-01:00"), (7_200, "01:00-02:00"),
@@ -375,6 +380,10 @@ class Command(BaseCommand):
                             help="Set the Run observation end to the requested simulation horizon.")
         parser.add_argument("--wall-seconds", type=int)
         parser.add_argument("--output-dir", type=Path)
+        parser.add_argument("--include-semantic-output", action="store_true",
+                            help=("Write the full canonical snapshot, events and decisions to "
+                                  "the output directory for exact parity diagnosis. It may "
+                                  "contain private decision data."))
         parser.add_argument("--max-choice-requests", type=int, default=JEV_CHOICE_CAP)
         parser.add_argument("--trace-sql", action="store_true",
                             help="Count and time SQL per API call; adds wrapper overhead.")
@@ -483,7 +492,9 @@ class Command(BaseCommand):
             )
         data_path = output_dir / f"profile-{run_id}.jsonl"
         summary_path = output_dir / f"summary-{run_id}.json"
-        if data_path.exists() or summary_path.exists():
+        semantic_output_path = output_dir / f"semantic-output-{run_id}.json"
+        if (data_path.exists() or summary_path.exists()
+                or (options["include_semantic_output"] and semantic_output_path.exists())):
             raise CommandError("profile output already exists; choose a new output directory")
 
         initial_detail, detail_metrics = self._request(
@@ -834,8 +845,19 @@ class Command(BaseCommand):
 
         if isinstance(run, Run):
             run.refresh_from_db()
-            semantic_output_sha256 = _semantic_output_sha256(run)
+            if options["include_semantic_output"]:
+                semantic_output_document = _semantic_output_document(run)
+                encoded_semantic_output = json.dumps(
+                    semantic_output_document, sort_keys=True, separators=(",", ":"), default=str,
+                )
+                semantic_output_sha256 = hashlib.sha256(
+                    encoded_semantic_output.encode("utf-8"),
+                ).hexdigest()
+            else:
+                semantic_output_document = None
+                semantic_output_sha256 = _semantic_output_sha256(run)
         else:
+            semantic_output_document = None
             semantic_output_sha256 = None
         memory_peaks = [item.get("memory", {}).get("peak_value") for item in rows
                         if item.get("memory", {}).get("peak_value") is not None]
@@ -865,6 +887,8 @@ class Command(BaseCommand):
             "final_simulation_time": detail.get("simulation_time"),
             "final_status": detail.get("status"),
             "semantic_output_sha256": semantic_output_sha256,
+            "semantic_output_file": (semantic_output_path.name
+                                     if semantic_output_document is not None else None),
             "peak_memory_bytes": max(memory_peaks, default=None),
             "actual_simulation_seconds": detail.get("simulation_time", start_simulation_time)
             - start_simulation_time,
@@ -901,6 +925,9 @@ class Command(BaseCommand):
             "windows": self._summaries(window_samples),
         }
         self._write_exclusive(data_path, "\n".join(json.dumps(row, sort_keys=True) for row in rows) + "\n")
+        if semantic_output_document is not None:
+            self._write_exclusive(semantic_output_path,
+                                  _semantic_output_json(semantic_output_document))
         self._write_exclusive(summary_path, json.dumps(metadata, indent=2, sort_keys=True) + "\n")
         self.stdout.write(self.style.SUCCESS(
             f"Profile run {run_id}: {terminal_reason}, sim {detail.get('clock')}, "
