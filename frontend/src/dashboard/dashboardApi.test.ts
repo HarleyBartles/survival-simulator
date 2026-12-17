@@ -26,6 +26,23 @@ test('dashboard parser accepts a valid snapshot and rejects malformed nested sta
   await expect(fetchManagerDashboard()).rejects.toThrow('invalid response')
 })
 
+test('dashboard parser accepts completed manager rows returned by the endpoint', async () => {
+  const completed = { work_item: 'Refresh the RunRuntime JIT', verified_at: '2026-12-17T10:00:00Z' }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+    ...snapshot(), manager_queue: { ...snapshot().manager_queue, completed: [completed] },
+  }), { status: 200 })))
+
+  await expect(fetchManagerDashboard()).resolves.toMatchObject({ manager_queue: { completed: [completed] } })
+})
+
+test('dashboard parser rejects completed manager rows without their display fields', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+    ...snapshot(), manager_queue: { ...snapshot().manager_queue, completed: [{ work_item: 42 }] },
+  }), { status: 200 })))
+
+  await expect(fetchManagerDashboard()).rejects.toThrow('invalid response')
+})
+
 test('dashboard parser rejects malformed queue records instead of passing partial data to the page', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
     ...snapshot(), manager_queue: { available: true, items: [{ work_item: 'missing required status' }], completed: [] },

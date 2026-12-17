@@ -126,3 +126,37 @@ test('simulation shell and its single playback loop survive dashboard navigation
     vi.unstubAllGlobals()
   }
 })
+
+test('manager dashboard renders its valid snapshot while preserving the simulation schema error', async () => {
+  const databaseError = 'The database schema could not be checked. Verify the database and migrations, then restart the backend.'
+  const dashboard = {
+    generated_at: '2026-12-17T10:00:00Z',
+    roadmap: { available: true, stages: [], warnings: [] },
+    work_slices: { available: true, warnings: [] },
+    sessions: { available: true, items: [], warnings: [] },
+    manager_queue: { available: true, items: [], completed: [
+      { work_item: 'Refresh the RunRuntime JIT', verified_at: '2026-12-17T09:30:00Z' },
+    ], warnings: [] },
+    design_questions: { available: true, items: [], warnings: [] },
+    sources: {},
+  }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input) === '/api/manager-dashboard/') return jsonResponse(dashboard)
+    return new Response(JSON.stringify({ error: 'schema_status_unavailable', message: databaseError }), { status: 503 })
+  }))
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+  const user = userEvent.setup()
+  const view = render(<QueryClientProvider client={queryClient}><MemoryRouter initialEntries={['/dashboard']}><App /></MemoryRouter></QueryClientProvider>)
+  try {
+    expect(await screen.findByRole('heading', { name: 'Roadmap stages' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Sessions' }))
+    await user.click(screen.getByText('Completed manager work (1)'))
+    expect(screen.getByText('Refresh the RunRuntime JIT')).toBeVisible()
+    expect(screen.getAllByRole('alert').some((alert) => alert.textContent?.includes(databaseError))).toBe(true)
+    expect(screen.queryByText('The manager dashboard returned an invalid response.')).not.toBeInTheDocument()
+  } finally {
+    view.unmount()
+    queryClient.clear()
+    vi.unstubAllGlobals()
+  }
+})

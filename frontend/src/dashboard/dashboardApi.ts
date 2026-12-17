@@ -37,6 +37,9 @@ function isQueueItem(value: unknown): boolean {
     && isString(value.why_it_matters) && isString(value.next_action)
     && isString(value.clears_when) && isStringOrUndefined(value.verified_at)
 }
+function isCompletedQueueItem(value: unknown): boolean {
+  return isRecord(value) && isString(value.work_item) && isString(value.verified_at)
+}
 
 function parseDashboardSnapshot(value: unknown): DashboardSnapshot {
   if (!isRecord(value) || !isSource(value.roadmap) || !Array.isArray(value.roadmap.stages)
@@ -52,7 +55,7 @@ function parseDashboardSnapshot(value: unknown): DashboardSnapshot {
         && isString(session.status) && isString(session.focus) && isStringOrUndefined(session.verified_at))
       || !isSource(value.manager_queue) || !Array.isArray(value.manager_queue.items)
       || !value.manager_queue.items.every(isQueueItem) || !Array.isArray(value.manager_queue.completed)
-      || !value.manager_queue.completed.every(isQueueItem)
+      || !value.manager_queue.completed.every(isCompletedQueueItem)
       || (value.manager_queue.status_counts !== undefined && !isCountRecord(value.manager_queue.status_counts))
       || !isSource(value.design_questions) || !Array.isArray(value.design_questions.items)
       || !value.design_questions.items.every((question) => isRecord(question) && isString(question.question)
