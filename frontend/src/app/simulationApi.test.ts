@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { getPersonDetail, getPersonHistoryPage, getRun, getScenarioConfiguration, listDecisionProviders, listRuns, requestJson } from './simulationApi'
+import { getEventHistoryPage, getPersonDetail, getPersonHistoryPage, getRun, getScenarioConfiguration, listDecisionProviders, listRuns, requestJson } from './simulationApi'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -99,6 +99,15 @@ test('person history pagination validates records according to its stream', asyn
 
   await expect(getPersonHistoryPage(1, 4, 'decisions', new URLSearchParams()))
     .rejects.toThrow('invalid response')
+})
+
+test('event pagination rejects malformed optional fields consumed by the timeline', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    events: [{ sequence: 1, time: 1, kind: 'notice', clock: '18:00', actors: [], location: {}, payload: { reason_code: 3 } }],
+    has_older: false,
+  })))
+
+  await expect(getEventHistoryPage(1, 0)).rejects.toThrow('invalid response')
 })
 
 test('successful responses with invalid JSON fail at the API boundary', async () => {

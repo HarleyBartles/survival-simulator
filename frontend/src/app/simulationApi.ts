@@ -145,7 +145,11 @@ function isConnection(value: unknown): value is SimulationRun['connections'][num
 
 function isPlaybackEvent(value: unknown): value is PlaybackEvent {
   return hasFields<PlaybackEvent>(value, (item) => isNumber(item.sequence) && isNumber(item.time)
-    && isString(item.kind) && isString(item.clock) && isArrayOf(item.actors, isString))
+    && isString(item.kind) && isString(item.clock) && isArrayOf(item.actors, isString)
+    && (item.location === undefined || item.location === null || isString(item.location))
+    && isOptional(item.payload, (payload) => hasFields(payload, (record) => isStringOrUndefined(record.reason_code)))
+    && (item.causal_event_sequence === undefined || isNullableNumber(item.causal_event_sequence))
+    && (item.causal_decision_id === undefined || isNullableNumber(item.causal_decision_id)))
 }
 
 function isSimulationRun(value: unknown): value is SimulationRun {
