@@ -16,11 +16,12 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import path
-from world import history_views, views
+from world import dashboard_views, history_views, views
 
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/health/', views.health, name='health'),
+    path('api/manager-dashboard/', dashboard_views.manager_dashboard, name='manager-dashboard'),
     path('api/codex/', views.codex, name='codex'),
     path('api/staff-roster/validate/', views.validate_staff_roster,
          name='staff-roster-validate'),

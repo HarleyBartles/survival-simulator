@@ -105,10 +105,10 @@ Interface:
 
 Steps:
 
-- [ ] Add RequestFactory/SimpleTestCase coverage for loopback IPv4 and IPv6 success, non-loopback denial, DEBUG false denial, POST rejection, no-store header, parser warning propagation, and an allowlist sentinel test proving private card bodies, raw malformed rows, paths and resource-ledger contents never serialize.
-- [ ] Add a middleware unit test proving the exact dashboard path reaches the view without calling pending_migrations(), while an unrelated API path still checks migrations.
-- [ ] Resolve the configured URL in tests and invoke the view directly so the endpoint tests do not create a database or touch a simulation run.
-- [ ] Run the focused Python tests without a database: python -m unittest tools.test_roadmap_dashboard, plus the Django SimpleTestCase module with settings environment values supplied for import. Do not call worktree-bootstrap, create a test schema, contact providers, or use a shared resource.
+- [x] Add RequestFactory/SimpleTestCase coverage for loopback IPv4 and IPv6 success, non-loopback denial, DEBUG false denial, POST rejection, no-store header, parser warning propagation, and an allowlist sentinel test proving private card bodies, raw malformed rows, paths and resource-ledger contents never serialize.
+- [x] Add a middleware unit test proving the exact dashboard path reaches the view without calling pending_migrations(), while an unrelated API path still checks migrations.
+- [x] Resolve the configured URL in tests and invoke the view directly so the endpoint tests do not create a database or touch a simulation run.
+- [x] Run the focused Python tests without a database: python -m unittest tools.test_roadmap_dashboard, plus the Django SimpleTestCase module with settings environment values supplied for import. Do not call worktree-bootstrap, create a test schema, contact providers, or use a shared resource.
 
 ### Task 3: Add the React dashboard and preserve playback
 
