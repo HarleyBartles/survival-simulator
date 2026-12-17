@@ -1,7 +1,7 @@
 # OpenAPI API-contract JIT plan
 
 - Status: implementation JIT refreshed for the assigned slice
-- Refreshed against: exact `origin/main` at `1760e1c2b53f9543e58ff8dc57b3d88718aa6a98` (includes merged PR #293 API behavior and PR #297 documentation)
+- Refreshed against: exact current `origin/main` at `9ad88dd6fadc9b3897a0f905a8698dfe3b01e684` (includes merged PR #293 API behavior and documentation-only PRs #297, #299 and #300)
 - Scope: document the existing Django API's request, response, error and authentication contracts, and make representative implementation/schema drift fail CI.
 - Implementation preserves application behavior, dependency surface beyond the two focused validation packages, React transport/runtime guards, database behavior, Runs, and provider behavior; only the OpenAPI contract/check tooling is added.
 
