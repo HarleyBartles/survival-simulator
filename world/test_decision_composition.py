@@ -332,6 +332,7 @@ class DomainCatalogCompositionTests(SimpleTestCase):
         expected_compatibility_payload_types = {
             codex.PressureDeferralOption,
             codex.MealSeatWaitOption,
+            codex.PreServiceMealWaitOption,
             codex.NoticeReadOption,
             codex.RestaurantEntranceSignReadOption,
             codex.NoticeDistributionOption,
@@ -355,8 +356,12 @@ class DomainCatalogCompositionTests(SimpleTestCase):
         self.assertEqual(set(catalog.adapters) - {DecisionOption}, expected_compatibility_payload_types)
         self.assertIn(DecisionOption, catalog.adapters)
         option_types = sorted(expected_compatibility_payload_types, key=lambda item: item.__name__)
-        payloads = [payload_type.model_construct(id=f"compatibility:{index}")
-                    for index, payload_type in enumerate(option_types)]
+        payloads = [payload_type.model_construct(
+            id=f"compatibility:{index}",
+            **({"activity_code": "pre_service_meal_wait",
+               "intention_code": IntentionName.OBTAIN_FOOD}
+               if payload_type is codex.PreServiceMealWaitOption else {}),
+        ) for index, payload_type in enumerate(option_types)]
         ordinary = DecisionOption.model_construct(
             id="ordinary:eat", activity_code="eat", intention_code=IntentionName.OBTAIN_FOOD,
         )

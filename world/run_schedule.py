@@ -4,7 +4,9 @@ from pydantic import Field, StrictInt, model_validator
 
 from world.codex import (MEAL_SERVICE_WINDOWS, STAFF_SCHEDULE_DEFINITIONS,
                          STAFF_SHIFT_DEFINITIONS, MealWindowName,
-                         StaffJobName, StaffScheduleName, StaffShiftName,
+                         StaffJobName, StaffScheduleName,
+                         DEFAULT_PRE_SERVICE_MEAL_WAIT_LEAD_SECONDS,
+                         PRE_SERVICE_MEAL_WAIT_LEAD_SECONDS_OPTIONS,
                          TypedModel)
 from world.scenario_contract import LIVE_START, SECONDS_PER_DAY
 
@@ -23,9 +25,14 @@ class ScheduleInterval(TypedModel):
 class RunSchedule(TypedModel):
     meal_windows: dict[MealWindowName, ScheduleInterval]
     staff_breaks: dict[StaffScheduleName, ScheduleInterval]
+    pre_service_meal_wait_lead_seconds: StrictInt = Field(
+        default=DEFAULT_PRE_SERVICE_MEAL_WAIT_LEAD_SECONDS, ge=0,
+    )
 
     @model_validator(mode="after")
     def validate_schedule(self):
+        if self.pre_service_meal_wait_lead_seconds not in PRE_SERVICE_MEAL_WAIT_LEAD_SECONDS_OPTIONS:
+            raise ValueError("pre-service meal wait lead must be a declared run setting")
         if set(self.meal_windows) != set(MEAL_SERVICE_WINDOWS):
             raise ValueError("run schedule must define every meal-service window exactly once")
         if set(self.staff_breaks) != set(STAFF_SCHEDULE_DEFINITIONS):
@@ -116,7 +123,7 @@ def resolve_run_schedule(overrides=None):
         overrides = {}
     if type(overrides) is not dict:
         raise ValueError("schedule must be an object")
-    if set(overrides) - {"meal_windows", "staff_breaks"}:
+    if set(overrides) - {"meal_windows", "staff_breaks", "pre_service_meal_wait_lead_seconds"}:
         raise ValueError("schedule contains an unknown section")
 
     meals = {
@@ -145,7 +152,13 @@ def resolve_run_schedule(overrides=None):
             target[name] = value
 
     try:
-        return RunSchedule.model_validate({"meal_windows": meals, "staff_breaks": breaks})
+        return RunSchedule.model_validate({
+            "meal_windows": meals,
+            "staff_breaks": breaks,
+            "pre_service_meal_wait_lead_seconds": overrides.get(
+                "pre_service_meal_wait_lead_seconds", DEFAULT_PRE_SERVICE_MEAL_WAIT_LEAD_SECONDS,
+            ),
+        })
     except (TypeError, ValueError) as error:
         raise ValueError(f"invalid run schedule: {error}") from error
 

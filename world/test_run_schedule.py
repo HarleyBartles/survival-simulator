@@ -9,6 +9,8 @@ class RunScheduleTests(SimpleTestCase):
     def test_omitted_schedule_resolves_to_the_normal_hotel_day(self):
         schedule = resolve_run_schedule()
 
+        self.assertEqual(schedule.pre_service_meal_wait_lead_seconds, 3_600)
+
         self.assertEqual(
             {name.value: (item.start_seconds, item.end_seconds)
              for name, item in schedule.meal_windows.items()},
@@ -16,6 +18,17 @@ class RunScheduleTests(SimpleTestCase):
              "lunch": (12 * 3600, 14 * 3600),
              "dinner": (18 * 3600, 20 * 3600)},
         )
+
+    def test_pre_service_wait_lead_is_a_validated_run_setting(self):
+        for lead in (0, 900, 1_800, 3_600):
+            with self.subTest(lead=lead):
+                schedule = resolve_run_schedule({"pre_service_meal_wait_lead_seconds": lead})
+                self.assertEqual(schedule.pre_service_meal_wait_lead_seconds, lead)
+
+        for invalid in (-1, 1, 901, 1_801, 3_601, 900.0, True):
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(ValueError, "invalid run schedule"):
+                    resolve_run_schedule({"pre_service_meal_wait_lead_seconds": invalid})
         self.assertEqual(
             (schedule.staff_breaks[StaffScheduleName.OVERNIGHT_COOK_LATE].start_seconds,
              schedule.staff_breaks[StaffScheduleName.OVERNIGHT_COOK_LATE].end_seconds),

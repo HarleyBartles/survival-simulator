@@ -1,6 +1,6 @@
 # ADR-0031: Let diners choose whether to wait for a meal seat
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0052](0052-schedule-aware-pre-service-meal-wait.md)
 - Date: 2026-12-11
 - Supersedes: None
 - Amends: [ADR-0029](0029-durable-demand-backed-meal-service.md)

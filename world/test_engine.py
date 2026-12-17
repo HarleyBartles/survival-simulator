@@ -1183,6 +1183,106 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertGreaterEqual(result["people"][0]["needs"]["hunger"], 0.8)
         self.assertLess(result["people"][0]["needs"]["hunger"], 0.801)
 
+    def test_pre_service_meal_wait_ends_at_opening_without_order_or_hunger_relief(self):
+        opening = 150
+        for route_seconds in (0, 20, 50):
+            with self.subTest(route_seconds=route_seconds):
+                origin = "restaurant" if route_seconds == 0 else "room"
+                route = ([] if route_seconds == 0 else [{
+                    "from": "room", "to": "restaurant", "seconds": route_seconds,
+                }])
+                state = {
+                    "simulation_time": 100,
+                    "meal_windows": {"lunch": {"start_seconds": opening, "end_seconds": 300}},
+                    "people": [{"id": "guest", "role": "guest", "location_id": origin,
+                                "traits": {"patience": 0.0}, "needs": {
+                                    "hunger": 0.8, "thirst": 0.0, "fatigue": 0.0,
+                                    "recreation": 0.0, "danger": 0.0,
+                                }}],
+                    "locations": ([{"id": "restaurant", "activities": ["eat"],
+                                    "capacities": {"eat": 4}}] if not route else [
+                        {"id": "room", "activities": [], "capacities": {}},
+                        {"id": "restaurant", "activities": ["eat"],
+                         "capacities": {"eat": 4}},
+                    ]),
+                    "connections": ([] if not route_seconds else [{
+                        "origin": "room", "destination": "restaurant",
+                        "travel_seconds": route_seconds,
+                    }]),
+                    "activities": [{
+                        "id": 81, "person_id": "guest", "activity_code": "pre_service_meal_wait",
+                        "target_location_id": "restaurant", "route": route, "route_index": 0,
+                        "stage": "travel" if route else "service", "status": "running",
+                        "remaining_seconds": route_seconds, "duration_seconds": 0,
+                        "created_sequence": 1, "started_at": 100,
+                        "service_window_code": "lunch", "wait_reason": "",
+                    }],
+                    "meal_requests": [], "meal_preparations": [],
+                    "restaurant_table_claims": [],
+                }
+
+                result = advance_to_next_boundary(state)
+                if route_seconds and route_seconds < opening - 100:
+                    self.assertEqual(result["simulation_time"], 100 + route_seconds)
+                    self.assertEqual(result["activities"][0]["stage"], "service")
+                    self.assertEqual(result["activities"][0]["status"], "running")
+                    self.assertFalse(result["meal_requests"])
+                    result = advance_to_next_boundary(result)
+
+                self.assertEqual(result["simulation_time"], opening)
+                self.assertEqual(result["activities"][0]["status"], "complete")
+                self.assertEqual(result["people"][0]["location_id"], "restaurant")
+                self.assertFalse(result["meal_requests"])
+                self.assertFalse(result["meal_preparations"])
+                self.assertFalse(result["restaurant_table_claims"])
+                self.assertGreaterEqual(result["people"][0]["needs"]["hunger"], 0.8)
+                self.assertFalse(any(event["kind"] in (
+                    MealServiceEventName.ORDER_PLACED.value,
+                    MealServiceEventName.SEAT_QUEUE_JOINED.value,
+                    MealServiceEventName.PREPARATION_STARTED.value,
+                    MealServiceEventName.ORDER_READY.value,
+                ) for event in result["events"]))
+
+    def test_pre_service_traveller_interrupted_at_service_close_never_orders(self):
+        state = {
+            "simulation_time": 100,
+            "meal_windows": {"lunch": {"start_seconds": 150, "end_seconds": 300}},
+            "people": [{"id": "guest", "role": "guest", "location_id": "room",
+                        "traits": {"patience": 0.5}, "needs": {
+                            "hunger": 0.8, "thirst": 0.0, "fatigue": 0.0,
+                            "recreation": 0.0, "danger": 0.0,
+                        }}],
+            "locations": [{"id": "room", "activities": [], "capacities": {}},
+                          {"id": "restaurant", "activities": ["eat"],
+                           "capacities": {"eat": 4}}],
+            "connections": [{"origin": "room", "destination": "restaurant", "travel_seconds": 250}],
+            "activities": [{
+                "id": 82, "person_id": "guest", "activity_code": "pre_service_meal_wait",
+                "target_location_id": "restaurant",
+                "route": [{"from": "room", "to": "restaurant", "seconds": 250}],
+                "route_index": 0, "stage": "travel", "status": "running",
+                "remaining_seconds": 250, "duration_seconds": 0,
+                "created_sequence": 1, "started_at": 100,
+                "service_window_code": "lunch", "wait_reason": "",
+            }],
+            "meal_requests": [], "meal_preparations": [],
+            "restaurant_table_claims": [],
+        }
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 300)
+        self.assertEqual(result["activities"][0]["status"], "failed")
+        close, = [event for event in result["events"]
+                  if event["kind"] == MealServiceEventName.WINDOW_CLOSED.value]
+        failure, = [event for event in result["events"]
+                    if event["kind"] == ActivityEventName.FAILED.value]
+        self.assertEqual(close["actor_ids"], ["guest"])
+        self.assertEqual(failure["reason_code"], ActivityFailureReason.MEAL_WINDOW_CLOSED.value)
+        self.assertFalse(result["meal_requests"])
+        self.assertFalse(any(event["kind"] == MealServiceEventName.ORDER_PLACED.value
+                             for event in result["events"]))
+
     def test_lobby_reading_without_a_declared_scarce_resource_has_no_implicit_queue(self):
         state = {
             "simulation_time": 0,

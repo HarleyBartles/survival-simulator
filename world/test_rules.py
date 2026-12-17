@@ -1,9 +1,12 @@
+import copy
+
 from django.test import SimpleTestCase
 from pydantic import ValidationError
 
 from world.codex import (ActivityName, ActivityInterruptionContext, ActivityStageName,
                          ActivityStatusName, ActivityWaitReasonName,
                          DecisionOption, MealSeatWaitContext, MealSeatWaitOption,
+                         PreServiceMealWaitOption,
                          DecisionPhaseName, IntentionChoiceOption, IntentionName, NoticeReadOption,
                          NoticeReadReasonName,
                          MealSeatWaitPolicy, MealWindowName, PressureDeferralOption, PersonState,
@@ -149,6 +152,137 @@ class StaffBreakOptionEligibilityTests(SimpleTestCase):
 
 
 class MealWindowEligibilityTests(SimpleTestCase):
+    def test_schedule_wait_lead_boundaries_are_independent_of_patience_and_route_eta(self):
+        opening = 12 * 3_600
+        restaurant = [{"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
+                       "access_roles": ["guest"], "setting": "dining"}]
+        person = guest({"hunger": 0.8, "thirst": 0.1, "fatigue": 0.1,
+                        "recreation": 0.1, "danger": 0.0}).model_copy(update={
+                            "location_id": "room-a", "known_location_codes": ["room-a", "restaurant"],
+                        })
+
+        for lead in (900, 1_800, 3_600):
+            for patience in (0.0, 0.5, 1.0):
+                with self.subTest(lead=lead, patience=patience):
+                    owner = person.model_copy(update={
+                        "traits": {**person.traits, "patience": patience},
+                    })
+                    inside = build_options(
+                        owner, restaurant, simulation_time=opening - lead,
+                        pre_service_meal_wait_lead_seconds=lead,
+                        route_duration_estimates={"restaurant": 37},
+                    )
+                    at_boundary = [option for option in inside
+                                   if isinstance(option, PreServiceMealWaitOption)]
+                    self.assertEqual(len(at_boundary), 1)
+                    self.assertEqual(at_boundary[0].opening_at, opening)
+                    self.assertEqual(at_boundary[0].route_duration_estimate_seconds, 37)
+
+                    outside = build_options(
+                        owner, restaurant, simulation_time=opening - lead - 1,
+                        pre_service_meal_wait_lead_seconds=lead,
+                        route_duration_estimates={"restaurant": 37},
+                    )
+                    self.assertFalse(any(isinstance(option, PreServiceMealWaitOption)
+                                         for option in outside))
+
+        short_route = build_options(
+            person, restaurant, simulation_time=opening - 900,
+            pre_service_meal_wait_lead_seconds=900,
+            route_duration_estimates={"restaurant": 8},
+        )
+        long_route = build_options(
+            person, restaurant, simulation_time=opening - 900,
+            pre_service_meal_wait_lead_seconds=900,
+            route_duration_estimates={"restaurant": 800},
+        )
+        short_wait, = [option for option in short_route
+                       if isinstance(option, PreServiceMealWaitOption)]
+        long_wait, = [option for option in long_route
+                      if isinstance(option, PreServiceMealWaitOption)]
+        self.assertEqual(short_wait.id, long_wait.id)
+        self.assertEqual((short_wait.route_duration_estimate_seconds,
+                          long_wait.route_duration_estimate_seconds), (8, 800))
+
+    def test_meal_wait_requires_enabled_lead_known_reachable_restaurant_and_closed_window(self):
+        person = guest({"hunger": 0.8, "thirst": 0.1, "fatigue": 0.1,
+                        "recreation": 0.1, "danger": 0.0}).model_copy(update={
+                            "location_id": "room-a", "known_location_codes": ["room-a", "restaurant"],
+                        })
+        restaurant = [{"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
+                       "access_roles": ["guest"], "setting": "dining"}]
+        common = {"simulation_time": 11 * 3_600 + 45 * 60,
+                  "route_duration_estimates": {"restaurant": 20}}
+
+        for kwargs in (
+                {"pre_service_meal_wait_lead_seconds": 0},
+                {"pre_service_meal_wait_lead_seconds": 900,
+                 "reachable_location_codes": {"room-a"}},
+                {"pre_service_meal_wait_lead_seconds": 900,
+                 "route_duration_estimates": {}},
+        ):
+            options = build_options(person, restaurant, **(common | kwargs))
+            self.assertFalse(any(isinstance(option, PreServiceMealWaitOption) for option in options))
+
+        open_options = build_options(
+            person, restaurant, simulation_time=12 * 3_600,
+            pre_service_meal_wait_lead_seconds=900,
+            route_duration_estimates={"restaurant": 20},
+        )
+        self.assertTrue(any(isinstance(option, DecisionOption)
+                            and option.activity_code == ActivityName.EAT.value
+                            for option in open_options))
+        self.assertFalse(any(isinstance(option, PreServiceMealWaitOption)
+                             for option in open_options))
+
+    def test_frozen_action_packet_keeps_wait_typed_and_legacy_packet_versions_validate(self):
+        person = guest({"hunger": 0.8, "thirst": 0.1, "fatigue": 0.1,
+                        "recreation": 0.1, "danger": 0.0}).model_copy(update={
+                            "intention": IntentionName.OBTAIN_FOOD,
+                            "location_id": "room-a",
+                            "known_location_codes": ["room-a", "restaurant"],
+                        })
+        locations = [
+            {"id": "room-a", "name": "Room A", "activities": [],
+             "access_roles": ["guest"], "setting": "private"},
+            {"id": "restaurant", "name": "Restaurant", "activities": ["eat"],
+             "access_roles": ["guest"], "setting": "dining"},
+        ]
+        packet = freeze_packet(
+            "pre-service-action", 11 * 3_600 + 45 * 60, person, locations, [],
+            reachable_location_codes={"room-a", "restaurant"},
+            pre_service_meal_wait_lead_seconds=900,
+            route_duration_estimates={"restaurant": 20},
+            decision_phase_enabled=True,
+        )
+
+        wait, = [option for option in packet.options if isinstance(option, PreServiceMealWaitOption)]
+        self.assertEqual(packet.contract_version, 41)
+        self.assertEqual(packet.pre_service_meal_wait_lead_seconds, 900)
+        self.assertEqual(packet.model_dump(mode="json")["pre_service_meal_wait_lead_seconds"], 900)
+        self.assertEqual(wait.route_duration_estimate_seconds, 20)
+        self.assertEqual(packet.decision_envelope.active_intention, IntentionName.OBTAIN_FOOD.value)
+        self.assertEqual(packet.decision_envelope.candidate_ids, [wait.id])
+
+        ordinary = freeze_packet(
+            "legacy-meal-action", 18 * 3_600, person, locations, [],
+            reachable_location_codes={"room-a", "restaurant"},
+            decision_phase_enabled=True,
+        )
+        legacy_data = ordinary.model_copy(update={"contract_version": 39}).model_dump(mode="json")
+        self.assertNotIn("pre_service_meal_wait_lead_seconds", legacy_data)
+        for version in range(36, 41):
+            with self.subTest(version=version):
+                legacy_data["contract_version"] = version
+                if version < 40:
+                    legacy_data["decision_envelope"] = None
+                else:
+                    legacy_data["decision_envelope"] = ordinary.model_dump(mode="json")[
+                        "decision_envelope"
+                    ]
+                validated = type(ordinary).model_validate(copy.deepcopy(legacy_data))
+                self.assertEqual(validated.contract_version, version)
+
     def test_guest_meal_reason_does_not_label_unrelated_choices_as_a_staff_break(self):
         person = guest({"hunger": 0.8, "thirst": 0.8, "fatigue": 0.1,
                         "recreation": 0.1, "danger": 0.0}).model_copy(update={
@@ -447,7 +581,7 @@ class NoticeInterpretationOptionIsolationTests(SimpleTestCase):
             "decision_phase_enabled": True,
         }
         intent_packet = freeze_packet("notice-intent", 64_800, person, locations, [], **shared)
-        self.assertEqual(intent_packet.contract_version, 40)
+        self.assertEqual(intent_packet.contract_version, 41)
         self.assertEqual(intent_packet.decision_envelope.phase, DecisionPhaseName.INTENTION)
         self.assertIn(IntentionName.HANDLE_NOTICE, {option.intention_code for option in intent_packet.options})
         self.assertTrue(all(isinstance(option, IntentionChoiceOption) for option in intent_packet.options))

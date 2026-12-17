@@ -14,6 +14,7 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInter
                          ActivityStageName, ActivityWaitReasonName, ChoiceAnswer,
                          DecisionEventName, DecisionPacket, IntentionChoiceOption, IntentionName,
                          MealRequestStatusName, MealServiceEventName, MealWindowName,
+                         PreServiceMealWaitOption,
                          TraitName,
                          DecisionOption, MealSeatWaitOption, PressureDeferralOption,
                          StaffRoomReleaseOption,
@@ -56,6 +57,7 @@ from world.scenario import (INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO,
 from world.scenario_contract import (INJECTED_RESTAURANT_ENTRANCE_SECURED_AT, LIVE_START,
                                      INJECTED_RECEPTION_DOOR_SECURED_AT,
                                      ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY)
+from world.run_schedule import resolve_run_schedule
 from world.test_staff_fixtures import add_kitchen_work_fixture, create_staff_work_run
 
 
@@ -5745,9 +5747,14 @@ class StaffRoomReleasePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
 
     def test_advance_run_completes_staff_sleep_after_crossing_shift_start(self):
         run, owner, room, _grant = self._run_and_grant(owner_code="staff-housekeeping")
+        # Keep the legacy-packet fixture outside the new wait lead so this
+        # test remains focused on a sleeping worker's due task at 07:00.
+        run.schedule = resolve_run_schedule({
+            "pre_service_meal_wait_lead_seconds": 900,
+        }).model_dump(mode="json")
         run.simulation_time = 22 * 3_600
         run.status = Run.Status.RUNNING
-        run.save(update_fields=["simulation_time", "status"])
+        run.save(update_fields=["schedule", "simulation_time", "status"])
         run.people.update(hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0)
         owner.location = room
         owner.fatigue = 0.8
@@ -5946,6 +5953,132 @@ class StaffRoomReleasePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertEqual(sleep.status, Activity.Status.RUNNING)
 
 class SharedIntentActionPhaseTests(TestCase):
+    def test_pre_service_wait_is_rejected_if_frozen_route_becomes_unreachable(self):
+        run = create_storm_hotel_run(person_count=12, seed=202612172, provider="scripted")
+        owner = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        lobby = run.locations.get(code="lobby")
+        restaurant = run.locations.get(code="restaurant")
+        opening = LIVE_START + 600
+        run.schedule = resolve_run_schedule({
+            "meal_windows": {"dinner": {"start_seconds": opening,
+                                         "end_seconds": opening + 7_200}},
+            "staff_breaks": {
+                "overnight_cook_early": {"start_seconds": 22 * 3_600,
+                                         "end_seconds": 23 * 3_600},
+                "overnight_cook_late": {"start_seconds": 23 * 3_600,
+                                        "end_seconds": 24 * 3_600},
+            },
+            "pre_service_meal_wait_lead_seconds": 900,
+        }).model_dump(mode="json")
+        run.save(update_fields=["schedule"])
+        owner.location = lobby
+        owner.known_location_codes = sorted(set(owner.known_location_codes) | {restaurant.code})
+        owner.hunger = 0.8
+        owner.thirst = owner.fatigue = owner.recreation = owner.perceived_danger = 0
+        owner.intention = IntentionName.OBTAIN_FOOD.value
+        owner.save(update_fields=["location", "known_location_codes", "hunger", "thirst",
+                                  "fatigue", "recreation", "perceived_danger", "intention"])
+
+        boundary = freeze_decisions(run, person_codes=[owner.code], decision_phase_enabled=True)
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        wait, = [option for option in packet.options
+                 if isinstance(option, PreServiceMealWaitOption)]
+        self.assertGreater(wait.route_duration_estimate_seconds, 0)
+        request.answer = {"option_id": wait.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+
+        Connection.objects.filter(run=run).delete()
+
+        with self.assertRaises(DecisionError) as stale:
+            _apply_boundary(boundary.pk)
+
+        self.assertEqual(stale.exception.code, "stale_pre_service_meal_wait")
+        owner.refresh_from_db()
+        self.assertFalse(owner.activities.filter(
+            activity_code=ActivityName.PRE_SERVICE_MEAL_WAIT.value,
+        ).exists())
+        self.assertFalse(MealRequest.objects.filter(person=owner).exists())
+
+    def test_pre_service_wait_completes_at_opening_then_offers_voluntary_eat(self):
+        run = create_storm_hotel_run(person_count=12, seed=202612171, provider="scripted")
+        owner = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        restaurant = run.locations.get(code="restaurant")
+        opening = LIVE_START + 600
+        run.schedule = resolve_run_schedule({
+            "meal_windows": {"dinner": {"start_seconds": opening,
+                                         "end_seconds": opening + 7_200}},
+            "staff_breaks": {
+                "overnight_cook_early": {"start_seconds": 22 * 3_600,
+                                         "end_seconds": 23 * 3_600},
+                "overnight_cook_late": {"start_seconds": 23 * 3_600,
+                                        "end_seconds": 24 * 3_600},
+            },
+            "pre_service_meal_wait_lead_seconds": 900,
+        }).model_dump(mode="json")
+        run.save(update_fields=["schedule"])
+        owner.location = restaurant
+        owner.known_location_codes = sorted(set(owner.known_location_codes) | {restaurant.code})
+        owner.hunger = 0.8
+        owner.thirst = owner.fatigue = owner.recreation = owner.perceived_danger = 0
+        owner.intention = IntentionName.OBTAIN_FOOD.value
+        owner.save(update_fields=["location", "known_location_codes", "hunger", "thirst",
+                                  "fatigue", "recreation", "perceived_danger", "intention"])
+
+        boundary = freeze_decisions(run, person_codes=[owner.code], decision_phase_enabled=True)
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        self.assertEqual(packet.pre_service_meal_wait_lead_seconds, 900)
+        wait, = [option for option in packet.options
+                 if isinstance(option, PreServiceMealWaitOption)]
+        self.assertEqual(wait.opening_at, opening)
+        self.assertEqual(wait.route_duration_estimate_seconds, 0)
+        self.assertEqual(packet.decision_envelope.phase.value, "action")
+        request.answer = {"option_id": wait.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        activity = owner.activities.get(open_token=owner.code)
+        self.assertEqual(activity.activity_code, ActivityName.PRE_SERVICE_MEAL_WAIT.value)
+        self.assertEqual(activity.route, [])
+        self.assertEqual(activity.duration_seconds, 0)
+        self.assertEqual(activity.service_window_code, MealWindowName.DINNER.value)
+        self.assertFalse(MealRequest.objects.filter(person=owner).exists())
+        self.assertFalse(run.events.filter(
+            kind=MealServiceEventName.ORDER_PLACED.value,
+            payload__activity_id=str(activity.pk),
+        ).exists())
+
+        result = advance_run(run)
+
+        run.refresh_from_db()
+        owner.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(result["simulation_time"], opening)
+        self.assertEqual(run.simulation_time, opening)
+        self.assertEqual(activity.status, Activity.Status.COMPLETE)
+        self.assertEqual(activity.completed_at, opening)
+        self.assertGreaterEqual(float(owner.hunger), 0.8)
+        self.assertFalse(MealRequest.objects.filter(person=owner).exists())
+        self.assertFalse(run.events.filter(
+            kind=MealServiceEventName.ORDER_PLACED.value,
+            payload__activity_id=str(activity.pk),
+        ).exists())
+
+        fresh_boundary = run.boundaries.order_by("-sequence").first()
+        fresh_request = fresh_boundary.decisions.get(person=owner)
+        fresh_packet = DecisionPacket.model_validate(fresh_request.packet)
+        self.assertEqual(fresh_boundary.simulation_time, opening)
+        self.assertEqual(fresh_packet.decision_envelope.phase.value, "action")
+        self.assertTrue(any(isinstance(option, DecisionOption)
+                            and option.activity_code == ActivityName.EAT.value
+                            for option in fresh_packet.options))
+        self.assertFalse(any(isinstance(option, PreServiceMealWaitOption)
+                             for option in fresh_packet.options))
+
     def test_production_catalog_registers_activity_execution_and_names_special_adapter_mode(self):
         DOMAIN_CATALOG.validate(require_handlers=True)
         activity_action = DOMAIN_CATALOG.actions["activity:travel_to_water_source"]

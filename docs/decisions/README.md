@@ -36,9 +36,9 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0026](0026-local-system-one-with-hosted-jev-fallback.md) | Use local System One first with hosted Jev fallback | Accepted |
 | [0027](0027-event-scoped-personal-evidence-identity.md) | Enforce event-scoped personal evidence identity | Accepted |
 | [0028](0028-purposeful-pressure-deferral-for-singleton-choices.md) | Offer purposeful pressure deferral for singleton choices | Accepted |
-| [0029](0029-durable-demand-backed-meal-service.md) | Persist meal demand and production work as run state | Accepted, amended by 0031, 0032 and 0034 |
+| [0029](0029-durable-demand-backed-meal-service.md) | Persist meal demand and production work as run state | Accepted, amended by 0031, 0032, 0034 and 0052 |
 | [0030](0030-active-role-obligations-for-demand-backed-work.md) | Keep demand-backed role obligations active during a shift | Accepted |
-| [0031](0031-purposeful-meal-seat-waiting.md) | Let diners choose whether to wait for a meal seat | Accepted, amends 0029 |
+| [0031](0031-purposeful-meal-seat-waiting.md) | Let diners choose whether to wait for a meal seat | Accepted, amends 0029; amended by 0052 |
 | [0032](0032-assign-meal-batches-after-cook-acceptance.md) | Assign meal batches after cook acceptance | Amended by 0034; typed service location and ownership remain active |
 | [0033](0033-record-run-meal-batch-capacity-policy.md) | Record the meal-batch capacity policy on each run | Superseded by 0034 |
 | [0034](0034-independent-meal-preparation-slots.md) | Model independent per-order meal preparation slots | Accepted; numeric tuning remains under evaluation |
@@ -50,7 +50,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0040](0040-category-level-housekeeping-work.md) | Offer housekeeping work by category | Accepted; amends 0010 |
 | [0041](0041-party-table-joining.md) | Temporarily join restaurant two-tops for an accepted party | Accepted; amends 0039 |
 | [0042](0042-exclusive-staff-room-allocation-and-sleep.md) | Allocate exclusive staff rooms through informed reception requests and allow off-duty sleep | Accepted; amended by 0045 and 02k sleep-duration implementation; amends 0035 and 0036; records passive finite offer expiry |
-| [0043](0043-per-run-schedules-and-observation-windows.md) | Persist per-run schedules and observation windows | Accepted; amends 0003 |
+| [0043](0043-per-run-schedules-and-observation-windows.md) | Persist per-run schedules and observation windows | Accepted; amends 0003; amended by 0052 |
 | [0044](0044-voluntary-staff-room-release.md) | Let staff voluntarily release an exclusive room they no longer need | Accepted; amends 0042 |
 | [0045](0045-consent-based-staff-room-coallocation.md) | Add consent-based co-allocation of staff sleeping rooms | Accepted; amended by 0047; amends 0042 |
 | [0046](0046-owner-scoped-board-candidate-opportunities.md) | Persist owner-scoped board candidate opportunities separately from evidence | Accepted |
@@ -59,6 +59,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0049](0049-composable-intention-and-action-decisions.md) | Compose reusable intentions and conditional action decisions | Accepted; supersedes 0021 and amends 0018 |
 | [0050](0050-physical-exposure-candidates.md) | Persist generic physical exposure candidates separately from observations | Accepted |
 | [0051](0051-first-class-sandbox-settings.md) | Treat Sandbox settings as first-class Run inputs | Accepted; amends 0003 and 0043 |
+| [0052](0052-schedule-aware-pre-service-meal-wait.md) | Let guests choose a wait for a known meal opening | Accepted; amends 0029, 0031 and 0043 |
 
 ## Writing and changing decisions
 
