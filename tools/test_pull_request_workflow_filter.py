@@ -172,17 +172,24 @@ class PullRequestWorkflowFilterTests(unittest.TestCase):
         self.assert_both(payload, True)
         self.assertEqual(self.displayed_names(payload), REQUIRED_NAMES)
 
-    def test_code_and_ready_lifecycle_events_run_both_jobs(self) -> None:
-        for action in ("opened", "reopened", "synchronize", "ready_for_review"):
+    def test_draft_pr_open_reopen_and_code_update_run_both_jobs(self) -> None:
+        for action in ("opened", "reopened", "synchronize"):
             with self.subTest(action=action):
                 self.assertIn(action, self.pull_request_types)
-                payload = _event(action)
-                self.assert_both(payload, True)
-                self.assertEqual(self.displayed_names(payload), REQUIRED_NAMES)
+                for draft in (False, True):
+                    with self.subTest(draft=draft):
+                        payload = _event(action, draft=draft)
+                        self.assert_both(payload, True)
+                        self.assertEqual(self.displayed_names(payload), REQUIRED_NAMES)
 
-    def test_draft_suppression_still_applies_to_base_retarget(self) -> None:
+    def test_ready_and_draft_conversion_do_not_start_duplicate_ci(self) -> None:
+        self.assertNotIn("ready_for_review", self.pull_request_types)
+        self.assertNotIn("converted_to_draft", self.pull_request_types)
+
+    def test_draft_base_retarget_still_runs_required_jobs(self) -> None:
         payload = _event("edited", draft=True, changes={"base": {"ref": {"from": "release"}}})
-        self.assert_both(payload, False)
+        self.assert_both(payload, True)
+        self.assertEqual(self.displayed_names(payload), REQUIRED_NAMES)
 
     def test_merge_group_runs_both_jobs(self) -> None:
         self.assertIn("  merge_group:", WORKFLOW.read_text(encoding="utf-8"))

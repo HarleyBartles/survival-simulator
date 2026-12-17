@@ -8,8 +8,6 @@ on:
       - opened
       - reopened
       - synchronize
-      - ready_for_review
-      - converted_to_draft
       - edited
   merge_group:
     branches:
@@ -32,7 +30,6 @@ jobs:
     if: >-
       ${{ github.event_name == 'merge_group' ||
           (github.event_name == 'pull_request' &&
-           github.event.pull_request.draft == false &&
            (github.event.action != 'edited' ||
             github.event.changes.base.ref.from != '')) }}
     runs-on: ubuntu-latest
@@ -66,7 +63,6 @@ jobs:
     if: >-
       ${{ github.event_name == 'merge_group' ||
           (github.event_name == 'pull_request' &&
-           github.event.pull_request.draft == false &&
            (github.event.action != 'edited' ||
             github.event.changes.base.ref.from != '')) }}
     runs-on: ubuntu-latest
