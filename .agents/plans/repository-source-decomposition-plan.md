@@ -1,0 +1,181 @@
+# Repository source and test decomposition plan
+
+## Purpose, authority, and audit base
+
+This is a repository-wide investigation plan for future, separately assigned refactors. It does not authorize implementation. The audit is based on `main@d581b6a3189044ed4da99fa77a459c5ba1fc5446` (2026-12-17), in an isolated worktree. Before an implementation slice, refresh this plan against exact current `main`, current ADRs, tests, imports and callers; obtain a new review for that slice. This plan remains subordinate to the v2 delivery roadmap and the accepted architecture in ADR-0001, ADR-0013, ADR-0018 and ADR-0049.
+
+The aim is to reduce files that combine independently understandable concerns, not to optimize line counts. A large file is only a screening signal. A proposed seam needs at least one additional signal: multiple distinct responsibilities, long orchestration mixed with reusable policy/projection code, materially different dependency sets, multiple independently meaningful test groups, or strong change/fan-in pressure at a public interface. Cohesive files remain whole even if large.
+
+No runtime, schema, API, simulation behavior, dependency, provider, model or resource changes are authorized. No generated documentation or development receipts are requested. Historical migrations are evidence and constraints, not refactor targets.
+
+## Audit method and exclusions
+
+The inventory used tracked source and test files (`git ls-files`) in Python, TypeScript/TSX, JavaScript, HTML/CSS/SCSS and shell/PowerShell/SQL extensions. Files at 250 lines or more were screened; 500+ lines is a strong size signal, while 250-499 lines requires particularly clear responsibility evidence before any split. The resulting appendix lists all 57 screened files. The screen is not a defect list or a commitment to split every row.
+
+Excluded from candidate refactoring: all 68 historical files under `world/migrations/`; lockfiles and other data/configuration; generated bundles, caches, build outputs, vendored dependencies and third-party source; static media; and files below the 250-line screen unless a later ownership/coupling audit identifies a specific boundary. Migration files remain immutable historical records. New model modules, if eventually justified, must preserve Django app registration, model labels and migration graph without schema drift.
+
+For each implementation slice, verify the live inventory and import/caller graph rather than relying on this snapshot. Distinguish direct imports from string references, dynamic imports, test patch targets and public import paths. Do not infer a safe extraction from the ability to import a symbol through a facade: Python monkeypatches bind at the name lookup site, and Django model registration/import order has additional constraints.
+
+## Findings and ranked boundaries
+
+### Priority 1: `world/services.py` and its behavioral tests
+
+`world/services.py` is 9,310 lines and contains 122 top-level functions. This is more than a size outlier: it combines run creation/continuation, decision freezing, snapshots, staff task and meal persistence, reception capacity/service, boundary application, notices/provider work, advancement orchestration, and response projections. Three top-level functions alone are exceptionally large: `freeze_decisions` (711 lines), `_apply_boundary` (2,242), and `advance_run` (1,718). The file imports ORM/transactions and many domain modules. Transaction and `select_for_update()` sites occur in multiple service families, so this is not a safe mechanical move by filename range.
+
+The first extraction candidates, subject to a refreshed dependency map, are cohesive leaf policy/projection areas with low write ownership: serializers/read projections; notice distribution/exposure; and discrete staff-work or meal-preparation helpers. The second wave may separate run lifecycle/decision freezing from boundary application and advancement orchestration, but only after each boundary's writes, locks, nested atomic scopes, event order and collaborators are mapped. `freeze_decisions`, `_apply_boundary` and `advance_run` are orchestration roots; do not split their control flow merely to shorten them. Keep each transaction-owning operation visibly atomic and preserve Run/Boundary lock acquisition order, revision fencing, recovery behavior, persistence and event ordering. Do not introduce a generic service framework.
+
+Production callers include HTTP views, history views and management commands. `world.views` imports `advance_run`, `clock_label`, `continue_run`, `create_run`, `resolve_decisions`, `serialize_person` and `serialize_run`; the routes and request/response contract remain at the existing view boundary. A literal `world.services` scan finds 23 Python files: three production modules (`world/views.py`, `world/history_views.py`, and `profile_longitudinal_run.py`) and 20 test modules. This is a conservative reference count, not a complete dynamic-import graph; recheck imports and string references before every move. The `world.services` module path is a high-fan-in compatibility interface.
+
+`world/test_services.py` (7,051 lines, 143 test methods across 12 classes) covers meal persistence, physical exposure, event evidence, locked doors, recovery, personal activity, staff work, sleeping-place offers, intent/action, and water composition. This is real responsibility spread. Split tests by those behavioral concerns only alongside the corresponding implementation slice; move shared fixture/mixin code once into a deliberate test-support module. Before moving code, inventory every `patch("world.services.*")` target across tests and production. Current targets include `advance_to_next_boundary`, `provider_for`, `freeze_decisions`, `_advance_has_notice_provider_work`, `build_options`, notice interpretation/generation and others. Either preserve lookup indirection or retarget tests in the same reviewed slice, proving the behavior and patch interception still occur. Avoid a facade that makes patches silently ineffective.
+
+### Priority 2: central shared contracts and decision orchestration
+
+`world/codex.py` (2,772 lines, 145 top-level declarations, referenced by 52 files) contains stable enums/event vocabulary, catalog definitions and typed decision packet/option models. It has high fan-in and externally meaningful serialized values. If a later assignment demonstrates a useful concern boundary, group vocabularies by domain in internal modules and keep `world.codex` as a compatibility export surface. Preserve enum values, Pydantic fields/serialization, catalog IDs, provider-facing meaning and contract-version policy in ADR-0018. No broad rename or schema change is part of this plan.
+
+`world/rules.py` (1,667 lines, 18 top-level declarations) combines catalogs/providers, knowledge/understanding projection, option eligibility and packet composition. `build_options` spans roughly lines 550-1477 in the audited version. ADR-0049 requires registered/composable domain behavior and prohibits domain-specific branches in central phase orchestration. Candidate future slices are domain-local option providers and projections with a thin, stable `build_options`/`build_packet` boundary. Preserve option eligibility/order and deterministic packet assembly; do not create a generic policy framework.
+
+`world/decision.py` (683 lines) and `world/decision_composition.py` (415) are adjacent concerns but should not be merged or split by assumption. Audit their imports and decision phase ownership together before any later change; maintain ADR-0049's intention/action lifecycle, run-lock/revision fences and legacy packet compatibility.
+
+### Priority 3: engine and scenario/bootstrap orchestration
+
+`world/engine.py` (1,677 lines) has one principal `advance_to_next_boundary` function (lines 182-end) and small scheduler/resource helpers. Its size mostly reflects a cohesive discrete-event scheduling operation. It is a candidate for extracting pure event scheduling/outcome helpers only if the extraction clarifies deterministic mechanics. Keep ORM/web concerns out, preserve one run-owned mutable SimPy Runtime, event ordering, interruptions, shared-resource queue ordering, replay/rebuild parity and ADR-0001/0013 contracts. No extra scheduler or runtime owner.
+
+`world/bootstrap.py` (1,321 lines) has only eight top-level definitions, with `simulate_bootstrap_day` containing nearly all remaining lines. This may be one ordered pipeline, so do not divide it solely by size. First map phases and side effects; extract named deterministic phases only if they are independently testable without changing seed consumption, entity creation order, event chronology or initial state.
+
+`world/scenario.py` (937 lines, 10 declarations and 21 imports) mixes scenario contract/validation and a scenario constructor. A future split between immutable scenario definitions/validation and run construction is plausible if current import direction and scenario tests support it. Preserve seeded roster, event schedule and constructor compatibility.
+
+### Priority 4: persistence model declarations
+
+`world/models.py` (1,361 lines) declares 35 Django models spanning Run/person/world, staff accommodation/work, meals, room visits/reception, boundaries/provider work, decision/evidence/events, notices/exposure and party meals. The domain aggregates suggest possible internal modules, but all currently live in one Django app and model relations/imports are coupled. Do not move models during service extraction. Any later model-module slice must verify app registry discovery, model labels, reverse relations, string references, admin/serializer imports, migration autodetection and a clean `makemigrations --check --dry-run` result. Preserve migration ownership and never rewrite or consolidate existing migration files. Historical migrations may import `world.models` (for example 0015), while most operations use historical app models; keep a stable `world.models` export boundary if modules move. No schema change is authorized here.
+
+### Priority 5: frontend component and transport boundaries
+
+The current frontend is already React/TypeScript, with React Router, TanStack Query, styled-components, Vitest and RTL. Earlier architecture plans describing JSX/Node tests are stale for this base.
+
+`frontend/src/App.tsx` (503 lines) owns the persistent simulation shell, run/session state and sole playback controller across `/` and `/dashboard`. Its length does not justify scattering this state. Keep the route shell mounted and exactly one playback controller/timer; extract only cohesive screen-independent controls if a demonstrated boundary requires it.
+
+`frontend/src/pages/SimulationPage.tsx` (888 lines) has recognizable local component boundaries: `HotelMap`, playback person-state presentation, `PersonPanel`, and `SimulationPage` composition. This is the clearest frontend extraction candidate. Move presentational components with typed props and existing styles, preserve accessibility, user-visible behavior and route state. Add or adapt RTL behavior coverage before moving each component; preserve hotel-map ownership within the simulation feature unless real reuse emerges.
+
+`frontend/src/app/simulationApi.ts` (368 lines, 56 definitions) combines request functions and runtime validation for run/person/history/provider/scenario payloads. Consider a later split only if it produces a clearer API boundary, such as runtime contract validators plus endpoint clients, while preserving manual boundary guards and HTTP behavior. Do not generate clients or alter OpenAPI as a side effect; schema generation is a separate roadmap item. `SimulationPage.styles.ts` (215 lines) and `simulationTypes.ts` (213) are below the size screen and are not current split targets.
+
+The current Vite dependency-integrity scripts and tests under `frontend/scripts/` are new on this audit base but each is below 250 lines (154, 134, 12, 25 and 36 lines respectively). They have narrow install-integrity and lock-change responsibilities, so retain them; their addition does not introduce another oversized candidate.
+
+### Priority 6: developer tooling and evaluation helpers
+
+`tools/worktree_environment.py` (850 lines, 37 declarations) and `tools/test_worktree_environment.py` (616 lines, 21 tests) cover one named worktree/environment lifecycle, including identity, ports, manifest and cleanup. The tests are similarly lifecycle-focused. Keep them intact unless a later audit finds independent ownership boundaries; if split, preserve one manifest/resource owner, exact identity checks and named cleanup behavior.
+
+`tools/roadmap_dashboard.py` (604 lines, 16 declarations) is a local read-only dashboard with parsing, snapshot construction, rendering and server lifecycle. It appears cohesive; retain it absent a demonstrated boundary. Keep shared coordination data read-only.
+
+The `tools/memory_eval/` package is already organized by runner, selectors, manifest, scoring and contracts. Its test file (1,199 lines, 45 tests) spans those behaviors and could be grouped later alongside those existing modules if test navigation is demonstrably costly; no production split is proposed. Other screened finite tools (decision-loop observability and restaurant-table sweep) appear purpose-specific and are retained pending evidence.
+
+## Target architecture and compatibility rules
+
+Use existing package boundaries before inventing a repository-wide architecture. For Django, prefer small internal concern modules under `world` with explicit dependency direction: domain/pure helpers -> persistence-specific domain operations -> run lifecycle orchestration -> HTTP views/commands. A safe incremental destination to evaluate is `world/service_domains/` while `world/services.py` remains a compatibility façade; this avoids an immediate module/package name collision. Candidate modules such as run lifecycle, decision freezing, boundary application, meals, staff work, notices and projections are hypotheses, not a committed file map. Select one only after mapping its imports, writes and patch points. Keep `world/views.py` and URL routing as transport boundaries. Preserve import compatibility at `world.services`, `world.models` and `world.codex` for current callers during incremental migration, but document that compatibility and separately test patch resolution at each moved symbol. Do not make a facade another hidden service locator.
+
+Do not move the ORM into the simulation engine. Keep persistence/transaction owners distinct from pure rules/catalog contracts, and keep API serialization at explicit read/write boundaries. Model and event contracts stay stable unless separately decided through ADR review. Maintain one database/run owner for mutable state and one playback/runtime owner per simulation.
+
+For frontend work, retain the established `app/`, `pages/`, `features/` and `shared/` direction. Keep the persistent App shell and single playback controller above routes. Let `SimulationPage` compose typed, presentational simulation components; keep the manual API transport and runtime payload validation at the network boundary.
+
+For tests, organize by behavior and ownership, not by mirroring every production file. Shared fixture modules should be explicit and small. Every move must preserve discovery, DB transaction semantics, factories/fixtures, patch interception, failure assertions and suite grouping. No tests should assert only that a particular file or import string exists.
+
+## Staged implementation sequence
+
+Each stage is a separate future goal/PR, refreshed against exact current `main`, with a fresh JIT and independent review. A stage may be skipped if the refreshed evidence no longer supports it. No stage authorizes behavior changes.
+
+1. **Service boundary map and first leaf extraction.** Refresh service callers, transaction/lock spans, writes, patch targets and test classes. Choose one cohesive low-risk projection or leaf domain (serializers/read projections are a candidate) and move only that boundary. Acceptance: identical API payload/error semantics; imports through legacy path work; current callers and tests discover; no behavioral diff; transaction and lock ownership unchanged. Checks: focused tests, import/patch-target tests, full Django suite, migration check if model imports move, hosted required checks. Stop if extraction requires circular imports or patch semantics cannot be preserved locally.
+2. **Discrete service domains.** Extract one domain at a time (candidate order: notice/exposure, meal preparation, staff work) after each dependency map. Keep writes and atomic scopes with their owning operation. Split matching `test_services.py` classes and shared fixtures only in the same slice. Acceptance includes event/persistence parity, retry/recovery and lock ordering for affected operations. Stop/rollback the slice if event order, DB write set or lock behavior changes.
+3. **Run orchestration separation.** Only after leaf domains are stable, reduce `freeze_decisions`, `_apply_boundary` and `advance_run` by delegating coherent operations, not by fragmenting sequential control flow. Keep orchestration roots and their transaction/revision/lock owner explicit. Acceptance includes boundary replay/rebuild, interruption, recovery and exact event/persistence ordering. Stop if the proposed split duplicates mutable state ownership or obscures atomicity.
+4. **Shared decision contracts.** If a concrete caller/change need supports it, group `codex` definitions by domain behind compatibility exports, then separate rules providers/projections in narrow slices. Validate enum/string IDs, Pydantic schema/serialized packets, provider contract version, deterministic option order and ADR-0049 registration behavior. Stop if a move changes a supplied contract or centralizes domain policy.
+5. **Engine/bootstrap/scenario only on proven cohesion seams.** Run exact ownership/phase map first. Extract pure scheduler helpers or independent bootstrap/scenario phases only where seed order, event order, mutable Runtime ownership and replay parity remain unchanged. A cohesive large operation can remain large.
+6. **Model declarations, only with explicit app-registry proof.** Treat as a separate architecture decision/slice after service boundaries settle. Preserve app labels, relation metadata and migration graph; no historical migration edits. Stop if Django discovers duplicate/unregistered models or migration autodetection proposes schema changes.
+7. **Frontend presentation extraction.** Move one local `SimulationPage.tsx` component at a time, preserving one shell/controller and API contracts. Acceptance: RTL covers user-visible map/person/history behavior and navigation without duplicate playback. Keep App state centralized. The API client split is optional and must be justified independently.
+8. **Tool/test files by behavior only.** Keep cohesive worktree lifecycle and dashboard modules intact. Split test files only when it improves behavioral ownership or setup cost; do not split by line-count target.
+
+## Cross-stage gates and rollback
+
+For every source slice: capture behavior baseline from focused existing tests before moving; use a falsifiable behavioral test only for a real uncovered contract, not a change detector. Review imports/cycles and public interfaces; run focused suite, then required full backend/frontend gates for changed source, migration check when Django model import/registration is touched, lint/typecheck/build where applicable, and hosted checks. Compare serialized/API outputs and event sequence where affected. Obtain fresh exact-head review before handoff and integrate only through the repository's serialized PR process.
+
+Stop and return to the manager/product owner if evidence requires an API/schema/domain behavior change, a new persisted contract, an ADR conflict, migration rewrite, a generic framework, a second scheduler/runtime owner, or a broad unrelated cleanup. Roll back only the active slice by reverting its isolated commit/PR; do not combine multiple refactors into a single all-repository move. Preserve compatibility exports until callers are intentionally migrated and an assigned removal slice proves no dependency remains.
+
+## Candidate inventory (all tracked code/test files at least 250 lines)
+
+Line counts are from the audit base. `Strong` is a size screen plus evidenced responsibility seams; `screen` means inspected but no split is currently recommended; `defer` means plausible boundary needs an assigned deeper audit. Counts do not imply quality defects.
+
+### Backend and repository tooling production files
+
+| File | Lines | Evidence / disposition |
+| --- | ---: | --- |
+| `world/services.py` | 9310 | Strong: many service domains, transaction owners, 3 oversized orchestration functions; staged extraction |
+| `world/codex.py` | 2772 | Defer: 145 typed declarations, 52 importers; compatibility/schema sensitive |
+| `world/engine.py` | 1677 | Screen: one central deterministic scheduler operation; pure helper extraction only if proven |
+| `world/rules.py` | 1667 | Defer: catalogs, knowledge projection and option/packet composition |
+| `world/models.py` | 1362 | Defer: 35 Django models; registry/migration risk |
+| `world/bootstrap.py` | 1321 | Screen: one ordered bootstrap pipeline; phase split only with seed/order proof |
+| `world/management/commands/profile_longitudinal_run.py` | 1029 | Screen: one profiling command with helpers; separate analysis only if concrete ownership seam appears |
+| `world/scenario.py` | 944 | Defer: scenario contract/validation and construction boundary plausible |
+| `frontend/src/pages/SimulationPage.tsx` | 888 | Strong: several clear local presentation components |
+| `tools/worktree_environment.py` | 850 | Screen: one cohesive identity/environment lifecycle |
+| `world/decision.py` | 683 | Defer: inspect together with composition and phase contracts |
+| `tools/roadmap_dashboard.py` | 604 | Screen: one local read-only dashboard lifecycle |
+| `tools/memory_eval/context_admission.py` | 532 | Screen: one existing memory-evaluation pipeline concern |
+| `world/communication.py` | 511 | Defer: notice/composition functions; inspect call graph before boundary choice |
+| `frontend/src/App.tsx` | 503 | Screen: persistent shell and sole playback owner; preserve cohesion |
+| `world/views.py` | 475 | Screen: HTTP/controller boundary; preserve route and response ownership |
+| `world/provider_diagnostics.py` | 442 | Screen: diagnostics concern; keep unless distinct independent phases justify split |
+| `world/management/commands/aggregate_housekeeping_cohorts.py` | 438 | Screen: one bounded read-only aggregate command; retain ownership boundary |
+| `world/decision_composition.py` | 415 | Defer: review jointly with decision.py |
+| `tools/memory_eval/runner.py` | 389 | Screen: package already modular by pipeline concern |
+| `world/history_views.py` | 378 | Screen: HTTP history boundary; preserve route/response contract |
+| `frontend/src/app/simulationApi.ts` | 368 | Defer: optional validators/transport separation; preserve guards |
+| `tools/memory_eval/selectors.py` | 356 | Screen: existing package concern module |
+| `world/roster_validation.py` | 344 | Screen: dedicated validation purpose |
+| `tools/decision_loop_observability.py` | 329 | Screen: finite observability purpose |
+| `tools/memory_eval/run_manifest.py` | 326 | Screen: existing package concern module |
+| `tools/restaurant_table_mix_sweep.py` | 321 | Screen: finite sweep purpose |
+| `tools/memory_eval/scoring.py` | 309 | Screen: existing package concern module |
+| `tools/memory_eval/contracts.py` | 307 | Screen: existing package concern module |
+
+### Backend/frontend test files
+
+| File | Lines | Evidence / disposition |
+| --- | ---: | --- |
+| `world/test_services.py` | 7051 | Strong: 143 tests/12 classes across multiple service domains; split alongside implementations |
+| `world/test_api.py` | 2912 | Defer: 68 tests, 63 API tests in one class; inspect endpoint/contract groups and shared fixtures |
+| `world/test_engine.py` | 2674 | Defer: 79 tests/2 classes; align only if engine seam is demonstrated |
+| `world/test_reception_service.py` | 2620 | Screen: 55 tests/7 classes, cohesive reception domain |
+| `world/test_rules.py` | 1963 | Defer: 93 tests/9 classes; align with future rules concern extraction |
+| `world/test_decision.py` | 1355 | Defer: 55 tests/1 class; inspect scenario/phase groupings |
+| `tools/test_memory_eval.py` | 1199 | Defer: 45 tests/3 classes cover already modular package pipeline |
+| `world/test_bootstrap.py` | 1015 | Screen: 34 tests/1 class; one seeded bootstrap pipeline |
+| `world/test_staff_offers.py` | 894 | Screen: 22 tests/2 classes; cohesive staff offer behavior |
+| `world/test_notice_distribution.py` | 808 | Screen: 13 tests/1 class; cohesive notice distribution |
+| `world/test_provider_diagnostics.py` | 690 | Screen: 17 tests/3 classes, cohesive diagnostics |
+| `world/test_staff_room_time_sharing.py` | 673 | Screen: 12 tests/1 class, cohesive accommodation behavior |
+| `tools/test_worktree_environment.py` | 616 | Screen: 21 tests; lifecycle matches one production helper |
+| `world/test_decision_composition.py` | 587 | Defer: 16 tests/2 classes; align with decision composition if extracted |
+| `world/test_staff_room_coallocation.py` | 543 | Screen: 11 tests/3 classes, cohesive accommodation behavior |
+| `world/test_party_meal_plans.py` | 528 | Screen: 12 tests/1 class, cohesive party meal behavior |
+| `world/test_room_inventory.py` | 493 | Screen: 15 tests/2 classes, cohesive inventory behavior |
+| `world/test_management_commands.py` | 442 | Candidate: 16 tests/2 unrelated command classes; split only when the corresponding command ownership needs it |
+| `world/test_communication.py` | 425 | Screen: 20 tests/2 related notice composition/generation classes |
+| `world/test_manager_coverage_scenarios.py` | 416 | Defer: 12 tests/4 classes span management, reception obstruction and API; validate boundaries before any split |
+| `world/test_staff_roster_coverage.py` | 363 | Screen: 18 tests/2 classes, cohesive roster coverage |
+| `world/test_openapi_contract.py` | 384 | Screen: 11 tests/3 classes, one API contract purpose |
+| `world/test_profile_longitudinal_run.py` | 343 | Screen: 9 tests/1 class, one profiling command |
+| `world/test_person_history_api.py` | 328 | Screen: 6 tests/1 class, one endpoint contract |
+| `world/test_bedroom_occupancy.py` | 299 | Screen: 8 tests/2 classes, related occupancy behavior |
+| `world/test_history_api.py` | 283 | Screen: 11 tests/2 classes, related history endpoint behavior |
+| `world/test_capacity_study_scenario.py` | 272 | Screen: 5 tests/2 classes, study scenario contract |
+| `tools/test_roadmap_dashboard.py` | 255 | Screen: 8 tests/1 class, one dashboard purpose |
+
+## Review checklist
+
+- Does every proposed seam have responsibility/coupling evidence beyond line count?
+- Are all public import paths, URL/CLI boundaries and patch targets identified?
+- Are Django transaction/lock and migration ownership explicit?
+- Are seed use, event order, persisted contracts and replay/runtime ownership preserved?
+- Are frontend shell/playback/API guards kept at their current owner boundaries?
+- Are cohesive files explicitly retained rather than split to meet arbitrary sizes?
+- Are all 57 screened files accounted for and generated/vendor/history files excluded for the right reasons?
+- Does each future stage have a bounded dependency, acceptance, validation and stop/rollback rule?
+- Is this still a plan only, with no implied authorization to change source or runtime behavior?
