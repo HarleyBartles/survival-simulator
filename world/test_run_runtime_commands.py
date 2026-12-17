@@ -23,6 +23,29 @@ from world.services import create_run, resolve_decisions
 
 
 class RunCommandTakeoverDecisionTests(SimpleTestCase):
+    def test_admission_precondition_rejects_before_creating_command(self):
+        run = SimpleNamespace(pk=11, revision=4)
+        run_manager = Mock()
+        run_manager.select_for_update.return_value.get.return_value = run
+        command_manager = Mock()
+        command_manager.filter.return_value.first.return_value = None
+        command_manager.filter.return_value.aggregate.return_value = {"value": 0}
+
+        def reject(_run):
+            raise ValueError("no pending boundary")
+
+        with (patch.object(Run, "objects", run_manager),
+              patch.object(RunCommand, "objects", command_manager),
+              patch("world.run_runtime_commands.transaction.atomic", return_value=nullcontext())):
+            with self.assertRaisesRegex(ValueError, "no pending boundary"):
+                submit_run_command(
+                    run.pk, idempotency_key="resolve-race", kind=RunCommand.Kind.RESOLVE,
+                    validate=reject,
+                )
+
+        run_manager.select_for_update.return_value.get.assert_called_once_with(pk=run.pk)
+        command_manager.create.assert_not_called()
+
     def test_unrelated_revision_change_does_not_complete_running_command(self):
         run = SimpleNamespace(pk=11, revision=4, simulation_time=123)
         command = SimpleNamespace(

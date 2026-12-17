@@ -75,7 +75,7 @@ def assert_run_lease_locked(run_id, owner_id, generation, *, now=None):
     return lease
 
 
-def submit_run_command(run_id, *, idempotency_key, kind, payload=None):
+def submit_run_command(run_id, *, idempotency_key, kind, payload=None, validate=None):
     payload = payload or {}
     if not idempotency_key or len(idempotency_key) > 128:
         raise ValueError("idempotency_key must contain 1 to 128 characters")
@@ -89,6 +89,8 @@ def submit_run_command(run_id, *, idempotency_key, kind, payload=None):
             if existing.payload_hash != digest:
                 raise RunCommandConflict("Idempotency key already names a different command")
             return existing, False
+        if validate is not None:
+            validate(run)
         sequence = (RunCommand.objects.filter(run=run).aggregate(value=Max("sequence"))["value"] or 0) + 1
         command = RunCommand.objects.create(
             run=run, sequence=sequence, idempotency_key=idempotency_key,

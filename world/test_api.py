@@ -26,7 +26,7 @@ from world.map_layout import SELECTED_MARKER_RADIUS, doorway_between, grid_capac
 from world.models import (Activity, AdvanceProviderWork, Boundary, DecisionRequest, Evidence, Location,
                           MealRequest, Person,
                           ReceptionInquiryNeed, ReceptionServiceRequest,
-                          RoomVisitRequest, RoomVisitResponse, Run,
+                          RoomVisitRequest, RoomVisitResponse, Run, RunCommand,
                           StaffTask, WorldEvent)
 from world.run_runtime_worker import RunRuntimeWorker
 from world.knowledge import EvidenceKind, EvidencePredicate
@@ -343,6 +343,25 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(status.status_code, 200)
         self.assertEqual(status.json()["status"], "complete", status.json())
         return status.json()["result"]
+
+    def test_resolve_admission_rechecks_pending_boundary_under_run_lock(self):
+        run = create_run(person_count=12, seed=8214, provider="scripted")
+        from world.run_runtime_commands import submit_run_command
+
+        def apply_boundary_before_admission(run_id, **kwargs):
+            concurrent_run = Run.objects.get(pk=run_id)
+            self.assertTrue(resolve_decisions(concurrent_run)["applied"])
+            return submit_run_command(run_id, **kwargs)
+
+        with patch("world.views.submit_run_command", side_effect=apply_boundary_before_admission):
+            response = self.client.post(
+                reverse("run-resolve", args=[run.pk]), data=json.dumps({}),
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="race-resolve",
+            )
+
+        self.assertEqual(response.status_code, 409, response.json())
+        self.assertEqual(response.json()["error"], "no_pending_boundary")
+        self.assertFalse(RunCommand.objects.filter(run=run, idempotency_key="race-resolve").exists())
 
     def test_advance_endpoint_enqueues_idempotent_command_for_worker(self):
         run = Run.objects.create(scenario="storm_hotel", seed=4401)

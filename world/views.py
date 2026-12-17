@@ -401,10 +401,10 @@ def run_resolve(request, run_id):
         body = _body(request)
         if "provider" in body:
             raise DecisionError("provider_fixed_to_run", "Decision provider is fixed when a run is created")
-        boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
-        if boundary is None or boundary.status == Boundary.Status.APPLIED:
-            raise DecisionError("no_pending_boundary", "There is no unapplied decision boundary")
-        command = _enqueue_run_command(request, run, RunCommand.Kind.RESOLVE, body)
+        command = _enqueue_run_command(
+            request, run, RunCommand.Kind.RESOLVE, body,
+            validate=_require_pending_decision_boundary,
+        )
         return JsonResponse(command, status=202)
     except (DecisionError, RunCommandConflict, ValueError, ValidationError) as error:
         return _error(error)
@@ -484,13 +484,19 @@ def run_resume(request, run_id):
         return _error(error)
 
 
-def _enqueue_run_command(request, run, kind, payload):
+def _enqueue_run_command(request, run, kind, payload, *, validate=None):
     key = request.headers.get("Idempotency-Key") or payload.pop("idempotency_key", None)
     command, created = submit_run_command(
-        run.pk, idempotency_key=key, kind=kind, payload=payload,
+        run.pk, idempotency_key=key, kind=kind, payload=payload, validate=validate,
     )
     return {"command_id": str(command.command_id), "status": command.status,
             "created": created}
+
+
+def _require_pending_decision_boundary(run):
+    boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
+    if boundary is None or boundary.status == Boundary.Status.APPLIED:
+        raise DecisionError("no_pending_boundary", "There is no unapplied decision boundary")
 
 
 @require_http_methods(["GET"])
