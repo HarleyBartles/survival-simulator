@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { getPersonDetail, getRun, listRuns, requestJson } from './simulationApi'
+import { getPersonDetail, getRun, getScenarioConfiguration, listDecisionProviders, listRuns, requestJson } from './simulationApi'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -64,6 +64,31 @@ test('run parsing rejects malformed optional staff task and decision signal fiel
   })))
 
   await expect(getRun(1)).rejects.toThrow('invalid response')
+  await expect(getRun(1)).rejects.toThrow('invalid response')
+})
+
+test('provider and scenario parsing validates declared optional catalog fields', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({ default_provider: 'local', providers: [{
+    code: 'local', id: 'local', label: 'Local', readiness: 'ready', supported: true, status: 'ready', fallback_ready: 'yes',
+  }] })).mockResolvedValueOnce(jsonResponse({
+    scenarios: [{ code: 'hotel', staff_room_count_options: [1, 'two'] }],
+    default_meal_slot_capacity: 4, default_meal_preparation_seconds: 60,
+    meal_slot_capacity_values: [4], meal_preparation_duration_seconds: [60],
+  })))
+
+  await expect(listDecisionProviders()).rejects.toThrow('invalid response')
+  await expect(getScenarioConfiguration()).rejects.toThrow('invalid response')
+})
+
+test('run parsing rejects malformed optional pending-decision fields', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',
+    meal_slot_capacity: 4, meal_preparation_seconds: 60, clock: '18:00', day: 1, simulation_time: 0, revision: 1,
+    counts: { people: 0, events: 0, activities: 0, evidence: 0 },
+    pending_decisions: [{ id: 1, status: 'pending', claim_age_seconds: 'old' }], people: [],
+    locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
+  })))
+
   await expect(getRun(1)).rejects.toThrow('invalid response')
 })
 

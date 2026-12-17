@@ -49,6 +49,7 @@ function isStringOrUndefined(value: unknown): boolean { return value === undefin
 function isNumber(value: unknown): value is number { return typeof value === 'number' && Number.isFinite(value) }
 function isId(value: unknown): value is number | string { return isNumber(value) || isString(value) }
 function isNullableNumber(value: unknown): boolean { return value === null || isNumber(value) }
+function isOptionalBoolean(value: unknown): boolean { return value === undefined || typeof value === 'boolean' }
 function isOptional(value: unknown, isValue: (item: unknown) => boolean): boolean {
   return value === undefined || isValue(value)
 }
@@ -70,13 +71,22 @@ function isRunSummary(value: unknown): value is RunSummary {
 
 function isProvider(value: unknown): value is ProviderDefinition {
   return hasFields<ProviderDefinition>(value, (item) => isString(item.code) && isString(item.id)
-    && isString(item.label) && isString(item.readiness) && typeof item.supported === 'boolean' && isString(item.status))
+    && isString(item.label) && isString(item.readiness) && typeof item.supported === 'boolean' && isString(item.status)
+    && isOptionalBoolean(item.default) && isOptionalBoolean(item.fallback_ready)
+    && (item.loaded_context_tokens === undefined || isNumber(item.loaded_context_tokens))
+    && isStringOrUndefined(item.action) && (item.model === undefined || item.model === null || isString(item.model))
+    && isStringOrUndefined(item.reason))
 }
 
 function isScenario(value: unknown): value is ScenarioConfiguration['scenarios'][number] {
   return hasFields(value, (item) => isString(item.code)
     && (item.label === undefined || isString(item.label))
-    && (item.person_count === undefined || item.person_count === null || isNumber(item.person_count)))
+    && isOptionalBoolean(item.default) && (item.guest_count === undefined || isNumber(item.guest_count))
+    && (item.staff_count === undefined || isNumber(item.staff_count)) && isStringOrUndefined(item.schedule)
+    && isOptionalBoolean(item.experimental)
+    && (item.person_count === undefined || item.person_count === null || isNumber(item.person_count))
+    && (item.staff_room_count_options === undefined || isArrayOf(item.staff_room_count_options, isNumber))
+    && isOptionalBoolean(item.staff_room_time_sharing_supported))
 }
 
 function isPerson(value: unknown): value is Person {
@@ -144,8 +154,11 @@ function isSimulationRun(value: unknown): value is SimulationRun {
     && isNumber(item.meal_slot_capacity) && isNumber(item.meal_preparation_seconds) && isString(item.clock)
     && isNumber(item.day) && isNumber(item.simulation_time) && isNumber(item.revision)
     && hasFields(item.counts, (counts) => ['people', 'events', 'activities', 'evidence'].every((key) => isNumber(counts[key])))
-    && isArrayOf(item.pending_decisions, (decision): decision is { id: number; status: string } =>
-      isRecordMatching(decision, (record) => isNumber(record.id) && isString(record.status)))
+    && isArrayOf(item.pending_decisions, (decision): decision is SimulationRun['pending_decisions'][number] =>
+      isRecordMatching(decision, (record) => isNumber(record.id) && isString(record.status)
+        && isOptionalBoolean(record.claim_is_stale)
+        && ['claim_age_seconds', 'attempt_count'].every((key) => record[key] === undefined || isNumber(record[key]))
+        && ['error_code', 'person_name'].every((key) => isStringOrUndefined(record[key]))))
     && isArrayOf(item.people, isPerson) && isArrayOf(item.locations, isLocation)
     && isArrayOf(item.connections, isConnection) && isArrayOf(item.events, isPlaybackEvent)
     && isArrayOf(item.staff_tasks, (task): task is SimulationRun['staff_tasks'][number] => isRecordMatching(task, (record) => isNumber(record.id)
@@ -281,7 +294,8 @@ export function getScenarioConfiguration(): Promise<ScenarioConfiguration> {
     hasFields(value, (item) => isArrayOf(item.scenarios, isScenario)
       && isNumber(item.default_meal_slot_capacity) && isNumber(item.default_meal_preparation_seconds)
       && isArrayOf(item.meal_slot_capacity_values, isNumber)
-      && isArrayOf(item.meal_preparation_duration_seconds, isNumber)))
+      && isArrayOf(item.meal_preparation_duration_seconds, isNumber)
+      && isStringOrUndefined(item.population_guidance)))
 }
 
 export function getRun(runId: number): Promise<SimulationRun> {
