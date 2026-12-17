@@ -1,11 +1,15 @@
 # OpenAPI API-contract JIT plan
 
 - Status: implementation JIT refreshed for the assigned slice
-- Refreshed against: exact current `origin/main` at `9ad88dd6fadc9b3897a0f905a8698dfe3b01e684` (includes merged PR #293 API behavior and documentation-only PRs #297, #299 and #300)
-- Scope: document the existing Django API's request, response, error and authentication contracts, and make representative implementation/schema drift fail CI.
+- Refreshed against: exact current `origin/main` at `7eaefd1fdb8fef990b4e50549b5cd193a522cbde` (includes merged PR #293 API behavior, documentation-only PRs #297, #299 and #300, and PR #301's compact completed manager-queue summary)
+- Scope: document the existing Django API's request, response, error and authentication contracts, and make representative implementation/schema drift fail CI. The manager-dashboard completed queue rows use their own compact `{work_item, verified_at?}` shape and must not be conflated with open `DashboardQueueItem` rows.
 - Implementation preserves application behavior, dependency surface beyond the two focused validation packages, React transport/runtime guards, database behavior, Runs, and provider behavior; only the OpenAPI contract/check tooling is added.
 
 ## Current contract inventory
+
+### Manager-dashboard completed work rows
+
+PR #301 changed manager-queue completion parsing to emit compact completed summaries. The source at this base (`tools/roadmap_dashboard.py`) constructs each completed row with `work_item` and `verified_at`; the maintained dashboard TypeScript contract treats `verified_at` as optional. These rows do not contain open-work fields (`status`, `why_it_matters`, `next_action`, or `clears_when`). The OpenAPI `manager_queue.completed.items` schema must therefore describe a compact completed-summary object, distinct from `DashboardQueueItem`. The existing contract test's empty `completed` array cannot exercise its item schema. Add a realistic nonempty completed row and validate the dashboard response against OpenAPI so the current incorrect reference fails.
 
 The API is a set of Django function views returning `JsonResponse`; there is no Django REST Framework or schema-generation package installed. `config/urls.py` currently exposes the operations below on this base. PR #293 is merged and its sandbox-settings operation and cleaning-duration fields are part of the current contract:
 

@@ -816,7 +816,7 @@ components:
               properties:
                 status_counts: { type: object, additionalProperties: { type: [integer, 'null'] } }
                 items: { type: array, items: { $ref: '#/components/schemas/DashboardQueueItem' } }
-                completed: { type: array, items: { $ref: '#/components/schemas/DashboardQueueItem' } }
+                completed: { type: array, items: { $ref: '#/components/schemas/DashboardCompletedItem' } }
         design_questions:
           allOf:
             - { $ref: '#/components/schemas/DashboardSource' }
@@ -865,5 +865,12 @@ components:
         why_it_matters: { type: string }
         next_action: { type: string }
         clears_when: { type: string }
+        verified_at: { type: string }
+      additionalProperties: false
+    DashboardCompletedItem:
+      type: object
+      required: [work_item]
+      properties:
+        work_item: { type: string }
         verified_at: { type: string }
       additionalProperties: false

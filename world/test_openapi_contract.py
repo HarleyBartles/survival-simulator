@@ -281,6 +281,35 @@ class OpenApiOperationalResponseTests(SimpleTestCase):
         builder.assert_not_called()
         self.assertEqual(denied_by_debug.status_code, 404)
 
+    def test_manager_dashboard_completed_row_matches_compact_openapi_contract(self):
+        completed = {
+            "work_item": "Refresh the manager dashboard contract",
+            "verified_at": "2026-12-17T13:00:00Z",
+        }
+        snapshot = {
+            "roadmap": {"available": True, "stages": []},
+            "work_slices": {"available": True},
+            "sessions": {"available": True, "items": []},
+            "manager_queue": {"available": True, "items": [], "completed": [completed]},
+            "design_questions": {"available": True, "items": []},
+            "sources": {},
+        }
+        from unittest.mock import patch
+        from django.test import RequestFactory
+        from world.dashboard_views import manager_dashboard
+
+        factory = RequestFactory()
+        with override_settings(DEBUG=True), self._dashboard_snapshot(snapshot):
+            response = manager_dashboard(
+                factory.get("/api/manager-dashboard/", REMOTE_ADDR="127.0.0.1"))
+
+        self.assertEqual(response.status_code, 200)
+        schema = self.document["paths"]["/api/manager-dashboard/"]["get"]["responses"]["200"][
+            "content"]["application/json"]["schema"]
+        body = json.loads(response.content)
+        validate_response(body, schema, self.document)
+        self.assertEqual(body["manager_queue"]["completed"], [completed])
+
     @staticmethod
     def _dashboard_snapshot(snapshot):
         from unittest.mock import patch
