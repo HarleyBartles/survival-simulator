@@ -39,7 +39,7 @@
 
 ## Current source audit
 
-Audited against exact current `origin/main@b299b7d155d87b201a264f106f223a855979b8f2` (after PR #304). Re-audit these paths and ADRs at implementation start; this plan is a JIT, not durable product truth.
+Audited against exact current `origin/main@e2f3419ea8f852752f2a78146242977b8c778b05` (after PRs #305 through #308). Since the previous implementation base `f78b37c`, #307 added the `capacity_study` scenario, a nullable `Run.guest_count` field/migration, and capacity-study configuration/serialization paths; #308 clarified helper authorization policy. The source diff changes no `Location`, `Person`, `StaffTask`, or `WorldEvent` schema and does not change `_ensure_housekeeping_work` or `_select_room_cleaning_task`. The extractor still reads the same run-owned history/task/event contract; its worktree must apply the new migration before DB tests. ADR statuses and housekeeping behavior remain unchanged. This plan is a JIT, not durable product truth.
 
 | Evidence area | Current persisted/source seam | What this plan may conclude |
 | --- | --- | --- |
