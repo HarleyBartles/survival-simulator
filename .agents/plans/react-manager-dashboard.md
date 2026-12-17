@@ -127,11 +127,11 @@ Interfaces:
 
 Steps:
 
-- [ ] Keep the existing App component and its playback hooks mounted while conditionally rendering the Simulation and Dashboard content. Do not move pulse(), playLock, or either existing simulation scheduler into a view component.
-- [ ] Implement separate Stages and Sessions views with the current status counts, slice details, roster order, manager queue, completed queue disclosure, open questions, freshness, unavailable-source states, and warning states.
-- [ ] Add semantic navigation with a visible Dashboard link, a Simulation return link, aria-current, keyboard focus styling, and a narrow-screen layout consistent with frontend/src/index.css.
-- [ ] Add a mounted App navigation test with a fake fetch response and interval spy. With a synthetic already-playing run, switch to Dashboard and manually fire the existing App interval: exactly one playback interval remains active and makes one expected /advance/ or /resolve/ request; navigation itself causes no mutation; dashboard polling is GET-only. Switch back and prove playback remains active. With a paused run, switch views and prove no simulation interval or mutation starts. The assertions must fail if App unmounts, playback is stopped, or a second simulation scheduler is installed.
-- [ ] Run frontend npm test, npm run lint, and npm run build from frontend.
+- [x] Keep the existing App component and its playback hooks mounted while conditionally rendering the Simulation and Dashboard content. Do not move pulse(), playLock, or either existing simulation scheduler into a view component.
+- [x] Implement separate Stages and Sessions views with the current status counts, slice details, roster order, manager queue, completed queue disclosure, open questions, freshness, unavailable-source states, and warning states.
+- [x] Add semantic navigation with a visible Dashboard link, a Simulation return link, aria-current, keyboard focus styling, and a narrow-screen layout consistent with frontend/src/index.css.
+- [x] Add a mounted App navigation test with a fake fetch response and interval spy. With a synthetic already-playing run, switch to Dashboard and manually fire the existing App interval: exactly one playback interval remains active and makes one expected /advance/ or /resolve/ request; navigation itself causes no mutation; dashboard polling is GET-only. Switch back and prove playback remains active. With a paused run, switch views and prove no simulation interval or mutation starts. The assertions must fail if App unmounts, playback is stopped, or a second simulation scheduler is installed.
+- [x] Run frontend npm test, npm run lint, and npm run build from frontend.
 
 ### Task 4: Browser walkthrough, parity, and retire the standalone renderer
 

@@ -10,6 +10,7 @@ import {
   requestHistoricalPersonState,
 } from './personStatePlayback.js'
 import { buildRunCreationRequest, scenarioPopulationForDisplay } from './scenarioSelection.js'
+import ManagerDashboard from './dashboard/ManagerDashboard.jsx'
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -561,6 +562,7 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }) {
 }
 
 export default function App() {
+  const [view, setView] = useState('simulation')
   const [run, setRun] = useState(null)
   const [runs, setRuns] = useState([])
   const [personDetail, setPersonDetail] = useState(null)
@@ -959,7 +961,14 @@ export default function App() {
       </div>
     </header>
 
-    {!run ? <section className="welcome panel">
+    <nav className="app-navigation" aria-label="Primary">
+      <a href="#simulation" aria-current={view === 'simulation' ? 'page' : undefined}
+        onClick={(event) => { event.preventDefault(); setView('simulation') }}>Simulation</a>
+      <a href="#dashboard" aria-current={view === 'dashboard' ? 'page' : undefined}
+        onClick={(event) => { event.preventDefault(); setView('dashboard') }}>Dashboard</a>
+    </nav>
+
+    {view === 'dashboard' ? <ManagerDashboard /> : !run ? <section className="welcome panel">
       <div className="eyebrow">DISCRETE EVENT HOTEL MODEL</div>
       <h1>A small world,<br />under pressure.</h1>
       <p>Build a procedurally generated hotel, seed the start-of-evening history, and inspect what each person knows and chooses.</p>
