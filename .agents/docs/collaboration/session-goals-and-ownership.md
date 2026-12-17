@@ -1,0 +1,32 @@
+# Session goals and ownership
+
+## One owner, one actual goal
+
+Every worker assignment is owned by one session. An assignment, active chat or owner-card heading is not a Codex goal. Before task-specific inspection or worktree creation, the owner calls the goal tool in their own thread. If no goal exists and the assignment is authorized, the owner creates one, verifies the returned status and objective, and records the result on their card. Do not create a second goal while an unfinished goal exists.
+
+The goal tool is authoritative for active, blocked, paused and complete state. The manager verifies the tool result; the shared work-slice register mirrors it for the dashboard. If the goal tool refuses a transition, preserve the returned state and use only a supported recovery operation.
+
+Use the goal tool's current blocked-status threshold: the same blocker must recur across at least three consecutive goal turns, including the original/user-triggered or automatic turns, with no meaningful progress. A cleared or revised blocker resets that count. This threshold governs setting the goal status to `blocked`; it is separate from the two-turn evidence threshold for the alternate blocker-handoff deliverable below.
+
+## Assignment and owner card
+
+Size goals around the complete authorized work slice. The assignment names a measurable deliverable, success and stop conditions, dependency owner and clearing event, file boundaries, resource limits, next checkpoint, and a blocker handoff package when applicable.
+
+The owner card is `roadmap-coordination/sessions/session-N.md`, regardless of the roadmap stage. The owner maintains it as a concise chronological checkpoint record with exact goal result, branch/worktree/base, PR and review state, evidence, dependencies, resource custody and next action. It supplements live tool and repository state; it does not replace them.
+
+For safe card edits, read the current file, build and validate a complete replacement in a temporary sibling, inspect the diff, then atomically replace the file. If an edit times out or leaves uncertain state, stop and recover from a verified copy or history. Do not silently recreate an empty or missing card.
+
+## Handoff and completion
+
+The worker owns implementation, applicable local validation, independent review and fixes, PR publication, and hosted-check repair until the exact PR head has fresh review approval and both required hosted checks pass. Then the worker reports the exact PR/base/head, review, validation, check URLs and resource state to the manager for serialized integration. See [PR testing and integration](pr-testing-and-integration.md).
+
+Complete the goal only when its stated deliverable is achieved. A verified blocker handoff may be an alternate deliverable only when the goal includes it: after the same external blocker persists for two consecutive turns, progress has not cleared it, and no useful safe authorized work remains, report both observations, exhausted self-unblock options, responsible owner, exact clearing event, current artifacts/resources and a dependency-ready recommendation or idle recommendation. The roadmap work remains blocked. A cleared blocker or meaningful progress resets the consecutive count. This is separate from the goal tool's own threshold for assigning `blocked` status.
+
+The manager verifies goal status and the handoff package before assigning replacement work. Do not mark implementation complete from a draft PR, card entry or chat assertion alone.
+
+## Role entrypoints
+
+- Managers: [manager-loop skill](../../skills/manager-loop/SKILL.md).
+- Workers: [worker-session-goal skill](../../skills/worker-session-goal/SKILL.md).
+- Shared entrypoint: [collaboration goal-loop skill](../../skills/collaboration-goal-loop/SKILL.md).
+- Repeatable procedures: [collaboration playbooks](../../playbooks/collaboration/README.md).

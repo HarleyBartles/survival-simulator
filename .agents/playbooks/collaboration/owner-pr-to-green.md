@@ -1,0 +1,24 @@
+# Owner PR to green
+
+## Use when
+
+A worker has an authorized source or documentation change that should be published and handed to the manager for serialized integration.
+
+## Compose
+
+- Owner procedure: [worker-session-goal skill](../../skills/worker-session-goal/SKILL.md).
+- Canonical policy: [PR testing and integration](../../docs/collaboration/pr-testing-and-integration.md), [session goals and ownership](../../docs/collaboration/session-goals-and-ownership.md), [resource leases and recovery](../../docs/collaboration/resource-leases-and-recovery.md).
+- Live truth: exact branch/base/head and diff, test results, review result, current PR status and hosted check runs.
+
+## Steps
+
+1. Refresh the JIT and inspect the exact current diff. Confirm scope and applicable validation. Run and pass tests before publication: full Django suite with `--parallel 4` for Django source changes, relevant frontend checks for frontend changes, or documentation/link validation for docs-only changes. Explain why application tests do not apply to docs-only changes.
+2. Dispatch a fresh read-only independent review of the exact frozen base/head/diff. Fix findings in the same goal, rerun relevant validation, freeze the new head and obtain a fresh review.
+3. Publish a focused draft PR to `main` with exact refs, scope, validation, review, limitations and resource evidence. Verify the live PR state and synchronized body.
+4. When local gates and review are green, mark the PR ready. Monitor `Django tests` and `Frontend checks` through terminal state. Confirm both pass on the exact current head.
+5. Fix all failures, including failures reproduced on base and setup/workflow failures. Push the fix, revalidate, obtain fresh review after source changes, and wait for both required checks on the new head.
+6. Hand the PR to the manager only with its URL, base/head SHA, final review result, local validation, both green hosted-check URLs and accurate resource state.
+
+## Stop condition
+
+The handoff is ready only when independent review is PASS and both required hosted checks are green on the same current PR head. Draft, pending, skipped-on-ready, stale-head or failing checks are not a handoff.

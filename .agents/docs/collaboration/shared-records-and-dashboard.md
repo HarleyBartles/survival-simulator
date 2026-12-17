@@ -1,0 +1,49 @@
+# Shared records and dashboard
+
+## Operational board
+
+The default coordination root is `Z:/_agent-scratch/survival-simulator/roadmap-coordination/`. It is an operational workspace outside Git, not another product roadmap. Use `SURVIVAL_COORDINATION_ROOT` only when the task explicitly names another root. Keep credentials and private decision packets out of shared records.
+
+- `current-sessions.txt`: current session roster and card paths.
+- `work-slices.md`: current sub-slice owner, goal state, handoff, dependency and evidence.
+- `manager-queue.md`: manager-owned ad hoc work, separate from worker goals.
+- `design-questions.md`: open questions and reviewed recommendations.
+- `resources.md`: live resource leases and cleanup evidence.
+- `sessions/session-N.md`: owner-maintained chronological checkpoint cards.
+
+The tracked roadmap owns durable scope and dependencies. The manager updates `work-slices.md` from verified goal, card, branch, PR and live work. The manager queue is not inferred from worker cards. Update shared state at meaningful assignment, handoff, blocker, resource or PR transitions, not every operational micro-step.
+
+For a product decision, put the concrete question, relevant context/evidence, viable options, recommendation and response window in `design-questions.md`. Keep open questions visible until answered or the window ends. A recommendation becomes a revisable working default only under the recorded decision policy; it is not silent implementation authorization.
+
+## Dashboard contract
+
+Run `python tools/roadmap_dashboard.py --serve --port 8876` from the repository root and open `http://127.0.0.1:8876`. The dashboard renders the locally fetched `origin/main` roadmap and shared records. Its periodic page refresh does not fetch Git or query goal tools, threads, or GitHub. Verify current source revisions and owner state before consequential decisions.
+
+The Sessions page is a view of manager-reconciled records. A missing row means the assignment is unverified, not that the session is idle. For an idle rostered owner, keep their row and set goal status to `idle`. Keep slice lifecycle and goal status distinct.
+
+## Table schemas
+
+`work-slices.md` has eleven cells in this order: Slice ID, Stage, Sub-slice, Slice status, Current goal, Goal status, Assigned session, Owner card, Evidence, Blocker / clears when, Verified at (UTC). Slice status is one of `todo`, `active`, `blocked`, `handed off`, or `merged`. Goal status is one of `unassigned`, `assigned`, `active`, `blocked`, `complete`, or `idle`. A reviewed draft can be `handed off` while the goal is `complete`; mark the slice `merged` only after main integration.
+
+`manager-queue.md` has seven cells in this order: ID, status, work item, why it matters, next action, clears when, verified time. Status is one of `active`, `queued`, `blocked`, or `done`. With leading and trailing delimiters, each data row has eight pipe characters. Never include a raw pipe inside a cell. Rows are ordered by next priority and hold manager-owned follow-through only, not worker implementation tasks. `active` means the manager is working on it now; use `queued` for valuable work that is not current, including a response-window wait; `blocked` names the external condition and clearing event; `done` records concise result/evidence and remains as collapsed history. `waiting` is not a valid status. At turn start and after context changes, read the queue before choosing manager work. Keep next action and clearing condition in their own columns.
+
+Before saving an edited table, check every row against its header and schema. After a shared-record edit, load the Sessions and Stages dashboard views and confirm the intended rows render with no warning. Repair a parser warning in the same manager checkpoint. When a new repeatable parser error appears, update the relevant dashboard and coordination guidance so the cause is prevented in later edits.
+
+When editing these Markdown tables from PowerShell, use a PowerShell here-string piped to `python -` for structured parsing/writes:
+
+```powershell
+@'
+from pathlib import Path
+
+path = Path("roadmap-coordination/manager-queue.md")
+print(path.read_text(encoding="utf-8"))
+'@ | python -
+```
+
+Keep the closing `'@` on its own line. `python - <<'PY'` is Bash heredoc syntax and fails when pasted into PowerShell. For a short expression, `python -c "..."` is also suitable.
+
+## After integration
+
+After a PR merge, fetch and fast-forward the dedicated main checkout. Reconcile shared operational assignments and any durable roadmap/feature-map/resource evidence affected by the merge. Then verify the dashboard shows the new fetched revision and the expected assignments.
+
+Use the [assign and unblock a session playbook](../../playbooks/collaboration/assign-and-unblock-session.md) when a queue item becomes an assignment or a live blocker needs triage. For a session handoff, use [session goals and ownership](session-goals-and-ownership.md).
