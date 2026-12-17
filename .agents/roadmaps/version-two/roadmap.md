@@ -53,7 +53,7 @@ These are bounded queue items, not blanket stage gates. The manager can assign a
 
 ### Stage 6
 
-- **Run-scoped capacity-study aggregates, first slice:** implement the bounded housekeeping daily-cohort extractor in [Stage 6 Housekeeping Cohort Extractor JIT](../../plans/06e-housekeeping-cohort-extractor-jit.md), linked from the [roster-first capacity study JIT](../../plans/06e-roster-first-capacity-study-jit.md). This supplies only housekeeping evidence; meal/reception aggregates and the parent's roster, D1, profiler, source-pin and budget gates remain outstanding. It grants no study-arm or Run authorization.
+- **Run-scoped capacity-study aggregates, first slice:** implement the bounded housekeeping daily-cohort extractor in [Stage 6 Housekeeping Cohort Extractor JIT](../../plans/06e-housekeeping-cohort-extractor-jit.md), linked from the [roster-first capacity study JIT](../../plans/06e-roster-first-capacity-study-jit.md). This supplies only housekeeping evidence. The next planned aggregate slice is the [meal-service aggregate JIT](../../plans/06e-meal-service-aggregate-jit.md); it is still only a plan. Reception capacity, the parent's roster, D1, profiler, source-pin and budget gates remain outstanding, and neither slice authorizes a study arm or Run.
 
 ### Stage 7
 
