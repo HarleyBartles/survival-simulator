@@ -1,6 +1,6 @@
 # Stage 5 JIT: Schedule-aware pre-service meal waiting
 
-Status: implementation in progress for Session 2. This JIT is pinned to `main@7266fa100ae53d41ec42f8eba25a955835b42ab7`. Independent exact-plan reviews passed against `c5f091e26bb6ec27b7f6ccb1a52c94e11e59b231` before source edits and against `54d3ef53720078a0b83f80f4d3ef3f8d537731e2` after PRs #286 and #287. After docs-only PR #288, the JIT was refreshed again and passed fresh independent review against this exact base. The review evidence is retained in the Session 2 handoff.
+Status: implementation in progress for Session 2. This JIT is pinned to `main@4f11912a2b46161e7eb3ca98e4258161046865a6`. Independent exact-plan reviews passed against `c5f091e26bb6ec27b7f6ccb1a52c94e11e59b231` before source edits and against `54d3ef53720078a0b83f80f4d3ef3f8d537731e2` after PRs #286 and #287, and against `7266fa100ae53d41ec42f8eba25a955835b42ab7` after PR #288. Main then advanced with docs-only PR #289; this JIT was refreshed and independently reviewed at the exact base above before implementation source edits.
 
 ## Authority and bounded goal
 
@@ -14,7 +14,7 @@ The old 05c design proposed 81 external decision requests to compare lead time, 
 
 ## Current main evidence
 
-- The exact base is `7266fa100ae53d41ec42f8eba25a955835b42ab7`; the worktree branch is `codex/stage5-pre-service-meal-wait-impl`. Since prior reviewed base `c5f091e`, PR #286 added the Stage 6 housekeeping plan, PR #287 added the React manager dashboard/API, and PR #288 added a Stage 7 run-runtime research plan and roadmap entry. These changes do not alter meal scheduling, meal options, routes, activity lifecycle or service mechanics. The refreshed source audit confirms the Stage 5 task remains independent of them.
+- The exact base is `4f11912a2b46161e7eb3ca98e4258161046865a6`; the worktree branch is `codex/stage5-pre-service-meal-wait-impl`. Since prior reviewed base `c5f091e`, PR #286 added the Stage 6 housekeeping plan, PR #287 added the React manager dashboard/API, PR #288 added a Stage 7 run-runtime research plan and roadmap entry, and PR #289 added a React architecture plan and roadmap entry. These changes do not alter meal scheduling, meal options, routes, activity lifecycle or service mechanics. The refreshed source audit confirms the Stage 5 task remains independent of them.
 - `Run.schedule` is persisted JSON. `world/run_schedule.py::RunSchedule` currently owns meal windows and staff breaks; `resolve_run_schedule` rejects other sections. Extending this validated run-owned value keeps the lead reproducible without a new Run column.
 - `world/codex.py::meal_service_windows_for` exposes the run meal windows in guest packets. The initial knowledge claim is the existing scenario-level check-in assumption, not an observation, Evidence row, or personal communication event. Reception delivery remains out of scope.
 - `world/rules.py::build_options` offers guest `eat` only when `meal_window_at` says service is open. Its location loop already restricts candidates to locations the person knows, can reach, access and use. `freeze_decisions` passes reachable location codes, while `world/services.py::route_between` returns the shortest route, `[]` when already there, and `None` when unreachable.
@@ -69,11 +69,11 @@ Use existing focused rule/contract/engine/service/API tests, then full Django `-
 
 ## Review and handoff gates
 
-- Obtain an independent exact-plan review of this refreshed JIT against `main@7266fa100ae53d41ec42f8eba25a955835b42ab7` before further source edits.
+- Obtain an independent exact-plan review of this refreshed JIT against `main@4f11912a2b46161e7eb3ca98e4258161046865a6` before further source edits.
 - After implementation, refresh the feature map and JIT, run focused and full tests, mutation proof, migration/system/static checks, and diff checks.
 - Obtain a fresh independent review of the exact final PR diff; resolve findings and repeat review until green.
 - Publish one finalized draft PR to `main`. Own hosted Django and Frontend checks on the exact head through green review/check handoff. Do not merge or mark ready; serialized integration is manager-owned.
 
 ## Evidence boundary
 
-The current plan state is based on tracked source and documents at `main@7266fa100ae53d41ec42f8eba25a955835b42ab7`, including the current v40 decision packet, immutable per-run meal schedules, demand-backed order/seat mechanics, and owner-specific seat patience. The intervening dashboard, Stage 6 and Stage 7 planning commits do not change these meal contracts. The Session Manager's assignment explicitly clears the Stage 1 five-arm handoff as a prerequisite; its evidence may inform future calibration. No actual meal-wait preference, cue sensitivity, population calibration, provider behavior, live run outcome, or Stage 1 acceptance is claimed by this code slice.
+The current plan state is based on tracked source and documents at `main@4f11912a2b46161e7eb3ca98e4258161046865a6`, including the current v40 decision packet, immutable per-run meal schedules, demand-backed order/seat mechanics, and owner-specific seat patience. The intervening dashboard, Stage 6, Stage 7 and React architecture planning commits do not change these meal contracts. The Session Manager's assignment explicitly clears the Stage 1 five-arm handoff as a prerequisite; its evidence may inform future calibration. No actual meal-wait preference, cue sensitivity, population calibration, provider behavior, live run outcome, or Stage 1 acceptance is claimed by this code slice.
