@@ -51,6 +51,10 @@ These are bounded queue items, not blanket stage gates. The manager can assign a
 - **Known-water travel:** in Session 3 PR #249 now; becomes integrated on that PR's reviewed merge.
 - **Schedule-aware pre-service waiting (Session 2):** implement the bounded voluntary known-opening wait from the reviewed 05c JIT. Stage 1 evidence is optional input to later calibration and is not an implementation gate. Deterministic tests establish eligibility at the configured lead, route/revalidation behavior, no demand or seat claim before opening, completion at opening and a fresh voluntary eat choice; they do not establish D1 preference or cue sensitivity. Any lead-time/patience/cue comparison requires a separately reviewed and authorized empirical plan.
 
+### Stage 6
+
+- **Run-scoped capacity-study aggregates, first slice:** implement the bounded housekeeping daily-cohort extractor in [Stage 6 Housekeeping Cohort Extractor JIT](../../plans/06e-housekeeping-cohort-extractor-jit.md), linked from the [roster-first capacity study JIT](../../plans/06e-roster-first-capacity-study-jit.md). This supplies only housekeeping evidence; meal/reception aggregates and the parent's roster, D1, profiler, source-pin and budget gates remain outstanding. It grants no study-arm or Run authorization.
+
 ### Stage 7
 
 - **Long-lived run-owned SimPy Runtime (approved architecture; Stage 7 implementation/parity work).** The source-grounded spike and implementation JIT are in [stage7-long-lived-runruntime.md](../../plans/stage7-long-lived-runruntime.md). Continue through the Stage 7 owner’s refreshed JIT and boundary-parity/recovery gates, preserving SQL authority and exact boundary semantics. Performance measurements inform tuning and describe outcomes; they are not a prerequisite for the approved architecture. Keep the synchronous rebuild path available as a rollback while the RunRuntime implementation establishes parity. No worker framework or broker is selected by this roadmap entry.
