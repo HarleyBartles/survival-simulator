@@ -1,0 +1,35 @@
+import { afterEach, expect, test, vi } from 'vitest'
+import { getRun, listRuns, requestJson } from './simulationApi'
+
+afterEach(() => vi.unstubAllGlobals())
+
+function jsonResponse(value: unknown): Response {
+  return new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })
+}
+
+test('run list parsing accepts a valid response and rejects a malformed nested run summary', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({ runs: [{ id: 8, clock: '18:00', status: 'ready' }] }))
+    .mockResolvedValueOnce(jsonResponse({ runs: [{ id: 'eight', clock: 18, status: null }] })))
+
+  await expect(listRuns()).resolves.toEqual([{ id: 8, clock: '18:00', status: 'ready' }])
+  await expect(listRuns()).rejects.toThrow('invalid response')
+})
+
+test('run parsing rejects invalid people before view code can read their needs', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',
+    meal_slot_capacity: 4, meal_preparation_seconds: 60, clock: '18:00', day: 1, simulation_time: 0, revision: 1,
+    counts: { people: 1, events: 0, activities: 0, evidence: 0 }, pending_decisions: [],
+    people: [{ id: 4, name: 'Guest', role: 'guest', floor: 1, location_id: 'lobby', location_name: 'Lobby', needs: { hunger: 'unknown' } }],
+    locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
+  })))
+
+  await expect(getRun(1)).rejects.toThrow('invalid response')
+})
+
+test('successful responses with invalid JSON fail at the API boundary', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{', { status: 200 })))
+  await expect(requestJson('/api/example/', (value): value is { ok: boolean } =>
+    typeof value === 'object' && value !== null && 'ok' in value && typeof value.ok === 'boolean'))
+    .rejects.toThrow('unreadable response')
+})
