@@ -38,6 +38,8 @@ from world.restaurant_tables import (DEFAULT_RESTAURANT_TABLE_CAPACITIES,
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START, STAFF_SERVICE_COVERAGE_WINDOWS,
                                     DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
                                     GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS,
+                                     DEFAULT_RECEPTION_SERVICE_CAPACITY,
+                                     RECEPTION_SERVICE_CAPACITY_VALUES,
                                     STORM_START, STORM_START_EVENT_KEY, ScenarioName)
 from world.run_schedule import resolve_run_schedule
 from world.roster_validation import StaffRosterEntry, analyze_staff_roster
@@ -333,6 +335,7 @@ def create_storm_hotel_run(*, person_count=12, guest_count=None, seed=None, prov
                            meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
                            meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
                            guest_room_cleaning_seconds=DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
+                           reception_service_capacity=DEFAULT_RECEPTION_SERVICE_CAPACITY,
                            restaurant_table_capacities=DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                            scenario=STORM_HOTEL_SCENARIO, schedule=None,
                            observation_end_seconds=None, staff_room_count=None,
@@ -422,6 +425,9 @@ def create_storm_hotel_run(*, person_count=12, guest_count=None, seed=None, prov
     if (type(guest_room_cleaning_seconds) is not int
             or guest_room_cleaning_seconds not in GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS):
         raise ValueError("guest_room_cleaning_seconds must be a supported cleaning duration")
+    if (type(reception_service_capacity) is not int
+            or reception_service_capacity not in RECEPTION_SERVICE_CAPACITY_VALUES):
+        raise ValueError("reception_service_capacity must be one of the supported values: 1 or 2")
     resolved_schedule = resolve_run_schedule(schedule)
     if (type(staff_room_offer_response_seconds) is not int
             or staff_room_offer_response_seconds <= 0):
@@ -435,6 +441,7 @@ def create_storm_hotel_run(*, person_count=12, guest_count=None, seed=None, prov
                              meal_slot_capacity=meal_slot_capacity,
                              meal_preparation_seconds=meal_preparation_seconds,
                              guest_room_cleaning_seconds=guest_room_cleaning_seconds,
+                             reception_service_capacity=reception_service_capacity,
                              schedule=resolved_schedule.model_dump(mode="json"),
                              observation_end_seconds=observation_end_seconds,
                              staff_room_count=staff_room_count,

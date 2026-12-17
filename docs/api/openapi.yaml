@@ -162,8 +162,8 @@ paths:
       - $ref: '#/components/parameters/RunId'
     post:
       operationId: updateRunSandboxSettings
-      summary: Update cleaning duration on a READY Run
-      description: The setting is frozen after the Run leaves READY.
+      summary: Update sandbox settings on a READY Run
+      description: One or both supported settings may be changed while READY. Both freeze when the Run starts.
       x-csrf-exempt: true
       requestBody:
         required: true
@@ -497,6 +497,7 @@ components:
         meal_slot_capacity: { type: integer }
         meal_preparation_seconds: { type: integer }
         guest_room_cleaning_seconds: { type: integer, enum: [300, 600, 900] }
+        reception_service_capacity: { type: integer, enum: [1, 2] }
         staff_room_offer_response_seconds: { type: integer, minimum: 1 }
         staff_room_count: { type: integer, minimum: 0 }
         staff_room_time_sharing_enabled: { type: boolean }
@@ -522,13 +523,14 @@ components:
       additionalProperties: true
     RunSandboxSettingsRequest:
       type: object
-      required: [guest_room_cleaning_seconds]
+      minProperties: 1
       properties:
         guest_room_cleaning_seconds: { type: integer, enum: [300, 600, 900] }
+        reception_service_capacity: { type: integer, enum: [1, 2] }
       additionalProperties: false
     SimulationRun:
       type: object
-      required: [id, scenario, status, simulation_time, clock, seed, bootstrap_ruleset, provider, day, revision, people, locations, connections, pending_decisions, events, guest_room_cleaning_seconds]
+      required: [id, scenario, status, simulation_time, clock, seed, bootstrap_ruleset, provider, day, revision, people, locations, connections, pending_decisions, events, guest_room_cleaning_seconds, reception_service]
       properties:
         id: { type: integer }
         scenario: { type: string }
@@ -557,7 +559,16 @@ components:
         decision_input_signals: { type: array, items: { type: object, additionalProperties: true } }
         counts: { type: object, additionalProperties: { type: integer } }
         meal_service: { type: object, additionalProperties: true }
-        reception_service: { type: object, additionalProperties: true }
+        reception_service:
+          type: object
+          required: [capacity, service_seconds, requests, queued, in_service]
+          properties:
+            capacity: { type: integer, enum: [1, 2] }
+            service_seconds: { type: integer, minimum: 1 }
+            requests: { type: object, additionalProperties: { type: integer, minimum: 0 } }
+            queued: { type: integer, minimum: 0 }
+            in_service: { type: integer, minimum: 0 }
+          additionalProperties: false
       allOf:
         - if:
             required: [scenario]
@@ -698,7 +709,7 @@ components:
       additionalProperties: false
     ScenarioConfiguration:
       type: object
-      required: [scenarios, profiler_scenarios, meal_slot_capacity_values, meal_preparation_duration_seconds, default_meal_slot_capacity, default_meal_preparation_seconds, guest_room_cleaning_duration_seconds, default_guest_room_cleaning_seconds]
+      required: [scenarios, profiler_scenarios, meal_slot_capacity_values, meal_preparation_duration_seconds, default_meal_slot_capacity, default_meal_preparation_seconds, guest_room_cleaning_duration_seconds, default_guest_room_cleaning_seconds, reception_service_capacity_values, default_reception_service_capacity]
       properties:
         population_guidance: { type: string }
         scenarios:
@@ -727,6 +738,12 @@ components:
           type: array
           items: { type: integer, enum: [300, 600, 900] }
         default_guest_room_cleaning_seconds: { type: integer, enum: [300, 600, 900] }
+        reception_service_capacity_values:
+          type: array
+          minItems: 2
+          maxItems: 2
+          items: { type: integer, enum: [1, 2] }
+        default_reception_service_capacity: { type: integer, const: 1 }
         default_meal_slot_capacity: { type: integer }
         default_meal_preparation_seconds: { type: integer }
         default_staff_room_offer_response_seconds: { type: integer }

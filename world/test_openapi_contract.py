@@ -97,7 +97,9 @@ class OpenApiResponseContractTests(TestCase):
         self.assert_json_contract(codex, "/api/codex/", "get", 200)
 
         response = self.client.get(reverse("scenario-configuration"))
-        self.assert_json_contract(response, "/api/scenario-configuration/", "get", 200)
+        body = self.assert_json_contract(response, "/api/scenario-configuration/", "get", 200)
+        self.assertEqual(body["default_reception_service_capacity"], 1)
+        self.assertEqual(body["reception_service_capacity_values"], [1, 2])
 
     def test_invalid_roster_request_matches_the_json_error_contract(self):
         response = self.client.post(reverse("staff-roster-validate"), data="{}",
@@ -145,6 +147,30 @@ class OpenApiResponseContractTests(TestCase):
         person = self.client.get(reverse("person-detail", args=[run_id, person_code]) + "?history=bounded")
         self.assert_json_contract(person, "/api/runs/{run_id}/people/{person_code}/", "get", 200)
 
+    def test_reception_capacity_create_and_partial_update_responses_match_openapi(self):
+        created = self.client.post(
+            reverse("run-list"),
+            data=json.dumps({"provider": "scripted", "scenario": "storm_hotel",
+                             "person_count": 12, "seed": 81112,
+                             "reception_service_capacity": 2}),
+            content_type="application/json",
+        )
+        created_body = self.assert_json_contract(created, "/api/runs/", "post", 201)
+        self.assertEqual(created_body["reception_service"]["capacity"], 2)
+        self.assertEqual(created_body["reception_service"]["requests"]["queued"], 0)
+
+        updated = self.client.post(
+            reverse("run-sandbox-settings", args=[created_body["id"]]),
+            data=json.dumps({"reception_service_capacity": 1}),
+            content_type="application/json",
+        )
+        updated_body = self.assert_json_contract(
+            updated, "/api/runs/{run_id}/sandbox-settings/", "post", 200,
+        )
+        self.assertEqual(updated_body["reception_service"]["capacity"], 1)
+        self.assertEqual(updated_body["guest_room_cleaning_seconds"],
+                         created_body["guest_room_cleaning_seconds"])
+
     def test_capacity_study_configuration_create_detail_and_invalid_error_match_openapi(self):
         configuration = self.client.get(reverse("scenario-configuration"))
         body = self.assert_json_contract(
@@ -187,11 +213,13 @@ class OpenApiResponseContractTests(TestCase):
 
     def test_sandbox_settings_post_updates_and_returns_the_run_contract(self):
         request_schema = self.document["components"]["schemas"]["RunSandboxSettingsRequest"]
-        self.assertEqual(request_schema["required"], ["guest_room_cleaning_seconds"])
+        self.assertNotIn("required", request_schema)
+        self.assertEqual(request_schema["minProperties"], 1)
         self.assertEqual(
             request_schema["properties"]["guest_room_cleaning_seconds"]["enum"],
             [300, 600, 900],
         )
+        self.assertEqual(request_schema["properties"]["reception_service_capacity"]["enum"], [1, 2])
 
         created = self.client.post(
             reverse("run-list"),

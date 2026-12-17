@@ -290,6 +290,90 @@ class NoticeInterpretationProjectionTests(TestCase):
 
 
 class HotelRunApiTests(TestCase):
+    def test_reception_capacity_is_persisted_and_ready_settings_are_partial_and_frozen(self):
+        default_response = self.client.post(
+            reverse("run-list"), data=json.dumps({"provider": "scripted", "seed": 22061}),
+            content_type="application/json",
+        )
+        self.assertEqual(default_response.status_code, 201, default_response.json())
+        default_run = Run.objects.get(pk=default_response.json()["id"])
+        self.assertEqual(default_run.reception_service_capacity, 1)
+        self.assertEqual(default_response.json()["reception_service"]["capacity"], 1)
+
+        run_count = Run.objects.count()
+        for invalid in (0, 3, -1, True, "2", 2.0, None):
+            invalid_create = self.client.post(
+                reverse("run-list"),
+                data=json.dumps({"provider": "scripted", "seed": 22063,
+                                 "reception_service_capacity": invalid}),
+                content_type="application/json",
+            )
+            self.assertEqual(invalid_create.status_code, 400, invalid_create.json())
+            self.assertEqual(Run.objects.count(), run_count)
+
+        response = self.client.post(
+            reverse("run-list"),
+            data=json.dumps({"provider": "scripted", "seed": 22062,
+                             "guest_room_cleaning_seconds": 300,
+                             "reception_service_capacity": 2}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 201, response.json())
+        run = Run.objects.get(pk=response.json()["id"])
+        self.assertEqual(run.reception_service_capacity, 2)
+        self.assertEqual(response.json()["reception_service"]["capacity"], 2)
+        self.assertEqual(response.json()["guest_room_cleaning_seconds"], 300)
+
+        detail = self.client.get(reverse("run-detail", args=[run.pk]))
+        self.assertEqual(detail.status_code, 200, detail.json())
+        self.assertEqual(detail.json()["reception_service"]["capacity"], 2)
+
+        update = self.client.post(
+            reverse("run-sandbox-settings", args=[run.pk]),
+            data=json.dumps({"reception_service_capacity": 1}),
+            content_type="application/json",
+        )
+        self.assertEqual(update.status_code, 200, update.json())
+        self.assertEqual(update.json()["reception_service"]["capacity"], 1)
+        self.assertEqual(update.json()["guest_room_cleaning_seconds"], 300)
+        run.refresh_from_db()
+        self.assertEqual(run.reception_service_capacity, 1)
+        self.assertEqual(run.guest_room_cleaning_seconds, 300)
+
+        combined = self.client.post(
+            reverse("run-sandbox-settings", args=[run.pk]),
+            data=json.dumps({"guest_room_cleaning_seconds": 900,
+                             "reception_service_capacity": 2}),
+            content_type="application/json",
+        )
+        self.assertEqual(combined.status_code, 200, combined.json())
+        self.assertEqual(combined.json()["guest_room_cleaning_seconds"], 900)
+        self.assertEqual(combined.json()["reception_service"]["capacity"], 2)
+        run.refresh_from_db()
+        self.assertEqual((run.guest_room_cleaning_seconds, run.reception_service_capacity), (900, 2))
+
+        for invalid in (0, 3, -1, True, "2", 2.0, None):
+            invalid_response = self.client.post(
+                reverse("run-sandbox-settings", args=[run.pk]),
+                data=json.dumps({"reception_service_capacity": invalid}),
+                content_type="application/json",
+            )
+            self.assertEqual(invalid_response.status_code, 400, invalid_response.json())
+            run.refresh_from_db()
+            self.assertEqual(run.reception_service_capacity, 2)
+            self.assertEqual(run.guest_room_cleaning_seconds, 900)
+
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["status"])
+        frozen = self.client.post(
+            reverse("run-sandbox-settings", args=[run.pk]),
+            data=json.dumps({"reception_service_capacity": 2}),
+            content_type="application/json",
+        )
+        self.assertEqual(frozen.status_code, 409, frozen.json())
+        run.refresh_from_db()
+        self.assertEqual(run.reception_service_capacity, 2)
+
     def test_cleaning_duration_is_run_owned_editable_only_while_ready(self):
         created = self.client.post(
             reverse("run-list"),

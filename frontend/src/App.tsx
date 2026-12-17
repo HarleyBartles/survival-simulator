@@ -9,7 +9,8 @@ import SimulationPage from './pages/SimulationPage'
 import { AppFrame, GlobalStyle } from './app/styles'
 import { advanceRun as advanceRunRequest, createRun as createRunRequest, getEventHistoryPage,
   getPersonDetail, getRun, getScenarioConfiguration, listDecisionProviders, listRuns,
-  resolveRun as resolveRunRequest, setRunPaused, updateRunCleaningSetting } from './app/simulationApi'
+  resolveRun as resolveRunRequest, setRunPaused, updateRunCleaningSetting,
+  updateRunReceptionCapacity } from './app/simulationApi'
 import type { EventHistory, EventPlayback, PersonDetail, SimulationRun } from './app/simulationTypes'
 
 function errorMessage(reason: unknown): string {
@@ -39,6 +40,7 @@ export default function App() {
   const [mealSlotCapacity, setMealSlotCapacity] = useState<number | null>(null)
   const [mealPreparationSeconds, setMealPreparationSeconds] = useState<number | null>(null)
   const [guestRoomCleaningSeconds, setGuestRoomCleaningSeconds] = useState<number | null>(null)
+  const [receptionServiceCapacity, setReceptionServiceCapacity] = useState<number | null>(null)
   const [seed, setSeed] = useState('')
   const [busy, setBusy] = useState(false)
   const [playing, setPlaying] = useState(false)
@@ -142,6 +144,7 @@ export default function App() {
         provider, scenarioCode: activeScenarioCode, personCount, scenarioDefinition: selectedScenarioDefinition,
         mealSlotCapacity: activeMealSlotCapacity, mealPreparationSeconds: activeMealPreparationSeconds,
         guestRoomCleaningSeconds: activeGuestRoomCleaningSeconds,
+        receptionServiceCapacity: activeReceptionServiceCapacity,
         staffRoomCount, staffRoomTimeSharingEnabled, seed,
       })
       const value = await createRunMutation.mutateAsync(request)
@@ -160,6 +163,18 @@ export default function App() {
     setBusy(true); setError('')
     try {
       const updated = await updateRunCleaningSetting(run.id, seconds)
+      queryClient.setQueryData(['run', run.id], updated)
+      setRun(updated)
+      await refreshRuns()
+    } catch (reason: unknown) { setError(errorMessage(reason)) }
+    finally { setBusy(false) }
+  }
+
+  const changeRunReceptionCapacity = async (capacity: number) => {
+    if (!run) return
+    setBusy(true); setError('')
+    try {
+      const updated = await updateRunReceptionCapacity(run.id, capacity)
       queryClient.setQueryData(['run', run.id], updated)
       setRun(updated)
       await refreshRuns()
@@ -340,6 +355,8 @@ export default function App() {
   const activeMealPreparationSeconds = mealPreparationSeconds ?? scenarioConfiguration?.default_meal_preparation_seconds ?? 900
   const activeGuestRoomCleaningSeconds = guestRoomCleaningSeconds
     ?? scenarioConfiguration?.default_guest_room_cleaning_seconds ?? 600
+  const activeReceptionServiceCapacity = receptionServiceCapacity
+    ?? scenarioConfiguration?.default_reception_service_capacity ?? 1
   const selectedScenarioDefinition = scenarioConfiguration?.scenarios?.find(
     (item) => item.code === activeScenarioCode,
   )
@@ -437,6 +454,15 @@ export default function App() {
           </select>
           <small>Default 10 minutes is a working assumption, not calibrated.</small>
         </label>
+        <label className="count-wrap"><span>RECEPTION SERVICE SLOTS</span>
+          <select value={activeReceptionServiceCapacity}
+            onChange={(event) => setReceptionServiceCapacity(Number(event.target.value))}
+            disabled={!scenarioConfiguration}>
+            {(scenarioConfiguration?.reception_service_capacity_values || []).map((value) =>
+              <option value={value} key={value}>{value}</option>)}
+          </select>
+          <small>Maximum concurrent services. Default is one.</small>
+        </label>
         <label className="seed-wrap"><span>SEED · blank is random</span>
           <input inputMode="numeric" type="number" min="0" max="2147483647" value={seed}
             onChange={(event) => setSeed(event.target.value)} placeholder="Random" />
@@ -458,6 +484,8 @@ export default function App() {
         run={run} createRun={createRun} busy={busy} provider={provider} providerBlocked={providerBlocked}
         cleaningDurationOptions={scenarioConfiguration?.guest_room_cleaning_duration_seconds || []}
         updateCleaningSetting={changeRunCleaningSetting}
+        receptionServiceCapacityOptions={scenarioConfiguration?.reception_service_capacity_values || []}
+        updateReceptionServiceCapacity={changeRunReceptionCapacity}
         runProviderDefinition={runProviderDefinition} playing={playing} setPlaying={setPlaying} togglePause={togglePause}
         pendingCount={pendingCount} resolve={resolve} advance={advance} error={error} setError={setError}
         freshClaimedDecisions={freshClaimedDecisions} canApplySavedAnswers={canApplySavedAnswers}
