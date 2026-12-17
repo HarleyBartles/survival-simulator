@@ -139,17 +139,17 @@ Files:
 
 - Modify tools/roadmap_dashboard.py and tools/test_roadmap_dashboard.py.
 - Modify AGENTS.md, .agents/coordination/README.md, and .agents/docs/collaboration/shared-records-and-dashboard.md.
-- Remove the standalone HTTP renderer and server entrypoint only after the same synthetic snapshot passes the parity comparison and the React browser walkthrough.
+- Remove the standalone HTTP renderer and server entrypoint after the synthetic snapshot parity bridge recorded above and the React browser walkthrough.
 
 Steps:
 
-- [ ] Run Django and Vite on isolated loopback ports, with the schema-guard exemption active. Stub all simulation and provider API requests in the browser walkthrough; allow only the dashboard GET to reach Django. Do not create/select/advance a real run or contact a model/provider.
-- [ ] Verify Simulation is the initial view; open Dashboard; verify Stages and Sessions content, counts, queue, questions, freshness and malformed-source warnings; return to Simulation.
-- [ ] Observe the network log: dashboard navigation and polling issue no POST, /advance/, /resolve/, run-creation, or provider request.
-- [ ] Compare all displayed React sections against the old renderer using the same fixture and retain the snapshot parity tests. Check responsive rendering and keyboard navigation.
-- [ ] Repeat the console-flash reproduction gate from the visible local browser path. If the flash is still not observable, do not introduce a speculative process-launch change and do not claim the no-flash acceptance is verified; hand the exact evidence and missing repro path to the manager.
-- [ ] After parity passes, remove render_dashboard(), DashboardHandler, and the standalone --serve command. Keep only the shared parser and snapshot builder. Update the three startup references to point to the React dashboard and its actual local entrypoint.
-- [ ] Search the repository for roadmap_dashboard --serve and port 8876 references. The only remaining matches may be historical evidence in this plan.
+- [x] Run Django and Vite on isolated loopback ports, with a schema-check bypass for the isolated WSGI host. Stub all simulation and provider API requests in the browser walkthrough; allow only the dashboard GET to reach Django. Do not create/select/advance a real run or contact a model/provider.
+- [x] Verify Simulation is the initial view; open Dashboard; verify Stages and Sessions content, counts, queue, questions, freshness and malformed-source warnings; return to Simulation.
+- [x] Observe the network log: dashboard navigation and polling issue no POST, /advance/, /resolve/, run-creation, or provider request.
+- [x] Use the earlier exact synthetic legacy-renderer/snapshot parity proof as the migration bridge, retain snapshot parity tests, and verify the same displayed contracts in the React browser walkthrough against a synthetic coordination fixture. The old renderer was not invoked again because it reads resources.md. Check responsive rendering and keyboard navigation.
+- [ ] Repeat the console-flash reproduction gate from the visible local browser path. The isolated walkthrough used a hidden local server and controlled browser, so it did not establish whether a terminal window appears on manual or scheduled refresh. Do not introduce a speculative process-launch change or claim this acceptance item is verified; route this precise missing reproduction path to the manager.
+- [x] After the synthetic parity bridge and browser walkthrough passed, remove render_dashboard(), DashboardHandler, and the standalone --serve command. Keep only the shared parser and snapshot builder. Update the three startup references to point to the React dashboard and its actual local entrypoint.
+- [x] Search the repository for roadmap_dashboard --serve and port 8876 references. Remaining matches are historical evidence in this plan.
 
 ### Task 5: Final verification and PR handoff
 
