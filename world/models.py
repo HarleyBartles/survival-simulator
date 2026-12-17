@@ -37,6 +37,7 @@ class Run(models.Model):
         COMPLETE = "complete", "Complete"
 
     scenario = models.CharField(max_length=120, default="storm_hotel")
+    guest_count = models.PositiveSmallIntegerField(null=True, blank=True)
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.READY)
     simulation_time = models.PositiveBigIntegerField(default=64_800)
     revision = models.PositiveIntegerField(default=0)
@@ -84,6 +85,11 @@ class Run(models.Model):
 
     class Meta:
         constraints = [
+            models.CheckConstraint(
+                condition=(Q(scenario="capacity_study", guest_count__in=(60, 80))
+                           | (~Q(scenario="capacity_study") & Q(guest_count__isnull=True))),
+                name="run_capacity_guest_count_consistent",
+            ),
             models.CheckConstraint(condition=Q(reception_service_capacity__gte=1),
                                    name="run_reception_capacity_positive"),
             models.CheckConstraint(condition=Q(reception_service_seconds__gt=0),

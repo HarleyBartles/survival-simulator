@@ -7,6 +7,7 @@ from django.test import RequestFactory, SimpleTestCase, TestCase, override_setti
 from django.urls import URLPattern, resolve, reverse
 from tools.openapi_contract import load_openapi_document, validate_response
 from world.decision import DecisionError
+from world.test_capacity_study_scenario import capacity_study_roster
 from world.models import Run
 from world.scenario import create_storm_hotel_run
 
@@ -143,6 +144,46 @@ class OpenApiResponseContractTests(TestCase):
         person_code = run.people.order_by("id").first().code
         person = self.client.get(reverse("person-detail", args=[run_id, person_code]) + "?history=bounded")
         self.assert_json_contract(person, "/api/runs/{run_id}/people/{person_code}/", "get", 200)
+
+    def test_capacity_study_configuration_create_detail_and_invalid_error_match_openapi(self):
+        configuration = self.client.get(reverse("scenario-configuration"))
+        body = self.assert_json_contract(
+            configuration, "/api/scenario-configuration/", "get", 200,
+        )
+        study = body["profiler_scenarios"][0]
+        self.assertEqual(study["code"], "capacity_study")
+        self.assertEqual(study["guest_count_values"], [60, 80])
+
+        request_body = {
+            "provider": "scripted",
+            "scenario": "capacity_study",
+            "guest_count": 60,
+            "staff_roster": capacity_study_roster(),
+            "schedule": {},
+            "seed": 81109,
+        }
+        created = self.client.post(
+            reverse("run-list"), data=json.dumps(request_body),
+            content_type="application/json",
+        )
+        created_body = self.assert_json_contract(created, "/api/runs/", "post", 201)
+        self.assertEqual(created_body["selected_guest_count"], 60)
+        detail = self.client.get(reverse("run-detail", args=[created_body["id"]]))
+        detail_body = self.assert_json_contract(
+            detail, "/api/runs/{run_id}/", "get", 200,
+        )
+        self.assertEqual(detail_body["guest_count"], 60)
+        self.assertEqual(detail_body["staff_counts_by_job_schedule"],
+                         created_body["staff_counts_by_job_schedule"])
+
+        invalid_request = self.client.post(
+            reverse("run-list"), data=json.dumps({**request_body, "person_count": 69}),
+            content_type="application/json",
+        )
+        invalid_body = self.assert_json_contract(
+            invalid_request, "/api/runs/", "post", 400,
+        )
+        self.assertEqual(invalid_body["error"], "invalid_request")
 
     def test_sandbox_settings_post_updates_and_returns_the_run_contract(self):
         request_schema = self.document["components"]["schemas"]["RunSandboxSettingsRequest"]

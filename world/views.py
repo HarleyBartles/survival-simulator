@@ -16,6 +16,9 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          StaffFamilyName, STAFF_JOB_DEFINITIONS,
                          STAFF_JOB_FAMILY, STAFF_SCHEDULE_DEFINITIONS,
                          STAFF_SHIFT_DEFINITIONS, TRAIT_DEFINITIONS, serialize_catalog)
+from world.capacity_study import (CAPACITY_STUDY_GUEST_COUNTS, CAPACITY_STUDY_SCENARIO,
+                                  capacity_study_configuration,
+                                  validate_capacity_study_roster)
 from world.decision import DecisionError
 from world.models import Run
 from world.middleware import pending_migrations
@@ -184,6 +187,7 @@ def scenario_configuration(request):
              "person_count": None, "guest_count": None, "staff_count": 11,
              "experimental": True},
         ],
+        "profiler_scenarios": [capacity_study_configuration(MAX_SUPPORTED_PERSON_COUNT)],
         "meal_slot_capacity_values": MEAL_SLOT_CAPACITY_VALUES,
         "meal_preparation_duration_seconds": MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
         "default_meal_slot_capacity": DEFAULT_MEAL_SLOT_CAPACITY,
@@ -239,12 +243,16 @@ def run_list(request):
         if not isinstance(scenario, str) or scenario not in SCENARIO_NAMES:
             raise ValueError("scenario must be one of the supported storm-hotel variants")
         ratio_scenario = scenario == RATIO_STAFFED_HOTEL_SCENARIO
+        capacity_study_scenario = scenario == CAPACITY_STUDY_SCENARIO
         staff_roster = None
         analysis = None
+        guest_count = None
         staff_room_count = body.get("staff_room_count", None if ratio_scenario else 0)
         if ratio_scenario:
             if "person_count" in body:
                 raise ValueError("person_count is derived from staff_roster for ratio runs")
+            if "guest_count" in body:
+                raise ValueError("guest_count is derived from staff_roster for ratio runs")
             parsed_roster = StaffRosterValidationRequest.model_validate({
                 "staff_roster": body.get("staff_roster"),
                 "schedule": body.get("schedule", {}),
@@ -262,7 +270,34 @@ def run_list(request):
             if not analysis.ratio_run_creation_supported:
                 raise ValueError(analysis.ratio_run_creation_reason)
             person_count = None
-        if ((not ratio_scenario and type(person_count) is not int) or type(meal_slot_capacity) is not int
+        elif capacity_study_scenario:
+            if "person_count" in body:
+                raise ValueError("person_count is not accepted for capacity_study")
+            if type(seed) is not int:
+                raise ValueError("an explicit integer seed is required for capacity_study")
+            if "guest_count" not in body:
+                raise ValueError("guest_count is required for capacity_study")
+            guest_count = body["guest_count"]
+            if type(guest_count) is not int or guest_count not in CAPACITY_STUDY_GUEST_COUNTS:
+                raise ValueError("guest_count must be one of the supported capacity-study values: 60 or 80")
+            if not isinstance(body.get("schedule"), dict):
+                raise ValueError("schedule must be supplied as an object for capacity_study")
+            parsed_roster = StaffRosterValidationRequest.model_validate({
+                "staff_roster": body.get("staff_roster"),
+                "schedule": body["schedule"],
+                "staff_room_count": staff_room_count,
+            })
+            staff_roster = parsed_roster.staff_roster
+            resolved_schedule = resolve_run_schedule(parsed_roster.schedule)
+            validate_capacity_study_roster(
+                staff_roster, guest_count=guest_count, schedule=resolved_schedule,
+                population_limit=MAX_SUPPORTED_PERSON_COUNT,
+            )
+            person_count = None
+        elif "guest_count" in body:
+            raise ValueError("guest_count is supported only for capacity_study")
+        if ((not ratio_scenario and not capacity_study_scenario and type(person_count) is not int)
+                or type(meal_slot_capacity) is not int
                 or type(meal_preparation_seconds) is not int
                 or type(guest_room_cleaning_seconds) is not int
                 or type(staff_room_offer_response_seconds) is not int
@@ -276,11 +311,12 @@ def run_list(request):
                                  MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO}
                 or body.get("staff_room_count", 0) != 6):
             raise ValueError("staff room time-sharing requires a six-room management coverage scenario")
-        if not ratio_scenario and not MINIMUM_PERSON_COUNT <= person_count <= MAX_SUPPORTED_PERSON_COUNT:
+        if (not ratio_scenario and not capacity_study_scenario
+                and not MINIMUM_PERSON_COUNT <= person_count <= MAX_SUPPORTED_PERSON_COUNT):
             raise ValueError(
                 f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_SUPPORTED_PERSON_COUNT}"
             )
-        if not ratio_scenario:
+        if not ratio_scenario and not capacity_study_scenario:
             validate_scenario_population(scenario, person_count)
         if staff_room_offer_response_seconds <= 0:
             raise ValueError("staff_room_offer_response_seconds must be a positive integer")
@@ -288,7 +324,8 @@ def run_list(request):
             raise ValueError("guest_room_cleaning_seconds must be a supported cleaning duration")
         if seed is not None and not 0 <= seed < 2**31:
             raise ValueError("seed must be an integer from 0 through 2147483647")
-        run = create_run(person_count=person_count, seed=seed, provider=provider, scenario=scenario,
+        run = create_run(person_count=person_count, guest_count=guest_count,
+                         seed=seed, provider=provider, scenario=scenario,
                          meal_slot_capacity=meal_slot_capacity,
                          meal_preparation_seconds=meal_preparation_seconds,
                          guest_room_cleaning_seconds=guest_room_cleaning_seconds,
