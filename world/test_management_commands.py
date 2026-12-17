@@ -238,6 +238,29 @@ class AggregateHousekeepingCohortsCommandTests(TestCase):
         self.assertEqual(result["observed_cohorts"][0]["integrity_reason"],
                          "completion_evidence_mismatch")
 
+    def test_completion_before_task_availability_fails_closed(self):
+        run = self.make_run()
+        room = self.make_room(run)
+        guest = self.make_guest(run, room)
+        self.make_event(run, 1, 64_800, PersonHistoryEventName.INITIALIZED.value,
+                        person=guest, location=room)
+        self.add_generation(run)
+        task, _ = self.add_available_task(run, room)
+        task.status = StaffTask.Status.COMPLETE
+        task.completed_at = self.generation_at - 1
+        task.save(update_fields=["status", "completed_at"])
+        self.make_event(
+            run, 2, task.completed_at, StaffWorkEventName.COMPLETED.value,
+            location=room,
+            payload={"task_id": task.code, "task_code": StaffWorkName.GUEST_ROOM_CLEANING.value},
+        )
+
+        result = self.invoke(run, fail=True)
+
+        cohort = result["observed_cohorts"][0]
+        self.assertEqual(cohort["integrity_reason"], "completion_evidence_mismatch")
+        self.assertIsNone(cohort["completion_fraction"])
+
     def test_matching_completion_evidence_reports_fraction_and_latency(self):
         run = self.make_run()
         room = self.make_room(run)

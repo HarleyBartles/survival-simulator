@@ -179,6 +179,11 @@ class Command(BaseCommand):
                 task_code = event.payload.get("task_id")
                 task = task_by_code.get(task_code)
                 if (
+                    event.payload.get("task_code") != HOUSEKEEPING_CODE
+                    and (not task or task.template_code != HOUSEKEEPING_CODE)
+                ):
+                    continue
+                if (
                     not task
                     or task.template_code != HOUSEKEEPING_CODE
                     or task.target_id != event.location_id
@@ -304,6 +309,7 @@ class Command(BaseCommand):
                         or event.payload.get("task_code") != HOUSEKEEPING_CODE
                         or task.status != StaffTask.Status.COMPLETE
                         or task.completed_at != event.simulation_time
+                        or task.completed_at < task.available_at
                         or not _event_has_valid_run_relations(event, run.pk)
                     ):
                         reason = reason or "completion_evidence_mismatch"
