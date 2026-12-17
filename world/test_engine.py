@@ -11,6 +11,7 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInter
                          StaffScheduleEventName, StaffScheduleName, StaffTaskOfferExpiryOutcomeName,
                          StaffWorkEventName, StaffWorkName, STAFF_SCHEDULE_DEFINITIONS,
                          NoticeEventName, PersonHistoryEventName,
+                         HousekeepingDemandEventName,
                          MEAL_SERVICE_WINDOWS, ScenarioEventName, PressureName,
                          PRESSURE_DEFINITIONS, meal_seat_wait_seconds)
 from world.engine import NEED_RATES_PER_HOUR, advance_to_next_boundary
@@ -1419,7 +1420,10 @@ class ReconstructedSimPyTests(SimpleTestCase):
                                             "recreation": 0.95, "danger": 0.05}}],
                       "locations": [], "connections": [], "activities": []}
         idle_result = advance_to_next_boundary(idle_guest)
-        self.assertTrue(idle_result["no_future_work"])
+        self.assertEqual(idle_result["simulation_time"], 30 * 3_600)
+        self.assertIn(HousekeepingDemandEventName.GENERATION_DUE.value,
+                      [event["kind"] for event in idle_result["events"]])
+        self.assertFalse(idle_result.get("no_future_work", False))
 
     def test_offer_expiry_returns_reserved_task_to_available_pool_at_deadline(self):
         state = {
@@ -2634,3 +2638,14 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertEqual(result["simulation_time"], 66)
         self.assertEqual([(event["person_id"], event["pressure"]) for event in thresholds],
                          [("p1", "hunger"), ("p2", "hunger")])
+
+class HousekeepingDemandBoundaryTests(SimpleTestCase):
+    def test_daily_0600_generation_event_is_a_reachable_engine_boundary(self):
+        result = advance_to_next_boundary({
+            "simulation_time": 18 * 3_600,
+            "people": [], "locations": [], "connections": [],
+            "activities": [], "staff_tasks": [],
+        })
+        self.assertEqual(result["simulation_time"], 24 * 3_600 + 6 * 3_600)
+        self.assertIn(HousekeepingDemandEventName.GENERATION_DUE.value,
+                      {event["kind"] for event in result["events"]})

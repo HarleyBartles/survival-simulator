@@ -32,6 +32,7 @@ test('run creation sends the selected scenario and exact fixed coverage populati
     person_count: 112,
     meal_slot_capacity: 4,
     meal_preparation_seconds: 900,
+    guest_room_cleaning_seconds: 600,
     seed: 7315,
   })
 })

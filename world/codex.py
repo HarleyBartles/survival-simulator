@@ -185,6 +185,11 @@ class ScenarioEventName(StrEnum):
     CONNECTION_DOOR_REOPENED = "connection_door_reopened"
 
 
+class HousekeepingDemandEventName(StrEnum):
+    GENERATION_DUE = "housekeeping_demand_generation_due"
+    MISSED = "housekeeping_clean_missed"
+
+
 class NoticeEventName(StrEnum):
     POSTED = "guest_notice_posted"
     GENERATION_FAILED = "guest_notice_generation_failed"
@@ -1495,8 +1500,9 @@ STAFF_WORK_DEFINITIONS = {
         meaning="Clean this guest room.",
         eligible_jobs=(StaffJobName.HOUSEKEEPER,), target_scope=StaffWorkTargetScopeName.GUEST_ROOMS,
         duration_seconds=600, review_interval_seconds=86_400,
-        first_available_at=LIVE_START + 15 * 60 * 60,
-        recurrence_interval_seconds=SECONDS_PER_DAY, occurrence_count=1,
+        creation_mode=StaffWorkCreationModeName.DEMAND_DRIVEN,
+        demand_expiry_seconds=SECONDS_PER_DAY,
+        allow_off_shift_volunteer=False,
         completion_outcome="Guest room cleaning completed after access was permitted.",
     ),
     StaffWorkName.GUEST_NOTICE_POSTING: StaffWorkDefinition(

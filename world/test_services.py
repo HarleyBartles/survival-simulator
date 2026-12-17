@@ -49,7 +49,8 @@ from world.services import (_apply_boundary, _assign_meal_preparations, _person_
                              route_between, serialize_person, _adjacency, _knowledge_for_people,
                              _interrupt_sleep_for_direct_offer,
                              _eligible_staff_codes, _record_activity_experiences, _resolve_one,
-                             _scenario_event_schedule, _validate_staff_task_scope)
+                             _scenario_event_schedule, _validate_staff_task_scope,
+                             _ensure_housekeeping_work, _select_room_cleaning_task)
 from world.scenario import (INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO,
                             INJECTED_LOCKED_RECEPTION_DOOR_SCENARIO,
                             RATIO_STAFFED_HOTEL_SCENARIO, STORM_HOTEL_SCENARIO,
@@ -59,6 +60,23 @@ from world.scenario_contract import (INJECTED_RESTAURANT_ENTRANCE_SECURED_AT, LI
                                      ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY)
 from world.run_schedule import resolve_run_schedule
 from world.test_staff_fixtures import add_kitchen_work_fixture, create_staff_work_run
+
+
+def _add_room_cleaning_fixture(run, target=None):
+    if target is None:
+        target = run.locations.filter(party_code__gt="").order_by("code").first()
+    run.simulation_time = 12 * 3_600
+    run.history_contract_version = None
+    run.history_coverage_from = run.history_coverage_through = None
+    run.history_coverage_through_sequence = None
+    run.save(update_fields=["simulation_time", "history_contract_version", "history_coverage_from",
+                            "history_coverage_through", "history_coverage_through_sequence"])
+    return StaffTask.objects.create(
+        run=run, code=f"fixture-clean:{target.code}",
+        template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+        status=StaffTask.Status.AVAILABLE, target=target,
+        available_at=run.simulation_time, expires_at=run.simulation_time + 86_400,
+    )
 
 
 def freeze_legacy_decisions(*args, **kwargs):
@@ -3300,7 +3318,9 @@ class PersonalActivityExperienceTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertIsNone(boundary)
         self.assertGreater(run.simulation_time, LIVE_START)
         self.assertEqual(activity.status, Activity.Status.RUNNING)
-        self.assertFalse(DecisionRequest.objects.filter(boundary__run=run, person=owner).exists())
+        self.assertFalse(DecisionRequest.objects.filter(boundary__run=run, person=owner).exists(),
+                         list(DecisionRequest.objects.filter(boundary__run=run, person=owner)
+                              .values_list("boundary__simulation_time", "packet")))
         saved = next(item for item in snapshot["activities"] if item["id"] == activity.pk)
         self.assertEqual(saved["due_at"], wake_at)
         self.assertEqual(saved["remaining_seconds"], wake_at - run.simulation_time)
@@ -3376,9 +3396,7 @@ class PersonalActivityExperienceTests(LegacyJointChoiceServiceTests, TestCase):
         run = create_storm_hotel_run(person_count=20, seed=20261212, provider="scripted")
         housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
         guest, bystander = list(run.people.filter(role=Person.Role.GUEST).order_by("code")[:2])
-        task = run.staff_tasks.filter(
-            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
-        ).order_by("code").first()
+        task = _add_room_cleaning_fixture(run)
         room = task.target
         guest.location = room
         guest.recreation = 0.9
@@ -3553,6 +3571,29 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         with self.assertRaisesRegex(DecisionError, "already applied"):
             _apply_boundary(housekeeper_request.boundary_id)
         self.assertEqual(claimed.activities.count(), 1)
+
+    def test_off_shift_night_housekeeper_cannot_volunteer_for_daytime_cleaning(self):
+        run = create_storm_hotel_run(person_count=12, seed=202612181, provider="scripted")
+        self._rewind_fixture_run(run, 12 * 3_600)
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        housekeeper.staff_schedule_code = StaffScheduleName.R_NIGHT_HOUSEKEEPER.value
+        housekeeper.known_location_codes = list(dict.fromkeys(
+            [*housekeeper.known_location_codes, *run.locations.filter(
+                party_code__gt="").values_list("code", flat=True)]))
+        housekeeper.save(update_fields=["staff_schedule_code", "known_location_codes"])
+        task = _add_room_cleaning_fixture(run)
+        boundary = freeze_legacy_decisions(run, person_codes=[housekeeper.code])
+        packet = DecisionPacket.model_validate(boundary.decisions.get(person=housekeeper).packet)
+        self.assertFalse(any(isinstance(option, StaffWorkOption)
+                             and option.task_code == StaffWorkName.GUEST_ROOM_CLEANING
+                             and option.action == StaffWorkActionName.ACCEPT
+                             for option in packet.options))
+
+        selected, _route = _select_room_cleaning_task(
+            run, housekeeper, [task.code], _adjacency(run), StaffWorkCommitmentName.VOLUNTARY,
+        )
+
+        self.assertIsNone(selected)
 
     def _pending_category_offer(self, *, offer_lifetime=60, task_lifetime=3_600):
         run = create_storm_hotel_run(person_count=20, seed=202612134, provider="scripted")
@@ -3850,7 +3891,7 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         housekeeper = run.people.get(job_code="housekeeper")
         guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code")[:2 if partial_response else 1])
         guest = guests[0]
-        task = run.staff_tasks.filter(template_code=StaffWorkName.GUEST_ROOM_CLEANING.value).order_by("code").first()
+        task = _add_room_cleaning_fixture(run)
         other_room = run.locations.exclude(pk=task.target_id).filter(code__startswith="room-").first()
         run.people.filter(role=Person.Role.GUEST).exclude(pk__in=[item.pk for item in guests]).update(
             location=other_room,
@@ -4122,25 +4163,93 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         run = create_run(person_count=20, seed=20261230, provider="scripted")
         rooms = set(Location.objects.filter(run=run, code__startswith="room-").exclude(party_code="")
                     .values_list("code", flat=True))
+        self.assertFalse(run.staff_tasks.filter(
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value).exists())
+        used_empty_room = run.events.filter(kind=PersonHistoryEventName.INITIALIZED.value,
+                                            person__role=Person.Role.GUEST,
+                                            location__party_code__gt="").select_related(
+                                                "location").order_by("sequence").first().location
+        replacement_room = run.locations.filter(code__startswith="room-").exclude(
+            pk=used_empty_room.pk).order_by("code").first()
+        Person.objects.filter(run=run, role=Person.Role.GUEST, location=used_empty_room).update(
+            location=replacement_room)
+        self.assertFalse(Person.objects.filter(run=run, role=Person.Role.GUEST,
+                                               location=used_empty_room).exists())
+        expected_targets = set(Person.objects.filter(
+            run=run, role=Person.Role.GUEST, location__party_code__gt="",
+        ).values_list("location__code", flat=True)) | set(run.events.filter(
+            kind__in=(PersonHistoryEventName.INITIALIZED.value,
+                      PersonHistoryEventName.ARRIVED.value),
+            person__role=Person.Role.GUEST, location__party_code__gt="",
+        ).values_list("location__code", flat=True))
+        run.simulation_time = SECONDS_PER_DAY + 6 * 3_600
+        run.history_coverage_through = run.simulation_time
+        run.history_coverage_through_sequence = run.events.aggregate(value=Max("sequence"))["value"] or 0
+        run.save(update_fields=["simulation_time", "history_coverage_through",
+                                "history_coverage_through_sequence"])
+        WorldEvent.objects.create(run=run,
+                                  sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+                                  simulation_time=run.simulation_time,
+                                  kind="housekeeping_demand_generation_due")
+        tasks_created, actors = _ensure_housekeeping_work(run)
         tasks = list(run.staff_tasks.filter(template_code=StaffWorkName.GUEST_ROOM_CLEANING.value)
                      .values_list("code", "target__code", "available_at", "expires_at"))
 
-        self.assertEqual({target for _, target, _, _ in tasks}, rooms)
-        self.assertEqual(len(tasks), len(rooms))
-        self.assertEqual({available_at for _, _, available_at, _ in tasks}, {LIVE_START + 15 * 60 * 60})
+        self.assertEqual(len(tasks_created), len(expected_targets),
+                         f"expected={expected_targets}, rooms={rooms}, created="
+                         f"{[task.target.code for task in tasks_created]}")
+        self.assertTrue(actors)
+        self.assertEqual({target for _, target, _, _ in tasks}, expected_targets)
+        self.assertEqual(len(tasks), len(expected_targets))
+        self.assertEqual({available_at for _, _, available_at, _ in tasks}, {run.simulation_time})
         self.assertTrue(all(code.startswith(f"{StaffWorkName.GUEST_ROOM_CLEANING.value}:room-")
                             for code, _, _, _ in tasks))
 
         replay = create_run(person_count=20, seed=20261230, provider="scripted")
-        self.assertEqual(tasks, list(replay.staff_tasks.filter(
-            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value)
-                                     .values_list("code", "target__code", "available_at", "expires_at")))
+        self.assertFalse(replay.staff_tasks.filter(
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value).exists())
+
+    def test_daily_housekeeping_retry_is_idempotent_and_replaces_missed_work(self):
+        run = create_run(person_count=12, seed=20261231, provider="scripted")
+        tick = SECONDS_PER_DAY + 6 * 3_600
+
+        def emit_tick(at):
+            run.simulation_time = at
+            run.history_coverage_through = at
+            run.history_coverage_through_sequence = run.events.aggregate(value=Max("sequence"))["value"] or 0
+            run.save(update_fields=["simulation_time", "history_coverage_through",
+                                    "history_coverage_through_sequence"])
+            WorldEvent.objects.create(
+                run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+                simulation_time=at, kind="housekeeping_demand_generation_due",
+            )
+
+        emit_tick(tick)
+        first, _ = _ensure_housekeeping_work(run)
+        self.assertTrue(first)
+        target_task = first[0]
+        self.assertEqual(_ensure_housekeeping_work(run)[0], [])
+
+        target_task.status = StaffTask.Status.EXPIRED
+        target_task.expires_at = tick + SECONDS_PER_DAY
+        target_task.save(update_fields=["status", "expires_at"])
+        emit_tick(tick + SECONDS_PER_DAY)
+        replacement, _ = _ensure_housekeeping_work(run)
+        current_for_room = list(run.staff_tasks.filter(
+            target=target_task.target, template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status__in=(StaffTask.Status.SCHEDULED, StaffTask.Status.AVAILABLE,
+                        StaffTask.Status.OFFERED, StaffTask.Status.CLAIMED, StaffTask.Status.PAUSED),
+        ))
+        self.assertEqual(len(current_for_room), 1)
+        self.assertEqual(current_for_room[0].available_at, tick + SECONDS_PER_DAY)
+        self.assertTrue(run.events.filter(kind="housekeeping_clean_missed",
+                                          payload__task_id=target_task.code).exists())
 
     def test_simpy_room_arrival_freezes_only_the_present_guests_before_cleaning(self):
         run = create_storm_hotel_run(person_count=20, seed=20261232, provider="scripted")
         housekeeper = run.people.get(job_code="housekeeper")
         guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
-        task = run.staff_tasks.filter(template_code=StaffWorkName.GUEST_ROOM_CLEANING.value).order_by("code").first()
+        task = _add_room_cleaning_fixture(run)
         other_room = run.locations.exclude(pk=task.target_id).filter(code__startswith="room-").first()
         run.people.filter(role=Person.Role.GUEST).exclude(pk=guest.pk).update(location=other_room)
         guest.location = task.target
@@ -4187,9 +4296,7 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
     def test_empty_room_at_arrival_starts_timed_cleaning_without_a_visit_request(self):
         run = create_storm_hotel_run(person_count=20, seed=20261243, provider="scripted")
         housekeeper = run.people.get(job_code="housekeeper")
-        task = run.staff_tasks.filter(
-            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
-        ).order_by("code").first()
+        task = _add_room_cleaning_fixture(run)
         other_room = run.locations.exclude(pk=task.target_id).filter(code__startswith="room-").first()
         run.people.filter(role=Person.Role.GUEST).update(location=other_room)
         task.status = StaffTask.Status.CLAIMED
@@ -4230,7 +4337,7 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         run.people.update(hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0)
         housekeeper = run.people.get(job_code="housekeeper")
         guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
-        task = run.staff_tasks.filter(template_code=StaffWorkName.GUEST_ROOM_CLEANING.value).order_by("code").first()
+        task = _add_room_cleaning_fixture(run)
         guest.location = task.target
         guest.save(update_fields=["location"])
         task.status = StaffTask.Status.CLAIMED
@@ -4374,9 +4481,7 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         run = create_storm_hotel_run(person_count=20, seed=20261241, provider="scripted")
         run.people.update(hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0)
         housekeeper = run.people.get(job_code="housekeeper")
-        task = run.staff_tasks.filter(
-            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
-        ).order_by("code").first()
+        task = _add_room_cleaning_fixture(run)
         guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
         guest.location = task.target
         guest.save(update_fields=["location"])
@@ -4451,9 +4556,7 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         run = create_storm_hotel_run(person_count=20, seed=20261244, provider="scripted")
         housekeeper = run.people.get(job_code="housekeeper")
         guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
-        task = run.staff_tasks.filter(
-            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
-        ).order_by("code").first()
+        task = _add_room_cleaning_fixture(run)
         other_room = run.locations.exclude(pk=task.target_id).filter(code__startswith="room-").first()
         run.people.filter(role=Person.Role.GUEST).exclude(pk=guest.pk).update(location=other_room)
         guest.location = task.target
@@ -4503,9 +4606,7 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         run = create_storm_hotel_run(person_count=20, seed=20261245, provider="scripted")
         housekeeper = run.people.get(job_code="housekeeper")
         guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code")[:2])
-        task = run.staff_tasks.filter(
-            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
-        ).order_by("code").first()
+        task = _add_room_cleaning_fixture(run)
         other_room = run.locations.exclude(pk=task.target_id).filter(code__startswith="room-").first()
         run.people.filter(role=Person.Role.GUEST).exclude(pk__in=[guest.pk for guest in guests]).update(
             location=other_room,
@@ -4563,7 +4664,7 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         run = create_storm_hotel_run(person_count=20, seed=20261231, provider="scripted")
         housekeeper = run.people.get(job_code="housekeeper")
         guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code")[:3])
-        task = run.staff_tasks.filter(template_code=StaffWorkName.GUEST_ROOM_CLEANING.value).order_by("code").first()
+        task = _add_room_cleaning_fixture(run)
         target = task.target
         other_room = run.locations.exclude(pk=target.pk).filter(code__startswith="room-").first()
         guests[0].location = target
@@ -4714,9 +4815,7 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         run = create_storm_hotel_run(person_count=20, seed=20261246, provider="scripted")
         housekeeper = run.people.get(job_code="housekeeper")
         guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code")[:2])
-        task = run.staff_tasks.filter(
-            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
-        ).order_by("code").first()
+        task = _add_room_cleaning_fixture(run)
         Person.objects.filter(role=Person.Role.GUEST).exclude(
             pk__in=[guest.pk for guest in guests],
         ).update(location=run.locations.exclude(pk=task.target_id).filter(code__startswith="room-").first())
@@ -5754,8 +5853,16 @@ class StaffRoomReleasePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
         }).model_dump(mode="json")
         run.simulation_time = 22 * 3_600
         run.status = Run.Status.RUNNING
-        run.save(update_fields=["schedule", "simulation_time", "status"])
+        run.history_contract_version = None
+        run.history_coverage_from = None
+        run.history_coverage_through = None
+        run.history_coverage_through_sequence = None
+        run.save(update_fields=["schedule", "simulation_time", "status", "history_contract_version",
+                                "history_coverage_from", "history_coverage_through",
+                                "history_coverage_through_sequence"])
         run.people.update(hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0)
+        Person.objects.filter(run=run, role=Person.Role.GUEST).update(
+            location=run.locations.get(code="lobby"))
         owner.location = room
         owner.fatigue = 0.8
         owner.save(update_fields=["location", "fatigue"])
@@ -5792,7 +5899,8 @@ class StaffRoomReleasePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
         sleep.refresh_from_db()
 
         self.assertEqual(run.simulation_time, 30 * 3_600)
-        self.assertFalse(DecisionRequest.objects.filter(boundary__run=run, person=owner).exists())
+        self.assertFalse(run.events.filter(kind=ActivityEventName.INTERRUPTED.value,
+                                           payload__activity_id=str(sleep.pk)).exists())
         self.assertEqual(sleep.status, Activity.Status.RUNNING)
 
         for _ in range(20):

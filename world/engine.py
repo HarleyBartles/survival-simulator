@@ -19,6 +19,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          StaffScheduleEventName, StaffScheduleName, StaffWorkName,
                          StaffWorkStatusName, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
                          ScenarioEventName,
+                         HousekeepingDemandEventName,
                          NoticeEventName,
                          STAFF_WORK_DEFINITIONS, MEAL_SERVICE_WINDOWS, staff_duty_context,
                          StaffDutyStateName, meal_seat_wait_seconds)
@@ -1231,6 +1232,7 @@ def advance_to_next_boundary(snapshot, *, intention_completion_handler=None):
         env.step()
 
     scenario_event_kinds = {item.value for item in ScenarioEventName}
+    scenario_event_kinds.add(HousekeepingDemandEventName.GENERATION_DUE.value)
     scenario_event_at_current_time = any(
         event["kind"] in scenario_event_kinds and event["time"] == now for event in state["events"]
     )
@@ -1370,11 +1372,14 @@ def advance_to_next_boundary(snapshot, *, intention_completion_handler=None):
                            if item["status"] == ReceptionServiceRequestStatusName.QUEUED.value
                            ]
     earliest_reception_deadline = min(reception_deadlines, default=float("inf"))
+    housekeeping_due = now - (now % SECONDS_PER_DAY) + 6 * 60 * 60
+    if housekeeping_due <= now:
+        housekeeping_due += SECONDS_PER_DAY
     next_time = min(physical_next_time, earliest_threshold, earliest_deferral,
                     earliest_task_time, earliest_category_offer, earliest_room_offer,
                     earliest_coallocation, earliest_time_share_response,
                     earliest_time_share_interval, earliest_visit_time,
-                    earliest_reception_deadline)
+                    earliest_reception_deadline, housekeeping_due)
     staff_transitions = _staff_schedule_transitions(
         state["people"], now, staff_break_windows, include_current=process_current_deadlines,
     )
@@ -1393,6 +1398,9 @@ def advance_to_next_boundary(snapshot, *, intention_completion_handler=None):
         return state
     while (env.peek() < next_time if capped_at_observation_end else env.peek() <= next_time):
         env.step()
+    if not capped_at_observation_end and next_time == housekeeping_due:
+        state["events"].append({"kind": HousekeepingDemandEventName.GENERATION_DUE.value,
+                                "time": next_time})
     if not capped_at_observation_end:
         _record_seat_queue_observations(state, active, next_time)
     for request in (() if capped_at_observation_end else reception_requests):

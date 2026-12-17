@@ -35,6 +35,8 @@ from world.room_inventory import (STAFF_ROOM_COUNT_VALUES, ROOMS_PER_FLOOR as RO
 from world.restaurant_tables import (DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                                      restaurant_table_definitions)
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START, STAFF_SERVICE_COVERAGE_WINDOWS,
+                                    DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
+                                    GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS,
                                     STORM_START, STORM_START_EVENT_KEY, ScenarioName)
 from world.run_schedule import resolve_run_schedule
 from world.roster_validation import StaffRosterEntry, analyze_staff_roster
@@ -329,6 +331,7 @@ def _ordered_event_specs(event_specs):
 def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
                            meal_slot_capacity=DEFAULT_MEAL_SLOT_CAPACITY,
                            meal_preparation_seconds=DEFAULT_MEAL_PREPARATION_SECONDS,
+                           guest_room_cleaning_seconds=DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
                            restaurant_table_capacities=DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                            scenario=STORM_HOTEL_SCENARIO, schedule=None,
                            observation_end_seconds=None, staff_room_count=None,
@@ -390,6 +393,9 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
         raise ValueError("provider must be selected from the decision provider catalog")
     meal_slot_capacity = normalize_meal_slot_capacity(meal_slot_capacity)
     meal_preparation_seconds = normalize_meal_preparation_seconds(meal_preparation_seconds)
+    if (type(guest_room_cleaning_seconds) is not int
+            or guest_room_cleaning_seconds not in GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS):
+        raise ValueError("guest_room_cleaning_seconds must be a supported cleaning duration")
     resolved_schedule = resolve_run_schedule(schedule)
     if (type(staff_room_offer_response_seconds) is not int
             or staff_room_offer_response_seconds <= 0):
@@ -401,6 +407,7 @@ def create_storm_hotel_run(*, person_count=12, seed=None, provider=None,
     run = Run.objects.create(scenario=scenario, seed=seed, provider=provider,
                              meal_slot_capacity=meal_slot_capacity,
                              meal_preparation_seconds=meal_preparation_seconds,
+                             guest_room_cleaning_seconds=guest_room_cleaning_seconds,
                              schedule=resolved_schedule.model_dump(mode="json"),
                              observation_end_seconds=observation_end_seconds,
                              staff_room_count=staff_room_count,

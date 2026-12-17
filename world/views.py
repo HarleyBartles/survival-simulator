@@ -1,6 +1,6 @@
 import json
 
-from django.db import DatabaseError
+from django.db import DatabaseError, transaction
 from django.db.migrations.exceptions import InconsistentMigrationHistory
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
@@ -25,6 +25,8 @@ from world.provider_readiness import decision_provider_readiness
 from world.restaurant_tables import (DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                                      restaurant_table_definitions)
 from world.scenario_contract import (MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
+                                     DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
+                                     GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS,
                                      MEAL_SLOT_CAPACITY_VALUES)
 from world.services import (advance_run, clock_label, continue_run, create_run, resolve_decisions,
                             serialize_person, serialize_run)
@@ -186,6 +188,8 @@ def scenario_configuration(request):
         "meal_preparation_duration_seconds": MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
         "default_meal_slot_capacity": DEFAULT_MEAL_SLOT_CAPACITY,
         "default_meal_preparation_seconds": DEFAULT_MEAL_PREPARATION_SECONDS,
+        "guest_room_cleaning_duration_seconds": GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS,
+        "default_guest_room_cleaning_seconds": DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
         "default_staff_room_offer_response_seconds": DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
         "default_staff_room_count": 0,
         "default_staff_room_time_sharing_enabled": False,
@@ -202,6 +206,7 @@ def run_list(request):
                                        "clock": clock_label(item.simulation_time), "provider": item.provider,
                                        "seed": item.seed, "meal_slot_capacity": item.meal_slot_capacity,
                                        "meal_preparation_seconds": item.meal_preparation_seconds,
+                                       "guest_room_cleaning_seconds": item.guest_room_cleaning_seconds,
                                        "schedule": item.schedule,
                                        "observation_end_seconds": item.observation_end_seconds,
                                        "staff_room_offer_response_seconds": item.staff_room_offer_response_seconds,
@@ -217,6 +222,8 @@ def run_list(request):
         person_count = body.get("person_count", 12)
         meal_slot_capacity = body.get("meal_slot_capacity", DEFAULT_MEAL_SLOT_CAPACITY)
         meal_preparation_seconds = body.get("meal_preparation_seconds", DEFAULT_MEAL_PREPARATION_SECONDS)
+        guest_room_cleaning_seconds = body.get("guest_room_cleaning_seconds",
+                                               DEFAULT_GUEST_ROOM_CLEANING_SECONDS)
         staff_room_offer_response_seconds = body.get(
             "staff_room_offer_response_seconds", DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
         )
@@ -257,9 +264,10 @@ def run_list(request):
             person_count = None
         if ((not ratio_scenario and type(person_count) is not int) or type(meal_slot_capacity) is not int
                 or type(meal_preparation_seconds) is not int
+                or type(guest_room_cleaning_seconds) is not int
                 or type(staff_room_offer_response_seconds) is not int
                 or (seed is not None and type(seed) is not int)):
-            raise ValueError("person count, meal settings, offer response duration and any supplied seed "
+            raise ValueError("person count, meal settings, cleaning duration, offer response duration and any supplied seed "
                              "must be integers")
         if type(staff_room_time_sharing_enabled) is not bool:
             raise ValueError("staff_room_time_sharing_enabled must be a boolean")
@@ -276,11 +284,14 @@ def run_list(request):
             validate_scenario_population(scenario, person_count)
         if staff_room_offer_response_seconds <= 0:
             raise ValueError("staff_room_offer_response_seconds must be a positive integer")
+        if guest_room_cleaning_seconds not in GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS:
+            raise ValueError("guest_room_cleaning_seconds must be a supported cleaning duration")
         if seed is not None and not 0 <= seed < 2**31:
             raise ValueError("seed must be an integer from 0 through 2147483647")
         run = create_run(person_count=person_count, seed=seed, provider=provider, scenario=scenario,
                          meal_slot_capacity=meal_slot_capacity,
                          meal_preparation_seconds=meal_preparation_seconds,
+                         guest_room_cleaning_seconds=guest_room_cleaning_seconds,
                          restaurant_table_capacities=restaurant_table_capacities,
                          schedule=body.get("schedule"),
                          observation_end_seconds=body.get("observation_end_seconds"),
@@ -303,6 +314,29 @@ def run_detail(request, run_id):
     if run is None:
         return JsonResponse({"error": "not_found"}, status=404)
     return JsonResponse(serialize_run(run))
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def run_sandbox_settings(request, run_id):
+    try:
+        body = _body(request)
+        value = body.get("guest_room_cleaning_seconds")
+        if type(value) is not int or value not in GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS:
+            raise ValueError("guest_room_cleaning_seconds must be a supported cleaning duration")
+        with transaction.atomic():
+            run = Run.objects.select_for_update().filter(pk=run_id).first()
+            if run is None:
+                return JsonResponse({"error": "not_found"}, status=404)
+            if run.status != Run.Status.READY:
+                return JsonResponse({"error": "run_settings_frozen",
+                                     "message": "Sandbox settings can only change while a Run is READY"},
+                                    status=409)
+            run.guest_room_cleaning_seconds = value
+            run.save(update_fields=["guest_room_cleaning_seconds"])
+        return JsonResponse(serialize_run(run))
+    except (ValueError, DatabaseError) as error:
+        return _error(error)
 
 
 @csrf_exempt

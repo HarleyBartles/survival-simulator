@@ -18,6 +18,8 @@ from world.knowledge import EVIDENCE_KIND_CHOICES, EVIDENCE_SUBJECT_KIND_CHOICES
 from world.pressures import PRESSURE_DECIMAL_PLACES
 from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER
 from world.scenario_contract import (BOOTSTRAP_RULESET_ID,
+                                     DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
+                                     GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS,
                                      MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      MEAL_SLOT_CAPACITY_VALUES)
 from world.run_schedule import default_run_schedule_data
@@ -64,6 +66,10 @@ class Run(models.Model):
     meal_preparation_seconds = models.PositiveSmallIntegerField(
         choices=[(value, str(value)) for value in MEAL_PREPARATION_DURATION_OPTIONS_SECONDS],
         default=DEFAULT_MEAL_PREPARATION_SECONDS,
+    )
+    guest_room_cleaning_seconds = models.PositiveSmallIntegerField(
+        choices=[(value, str(value)) for value in GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS],
+        default=DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
     )
     reception_service_capacity = models.PositiveSmallIntegerField(default=1)
     reception_service_seconds = models.PositiveSmallIntegerField(default=300)

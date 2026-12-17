@@ -29,6 +29,8 @@ urlpatterns = [
     path('api/scenario-configuration/', views.scenario_configuration, name='scenario-configuration'),
     path('api/runs/', views.run_list, name='run-list'),
     path('api/runs/<int:run_id>/', views.run_detail, name='run-detail'),
+    path('api/runs/<int:run_id>/sandbox-settings/', views.run_sandbox_settings,
+         name='run-sandbox-settings'),
     path('api/runs/<int:run_id>/events/', history_views.run_event_history, name='run-event-history'),
     path('api/runs/<int:run_id>/people/<str:person_code>/', views.person_detail, name='person-detail'),
     path('api/runs/<int:run_id>/people/<str:person_code>/history/<str:stream>/',

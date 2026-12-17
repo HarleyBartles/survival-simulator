@@ -290,6 +290,28 @@ class NoticeInterpretationProjectionTests(TestCase):
 
 
 class HotelRunApiTests(TestCase):
+    def test_cleaning_duration_is_run_owned_editable_only_while_ready(self):
+        run = create_storm_hotel_run(person_count=12, seed=2206, provider="scripted")
+        self.assertEqual(run.guest_room_cleaning_seconds, 600)
+        response = self.client.post(
+            reverse("run-sandbox-settings", args=[run.pk]),
+            data=json.dumps({"guest_room_cleaning_seconds": 900}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200, response.json())
+        run.refresh_from_db()
+        self.assertEqual(run.guest_room_cleaning_seconds, 900)
+        run.status = Run.Status.RUNNING
+        run.save(update_fields=["status"])
+        frozen = self.client.post(
+            reverse("run-sandbox-settings", args=[run.pk]),
+            data=json.dumps({"guest_room_cleaning_seconds": 300}),
+            content_type="application/json",
+        )
+        self.assertEqual(frozen.status_code, 409)
+        run.refresh_from_db()
+        self.assertEqual(run.guest_room_cleaning_seconds, 900)
+
     def test_new_run_persists_one_personal_live_start_baseline_with_coverage_cursor(self):
         run = create_storm_hotel_run(person_count=12, seed=2205, provider="scripted")
 
@@ -488,7 +510,7 @@ class HotelRunApiTests(TestCase):
         run = Run.objects.get(pk=response.json()["id"])
         self.assertEqual(run.people.filter(role=Person.Role.STAFF).count(), len(roster))
         cleaning_tasks = run.staff_tasks.filter(template_code=StaffWorkName.GUEST_ROOM_CLEANING.value)
-        self.assertTrue(cleaning_tasks.exists())
+        self.assertFalse(cleaning_tasks.exists())
         self.assertFalse(cleaning_tasks.filter(owner__isnull=False).exists())
 
     def test_ratio_run_rejects_staff_code_colliding_with_generated_guest_before_persisting(self):
@@ -931,9 +953,15 @@ class HotelRunApiTests(TestCase):
         run = create_storm_hotel_run(person_count=20, seed=20261242, provider="scripted")
         housekeeper = run.people.get(job_code="housekeeper")
         guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
-        task = run.staff_tasks.filter(
+        run.simulation_time = 12 * 3_600
+        run.save(update_fields=["simulation_time"])
+        task = StaffTask.objects.create(
+            run=run, code="fixture:room-visit-projection",
             template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
-        ).order_by("code").first()
+            status=StaffTask.Status.AVAILABLE,
+            target=run.locations.filter(party_code__gt="").order_by("code").first(),
+            available_at=run.simulation_time, expires_at=run.simulation_time + 3_600,
+        )
         other_room = run.locations.exclude(pk=task.target_id).filter(code__startswith="room-").first()
         for guest in guests[2:]:
             guest.location = other_room
@@ -2500,8 +2528,7 @@ class HotelRunApiTests(TestCase):
         self.assertTrue(all(item["sleeping_capacity"] == 3 for item in bedrooms))
         housekeeping_targets = {item["target_id"] for item in run["staff_tasks"]
                                 if item["template_code"] == "guest_room_cleaning"}
-        assigned_room_codes = {item["id"] for item in assigned_rooms}
-        self.assertEqual(housekeeping_targets, assigned_room_codes)
+        self.assertEqual(housekeeping_targets, set())
         for location in locations.values():
             box = location["map_geometry"]
             grid = location["marker_grid"]
