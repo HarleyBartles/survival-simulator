@@ -68,6 +68,8 @@ The following ideas remain available after the calm-hotel work is sensible. Thei
 - **Character language research:** retain the existing Qwen3.5:4b notice-writing recommendation and revisit adapters only for a demonstrated need.
 - **Character appraisal and model roles:** keep needs and event mechanics deterministic; evaluate bounded typed D1 ratings, then use Qwen only for source-grounded language or a separately blind corroboration experiment. Define satisfaction and return/recommendation loyalty before implementation. See [character appraisal and local model roles](../../../docs/v2/character-appraisal-and-model-roles.md).
 
+- **Python module organization within `world` (late, dependency-checked).** After active Stage 1-7 interfaces have stabilized and recurring maintenance or test-isolation evidence identifies a specific `world` responsibility that would benefit, assess organizing the existing Python package into cohesive internal modules or subpackages. Preserve the current Django application boundary and the separate simulation-package boundary in [ADR-0001](../../../docs/decisions/0001-use-a-django-react-and-mysql-stack.md); a Django-app split remains deferred. A future JIT must map imports, Django model discovery, migrations, worker/API boundaries and focused validation before proposing moves. This is a deferred organization assessment, not authorization to restructure or a performance claim.
+
 ## Completed history
 
 These completed plans and stages are recorded by delivery PR. Their prior plan contents are available in Git history; active work and durable decisions remain linked above and in the feature map. Completion of a past slice does not establish a realistic full day.

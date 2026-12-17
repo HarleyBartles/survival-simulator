@@ -4,12 +4,14 @@ For local app startup, Django tests, run selection, schema changes or disposable
 
 Before changing simulation behavior, option generation, state, time, persistence, replay or model evaluation:
 
-1. Read [V2 simulation invariants](docs/v2/simulation-invariants.md). These are the product and model properties every slice must preserve.
+1. Read [Simulation design principles](.agents/design-principles.md) when resolving an open design question, then read [V2 simulation invariants](docs/v2/simulation-invariants.md). The principles are a decision rubric; the invariants are the product and model properties every slice must preserve.
 2. Read the relevant row in the [feature map](.agents/roadmaps/version-two/feature-map.md) and the current [v2 roadmap](.agents/roadmaps/version-two/roadmap.md). Update the feature map when code or evidence changes a disposition.
 3. Write or refresh a just-in-time implementation plan against the branch being changed. Do not treat later roadmap stages as approved executable plans.
 4. Apply the [simulation-modeling skill](.agents/skills/simulation-modeling/SKILL.md) for modeling and behavior changes, and the [ADR workflow](.agents/skills/adr-workflow/SKILL.md) for durable architecture decisions.
 5. Keep causal explanations visible from a person's observed situation and pressures, through eligible options and choice, to mechanical outcome.
 6. For staff organization, follow [ADR-0010](docs/decisions/0010-shared-staff-tasks-and-housekeeping-entry.md), [ADR-0015](docs/decisions/0015-explicit-staff-reporting-and-role-work.md), and [ADR-0030](docs/decisions/0030-active-role-obligations-for-demand-backed-work.md): derive titles and departments from the typed job catalog, expose only the decision owner's role and direct supervisor, keep real demand-backed shift work visible without forcing work from job title alone, and keep reporting separate from access, trust, knowledge, task acceptance and coworkers' live state.
+
+At the start of design or implementation work, read the [ADR index](docs/decisions/README.md) and relevant decisions to understand the existing contracts and identify conflicts with the proposed work. Before handoff, review the implemented change against those ADRs and decide whether the work needs a new ADR or an existing decision modified or superseded. Follow the [ADR workflow](.agents/skills/adr-workflow/SKILL.md) for that assessment.
 
 The active integration target is `main`. Feature work should use a short-lived branch and a pull request into `main`. Merge only after a fresh, independent review is green and required checks are green; then fast-forward the main checkout before the next roadmap slice.
 

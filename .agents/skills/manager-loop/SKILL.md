@@ -53,6 +53,8 @@ The manager owns this reconciliation. Owners keep their own cards current and re
 
 ## Groom the next queue
 
+When grooming an unresolved simulation-design question, consult the [simulation design principles](../../design-principles.md) for a source-grounded steer. Check current user decisions and governing invariants first, then inspect matching code and ADR precedent and how the behavior fits the rest of the application. The principles guide a recommendation; they do not silently settle a product choice or replace an ADR.
+
 While sessions make progress, use manager downtime to inspect the roadmap and completed handoffs for dependency-ready follow-up work. Maintain a short, source-checked queue of end-to-end candidates for sessions nearing handoff: each candidate states user value, exact deliverable, likely files/resources, required authorization, real semantic dependencies and their clearing evidence, and whether it can proceed in parallel. Reassess broad stage gates when an independent slice can move sooner. Clarify product decisions early and use open-question recommendations as revisable defaults when the coordination rules allow. Do not keep a session busy with repeated planning, publication, sync, or review-only goals when the next implementation phase is already authorized and dependency-ready. Write only a bounded candidate or working proposal until it is explicitly authorized; do not turn backlog grooming into an unassigned implementation or keep sessions busy with low-value tasks. Check session capacity and file/resource boundaries before routing the next goal.
 
 ## Persist ad hoc manager work

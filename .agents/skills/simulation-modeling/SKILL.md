@@ -5,7 +5,7 @@ description: Use when designing, implementing, reviewing, profiling, or explaini
 
 # Simulation modeling
 
-Read [V2 simulation invariants](../../../docs/v2/simulation-invariants.md) first. They are the governing design constraints. Then inspect the current [feature map](../../roadmaps/version-two/feature-map.md), roadmap stage and JIT plan, and relevant code. Use [ADR workflow](../adr-workflow/SKILL.md) for durable architecture choices.
+When a design question is open, use the [simulation design principles](../../design-principles.md) as a decision rubric. Read [V2 simulation invariants](../../../docs/v2/simulation-invariants.md) next; they are the governing design constraints. Then inspect the current [feature map](../../roadmaps/version-two/feature-map.md), roadmap stage and JIT plan, and relevant code for matching precedent. Precedent informs consistency but does not override current user direction or governing invariants. Use [ADR workflow](../adr-workflow/SKILL.md) for durable architecture choices.
 
 ## Model a behavior change
 
