@@ -1,6 +1,6 @@
 # Hotel bootstrap and grounded intentions
 
-Status: accepted design; snapshot v17 implementation in progress and calibration pending. This extends [intentions and travel](intentions-activities-and-travel.md), [purposeful waiting and personal pressure](purposeful-waiting-and-personal-pressure.md) and [staff duties](staff-duties-and-tasks.md). Its placement and dependencies are in the [people and routines roadmap](../plans/people-routines-history/roadmap.md). ADR-0016 records the bootstrap boundary. Refresh the implementation plan against the current code before execution.
+Status: accepted design; snapshot v17 implementation in progress and calibration pending. This extends [intentions and travel](intentions-activities-and-travel.md), [purposeful waiting and personal pressure](purposeful-waiting-and-personal-pressure.md) and [staff duties](staff-duties-and-tasks.md). Its current placement and dependencies are in the [master v2 roadmap](../roadmaps/version-two/roadmap.md); the earlier people-and-routines sequence is retired and preserved in Git history. ADR-0016 records the bootstrap boundary. Refresh the implementation plan against the current code before execution.
 
 ## Purpose
 

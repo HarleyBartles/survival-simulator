@@ -38,4 +38,4 @@ Persist the constraint in Django model state and migrations. Keep the database a
 - [MySQL 8.4 CREATE INDEX](https://dev.mysql.com/doc/refman/8.4/en/create-index.html) documents that a UNIQUE index permits multiple NULL values.
 - [Django model constraints](https://docs.djangoproject.com/en/6.0/ref/models/constraints/) documents database-backed `UniqueConstraint` behavior.
 - [Django model indexes](https://docs.djangoproject.com/en/6.0/ref/models/indexes/) documents that conditional indexes are ignored on MySQL and MariaDB.
-- [Stage 7a.2a implementation plan](../../.agents/plans/version-two/07a2a-live-personal-activity-history.md) records the implementation and verification scope.
+- [PR #76](https://github.com/HarleyBartles/survival-simulator/pull/76) records the implementation and verification scope.

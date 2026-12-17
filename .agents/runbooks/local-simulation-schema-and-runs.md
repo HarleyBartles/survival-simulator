@@ -2,7 +2,13 @@
 
 Use this runbook whenever starting the local v2 app after pulling code, changing Django models or migrations, debugging run creation or selection, or refreshing data after a schema or ruleset change.
 
-For linked worktrees, [the local simulation operations skill](../skills/local-simulation-operations/SKILL.md) links the worktree lifecycle plan. It provisions separate loopback ports and a project-scoped database; do not point a worktree at another checkout's database.
+For linked worktrees, use the lifecycle below. Each worktree has separate loopback ports and a project-scoped database; do not point one checkout at another checkout's database.
+
+## Linked-worktree environment lifecycle
+
+- Bootstrap only the exact target worktree with `python tools/run.py worktree-bootstrap --apply`. Run Django commands through `python tools/run.py worktree-python -- ...`; Django tests use the ordinary test-database create/destroy lifecycle. Keep one test runner per helper schema.
+- The generated ignored `.env` and ownership marker belong to that worktree. Never copy credentials or resource identifiers from another checkout. Before the first API/test use, derive the lease from this worktree and verify the live Compose project, database/user, container, volume, network and ports match. A mismatch is a hold point.
+- Before removal, confirm the exact helper is disposable and contains no run/evidence state that must be retained. Use `python tools/run.py worktree-remove --check --worktree-root <path>` and then `--apply` for that same verified path. Verify only that project's containers, volume, network and listeners are gone. Never use broad Docker pruning.
 
 ## Sequential study runs and completion evidence
 
@@ -40,7 +46,7 @@ $actualTokenizerSha256 = (Get-FileHash -Algorithm SHA256 $tokenizerPath).Hash.To
 if ($actualTokenizerSha256 -ne $expectedTokenizerSha256) { throw "Pinned tokenizer digest mismatch: $actualTokenizerSha256" }
 ```
 
-If the tokenizer digest differs, do not run local inference. If alias `d1:3b-v2-32768` is missing or its digest/context/template differ, stop and use the separately reviewed [Stage 3 profile JIT](../../.agents/plans/version-two/03b-d1-serving-context-profile.md); do not pull or substitute the original `d1:3b`, create an alias ad hoc, or change Ollama server settings. Set `SYSTEM_ONE_OLLAMA_BASE_URL=http://127.0.0.1:11537`, `SYSTEM_ONE_MODEL=d1:3b-v2-32768`, `SYSTEM_ONE_EXPECTED_CONTEXT_TOKENS=32768` and `SYSTEM_ONE_OUTPUT_RESERVE_TOKENS=1`. Keep generic `OLLAMA_BASE_URL` for Qwen notice generation and interpretation (default `http://127.0.0.1:11434`). The optional `SYSTEM_ONE_TOKENIZER_PATH` override is read from the process environment; normally leave it unset to use the LocalAppData default. Provider readiness confirms the supported version/model/context profile and whether hosted Jev fallback is configured. Do not expose provider credentials or non-loopback endpoints in the UI.
+If the tokenizer digest differs, do not run local inference. If alias `d1:3b-v2-32768` is missing or its digest/context/template differ, stop and stop and ask the Session Manager to reconcile the serving profile; do not pull or substitute the original `d1:3b`, create an alias ad hoc, or change Ollama server settings. Set `SYSTEM_ONE_OLLAMA_BASE_URL=http://127.0.0.1:11537`, `SYSTEM_ONE_MODEL=d1:3b-v2-32768`, `SYSTEM_ONE_EXPECTED_CONTEXT_TOKENS=32768` and `SYSTEM_ONE_OUTPUT_RESERVE_TOKENS=1`. Keep generic `OLLAMA_BASE_URL` for Qwen notice generation and interpretation (default `http://127.0.0.1:11434`). The optional `SYSTEM_ONE_TOKENIZER_PATH` override is read from the process environment; normally leave it unset to use the LocalAppData default. Provider readiness confirms the supported version/model/context profile and whether hosted Jev fallback is configured. Do not expose provider credentials or non-loopback endpoints in the UI.
 
 If Ollama settings change, restart the Ollama process and Django, then query `/api/decision-providers/` before creating a run. Use the UI's readiness detail to distinguish unsupported version, missing model, unavailable service and model not yet loaded. Keep provider choice fixed on each run; changing the selector affects new runs only. Local calls and Jev fallback use the same frozen decision packet, and each person's ordered attempts and usage are visible in that person's inspection panel.
 

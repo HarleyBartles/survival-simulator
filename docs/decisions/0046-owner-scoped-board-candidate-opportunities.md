@@ -36,5 +36,5 @@ A candidate row is only an opportunity record. It is not a `WorldEvent`, `Eviden
 
 - [ADR-0003: Record runs for replay and intervention](0003-record-runs-for-replay-and-intervention.md)
 - [ADR-0012: Record visible co-presence as person-specific event observations](0012-record-observed-co-presence-as-causal-events.md)
-- [Stage 3 owner-scoped board candidate exposure JIT](../../.agents/plans/version-two/03c-owner-scoped-board-candidate-exposure.md)
+- [owner-scoped candidate design](https://github.com/HarleyBartles/survival-simulator/pull/170)
 - [Stage 3 knowledge design](../v2/codex-and-personal-knowledge-design.md)

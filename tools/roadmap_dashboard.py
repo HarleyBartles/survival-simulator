@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN_DIRECTORY = ROOT / ".agents" / "plans" / "version-two"
-ROADMAP = ROOT / "docs" / "v2" / "roadmap.md"
+ROADMAP = ROOT / ".agents" / "roadmaps" / "version-two" / "roadmap.md"
 COORDINATION = Path(os.environ.get("SURVIVAL_COORDINATION_ROOT", "Z:/_agent-scratch/survival-simulator/roadmap-coordination"))
 TABLE_ROW = re.compile(r"^\|\s*(.*?)\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|$")
 SLICE_HEADERS = ("slice id", "stage", "sub-slice", "slice status", "current goal",
@@ -297,7 +297,7 @@ def canonical_roadmap():
     try:
         revision = subprocess.run(["git", "rev-parse", "refs/remotes/origin/main"], cwd=ROOT,
                                   check=True, capture_output=True, text=True).stdout.strip()
-        body = subprocess.run(["git", "show", f"{revision}:docs/v2/roadmap.md"], cwd=ROOT,
+        body = subprocess.run(["git", "show", f"{revision}:.agents/roadmaps/version-two/roadmap.md"], cwd=ROOT,
                               check=True, capture_output=True, encoding="utf-8").stdout
     except (OSError, subprocess.CalledProcessError) as error:
         return None, f"Fetched origin/main unavailable: {error}"
@@ -530,7 +530,7 @@ def render_dashboard(view="stages"):
             f'{slice_content}{scope_detail}</article>'
         )
 
-    roadmap_link = (f'<a href="https://github.com/HarleyBartles/survival-simulator/blob/{source_match.group()}/docs/v2/roadmap.md">Open full roadmap, future work and history</a>'
+    roadmap_link = (f'<a href="https://github.com/HarleyBartles/survival-simulator/blob/{source_match.group()}/.agents/roadmaps/version-two/roadmap.md">Open full roadmap, future work and history</a>'
                     if source_match and roadmap_source.startswith("Fetched origin/main") else
                     '<span class="note">This local preview is not merged; the integrated dashboard links to fetched origin/main.</span>')
     if sessions is None:

@@ -1,6 +1,6 @@
 # V2 simulation invariants
 
-Status: governing design constraints for v2, adopted 9 December 2026. These describe what the system must protect; they do not claim the current prototype satisfies them. Review them before designing, implementing or reviewing simulation behavior. See the root [AGENTS.md](../../AGENTS.md), [feature map](feature-map.md), and [roadmap](roadmap.md).
+Status: governing design constraints for v2, adopted 9 December 2026. These describe what the system must protect; they do not claim the current prototype satisfies them. Review them before designing, implementing or reviewing simulation behavior. See the root [AGENTS.md](../../AGENTS.md), [feature map](../../.agents/roadmaps/version-two/feature-map.md), and [roadmap](../../.agents/roadmaps/version-two/roadmap.md).
 
 ## Model behavior
 

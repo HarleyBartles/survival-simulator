@@ -2,7 +2,7 @@
 
 Status: working design; design content last refreshed 9 December 2026, implementation status updated after PR #49. The structured Jev packet boundary in ADR-0017 and initial Pydantic-validated catalog in ADR-0018 are implemented. PR #47 implements stage 2c.1: typed owner-scoped evidence is bounded by learned-at simulation time in database, packet and person-detail projections, while effective time and source provenance remain distinct. PR #49 implements stage 2c.2: a current `world/status` projection with explicit corrections and preserved disagreement. Stage 2c.3 will derive identity beliefs from encounters. These slices progressively make this design executable; policies not named by a stage remain open. Existing simulation code is prototype evidence, not a compatibility constraint. No new graph or provenance library is selected.
 
-See the [first-version audit](first-version-audit.md), [feature map](feature-map.md) and [v2 roadmap](roadmap.md) for current disposition and sequencing.
+See the [first-version audit](../../.agents/research/version-two/first-version-audit.md), [feature map](../../.agents/roadmaps/version-two/feature-map.md) and [v2 roadmap](../../.agents/roadmaps/version-two/roadmap.md) for current disposition and sequencing.
 
 ## Purpose
 
@@ -10,13 +10,13 @@ Give the engine, Jev, the viewer and contributors a shared, precise vocabulary f
 
 ### Stage 3 route-feasibility evidence
 
-The unforced 100-person `storm_hotel` baseline at pinned source `4c4043b` settled one full simulated day and recorded 89 distinct guests arriving at `corridor-f0` as an intermediate location. The run-scoped event-kind query matched zero notice events. This establishes route feasibility for one seed only. It does not establish that any person was exposed to, attended to, read or understood a board notice; arrival must not be projected into personal knowledge. The [Stage 3 roadmap](roadmap.md#current-sequence) records the result and the next separate JIT is owner-scoped board exposure with no induced decision wakeup.
+The unforced 100-person `storm_hotel` baseline at pinned source `4c4043b` settled one full simulated day and recorded 89 distinct guests arriving at `corridor-f0` as an intermediate location. The run-scoped event-kind query matched zero notice events. This establishes route feasibility for one seed only. It does not establish that any person was exposed to, attended to, read or understood a board notice; arrival must not be projected into personal knowledge. The [Stage 3 roadmap](../../.agents/roadmaps/version-two/roadmap.md#current-sequence) records the result and the next separate JIT is owner-scoped board exposure with no induced decision wakeup.
 
 ### Stage 3 typed post-read notice interpretation
 
 A successful explicit read can persist descriptive interpretation Evidence for that reader, tied to the persisted `guest_notice_read` event and the exact posted guest-audience notice. The 03d slice projects this chain into an additive typed `notice_interpretations` envelope for that guest’s frozen packet. It validates owner, run, board, event sequence, read actor, interpretation agreement, uncertainty and simulation-time bounds before applying the 30-belief cap. Invalid newer rows cannot hide an older valid belief; multi-owner pages are fetched in batches. Staff and guests without eligible reads receive an explicit empty envelope.
 
-The projection records what the reader understood and its uncertainty; it does not claim the notice or interpretation is true. It is stored separately from `known_understanding`, does not expose prompt/provider diagnostics and has no deterministic eligible-option consumer. In the first implementation slice, matched packet construction confirms that adding the typed projection leaves eligible option identities and reasons unchanged. A future option effect requires a separately reviewed falsifiable comparison. See the [03d JIT](../../.agents/plans/version-two/03d-typed-notice-belief-and-option-comparison.md).
+The projection records what the reader understood and its uncertainty; it does not claim the notice or interpretation is true. It is stored separately from `known_understanding`, does not expose prompt/provider diagnostics and has no deterministic eligible-option consumer. In the first implementation slice, matched packet construction confirms that adding the typed projection leaves eligible option identities and reasons unchanged. A future option effect requires a separately reviewed falsifiable comparison. See the [PR #194](https://github.com/HarleyBartles/survival-simulator/pull/194).
 
 ### Stage 3 owner-scoped board candidate opportunity
 

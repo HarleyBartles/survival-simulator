@@ -2,7 +2,7 @@
 
 ## Problem and evidence
 
-The local Ollama System One Choice endpoint accepts 2-26 candidates. In live 100-person runs 178 and 179, all 15 and 23 hosted fallbacks respectively were caused by a packet with exactly one eligible option. Every inspected singleton was a pressure-backed eat, drink-water or rest activity. The frozen packets did not represent provider failure, context overflow or an excessive option list. See [the Stage 7a.2a acceptance record](../../.agents/plans/version-two/07a2a-live-personal-activity-history.md).
+The local Ollama System One Choice endpoint accepts 2-26 candidates. In live 100-person runs 178 and 179, all 15 and 23 hosted fallbacks respectively were caused by a packet with exactly one eligible option. Every inspected singleton was a pressure-backed eat, drink-water or rest activity. The frozen packets did not represent provider failure, context overflow or an excessive option list. See [PR #76](https://github.com/HarleyBartles/survival-simulator/pull/76).
 
 A one-option activity packet is not evidence that a person is physically compelled to perform the activity. `offers_at` makes an activity eligible; it does not define compulsion. Silently dropping the option or having the engine select it would hide that modeling gap and could turn ordinary hunger, thirst or fatigue into uniform behavior.
 
