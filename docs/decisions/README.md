@@ -58,6 +58,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0048](0048-bounded-person-state-history-projection.md) | Project bounded person state from source-linked history events | Accepted; amends 0003 and 0022 |
 | [0049](0049-composable-intention-and-action-decisions.md) | Compose reusable intentions and conditional action decisions | Accepted; supersedes 0021 and amends 0018 |
 | [0050](0050-physical-exposure-candidates.md) | Persist generic physical exposure candidates separately from observations | Accepted |
+| [0051](0051-first-class-sandbox-settings.md) | Treat Sandbox settings as first-class Run inputs | Accepted; amends 0003 and 0043 |
 
 ## Writing and changing decisions
 

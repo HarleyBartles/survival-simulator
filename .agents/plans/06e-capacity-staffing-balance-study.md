@@ -1,5 +1,7 @@
 # Stage 6e: Capacity and staffing balance study
 
+> **Superseded design (2026-12-17):** Do not execute the guest-from-staff 4:1 formula, 80/20 arm, fixed 20-staff target, or Stage 1 run gate below. The user replaced this study design with a roster-first capacity study using 60- and 80-guest points, matched role-coverage comparisons, and the service scope recorded in the master roadmap. This file is retained for its source audit and historical measurement context; it is not a current JIT. Write a fresh JIT against current main when the study is assigned.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `subagent-driven-development` (recommended) or `executing-plans` to implement this plan task-by-task. Steps use checkbox syntax for tracking.
 
 **Goal:** Compare explicitly named hotel scenario packages on observed service demand, room capacity, staff coverage, seeded starting state, runtime and persisted-history growth without selecting a product population or staffing ratio.

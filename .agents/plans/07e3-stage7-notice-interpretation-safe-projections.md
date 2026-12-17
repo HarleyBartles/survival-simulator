@@ -2,6 +2,8 @@
 
 **Status:** Draft JIT for review and manager sequencing only. No implementation or API behavior change is authorized by this document.
 
+> **Manager disposition (2026-12-17):** Stage 1 run closeout and evidence are not dependencies for this response-only projection. Keep the Stage 7 profile/SQL sequencing gate and refresh this JIT against exact current main before implementation; the source snapshot and implementation details below are historical until that refresh.
+
 **Base:** `main@5dbb2641dd98159b62f1314869557cdcc2b16303`. The trace was reviewed against Stage7 source commit `de4194a`; relevant runtime files are unchanged through the current base. The source-level evidence and exact file hashes are recorded in `Z:\_agent-scratch\survival-simulator\stage7-current-main-profile\notice-interpretation-projection-trace-2026-12-14.md` (SHA256 `FA2288D046CA39C7676A6E036FD45FC8E6583A4CE747FFD8540B031EE81F4085`). Its fresh independent read-only review passed.
 
 ## Finding
