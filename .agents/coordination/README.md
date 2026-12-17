@@ -21,4 +21,4 @@ The [collaboration documents](../docs/collaboration/README.md) identify the cano
 
 ## Dashboard
 
-From the repository root, run `python tools/roadmap_dashboard.py --serve --port 8876` and open `http://127.0.0.1:8876`. The dashboard renders the locally fetched roadmap plus the live shared records above. It does not query goal tools, GitHub or `origin/main` on each page refresh. Follow the [shared records and dashboard guide](../docs/collaboration/shared-records-and-dashboard.md) before interpreting or editing dashboard data.
+Start the React frontend with `npm --prefix frontend run dev`, open its local Vite URL and choose Dashboard. The React view gets an allowlisted JSON snapshot from the DEBUG-only, loopback-only `GET /api/manager-dashboard/` endpoint. It reads fetched `origin/main` and the shared coordination records, including source freshness and warnings, and never reads `resources.md`. It refreshes the snapshot every 30 seconds without navigating or mutating simulation state. Follow the [shared records and dashboard guide](../docs/collaboration/shared-records-and-dashboard.md) before interpreting or editing dashboard data.

@@ -17,7 +17,7 @@ For a product decision, put the concrete question, relevant context/evidence, vi
 
 ## Dashboard contract
 
-Run `python tools/roadmap_dashboard.py --serve --port 8876` from the repository root and open `http://127.0.0.1:8876`. The dashboard renders the locally fetched `origin/main` roadmap and shared records. Its periodic page refresh does not fetch Git or query goal tools, threads, or GitHub. Verify current source revisions and owner state before consequential decisions.
+Start the React frontend with `npm --prefix frontend run dev`, open its local Vite URL and select Dashboard. The React view requests the DEBUG-only, loopback-only `GET /api/manager-dashboard/` endpoint, which returns an allowlisted snapshot of the fetched `origin/main` roadmap and current coordination records. The browser never reads shared files or parses Markdown; the endpoint does not read the resource ledger or query goal tools, threads or GitHub. It polls the snapshot every 30 seconds and exposes source freshness and warnings. Verify current source revisions and owner state before consequential decisions.
 
 The Sessions page is a view of manager-reconciled records. A missing row means the assignment is unverified, not that the session is idle. For an idle rostered owner, keep their row and set goal status to `idle`. Keep slice lifecycle and goal status distinct.
 

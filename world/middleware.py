@@ -17,7 +17,7 @@ class SchemaMigrationGuardMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        if request.path != "/api/health/":
+        if request.path not in {"/api/health/", "/api/manager-dashboard/"}:
             try:
                 pending = pending_migrations()
             except (DatabaseError, InconsistentMigrationHistory):
