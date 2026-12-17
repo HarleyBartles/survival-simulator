@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { getRun, listRuns, requestJson } from './simulationApi'
+import { getPersonDetail, getRun, listRuns, requestJson } from './simulationApi'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -37,6 +37,17 @@ test('run parsing rejects malformed optional service data before the page reads 
   })))
 
   await expect(getRun(1)).rejects.toThrow('invalid response')
+})
+
+test('person detail parsing rejects malformed meal history records', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    id: 4,
+    meal_history: [{ service_window: 'Dinner', status: 3, requested_at: 100, activity_status: 'waiting' }],
+    reception_service_history: [], known_understanding: [], known_evidence: [], pressure_deferrals: {},
+    decision_history: [], activities: [], events: [], room_visits: [],
+  })))
+
+  await expect(getPersonDetail(1, 4)).rejects.toThrow('invalid response')
 })
 
 test('successful responses with invalid JSON fail at the API boundary', async () => {

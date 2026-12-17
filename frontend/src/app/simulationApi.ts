@@ -166,11 +166,68 @@ function isSimulationRun(value: unknown): value is SimulationRun {
       ['queued', 'in_service', 'capacity', 'service_seconds'].every((key) => isNumber(record[key])))))
 }
 
+function isMealHistory(value: unknown): value is PersonDetail['meal_history'][number] {
+  return isRecordMatching(value, (item) => isString(item.service_window) && isString(item.status)
+    && isNumber(item.requested_at) && isString(item.activity_status))
+}
+
+function isReceptionHistory(value: unknown): value is PersonDetail['reception_service_history'][number] {
+  return isRecordMatching(value, (item) => isString(item.question_code) && isString(item.status)
+    && isNumber(item.queued_at) && isNumber(item.observed_queue_ahead))
+}
+
+function isRecordOfPrimitiveValues(value: unknown): boolean {
+  return isRecord(value) && Object.values(value).every((item) => item === null || isString(item) || isNumber(item) || typeof item === 'boolean')
+}
+
+function isUnderstanding(value: unknown): value is PersonDetail['known_understanding'][number] {
+  return isRecordMatching(value, (item) => isString(item.subject_kind) && isId(item.subject_id)
+    && isString(item.predicate) && isNumber(item.effective_at)
+    && isArrayOf(item.evidence, (evidence): evidence is Record<string, string | number | boolean | null> => isRecordOfPrimitiveValues(evidence)))
+}
+
+function isEvidence(value: unknown): value is PersonDetail['known_evidence'][number] {
+  return isRecordMatching(value, (item) => isString(item.subject_kind) && isId(item.subject_id)
+    && isString(item.predicate) && isNumber(item.learned_at) && isNumber(item.effective_at))
+}
+
+function isDecisionHistory(value: unknown): value is PersonDetail['decision_history'][number] {
+  return isRecordMatching(value, (item) => isArrayOf(item.reasons, isString))
+}
+
+function isActivityHistory(value: unknown): value is PersonDetail['activities'][number] {
+  return isRecordMatching(value, (item) => isString(item.kind) && isNumber(item.started_at))
+}
+
+function isEventHistory(value: unknown): value is PersonDetail['events'][number] {
+  return isRecordMatching(value, (item) => isString(item.kind) && isNumber(item.time) && isNumber(item.sequence))
+}
+
+function isRoomVisitHistory(value: unknown): value is PersonDetail['room_visits'][number] {
+  return isRecordMatching(value, (item) => isString(item.room) && isString(item.status) && isString(item.role)
+    && isString(item.response) && isNumber(item.requested_at))
+}
+
+function isPressureDeferrals(value: unknown): boolean {
+  return isRecord(value) && Object.values(value).every((deferral) => hasFields(deferral, (item) =>
+    isNumber(item.repeat_count) && (item.review_at === undefined || isNullableNumber(item.review_at))))
+}
+
 function isPersonDetail(value: unknown): value is PersonDetail {
   return hasFields<PersonDetail>(value, (item) => isId(item.id)
-    && ['meal_history', 'reception_service_history', 'known_understanding', 'known_evidence', 'decision_history', 'activities', 'events', 'room_visits']
-      .every((key) => isArrayOf(item[key], (entry): entry is Record<string, unknown> => isRecord(entry)))
-    && isRecord(item.pressure_deferrals))
+    && isArrayOf(item.meal_history, isMealHistory)
+    && isArrayOf(item.reception_service_history, isReceptionHistory)
+    && isArrayOf(item.known_understanding, isUnderstanding)
+    && isArrayOf(item.known_evidence, isEvidence)
+    && isPressureDeferrals(item.pressure_deferrals)
+    && isArrayOf(item.decision_history, isDecisionHistory)
+    && isArrayOf(item.activities, isActivityHistory)
+    && isArrayOf(item.events, isEventHistory)
+    && isArrayOf(item.room_visits, isRoomVisitHistory)
+    && isOptional(item.history_has_older, (history) => isRecord(history) && Object.values(history).every((flag) => typeof flag === 'boolean'))
+    && isOptional(item.meal_seat_wait, (wait) => hasFields(wait, (record) => isString(record.status)
+      && isNumber(record.people_ahead) && isNumber(record.deadline_at) && isNumber(record.remaining_seconds)
+      && isStringOrUndefined(record.service_window))))
 }
 
 function parseAs<T>(value: unknown, isValue: (item: unknown) => item is T, path: string): T {
