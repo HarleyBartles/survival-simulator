@@ -33,4 +33,4 @@ Relay requests, consent and private responses remain typed run state, not generi
 - Stable logical slots, reservations, separate consent and transfer records, and exact deadline/observation-cap replay are required for reconstruction and idempotence.
 - The 900-second response window and six-room/12-staff case are experiment inputs, not calibrated preferences or a permanent hotel policy.
 - Physical bed identity, automatic or alarm-driven wake, shift-triggered transfer, and owner-authorized diagnostic APIs remain outside this decision.
-- Implementation and remaining Stage 2 work are tracked in the [Stage 2 roadmap](../../.agents/roadmaps/version-two/roadmap.md) and [time-sharing JIT](../../.agents/plans/version-two/02j-staff-room-time-sharing-between-shifts.md).
+- Implementation and remaining Stage 2 work are tracked in the [Stage 2 roadmap](../../.agents/roadmaps/version-two/roadmap.md) and [ADR-0047 delivery, PR #178](https://github.com/HarleyBartles/survival-simulator/pull/178).

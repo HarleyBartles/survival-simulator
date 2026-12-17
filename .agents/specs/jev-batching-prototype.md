@@ -1,5 +1,7 @@
 # Jev context-ranking and batching prototype
 
+**Status:** Historical V1 experiment design, not an active V2 implementation direction. Its completed evaluation found excessive grouped-Choice divergence and did not establish privacy or production-efficiency benefits; live grouped decisions remain disabled. See the [durable evaluation record](../research/version-two/jev-context-ranking-and-batching-evaluation.md) and [V1-to-V2 disposition](../research/version-two/first-version-audit.md). Reopening this question requires a fresh source-specific JIT and new evidence.
+
 ## Purpose and scope
 
 This next iteration has two tracks: implement Jev context ranking for new live decision boundaries, and evaluate grouped decisions offline. Test whether rating a broad set of a person's available context and forwarding the highest-ranked items to the action decision improves relevance, and whether batching independent rating and decision questions reduces boundary resolution time or cost while retaining useful individual behavior and personal knowledge. Use recorded decision packets and the current worker as the baseline for the offline batching comparison.

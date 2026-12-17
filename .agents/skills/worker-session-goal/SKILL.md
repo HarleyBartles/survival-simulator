@@ -51,7 +51,7 @@ The stash stack is shared by linked worktrees in the same repository. Stash only
 
 Restore only after the owner confirms the exact object and asks for recovery. Inspect the object read-only, create a new clean owner-owned worktree at its recorded base, then `git stash apply <full-object-id>` there. Keep the original entry until the owner confirms recovery. Do not use `pop` or `stash branch` on shared entries, or `drop`, `clear`, prune, apply, rewrite, reset, clean or switch another owner's stash/checkout. On unclear provenance, conflicts or unexpected files, stop and hand off exact state; do not resolve or clean another owner's work.
 
-Use the repository's [stash ownership and recovery JIT](../../plans/worktree-stash-ownership-and-recovery.md) for the full procedure and boundaries.
+The procedure above is the current stash ownership and recovery guidance. For manager queue assignment and integration order, see the [manager loop skill](../manager-loop/SKILL.md).
 
 ## Close the handoff
 
