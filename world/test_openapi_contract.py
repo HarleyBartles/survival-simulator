@@ -1,0 +1,248 @@
+"""Behavior and route drift checks for the maintained OpenAPI contract."""
+
+import json
+import re
+
+from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
+from django.urls import URLPattern, resolve, reverse
+from tools.openapi_contract import load_openapi_document, validate_response
+from world.decision import DecisionError
+from world.models import Run
+from world.scenario import create_storm_hotel_run
+
+
+class OpenApiRouteInventoryTests(SimpleTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.document = load_openapi_document()
+
+    @staticmethod
+    def _sample_path(route):
+        route = re.sub(r"<int:([a-zA-Z_][a-zA-Z_0-9]*)>", "1", route)
+        route = re.sub(r"<str:person_code>", "person-contract-test", route)
+        route = re.sub(r"<str:stream>", "decisions", route)
+        return f"/{route}"
+
+    def test_urlconf_paths_and_allowed_methods_match_the_openapi_operations(self):
+        from config.urls import urlpatterns
+
+        api_patterns = [pattern for pattern in urlpatterns
+                        if isinstance(pattern, URLPattern)
+                        and pattern.pattern._route.startswith("api/")]
+        actual_operations = set()
+        factory = RequestFactory()
+        with override_settings(DEBUG=True):
+            for pattern in api_patterns:
+                path = self._sample_path(pattern.pattern._route)
+                match = resolve(path)
+                self.assertEqual(match.url_name, pattern.name)
+                self.assertEqual(reverse(pattern.name, kwargs=match.kwargs), path)
+                response = match.func(
+                    factory.generic("PATCH", path, REMOTE_ADDR="127.0.0.1"),
+                    *match.args,
+                    **match.kwargs,
+                )
+                self.assertEqual(response.status_code, 405, f"{path} did not reject PATCH")
+                self.assertTrue(response["Content-Type"].startswith("text/html"))
+                error_response = self.document["components"]["responses"]["MethodNotAllowed"]
+                self.assertTrue(response["Allow"])
+                validate_response(
+                    response["Allow"], error_response["headers"]["Allow"]["schema"], self.document
+                )
+                validate_response(
+                    response.content.decode(response.charset),
+                    error_response["content"]["text/html"]["schema"],
+                    self.document,
+                )
+                allowed = {method.strip().lower() for method in response["Allow"].split(",")}
+                normalized_path = re.sub(
+                    r"<(?:(?:int|str):)?([a-zA-Z_][a-zA-Z_0-9]*)>", r"{\1}", pattern.pattern._route,
+                )
+                actual_operations.update((f"/{normalized_path}", method) for method in allowed)
+
+        declared_operations = {
+            (path, method.lower())
+            for path, path_item in self.document["paths"].items()
+            for method in path_item
+            if method.lower() in {"get", "post", "put", "patch", "delete", "options", "head"}
+        }
+        self.assertEqual(actual_operations, declared_operations,
+                         f"URL/OpenAPI operation drift: actual={actual_operations ^ declared_operations}")
+
+
+class OpenApiResponseContractTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.document = load_openapi_document()
+
+    def assert_json_contract(self, response, path, method, status):
+        self.assertEqual(response.status_code, status)
+        body = json.loads(response.content)
+        response = self.document["paths"][path][method]["responses"][str(status)]
+        response = self.document["components"]["responses"][response["$ref"].rsplit("/", 1)[1]] \
+            if "$ref" in response else response
+        schema = response["content"]["application/json"]["schema"]
+        validate_response(body, schema, self.document)
+        return body
+
+    def test_health_and_scenario_configuration_success_bodies_match_the_schema(self):
+        with override_settings(DEBUG=False):
+            response = self.client.get(reverse("health"))
+            self.assert_json_contract(response, "/api/health/", "get", 200)
+
+        codex = self.client.get(reverse("codex"))
+        self.assert_json_contract(codex, "/api/codex/", "get", 200)
+
+        response = self.client.get(reverse("scenario-configuration"))
+        self.assert_json_contract(response, "/api/scenario-configuration/", "get", 200)
+
+    def test_invalid_roster_request_matches_the_json_error_contract(self):
+        response = self.client.post(reverse("staff-roster-validate"), data="{}",
+                                    content_type="application/json")
+        body = self.assert_json_contract(response, "/api/staff-roster/validate/", "post", 400)
+        self.assertEqual(body["error"], "invalid_request")
+        self.assertIsInstance(body["message"], str)
+
+    def test_invalid_run_creation_and_missing_run_errors_match_the_schema(self):
+        invalid = self.client.post(reverse("run-list"), data=json.dumps({"provider": "invalid"}),
+                                   content_type="application/json")
+        body = self.assert_json_contract(invalid, "/api/runs/", "post", 400)
+        self.assertEqual(body["error"], "invalid_provider")
+        self.assertIsInstance(body["message"], str)
+
+        missing = self.client.get(reverse("run-detail", args=[999999]))
+        body = self.assert_json_contract(missing, "/api/runs/{run_id}/", "get", 404)
+        self.assertEqual(body, {"error": "not_found"})
+
+    def test_created_run_list_detail_event_and_person_responses_match_the_schema(self):
+        response = self.client.post(
+            reverse("run-list"),
+            data=json.dumps({"provider": "scripted", "scenario": "storm_hotel",
+                             "person_count": 12, "seed": 81103}),
+            content_type="application/json",
+        )
+        created = self.assert_json_contract(response, "/api/runs/", "post", 201)
+        run_id = created["id"]
+        run = Run.objects.get(pk=run_id)
+
+        listed = self.client.get(reverse("run-list"))
+        listed_body = self.assert_json_contract(listed, "/api/runs/", "get", 200)
+        self.assertTrue(any(item["id"] == run_id for item in listed_body["runs"]))
+
+        detail = self.client.get(reverse("run-detail", args=[run_id]))
+        self.assert_json_contract(detail, "/api/runs/{run_id}/", "get", 200)
+
+        event_page = self.client.get(reverse("run-event-history", args=[run_id]))
+        self.assert_json_contract(event_page, "/api/runs/{run_id}/events/", "get", 200)
+
+        person_code = run.people.order_by("id").first().code
+        person = self.client.get(reverse("person-detail", args=[run_id, person_code]) + "?history=bounded")
+        self.assert_json_contract(person, "/api/runs/{run_id}/people/{person_code}/", "get", 200)
+
+    def test_history_query_error_and_as_of_result_match_the_schema(self):
+        run = create_storm_hotel_run(person_count=12, seed=81104, provider="scripted")
+        invalid_history = self.client.get(
+            reverse("person-history", args=[run.pk, "guest-001", "activities"])
+            + "?before_id=2",
+        )
+        body = self.assert_json_contract(
+            invalid_history,
+            "/api/runs/{run_id}/people/{person_code}/history/{stream}/",
+            "get",
+            400,
+        )
+        self.assertEqual(body["error"], "invalid_request")
+
+        at_time = run.history_coverage_through
+        state = self.client.get(
+            reverse("person-state-at", args=[run.pk, "guest-001"]) + f"?at={at_time}",
+        )
+        state_body = self.assert_json_contract(
+            state,
+            "/api/runs/{run_id}/people/{person_code}/state-at/",
+            "get",
+            200,
+        )
+        self.assertEqual(state_body["person"], "guest-001")
+
+    def test_waiting_provider_202_and_domain_conflict_use_documented_error_contracts(self):
+        run = create_storm_hotel_run(person_count=12, seed=81105, provider="scripted")
+        with self.mock_resolve_waiting():
+            response = self.client.post(reverse("run-resolve", args=[run.pk]), data="{}",
+                                        content_type="application/json")
+        body = self.assert_json_contract(response, "/api/runs/{run_id}/resolve/", "post", 202)
+        self.assertTrue(body["waiting_for_provider"])
+
+        with self.mock_create_conflict():
+            conflict = self.client.post(
+                reverse("run-list"),
+                data=json.dumps({"provider": "scripted", "scenario": "storm_hotel",
+                                 "person_count": 12, "seed": 81106}),
+                content_type="application/json",
+            )
+        conflict_body = self.assert_json_contract(conflict, "/api/runs/", "post", 409)
+        self.assertEqual(conflict_body["error"], "test_conflict")
+
+    @staticmethod
+    def mock_resolve_waiting():
+        from unittest.mock import patch
+        return patch("world.views.resolve_decisions", return_value={
+            "waiting_for_provider": True, "applied": 0, "pending": 1, "failed": 0,
+        })
+
+    @staticmethod
+    def mock_create_conflict():
+        from unittest.mock import patch
+        return patch("world.views.create_run", side_effect=DecisionError("test_conflict", "conflict"))
+
+
+class OpenApiOperationalResponseTests(SimpleTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.document = load_openapi_document()
+
+    def test_manager_dashboard_loopback_response_and_denial_match_contract(self):
+        snapshot = {
+            "roadmap": {"available": True, "stages": []},
+            "work_slices": {"available": True},
+            "sessions": {"available": True, "items": []},
+            "manager_queue": {"available": True, "items": [], "completed": []},
+            "design_questions": {"available": True, "items": []},
+            "sources": {},
+        }
+        from unittest.mock import patch
+        from django.test import RequestFactory
+        from world.dashboard_views import manager_dashboard
+
+        factory = RequestFactory()
+        with override_settings(DEBUG=True), self._dashboard_snapshot(snapshot):
+            ok = manager_dashboard(factory.get("/api/manager-dashboard/", REMOTE_ADDR="127.0.0.1"))
+        self.assertEqual(ok["Cache-Control"], "no-store")
+        schema = self.document["paths"]["/api/manager-dashboard/"]["get"]["responses"]["200"][
+            "content"]["application/json"]["schema"]
+        validate_response(json.loads(ok.content), schema, self.document)
+
+        with override_settings(DEBUG=True), patch(
+                "world.dashboard_views.build_dashboard_snapshot") as builder:
+            denied = manager_dashboard(factory.get("/api/manager-dashboard/", REMOTE_ADDR="192.0.2.7"))
+        builder.assert_not_called()
+        body = json.loads(denied.content)
+        error_schema = self.document["paths"]["/api/manager-dashboard/"]["get"]["responses"]["404"][
+            "content"]["application/json"]["schema"]
+        validate_response(body, error_schema, self.document)
+        self.assertEqual(body, {"error": "not_found"})
+
+        with override_settings(DEBUG=False), patch(
+                "world.dashboard_views.build_dashboard_snapshot") as builder:
+            denied_by_debug = manager_dashboard(
+                factory.get("/api/manager-dashboard/", REMOTE_ADDR="127.0.0.1"))
+        builder.assert_not_called()
+        self.assertEqual(denied_by_debug.status_code, 404)
+
+    @staticmethod
+    def _dashboard_snapshot(snapshot):
+        from unittest.mock import patch
+        return patch("world.dashboard_views.build_dashboard_snapshot", return_value=snapshot)
