@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { getPersonDetail, getRun, getScenarioConfiguration, listDecisionProviders, listRuns, requestJson } from './simulationApi'
+import { getPersonDetail, getPersonHistoryPage, getRun, getScenarioConfiguration, listDecisionProviders, listRuns, requestJson } from './simulationApi'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -90,6 +90,15 @@ test('run parsing rejects malformed optional pending-decision fields', async () 
   })))
 
   await expect(getRun(1)).rejects.toThrow('invalid response')
+})
+
+test('person history pagination validates records according to its stream', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    records: [{ id: 1, reasons: 'not an array' }], has_older: false,
+  })))
+
+  await expect(getPersonHistoryPage(1, 4, 'decisions', new URLSearchParams()))
+    .rejects.toThrow('invalid response')
 })
 
 test('successful responses with invalid JSON fail at the API boundary', async () => {

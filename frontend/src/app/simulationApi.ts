@@ -326,7 +326,11 @@ export function getPersonDetail(runId: number, personId: number | string): Promi
 
 export function getPersonHistoryPage(runId: number, personId: number | string, stream: PersonHistoryStream, query: URLSearchParams): Promise<HistoryPage> {
   return requestJson(`/api/runs/${runId}/people/${personId}/history/${stream}/?${query}`,
-    (value): value is HistoryPage => hasFields(value, (item) => isArrayOf(item.records, (record): record is Record<string, unknown> => isRecord(record)) && typeof item.has_older === 'boolean'))
+    (value): value is HistoryPage => hasFields(value, (item) => {
+      const isValidStreamRecord = (record: unknown) => stream === 'decisions' ? isDecisionHistory(record)
+        : stream === 'activities' ? isActivityHistory(record) : isEventHistory(record)
+      return Array.isArray(item.records) && item.records.every(isValidStreamRecord) && typeof item.has_older === 'boolean'
+    }))
 }
 
 export function getEventHistoryPage(runId: number, beforeSequence: number): Promise<{ events: PlaybackEvent[]; has_older: boolean }> {
