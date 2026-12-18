@@ -21,15 +21,21 @@ from django.db.models import F, Sum, TextField
 from django.db.models.functions import Cast, Length
 from django.test import Client
 
+from world.capacity_study import CAPACITY_STUDY_SCENARIO, validate_capacity_study_roster
 from world.decision import DecisionError, JevProvider
 from world.codex import (DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
                          STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS)
 from world.models import Boundary, DecisionRequest, Run, WorldEvent
+from world.restaurant_tables import restaurant_table_definitions
+from world.roster_validation import StaffRosterValidationRequest
+from world.run_schedule import resolve_run_schedule
 from world.scenario import (MAX_SUPPORTED_PERSON_COUNT, MINIMUM_PERSON_COUNT,
                             SCENARIO_NAMES, STORM_HOTEL_SCENARIO,
                             staff_roster_for_scenario, validate_scenario_population)
 from world.scenario_contract import (MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
-                                     MEAL_SLOT_CAPACITY_VALUES)
+                                     MEAL_SLOT_CAPACITY_VALUES,
+                                     GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS,
+                                     RECEPTION_SERVICE_CAPACITY_VALUES)
 
 
 SCRIPTED_WALL_CAP_SECONDS = 28_800
@@ -271,16 +277,20 @@ class Command(BaseCommand):
     help = "Profile one bounded disposable scripted or Jev simulation run."
 
     def add_arguments(self, parser):
-        parser.add_argument("--person-count", type=int, required=True)
+        parser.add_argument("--person-count", type=int)
         parser.add_argument("--scenario")
+        parser.add_argument(
+            "--capacity-study-config", type=Path,
+            help="JSON file with the explicit capacity-study guest, typed roster, schedule and Sandbox settings.",
+        )
         parser.add_argument("--validate-only", action="store_true")
         parser.add_argument("--provider", choices=("scripted", "jev"))
         parser.add_argument("--seed", type=int)
         parser.add_argument("--meal-slot-capacity", type=int, choices=MEAL_SLOT_CAPACITY_VALUES,
-                            default=DEFAULT_MEAL_SLOT_CAPACITY)
+                            default=None)
         parser.add_argument("--meal-preparation-seconds", type=int,
                             choices=MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
-                            default=DEFAULT_MEAL_PREPARATION_SECONDS)
+                            default=None)
         parser.add_argument("--max-simulation-seconds", type=int)
         parser.add_argument("--wall-seconds", type=int)
         parser.add_argument("--output-dir", type=Path)
@@ -289,16 +299,41 @@ class Command(BaseCommand):
                             help="Count and time SQL per API call; adds wrapper overhead.")
 
     def handle(self, *args, **options):
-        person_count = options["person_count"]
+        person_count = options.get("person_count")
         requested_scenario = options.get("scenario")
         if options["validate_only"] and not requested_scenario:
             raise CommandError("--validate-only requires an explicit --scenario")
         scenario = (STORM_HOTEL_SCENARIO if requested_scenario is None
                     else requested_scenario)
         client = Client(HTTP_HOST="127.0.0.1")
-        selection, scenario_config_metrics = self._resolve_scenario_selection(
-            client, scenario, person_count, trace_sql=options["trace_sql"],
-        )
+        capacity_config_path = options.get("capacity_study_config")
+        if scenario == CAPACITY_STUDY_SCENARIO:
+            if person_count is not None:
+                raise CommandError("--person-count is not accepted for capacity_study")
+            if capacity_config_path is None:
+                raise CommandError("capacity_study requires --capacity-study-config")
+            if (options["meal_slot_capacity"] is not None
+                    or options["meal_preparation_seconds"] is not None):
+                raise CommandError(
+                    "capacity-study Sandbox settings must come from --capacity-study-config"
+                )
+            capacity_config = self._read_capacity_study_config(capacity_config_path)
+            selection, scenario_config_metrics = self._resolve_capacity_study_selection(
+                client, capacity_config, trace_sql=options["trace_sql"],
+            )
+            person_count = selection["person_count"]
+        else:
+            if capacity_config_path is not None:
+                raise CommandError("--capacity-study-config is supported only for capacity_study")
+            if person_count is None:
+                raise CommandError("ordinary profiler scenarios require --person-count")
+            if options["meal_slot_capacity"] is None:
+                options["meal_slot_capacity"] = DEFAULT_MEAL_SLOT_CAPACITY
+            if options["meal_preparation_seconds"] is None:
+                options["meal_preparation_seconds"] = DEFAULT_MEAL_PREPARATION_SECONDS
+            selection, scenario_config_metrics = self._resolve_scenario_selection(
+                client, scenario, person_count, trace_sql=options["trace_sql"],
+            )
         if options["validate_only"]:
             self.stdout.write(json.dumps(selection, sort_keys=True))
             return
@@ -356,23 +391,34 @@ class Command(BaseCommand):
         if any(output_dir.iterdir()):
             raise CommandError("output-dir must be empty so existing evidence cannot be overwritten")
 
+        create_data = ({"provider": provider, "seed": seed, **selection["create_data"]}
+                       if scenario == CAPACITY_STUDY_SCENARIO else {
+                           "provider": provider, "person_count": person_count, "seed": seed,
+                           "scenario": scenario,
+                           "meal_slot_capacity": options["meal_slot_capacity"],
+                           "meal_preparation_seconds": options["meal_preparation_seconds"],
+                       })
         create, create_metrics = self._request(
             client, "post", "/api/runs/",
-            data={"provider": provider, "person_count": person_count, "seed": seed,
-                  "scenario": scenario,
-                  "meal_slot_capacity": options["meal_slot_capacity"],
-                  "meal_preparation_seconds": options["meal_preparation_seconds"]},
+            data=create_data,
             trace_sql=options["trace_sql"],
         )
         if create.status_code != 201:
             raise CommandError(f"run creation failed with HTTP {create.status_code}")
         created_payload = create.json()
+        if not isinstance(created_payload, dict):
+            raise CommandError("run creation response is invalid")
         run_id = created_payload.get("id")
         if run_id is None:
             raise CommandError("run creation response omitted the run ID")
-        self._verify_scenario_observation(
-            run_id, created_payload, selection, "run creation response",
-        )
+        if scenario == CAPACITY_STUDY_SCENARIO:
+            self._verify_capacity_study_observation(
+                run_id, created_payload, selection, seed, provider, "run creation response",
+            )
+        else:
+            self._verify_scenario_observation(
+                run_id, created_payload, selection, "run creation response",
+            )
         start_simulation_time = created_payload.get("simulation_time")
         if type(start_simulation_time) is not int:
             raise CommandError(
@@ -393,15 +439,25 @@ class Command(BaseCommand):
                 "no profiling was attempted"
             )
         detail = initial_detail.json()
-        persisted_observation = self._verify_scenario_observation(
-            run_id, detail, selection, "initial persisted run detail",
-        )
+        if scenario == CAPACITY_STUDY_SCENARIO:
+            detail_observation = self._verify_capacity_study_observation(
+                run_id, detail, selection, seed, provider, "initial persisted run detail",
+            )
+        else:
+            detail_observation = self._verify_scenario_observation(
+                run_id, detail, selection, "initial persisted run detail",
+            )
         if detail.get("simulation_time") != start_simulation_time:
             raise CommandError(
                 f"run {run_id} was created but its initial time changed before verification; "
                 "no profiling was attempted"
             )
         run = Run.objects.get(pk=run_id)
+        persisted_observation = detail_observation
+        if scenario == CAPACITY_STUDY_SCENARIO:
+            persisted_observation = self._verify_capacity_study_run(
+                run_id, run, selection, seed, provider,
+            )
         last_event_sequence = 0
         rows = []
         request_calls = [scenario_config_metrics, create_metrics, detail_metrics]
@@ -669,6 +725,160 @@ class Command(BaseCommand):
             f"{len(rows)} recorded pulses; output {output_dir}"
         ))
 
+    @staticmethod
+    def _read_capacity_study_config(path):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError) as error:
+            raise CommandError(f"capacity-study config could not be read: {error}") from error
+        if not isinstance(payload, dict):
+            raise CommandError("capacity-study config must be a JSON object")
+        return payload
+
+    def _resolve_capacity_study_selection(self, client, config, *, trace_sql=False):
+        response, metrics = self._request(
+            client, "get", "/api/scenario-configuration/", trace_sql=trace_sql,
+        )
+        if response.status_code != 200:
+            raise CommandError(
+                f"scenario configuration could not be read through the API (HTTP {response.status_code})"
+            )
+        try:
+            catalog = response.json()
+        except (TypeError, ValueError):
+            raise CommandError("scenario configuration response is invalid") from None
+        profiler_scenarios = (catalog.get("profiler_scenarios")
+                              if isinstance(catalog, dict) else None)
+        if (not isinstance(profiler_scenarios, list)
+                or any(not isinstance(item, dict) for item in profiler_scenarios)):
+            raise CommandError("scenario configuration response omits a valid profiler scenario catalog")
+        advertised = next((item for item in profiler_scenarios
+                           if item.get("code") == CAPACITY_STUDY_SCENARIO), None)
+        if advertised is None:
+            raise CommandError("capacity_study is not supported by this profiler revision")
+
+        fields = {
+            "guest_count", "staff_roster", "schedule", "meal_slot_capacity",
+            "meal_preparation_seconds", "guest_room_cleaning_seconds",
+            "reception_service_capacity", "staff_room_offer_response_seconds",
+            "staff_room_count", "staff_room_time_sharing_enabled",
+            "restaurant_table_capacities",
+        }
+        missing = fields - config.keys()
+        extra = config.keys() - fields
+        if missing or extra:
+            details = []
+            if missing:
+                details.append("missing " + ", ".join(sorted(missing)))
+            if extra:
+                details.append("unknown " + ", ".join(sorted(extra)))
+            raise CommandError("capacity-study config has " + "; ".join(details))
+
+        guest_count = config["guest_count"]
+        guest_values = advertised.get("guest_count_values")
+        population_limit = advertised.get("technical_population_limit")
+        if (type(guest_count) is not int or not isinstance(guest_values, list)
+                or guest_count not in guest_values):
+            raise CommandError("guest_count must be one of the advertised capacity-study values")
+        if type(population_limit) is not int or population_limit < guest_count:
+            raise CommandError("capacity-study catalog has an invalid population limit")
+
+        try:
+            parsed = StaffRosterValidationRequest.model_validate({
+                "staff_roster": config["staff_roster"],
+                "schedule": config["schedule"],
+                "staff_room_count": config["staff_room_count"],
+            })
+            resolved_schedule = resolve_run_schedule(parsed.schedule)
+            validate_capacity_study_roster(
+                parsed.staff_roster, guest_count=guest_count, schedule=resolved_schedule,
+                population_limit=population_limit,
+            )
+            table_definitions = restaurant_table_definitions(config["restaurant_table_capacities"])
+        except (TypeError, ValueError) as error:
+            raise CommandError(f"capacity-study config is invalid: {error}") from error
+
+        if not isinstance(config["schedule"], dict):
+            raise CommandError("capacity-study schedule must be a JSON object")
+        if type(config["staff_room_count"]) is not int or config["staff_room_count"] != 0:
+            raise CommandError("capacity-study supports staff_room_count=0 only")
+        if type(config["staff_room_time_sharing_enabled"]) is not bool:
+            raise CommandError("staff_room_time_sharing_enabled must be a boolean")
+        if config["staff_room_time_sharing_enabled"]:
+            raise CommandError("staff room time-sharing is not supported for capacity_study")
+
+        catalog_value_fields = {
+            "meal_slot_capacity": "meal_slot_capacity_values",
+            "meal_preparation_seconds": "meal_preparation_duration_seconds",
+            "guest_room_cleaning_seconds": "guest_room_cleaning_duration_seconds",
+            "reception_service_capacity": "reception_service_capacity_values",
+        }
+        for field, catalog_field in catalog_value_fields.items():
+            value = config[field]
+            allowed = catalog.get(catalog_field)
+            if (type(value) is not int or not isinstance(allowed, list)
+                    or value not in allowed):
+                raise CommandError(f"{field} must be one of the advertised values")
+        offer_seconds = config["staff_room_offer_response_seconds"]
+        if type(offer_seconds) is not int or offer_seconds <= 0:
+            raise CommandError("staff_room_offer_response_seconds must be a positive integer")
+        capacities = config["restaurant_table_capacities"]
+        if (not isinstance(capacities, list)
+                or len(capacities) != len(table_definitions)
+                or any(type(value) is not int for value in capacities)):
+            raise CommandError("restaurant_table_capacities must be a list of integer seat capacities")
+
+        staff_roster = [member.model_dump(mode="json") for member in parsed.staff_roster]
+        staff_roster.sort(key=lambda member: member["code"])
+        expected_schedule_counts = Counter(
+            (member["job_code"], member["schedule_code"]) for member in staff_roster
+        )
+        expected_schedule_summary = [
+            {"job_code": job_code, "schedule_code": schedule_code, "count": count}
+            for (job_code, schedule_code), count in sorted(expected_schedule_counts.items())
+        ]
+        resolved_schedule_data = resolved_schedule.model_dump(mode="json")
+        sandbox_settings = {
+            field: config[field] for field in (
+                "meal_slot_capacity", "meal_preparation_seconds",
+                "guest_room_cleaning_seconds", "reception_service_capacity",
+                "staff_room_offer_response_seconds", "staff_room_count",
+                "staff_room_time_sharing_enabled",
+            )
+        }
+        sandbox_settings["restaurant_table_capacities"] = list(capacities)
+        create_data = {
+            "scenario": CAPACITY_STUDY_SCENARIO,
+            "guest_count": guest_count,
+            "staff_roster": staff_roster,
+            "schedule": config["schedule"],
+            **sandbox_settings,
+        }
+        staff_count = len(staff_roster)
+        return ({
+            "scenario": CAPACITY_STUDY_SCENARIO,
+            "person_count": guest_count + staff_count,
+            "guest_count": guest_count,
+            "staff_count": staff_count,
+            "advertised": {
+                "code": advertised["code"],
+                "label": advertised.get("label"),
+                "guest_count_values": guest_values,
+                "technical_population_limit": population_limit,
+            },
+            "capacity_study": {
+                "guest_count": guest_count,
+                "staff_roster": staff_roster,
+                "staff_schedule_counts": expected_schedule_summary,
+                "resolved_schedule": resolved_schedule_data,
+                "sandbox_settings": sandbox_settings,
+            },
+            "expected_staff_schedule_counts": expected_schedule_summary,
+            "resolved_schedule": resolved_schedule_data,
+            "sandbox_settings": sandbox_settings,
+            "create_data": create_data,
+        }, metrics)
+
     def _resolve_scenario_selection(self, client, scenario, person_count, *, trace_sql=False):
         response, metrics = self._request(
             client, "get", "/api/scenario-configuration/", trace_sql=trace_sql,
@@ -774,6 +984,190 @@ class Command(BaseCommand):
         deputy_start, deputy_end = schedules_by_job["deputy_manager"]
         return (f"Manager {clock_time(manager_start)}-{clock_time(manager_end)}; "
                 f"deputy {clock_time(deputy_start)}-{clock_time(deputy_end)}")
+
+    @staticmethod
+    def _capacity_study_mismatch(run_id, source, field):
+        raise CommandError(
+            f"run {run_id} was created but {source} has a mismatched {field}; "
+            "no profiling was attempted"
+        )
+
+    @classmethod
+    def _verify_capacity_study_observation(cls, run_id, payload, selection, seed, provider, source):
+        if not isinstance(payload, dict):
+            cls._capacity_study_mismatch(run_id, source, "payload")
+        expected = selection["capacity_study"]
+        summary = payload.get("selected_guest_count")
+        if (payload.get("id") != run_id
+                or payload.get("scenario") != CAPACITY_STUDY_SCENARIO
+                or summary != expected["guest_count"]
+                or payload.get("guest_count") != expected["guest_count"]
+                or payload.get("staff_count") != selection["staff_count"]
+                or payload.get("total_count") != selection["person_count"]):
+            cls._capacity_study_mismatch(run_id, source, "scenario or population")
+        if payload.get("seed") != seed or payload.get("provider") != provider:
+            cls._capacity_study_mismatch(run_id, source, "seed or provider")
+        if payload.get("schedule") != expected["resolved_schedule"]:
+            cls._capacity_study_mismatch(run_id, source, "resolved schedule")
+
+        sandbox = expected["sandbox_settings"]
+        for field in (
+                "meal_slot_capacity", "meal_preparation_seconds", "guest_room_cleaning_seconds",
+                "staff_room_offer_response_seconds", "staff_room_count",
+                "staff_room_time_sharing_enabled"):
+            if payload.get(field) != sandbox[field]:
+                cls._capacity_study_mismatch(run_id, source, field)
+        reception = payload.get("reception_service")
+        if not isinstance(reception, dict) or reception.get("capacity") != sandbox["reception_service_capacity"]:
+            cls._capacity_study_mismatch(run_id, source, "reception_service_capacity")
+        tables = payload.get("restaurant_tables")
+        if not isinstance(tables, list) or any(not isinstance(item, dict) for item in tables):
+            cls._capacity_study_mismatch(run_id, source, "restaurant_table_capacities")
+        actual_table_capacities = [item.get("seat_capacity") for item in tables]
+        if (any(type(value) is not int for value in actual_table_capacities)
+                or sorted(actual_table_capacities) != sorted(sandbox["restaurant_table_capacities"])):
+            cls._capacity_study_mismatch(run_id, source, "restaurant_table_capacities")
+
+        people = payload.get("people")
+        if (not isinstance(people, list) or len(people) != selection["person_count"]
+                or any(not isinstance(person, dict) for person in people)):
+            cls._capacity_study_mismatch(run_id, source, "people")
+        expected_roster = {member["code"]: member for member in expected["staff_roster"]}
+        actual_staff = {}
+        actual_guests = set()
+        for person in people:
+            code = person.get("id")
+            if not isinstance(code, str) or code in actual_staff or code in actual_guests:
+                cls._capacity_study_mismatch(run_id, source, "person codes")
+            if person.get("role") == "guest":
+                actual_guests.add(code)
+                continue
+            if person.get("role") != "staff":
+                cls._capacity_study_mismatch(run_id, source, "person roles")
+            profile = person.get("staff_profile")
+            if not isinstance(profile, dict):
+                cls._capacity_study_mismatch(run_id, source, "staff profile")
+            reports_to = profile.get("reports_to")
+            supervisor_code = reports_to.get("id") if isinstance(reports_to, dict) else None
+            supervisor_job = reports_to.get("job_code") if isinstance(reports_to, dict) else None
+            actual_staff[code] = {
+                "job_code": profile.get("job_code"),
+                "supervisor_code": supervisor_code,
+                "supervisor_job_code": supervisor_job,
+            }
+        expected_staff = {
+            code: {
+                "job_code": member["job_code"],
+                "supervisor_code": member["supervisor_code"],
+                "supervisor_job_code": (expected_roster[member["supervisor_code"]]["job_code"]
+                                         if member["supervisor_code"] is not None else None),
+            }
+            for code, member in expected_roster.items()
+        }
+        expected_guests = {f"guest-{number:03d}"
+                           for number in range(1, expected["guest_count"] + 1)}
+        if actual_staff != expected_staff or actual_guests != expected_guests:
+            cls._capacity_study_mismatch(run_id, source, "typed roster")
+
+        actual_counts = payload.get("staff_counts_by_job_schedule")
+        if not isinstance(actual_counts, list) or any(not isinstance(item, dict) for item in actual_counts):
+            cls._capacity_study_mismatch(run_id, source, "staff schedule counts")
+        normalized_counts = sorted(
+            (item.get("job_code"), item.get("schedule_code"), item.get("count"))
+            for item in actual_counts
+        )
+        expected_counts = sorted(
+            (item["job_code"], item["schedule_code"], item["count"])
+            for item in expected["staff_schedule_counts"]
+        )
+        if normalized_counts != expected_counts:
+            cls._capacity_study_mismatch(run_id, source, "staff schedule counts")
+        reporting_counts = Counter(
+            (item["job_code"], item["supervisor_job_code"])
+            for item in actual_staff.values()
+        )
+        return {
+            "scenario": CAPACITY_STUDY_SCENARIO,
+            "person_count": selection["person_count"],
+            "guest_count": expected["guest_count"],
+            "staff_count": selection["staff_count"],
+            "staff_schedule_counts": expected["staff_schedule_counts"],
+            "staff_reporting_counts": [
+                {"job_code": job_code, "supervisor_job_code": supervisor_job_code,
+                 "count": count}
+                for (job_code, supervisor_job_code), count in sorted(reporting_counts.items())
+            ],
+            "resolved_schedule": expected["resolved_schedule"],
+            "sandbox_settings": sandbox,
+            "verification_status": "verified",
+        }
+
+    @classmethod
+    def _verify_capacity_study_run(cls, run_id, run, selection, seed, provider):
+        expected = selection["capacity_study"]
+        sandbox = expected["sandbox_settings"]
+        run_fields = {
+            "scenario": CAPACITY_STUDY_SCENARIO,
+            "guest_count": expected["guest_count"],
+            "seed": seed,
+            "provider": provider,
+            "schedule": expected["resolved_schedule"],
+            "meal_slot_capacity": sandbox["meal_slot_capacity"],
+            "meal_preparation_seconds": sandbox["meal_preparation_seconds"],
+            "guest_room_cleaning_seconds": sandbox["guest_room_cleaning_seconds"],
+            "reception_service_capacity": sandbox["reception_service_capacity"],
+            "staff_room_offer_response_seconds": sandbox["staff_room_offer_response_seconds"],
+            "staff_room_count": sandbox["staff_room_count"],
+            "staff_room_time_sharing_enabled": sandbox["staff_room_time_sharing_enabled"],
+        }
+        for field, expected_value in run_fields.items():
+            if getattr(run, field, None) != expected_value:
+                cls._capacity_study_mismatch(run_id, "read-only persisted Run", field)
+        actual_table_capacities = list(run.restaurant_tables.order_by(
+            "seat_capacity", "code",
+        ).values_list("seat_capacity", flat=True))
+        if actual_table_capacities != sorted(sandbox["restaurant_table_capacities"]):
+            cls._capacity_study_mismatch(run_id, "read-only persisted Run", "restaurant_table_capacities")
+
+        actual_roster = []
+        reporting_counts = Counter()
+        guest_count = 0
+        total_count = 0
+        for person in run.people.select_related("supervisor").order_by("code"):
+            total_count += 1
+            if person.role == "guest":
+                guest_count += 1
+                continue
+            supervisor_code = person.supervisor.code if person.supervisor_id else None
+            supervisor_job_code = person.supervisor.job_code if person.supervisor_id else None
+            actual_roster.append({
+                "code": person.code,
+                "job_code": person.job_code,
+                "schedule_code": person.staff_schedule_code,
+                "supervisor_code": supervisor_code,
+            })
+            reporting_counts[(person.job_code, person.staff_schedule_code,
+                              supervisor_job_code)] += 1
+        if (total_count != selection["person_count"]
+                or guest_count != expected["guest_count"]
+                or actual_roster != expected["staff_roster"]):
+            cls._capacity_study_mismatch(run_id, "read-only persisted Run", "typed roster")
+        return {
+            "scenario": CAPACITY_STUDY_SCENARIO,
+            "person_count": total_count,
+            "guest_count": guest_count,
+            "staff_count": len(actual_roster),
+            "staff_schedule_counts": expected["staff_schedule_counts"],
+            "staff_reporting_counts": [
+                {"job_code": job_code, "schedule_code": schedule_code,
+                 "supervisor_job_code": supervisor_job_code, "count": count}
+                for (job_code, schedule_code, supervisor_job_code), count
+                in sorted(reporting_counts.items())
+            ],
+            "resolved_schedule": expected["resolved_schedule"],
+            "sandbox_settings": sandbox,
+            "verification_status": "verified",
+        }
 
     @staticmethod
     def _verify_scenario_observation(run_id, payload, selection, source):
