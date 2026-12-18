@@ -1,10 +1,13 @@
+import hashlib
 import io
 import json
+from contextlib import contextmanager
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 from unittest import mock
 
+from django.conf import settings
 from django.core.management.base import CommandError
 from django.test import SimpleTestCase
 
@@ -12,7 +15,8 @@ from world.capacity_study import CAPACITY_STUDY_SCENARIO, capacity_study_configu
 from world.codex import STAFF_SCHEDULE_DEFINITIONS
 from world.engine import EngineRuntime
 from world.management.commands.profile_longitudinal_run import (
-    Command, _engine_measurement, _semantic_output_json,
+    Command, _applied_migration_provenance_receipt, _engine_measurement,
+    _semantic_output_json, _source_provenance_receipt, _write_envelope_record,
 )
 from world.models import Run
 from world.run_schedule import resolve_run_schedule
@@ -23,6 +27,22 @@ from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
 
 
 class ProfileLongitudinalRunCommandTests(SimpleTestCase):
+    @contextmanager
+    def clean_capacity_provenance(self):
+        source = {"data": {"commit": "fixture", "tree": "fixture-tree",
+                           "worktree_clean": True, "profiler_sha256": "a" * 64},
+                 "sha256": "b" * 64}
+        migrations = {"data": {"database_alias": "default", "database_vendor": "mysql",
+                               "history_consistent": True, "applied_migrations": [],
+                               "pending_migrations": []}, "sha256": "c" * 64}
+        with mock.patch(
+                "world.management.commands.profile_longitudinal_run._source_provenance_receipt",
+                return_value=source), \
+                mock.patch(
+                    "world.management.commands.profile_longitudinal_run._applied_migration_provenance_receipt",
+                    return_value=migrations):
+            yield
+
     def test_engine_profiler_reaches_the_retained_runtime_advance(self):
         runtime = EngineRuntime({
             "simulation_time": 0, "people": [], "locations": [],
@@ -126,8 +146,6 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
 
     @classmethod
     def capacity_people(cls, config):
-        manager = next(member["code"] for member in config["staff_roster"]
-                       if member["job_code"] == "hotel_manager")
         supervisor_jobs = {member["code"]: member["job_code"] for member in config["staff_roster"]}
         staff = []
         for member in config["staff_roster"]:
@@ -303,6 +321,210 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
                          resolve_run_schedule({}).model_dump(mode="json"))
         mkdir.assert_not_called()
 
+    def test_dirty_source_receipt_blocks_capacity_run_before_post(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = self.capacity_study_config()
+            config_path = Path(directory) / "capacity.json"
+            config_path.write_text(json.dumps(config), encoding="utf-8")
+            output_dir = Path(directory) / "profile"
+            options = self.parse(
+                "--scenario", CAPACITY_STUDY_SCENARIO,
+                "--capacity-study-config", str(config_path),
+                "--provider", "scripted", "--seed", "7",
+                "--max-simulation-seconds", "300", "--wall-seconds", "60",
+                "--output-dir", str(output_dir),
+            )
+            calls = []
+
+            def request(_client, method, path, **_kwargs):
+                calls.append((method, path))
+                self.assertEqual((method, path), ("get", "/api/scenario-configuration/"))
+                return self.response(200, self.scenario_configuration()), self.metrics(path)
+
+            def git(*args, **kwargs):
+                command = args[0]
+                if command[:2] == ["git", "rev-parse"] and "--verify" not in command:
+                    return SimpleNamespace(stdout="commit\n")
+                if command[:2] == ["git", "status"] and "--untracked-files=all" not in command:
+                    return SimpleNamespace(stdout="")
+                if command[:3] == ["git", "rev-parse", "--verify"]:
+                    return SimpleNamespace(stdout=("tree-id\n" if command[-1].endswith("^{tree}")
+                                                   else "commit-id\n"))
+                if command[:2] == ["git", "status"]:
+                    return SimpleNamespace(stdout=" M world/models.py\n")
+                self.fail(f"unexpected source receipt command: {command}")
+
+            with mock.patch.object(Command, "_request", side_effect=request), \
+                    mock.patch("world.management.commands.profile_longitudinal_run.subprocess.run",
+                               side_effect=git), \
+                    mock.patch("world.management.commands.profile_longitudinal_run.MigrationExecutor") as executor:
+                with self.assertRaisesMessage(CommandError, "source worktree is dirty"):
+                    Command().handle(**options)
+                self.assertEqual(calls, [("get", "/api/scenario-configuration/")])
+                executor.assert_not_called()
+                self.assertFalse((output_dir / "provenance-envelope" / "intent.json").exists())
+
+    def test_source_receipt_records_commit_and_tree_from_a_clean_worktree(self):
+        results = [
+            SimpleNamespace(stdout="commit-id\n"),
+            SimpleNamespace(stdout="tree-id\n"),
+            SimpleNamespace(stdout=""),
+        ]
+        with mock.patch(
+                "world.management.commands.profile_longitudinal_run.subprocess.run",
+                side_effect=results) as git:
+            receipt = _source_provenance_receipt()
+
+        self.assertEqual(receipt["data"]["commit"], "commit-id")
+        self.assertEqual(receipt["data"]["tree"], "tree-id")
+        self.assertTrue(receipt["data"]["worktree_clean"])
+        self.assertEqual(len(receipt["data"]["profiler_sha256"]), 64)
+        self.assertEqual(git.call_count, 3)
+        self.assertEqual(git.call_args_list[2].args[0][0:2], ["git", "status"])
+
+    def test_capacity_study_rejects_output_root_inside_checkout_before_mkdir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "capacity.json"
+            config_path.write_text(json.dumps(self.capacity_study_config()), encoding="utf-8")
+            output_dir = Path(settings.BASE_DIR) / ".test-capacity-provenance-output"
+            self.assertFalse(output_dir.exists())
+            options = self.parse(
+                "--scenario", CAPACITY_STUDY_SCENARIO,
+                "--capacity-study-config", str(config_path),
+                "--provider", "scripted", "--seed", "7",
+                "--max-simulation-seconds", "300", "--wall-seconds", "60",
+                "--output-dir", str(output_dir),
+            )
+            with mock.patch.object(
+                    Command, "_request",
+                    return_value=(self.response(200, self.scenario_configuration()),
+                                  self.metrics("/api/scenario-configuration/"))) as request, \
+                    mock.patch.object(Path, "mkdir") as mkdir, \
+                    mock.patch("world.management.commands.profile_longitudinal_run._source_provenance_receipt") as source:
+                with self.assertRaisesMessage(CommandError, "outside the source checkout"):
+                    Command().handle(**options)
+            request.assert_called_once()
+            mkdir.assert_not_called()
+            source.assert_not_called()
+            self.assertFalse(output_dir.exists())
+
+    def test_applied_migration_receipt_is_sorted_and_digest_is_repeatable(self):
+        executor = SimpleNamespace(
+            loader=SimpleNamespace(
+                check_consistent_history=mock.Mock(),
+                graph=SimpleNamespace(leaf_nodes=mock.Mock(return_value=[("world", "0002_next")])),
+            ),
+            migration_plan=mock.Mock(return_value=[]),
+        )
+        recorder = SimpleNamespace(applied_migrations=mock.Mock(return_value={
+            ("world", "0002_next"): object(),
+            ("auth", "0001_initial"): object(),
+        }))
+        with mock.patch("world.management.commands.profile_longitudinal_run.connection",
+                        SimpleNamespace(alias="default", vendor="mysql")), \
+                mock.patch("world.management.commands.profile_longitudinal_run.MigrationExecutor",
+                           return_value=executor), \
+                mock.patch("world.management.commands.profile_longitudinal_run.MigrationRecorder",
+                           return_value=recorder):
+            first = _applied_migration_provenance_receipt()
+            second = _applied_migration_provenance_receipt()
+
+        self.assertEqual(first, second)
+        self.assertEqual(first["data"]["applied_migrations"], [
+            {"app_label": "auth", "name": "0001_initial"},
+            {"app_label": "world", "name": "0002_next"},
+        ])
+        self.assertEqual(first["data"]["pending_migrations"], [])
+        self.assertTrue(first["data"]["history_consistent"])
+        executor.loader.check_consistent_history.assert_called_with(
+            mock.ANY,
+        )
+
+    def test_pending_migrations_block_applied_migration_receipt(self):
+        pending = SimpleNamespace(app_label="world", name="0003_pending")
+        executor = SimpleNamespace(
+            loader=SimpleNamespace(
+                check_consistent_history=mock.Mock(),
+                graph=SimpleNamespace(leaf_nodes=mock.Mock(return_value=[("world", "0003_pending")])),
+            ),
+            migration_plan=mock.Mock(return_value=[(pending, False)]),
+        )
+        recorder = SimpleNamespace(applied_migrations=mock.Mock(return_value={}))
+        with mock.patch("world.management.commands.profile_longitudinal_run.connection",
+                        SimpleNamespace(alias="default", vendor="mysql")), \
+                mock.patch("world.management.commands.profile_longitudinal_run.MigrationExecutor",
+                           return_value=executor), \
+                mock.patch("world.management.commands.profile_longitudinal_run.MigrationRecorder",
+                           return_value=recorder):
+            with self.assertRaisesMessage(CommandError, "pending Django migrations"):
+                _applied_migration_provenance_receipt()
+
+    def test_inconsistent_migration_history_fails_closed(self):
+        executor = SimpleNamespace(loader=SimpleNamespace(
+            check_consistent_history=mock.Mock(side_effect=RuntimeError("inconsistent")),
+        ))
+        with mock.patch("world.management.commands.profile_longitudinal_run.connection",
+                        SimpleNamespace(alias="default", vendor="mysql")), \
+                mock.patch("world.management.commands.profile_longitudinal_run.MigrationExecutor",
+                           return_value=executor):
+            with self.assertRaisesMessage(CommandError, "migration provenance could not be verified"):
+                _applied_migration_provenance_receipt()
+
+    def test_ambiguous_create_response_keeps_intent_and_never_retries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "capacity.json"
+            config_path.write_text(json.dumps(self.capacity_study_config()), encoding="utf-8")
+            output_dir = Path(directory) / "profile"
+            options = self.parse(
+                "--scenario", CAPACITY_STUDY_SCENARIO,
+                "--capacity-study-config", str(config_path),
+                "--provider", "scripted", "--seed", "7",
+                "--max-simulation-seconds", "300", "--wall-seconds", "60",
+                "--output-dir", str(output_dir),
+            )
+            calls = []
+
+            def request(_client, method, path, **_kwargs):
+                calls.append((method, path))
+                if path == "/api/scenario-configuration/":
+                    return self.response(200, self.scenario_configuration()), self.metrics(path)
+                if method == "post" and path == "/api/runs/":
+                    self.assertTrue(
+                        (output_dir / "provenance-envelope" / "intent.json").is_file(),
+                    )
+                    return self.response(503, {"error": "synthetic ambiguous response"}), self.metrics(path)
+                self.fail(f"unexpected request after ambiguous create: {method} {path}")
+
+            with mock.patch.object(Command, "_request", side_effect=request), \
+                    self.clean_capacity_provenance():
+                with self.assertRaisesMessage(CommandError, "no automatic retry was attempted"):
+                    Command().handle(**options)
+
+            self.assertEqual(calls, [
+                ("get", "/api/scenario-configuration/"), ("post", "/api/runs/"),
+            ])
+            self.assertTrue((output_dir / "provenance-envelope" / "intent.json").is_file())
+            self.assertFalse((output_dir / "provenance-envelope" / "run-binding.json").exists())
+
+    def test_provenance_record_digest_is_canonical_and_write_is_exclusive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "intent.json"
+            digest = _write_envelope_record(path, "intent", config_projection={"seed": 7})
+            initial_bytes = path.read_bytes()
+            document = json.loads(initial_bytes)
+            recorded_digest = document.pop("record_sha256")
+            self.assertEqual(recorded_digest, digest)
+            self.assertEqual(
+                hashlib.sha256(
+                    json.dumps(document, ensure_ascii=False, allow_nan=False,
+                               sort_keys=True, separators=(",", ":")).encode("utf-8")
+                ).hexdigest(),
+                digest,
+            )
+            with self.assertRaisesMessage(CommandError, "refusing to overwrite existing"):
+                _write_envelope_record(path, "intent", config_projection={"seed": 8})
+            self.assertEqual(path.read_bytes(), initial_bytes)
+
     def test_capacity_study_requires_config_and_rejects_person_count_before_get(self):
         with mock.patch.object(Command, "_request") as request:
             options = self.parse("--scenario", CAPACITY_STUDY_SCENARIO)
@@ -379,9 +601,13 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
                 return self.response(201 if method == "post" else 200, payload), self.metrics(path)
 
             with mock.patch.object(Command, "_request", side_effect=request), \
-                    mock.patch.object(Run.objects, "get") as get_run:
+                    mock.patch.object(Run.objects, "get") as get_run, \
+                    self.clean_capacity_provenance():
                 with self.assertRaisesMessage(CommandError, "mismatched guest_room_cleaning_seconds"):
                     Command().handle(**options)
+                self.assertFalse(
+                    (output_dir / "provenance-envelope" / "run-binding.json").exists(),
+                )
 
         get_run.assert_not_called()
         self.assertFalse(any(path.endswith(("/resolve/", "/advance/")) for _, path in calls))
@@ -471,10 +697,14 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
                     return self.response(201 if method == "post" else 200, result), self.metrics(path)
 
                 with mock.patch.object(Command, "_request", side_effect=request), \
-                        mock.patch.object(Run.objects, "get", return_value=run):
+                        mock.patch.object(Run.objects, "get", return_value=run), \
+                        self.clean_capacity_provenance():
                     with self.assertRaisesMessage(CommandError, "mismatched typed roster"):
                         Command().handle(**options)
 
+                self.assertFalse(
+                    (output_dir / "provenance-envelope" / "run-binding.json").exists(),
+                )
                 self.assertFalse(any(path.endswith(("/resolve/", "/advance/"))
                                      for _, path in calls))
                 self.assertFalse((output_dir / "summary-82.json").exists())
@@ -550,34 +780,79 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
                 if path.split("?", 1)[0] == "/api/scenario-configuration/":
                     result = self.scenario_configuration()
                 elif method == "post" and path == "/api/runs/":
+                    intent_path = output_dir / "provenance-envelope" / "intent.json"
+                    self.assertTrue(
+                        intent_path.is_file(),
+                        "capacity-study intent must be durable before the Run-create POST",
+                    )
+                    intent_text = intent_path.read_text(encoding="utf-8")
+                    self.assertNotIn("staff-manager", intent_text)
+                    self.assertNotIn("staff-cook-day", intent_text)
                     result = payload
                 elif method == "get" and path == "/api/runs/82/":
+                    self.assertFalse(
+                        (output_dir / "provenance-envelope" / "run-binding.json").exists(),
+                        "Run binding must wait for the initial detail and ORM checks",
+                    )
                     result = payload
+                elif method == "post" and path == "/api/runs/82/advance/":
+                    binding_path = output_dir / "provenance-envelope" / "run-binding.json"
+                    self.assertTrue(
+                        binding_path.is_file(),
+                        "verified Run binding must be durable before the first profile action",
+                    )
+                    result = {"error": "synthetic profile-action stop"}
                 else:
                     self.fail(f"unexpected API request while building synthetic summary: {method} {path}")
-                status_code = 201 if method == "post" else 200
+                status_code = 201 if path == "/api/runs/" else (
+                    400 if path.endswith("/advance/") else 200
+                )
                 return self.response(status_code, result), self.metrics(path)
 
-            clock = SimpleNamespace(monotonic=mock.Mock(side_effect=(100.0, 161.0, 162.0, 163.0)))
+            clock = SimpleNamespace(
+                monotonic=mock.Mock(side_effect=(100.0, 101.0, 161.0)),
+                perf_counter=mock.Mock(return_value=10.0),
+                process_time=mock.Mock(return_value=5.0),
+            )
             with mock.patch.object(Command, "_request", side_effect=request), \
                     mock.patch.object(Run.objects, "get", return_value=run), \
+                    self.clean_capacity_provenance(), \
                     mock.patch("world.management.commands.profile_longitudinal_run.time", clock):
                 Command().handle(**options)
 
             summary_text = (output_dir / "summary-82.json").read_text(encoding="utf-8")
             summary = json.loads(summary_text)
+            intent_text = (output_dir / "provenance-envelope" / "intent.json").read_text(
+                encoding="utf-8",
+            )
+            binding_text = (output_dir / "provenance-envelope" / "run-binding.json").read_text(
+                encoding="utf-8",
+            )
 
         for member in config["staff_roster"]:
             self.assertNotIn(member["code"], summary_text)
             if member["supervisor_code"] is not None:
                 self.assertNotIn(member["supervisor_code"], summary_text)
+        for member in config["staff_roster"]:
+            self.assertNotIn(member["code"], intent_text)
+            self.assertNotIn(member["code"], binding_text)
+            if member["supervisor_code"] is not None:
+                self.assertNotIn(member["supervisor_code"], intent_text)
+                self.assertNotIn(member["supervisor_code"], binding_text)
+        intent = json.loads(intent_text)
+        binding = json.loads(binding_text)
+        self.assertEqual(intent["record_type"], "intent")
+        self.assertEqual(binding["record_type"], "run-binding")
+        self.assertEqual(binding["intent_sha256"], intent["record_sha256"])
+        self.assertEqual(binding["verification_status"], "verified")
+        self.assertEqual(binding["run_projection"]["run_id"], 82)
         persisted = summary["scenario_selection"]["persisted"]
         self.assertEqual(persisted["verification_status"], "verified")
         self.assertEqual(persisted["staff_count"], len(config["staff_roster"]))
         self.assertEqual(persisted["staff_schedule_counts"],
                          summary["scenario_selection"]["expected_staff_schedule_counts"])
         self.assertTrue(persisted["staff_reporting_counts"])
-        self.assertFalse(any(path.endswith(("/resolve/", "/advance/")) for _, path in calls))
+        self.assertTrue(any(path.endswith("/advance/") for _, path in calls))
 
     def test_ordinary_hundred_person_selection_is_not_an_unsupported_80_20_roster(self):
         options = self.parse("--validate-only", "--scenario", STORM_HOTEL_SCENARIO,
