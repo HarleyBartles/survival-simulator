@@ -40,6 +40,7 @@ class Run(models.Model):
         COMPLETE = "complete", "Complete"
 
     scenario = models.CharField(max_length=120, default="storm_hotel")
+    scenario_manifest = models.JSONField(null=True, blank=True)
     guest_count = models.PositiveSmallIntegerField(null=True, blank=True)
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.READY)
     simulation_time = models.PositiveBigIntegerField(default=64_800)

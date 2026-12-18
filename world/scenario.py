@@ -43,6 +43,7 @@ from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START, STAFF_SER
                                     STORM_START, STORM_START_EVENT_KEY, ScenarioName)
 from world.run_schedule import resolve_run_schedule
 from world.scenario_catalog import SCENARIO_NAMES, resolve_scenario
+from world.scenario_manifest import scenario_manifest_for_preset
 from world.roster_validation import StaffRosterEntry, analyze_staff_roster
 
 
@@ -341,7 +342,8 @@ def create_storm_hotel_run(*, person_count=12, guest_count=None, seed=None, prov
                            observation_end_seconds=None, staff_room_count=None,
                            staff_room_offer_response_seconds=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
                            staff_room_time_sharing_enabled=False, staff_roster=None):
-    if resolve_scenario(scenario) is None:
+    scenario_preset = resolve_scenario(scenario)
+    if scenario_preset is None:
         raise ValueError("scenario must be one of the supported storm-hotel variants")
     ratio_scenario = scenario == RATIO_STAFFED_HOTEL_SCENARIO
     capacity_study_scenario = scenario == CAPACITY_STUDY_SCENARIO
@@ -436,7 +438,9 @@ def create_storm_hotel_run(*, person_count=12, guest_count=None, seed=None, prov
             and (type(observation_end_seconds) is not int or observation_end_seconds <= LIVE_START)):
         raise ValueError("observation_end_seconds must be an integer later than the 18:00 live start")
     restaurant_tables = restaurant_table_definitions(restaurant_table_capacities)
-    run = Run.objects.create(scenario=scenario, seed=seed, provider=provider,
+    run = Run.objects.create(scenario=scenario,
+                             scenario_manifest=scenario_manifest_for_preset(scenario_preset),
+                             seed=seed, provider=provider,
                              guest_count=selected_guest_count,
                              meal_slot_capacity=meal_slot_capacity,
                              meal_preparation_seconds=meal_preparation_seconds,

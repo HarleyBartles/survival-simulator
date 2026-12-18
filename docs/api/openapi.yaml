@@ -583,10 +583,19 @@ components:
       additionalProperties: false
     SimulationRun:
       type: object
-      required: [id, scenario, status, simulation_time, clock, seed, bootstrap_ruleset, provider, day, revision, people, locations, connections, pending_decisions, events, guest_room_cleaning_seconds, reception_service]
+      required: [id, scenario, scenario_manifest, status, simulation_time, clock, seed, bootstrap_ruleset, provider, day, revision, people, locations, connections, pending_decisions, events, guest_room_cleaning_seconds, reception_service]
       properties:
         id: { type: integer }
         scenario: { type: string }
+        scenario_manifest:
+          type: [object, 'null']
+          description: Null means this historical Run has no recorded scenario-definition version.
+          required: [schema_version, scenario_code, definition_version]
+          properties:
+            schema_version: { type: integer, const: 1 }
+            scenario_code: { type: string }
+            definition_version: { type: string, minLength: 1, pattern: '.*\S.*' }
+          additionalProperties: false
         status: { type: string }
         simulation_time: { type: integer }
         clock: { type: string }
