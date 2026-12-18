@@ -7,6 +7,7 @@ import { getHistoricalPersonState, getPersonHistoryPage } from '../app/simulatio
 import type { ProviderDefinition } from '../app/simulationApi'
 import type { Decision, EventHistory, HistoryRecord, Person, PersonDetail, SimulationRun } from '../app/simulationTypes'
 import HotelMap from '../features/simulation/HotelMap'
+import PlaybackPersonStatePanel, { type PlaybackPersonStateContent } from '../features/simulation/PlaybackPersonStatePanel'
 import SimulationPageFrame from './SimulationPage.styles'
 
 function errorMessage(reason: unknown): string {
@@ -62,31 +63,21 @@ function PlaybackPersonState({ runId, person, event, isPlaying, locations }: {
   const currentProjection = projection?.key === requestKey ? projection : null
   const view = currentProjection?.status === 'loaded'
     ? historicalPersonStateView(currentProjection.value as HistoricalProjection, locations) : null
+  const content: PlaybackPersonStateContent = !personCode
+    ? { kind: 'instruction', message: 'Select a person to inspect their covered historical state.' }
+    : isPlaying ? { kind: 'instruction', message: 'Pause playback to inspect the selected person at this cursor.' }
+      : !requestUrl ? { kind: 'status', message: 'The selected event has no valid history cursor.' }
+        : currentProjection?.status === 'error'
+          ? { kind: 'status', message: `Historical state unavailable: ${currentProjection.message}` }
+          : !currentProjection ? { kind: 'status', message: 'Loading covered history…' }
+            : !view ? { kind: 'status', message: 'Historical state unavailable.' }
+              : !view.known ? { kind: 'status', message: `Historical state unknown: ${view.reason}.` }
+                : { kind: 'facts', location: view.location, activity: view.activity, coverage: view.coverage }
 
-  return <section className="historical-person-state" aria-label="Historical person state">
-    <div className="historical-person-state-head">
-      <strong>Selected person at this event</strong>
-      <small>{formatClock(event.time ?? 0)} · through sequence {event.sequence}</small>
-    </div>
-    {!personCode ? <p>Select a person to inspect their covered historical state.</p>
-              : isPlaying ? <p>Pause playback to inspect the selected person at this cursor.</p>
-                : !requestUrl ? <p role="status">The selected event has no valid history cursor.</p>
-                : currentProjection?.status === 'error' ? <p role="status">Historical state unavailable: {currentProjection.message}</p>
-                  : !currentProjection ? <p role="status">Loading covered history…</p>
-                    : !view ? <p role="status">Historical state unavailable.</p>
-                      : !view.known ? <p role="status">Historical state unknown: {view.reason}.</p>
-                        : <div className="historical-person-state-facts" aria-live="polite">
-                        <span><small>LOCATION</small><strong>{view.location}</strong></span>
-                        <span><small>ACTIVITY</small><strong>{view.activity}</strong></span>
-                        {view.coverage && <small className="historical-person-state-coverage">
-                          Contract {view.coverage.contract_version}; covered simulation seconds {view.coverage.from}
-                          {' through '}{view.coverage.through}.
-                        </small>}
-                      </div>}
-    <p className="historical-person-state-boundary">
-      This projection uses source-linked history at the selected cursor. The map and person panel remain on current run state.
-    </p>
-  </section>
+  return <PlaybackPersonStatePanel
+    cursorLabel={`${formatClock(event.time ?? 0)} · through sequence ${event.sequence}`}
+    content={content}
+  />
 }
 
 function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }: {
