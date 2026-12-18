@@ -29,7 +29,7 @@ Matched study arms share the common random streams required by their pairing des
 
 ## Consequences
 
-- Setup metadata and scenario purpose have one typed, reviewable source. The ordinary setup endpoint filters by purpose without changing its response schema.
+- Setup metadata and scenario purpose have one typed, reviewable source. The scenario-configuration endpoint defaults to product presets for setup and accepts an explicit tooling audience for existing profilers; its response schema remains unchanged.
 - Existing codes, scenario construction and Run history remain compatible. Catalog adoption does not itself pin definition versions or reinterpret old Runs.
 - Version persistence, generation-stream changes, richer setup controls and study adoption remain sequenced follow-up work with their own JITs and behavior evidence.
 - Pydantic validates structure, but existing domain validation and database constraints remain authoritative for scenario-specific invariants.
