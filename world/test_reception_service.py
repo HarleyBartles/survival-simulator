@@ -11,7 +11,9 @@ from world.codex import (ActivityEventName, ActivityKindName, ActivityStageName,
                          ReceptionServiceEventName, RoomVisitPrompt,
                          StaffRoomOfferActionName,
                          StaffJobName, StaffScheduleEventName, StaffScheduleName,
-                         StaffWorkActionName, StaffWorkEventName, StaffWorkName,
+                         StaffTaskOfferConflictName, StaffWorkActionName,
+                         StaffWorkCommitmentName, StaffWorkEventName, StaffWorkName,
+                         StaffWorkOption,
                          reception_wait_seconds)
 from world.decision import DecisionError, build_decision_body
 from world.engine import advance_to_next_boundary
@@ -837,6 +839,73 @@ class ReceptionServiceJourneyTests(LegacyJointChoiceServiceTests, TestCase):
             option.get("task_id") == request.service_task.code and option.get("action") == "offer"
             for decision in decision_rows for option in decision.packet["options"]
         ))
+
+    def test_frozen_reception_acceptance_cannot_cross_the_receptionist_break(self):
+        start = 9 * 3_600 + 55 * 60
+        run = Run.objects.create(seed=202612145, simulation_time=start, provider="scripted")
+        reception = Location.objects.create(
+            run=run, code="reception", name="Reception", x=0, y=0,
+            access_roles=["guest", "staff"],
+        )
+        manager = Person.objects.create(
+            run=run, code="manager", name="Manager", role=Person.Role.STAFF,
+            job_code=StaffJobName.HOTEL_MANAGER.value,
+            staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
+            age=40, gender="female", location=reception, known_location_codes=["reception"],
+        )
+        receptionist = Person.objects.create(
+            run=run, code="receptionist", name="Receptionist", role=Person.Role.STAFF,
+            job_code=StaffJobName.RECEPTIONIST.value,
+            staff_schedule_code=StaffScheduleName.DAY_RECEPTIONIST.value,
+            supervisor=manager, age=30, gender="female", location=reception,
+            known_location_codes=["reception"],
+        )
+        guest = Person.objects.create(
+            run=run, code="guest", name="Guest", role=Person.Role.GUEST,
+            age=30, gender="male", location=reception,
+            known_location_codes=["reception"], traits={"patience": 0.9},
+        )
+        trigger = WorldEvent.objects.create(
+            run=run, sequence=1, simulation_time=start,
+            kind="reception_inquiry_prompt_injected", actors=[guest.code], location=reception,
+        )
+        inquiry = ReceptionInquiryNeed.objects.create(
+            run=run, requester=guest, code="break-edge-request",
+            question_code="road_status", trigger_event=trigger, created_at=start,
+        )
+        service_request = ReceptionServiceRequest.objects.create(
+            run=run, inquiry=inquiry, code="break-edge-request", sequence=1,
+            queued_at=start, deadline_at=10 * 3_600 + 600, causal_event=trigger,
+        )
+        _ensure_front_reception_service_task(run, reception)
+        service_request.refresh_from_db()
+        task = service_request.service_task
+
+        boundary = freeze_decisions(run, person_codes=[receptionist.code])
+        decision = boundary.decisions.get(person=receptionist)
+        accepted = next(option for option in decision.packet["options"]
+                        if option.get("task_id") == task.code and option.get("action") == "accept")
+        self.assertTrue(StaffWorkOption.model_validate(accepted).commitment
+                        == StaffWorkCommitmentName.SHIFT_DUTY)
+        decision.answer = {"option_id": accepted["id"]}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        run.simulation_time = start + 60
+        run.save(update_fields=["simulation_time"])
+
+        _apply_boundary(boundary.pk)
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.AVAILABLE)
+        self.assertIsNone(task.owner_id)
+        self.assertFalse(task.activities.exists())
+        conflict = run.events.get(
+            kind=StaffWorkEventName.CLAIM_CONFLICT.value,
+            payload__task_id=task.code,
+            payload__task_action="accept",
+        )
+        self.assertEqual(conflict.payload["conflict_reason"],
+                         StaffTaskOfferConflictName.INSUFFICIENT_SHIFT_TIME.value)
 
     def test_supervisor_offer_uses_receptionist_route_and_stale_accept_rechecks_deadline(self):
         start = 9 * 3_600

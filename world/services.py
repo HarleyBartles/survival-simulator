@@ -72,12 +72,12 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          NOTICE_BOARD_DEFINITIONS, PressureName,
                          STAFF_SHIFT_DEFINITIONS,
                          PRESSURE_DEFINITIONS,
-                         staff_duty_context, staff_work_fits_shift,
-                         staff_work_fits_shift_and_break, next_staff_shift_start)
+                         staff_duty_context, next_staff_shift_start)
 from world.codex import meal_window_at, next_meal_opening_after
 from world.capacity_study import CAPACITY_STUDY_SCENARIO
 from world.decision import DecisionError, provider_for
 from world.scenario_manifest import scenario_manifest_payload
+from world.staff_work import staff_task_fits_schedule_window
 from world.communication import (NoticeGenerationError, generate_notice,
                                  generate_notice_distribution, interpret_notice)
 from world.provider_catalog import (DECISION_CLAIM_LEASE_SECONDS, DecisionProviderCode,
@@ -2872,13 +2872,8 @@ def _validate_staff_task_scope(run, person, task):
 
 def _staff_work_fits_task_window(schedule_code, simulation_time, travel_seconds,
                                  service_seconds, task_code=None, break_windows=None):
-    if not staff_work_fits_shift(schedule_code, simulation_time, travel_seconds, service_seconds,
-                                 break_windows):
-        return False
-    return (task_code != StaffWorkName.RECEPTION_SERVICE.value
-            or staff_work_fits_shift_and_break(
-                schedule_code, simulation_time, travel_seconds, service_seconds, break_windows,
-            ))
+    return staff_task_fits_schedule_window(schedule_code, simulation_time, travel_seconds,
+                                           service_seconds, task_code, break_windows)
 
 
 def _staff_task_service_seconds(run, task_code, definition):
