@@ -17,7 +17,7 @@ Use `SURVIVAL_COORDINATION_ROOT` only when the dashboard or procedure explicitly
 
 ## Read the collaboration documents
 
-The [collaboration documents](../docs/collaboration/README.md) identify the canonical policy for goals, dependencies, shared records, thread routing, resources and PR integration. The [playbooks](../playbooks/collaboration/README.md) provide repeatable end-to-end procedures that combine those documents with the relevant role skills and live state.
+The [collaboration documents](../docs/collaboration/README.md) identify the canonical policy for goals, dependencies, shared records, thread routing, resources and PR integration. The [manager/session/dashboard operating model](../docs/collaboration/manager-session-dashboard-operating-model.md) defines the distinct ownership of owner cards, the manager's work-slice reconciliation register and queue, and dashboard presentation. The [playbooks](../playbooks/collaboration/README.md) provide repeatable end-to-end procedures that combine those documents with the relevant role skills and live state.
 
 ## Dashboard
 
