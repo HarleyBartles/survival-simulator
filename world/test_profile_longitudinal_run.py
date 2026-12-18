@@ -459,6 +459,52 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
             with self.assertRaisesMessage(CommandError, "pending Django migrations"):
                 _applied_migration_provenance_receipt()
 
+    def test_pending_migrations_block_capacity_run_before_post(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "capacity.json"
+            config_path.write_text(json.dumps(self.capacity_study_config()), encoding="utf-8")
+            output_dir = Path(directory) / "profile"
+            options = self.parse(
+                "--scenario", CAPACITY_STUDY_SCENARIO,
+                "--capacity-study-config", str(config_path),
+                "--provider", "scripted", "--seed", "7",
+                "--max-simulation-seconds", "300", "--wall-seconds", "60",
+                "--output-dir", str(output_dir),
+            )
+            pending = SimpleNamespace(app_label="world", name="0003_pending")
+            executor = SimpleNamespace(
+                loader=SimpleNamespace(
+                    check_consistent_history=mock.Mock(),
+                    graph=SimpleNamespace(leaf_nodes=mock.Mock(return_value=[("world", "0003_pending")])),
+                ),
+                migration_plan=mock.Mock(return_value=[(pending, False)]),
+            )
+            recorder = SimpleNamespace(applied_migrations=mock.Mock(return_value={}))
+            calls = []
+
+            def request(_client, method, path, **_kwargs):
+                calls.append((method, path))
+                if method == "get" and path == "/api/scenario-configuration/":
+                    return self.response(200, self.scenario_configuration()), self.metrics(path)
+                self.fail(f"unexpected request with pending migrations: {method} {path}")
+
+            with mock.patch.object(Command, "_request", side_effect=request), \
+                    mock.patch(
+                        "world.management.commands.profile_longitudinal_run._source_provenance_receipt",
+                        return_value={"data": {}, "sha256": "source"},
+                    ), \
+                    mock.patch("world.management.commands.profile_longitudinal_run.connection",
+                               SimpleNamespace(alias="default", vendor="mysql")), \
+                    mock.patch("world.management.commands.profile_longitudinal_run.MigrationExecutor",
+                               return_value=executor), \
+                    mock.patch("world.management.commands.profile_longitudinal_run.MigrationRecorder",
+                               return_value=recorder):
+                with self.assertRaisesMessage(CommandError, "pending Django migrations"):
+                    Command().handle(**options)
+
+            self.assertEqual(calls, [("get", "/api/scenario-configuration/")])
+            self.assertFalse((output_dir / "provenance-envelope" / "intent.json").exists())
+
     def test_inconsistent_migration_history_fails_closed(self):
         executor = SimpleNamespace(loader=SimpleNamespace(
             check_consistent_history=mock.Mock(side_effect=RuntimeError("inconsistent")),
