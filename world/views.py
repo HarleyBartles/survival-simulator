@@ -35,14 +35,13 @@ from world.scenario_contract import (MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      MEAL_SLOT_CAPACITY_VALUES,
                                      DEFAULT_RECEPTION_SERVICE_CAPACITY,
                                      RECEPTION_SERVICE_CAPACITY_VALUES)
+from world.scenario_catalog import resolve_scenario, scenarios_for_audience
 from world.services import (_require_current_ruleset, clock_label, create_run,
                             serialize_person, serialize_run)
 from world.run_runtime_commands import RunCommandConflict, submit_run_command
 from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                             MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO,
-                            INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO,
-                            INJECTED_LOCKED_RECEPTION_DOOR_SCENARIO,
-                            MAX_SUPPORTED_PERSON_COUNT, MINIMUM_PERSON_COUNT, SCENARIO_NAMES,
+                            MAX_SUPPORTED_PERSON_COUNT, MINIMUM_PERSON_COUNT,
                             RATIO_STAFFED_HOTEL_SCENARIO, STORM_HOTEL_SCENARIO,
                             validate_scenario_population)
 from world.roster_validation import StaffRosterValidationRequest, analyze_staff_roster
@@ -151,47 +150,15 @@ def decision_providers(request):
 
 @require_http_methods(["GET"])
 def scenario_configuration(request):
+    audience = request.GET.get("audience", "setup")
+    if audience not in {"setup", "tooling"}:
+        return _error(ValueError("audience must be one of the supported scenario configuration audiences"))
     return JsonResponse({
         "population_guidance": (
             "person_count is total people. 112 is the current technical support ceiling for the "
             "opt-in coverage comparison, not a product population maximum."
         ),
-        "scenarios": [
-            {"code": STORM_HOTEL_SCENARIO, "label": "Storm hotel", "default": True,
-             "person_count": None, "guest_count": None, "staff_count": 11,
-             "experimental": False},
-            {"code": MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
-             "label": "Management coverage - control", "default": False,
-             "person_count": 112, "guest_count": 100, "staff_count": 12,
-             "staff_room_count_options": [0, 6],
-             "staff_room_time_sharing_supported": True,
-             "default_staff_room_time_sharing_enabled": False,
-             "experimental": False,
-             "schedule": "Manager 06:00-18:00; deputy 18:00-06:00"},
-            {"code": MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO,
-             "label": "Management coverage - experimental shifts", "default": False,
-             "person_count": 112, "guest_count": 100, "staff_count": 12,
-             "staff_room_count_options": [0, 6],
-             "staff_room_time_sharing_supported": True,
-             "default_staff_room_time_sharing_enabled": False,
-             "experimental": True,
-             "schedule": "Manager 08:00-20:00; deputy 20:00-08:00"},
-            {"code": RATIO_STAFFED_HOTEL_SCENARIO,
-             "label": "Ratio-scaled roster", "default": False,
-             "person_count": None, "guest_count": None, "staff_count": None,
-             "staff_room_count_default": "ceil(staff_count/3)",
-             "staff_room_count_override_supported": True,
-             "staff_room_time_sharing_supported": False,
-             "experimental": True},
-            {"code": INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO,
-             "label": "Restaurant entrance secured and reopened", "default": False,
-             "person_count": None, "guest_count": None, "staff_count": 11,
-             "experimental": True},
-            {"code": INJECTED_LOCKED_RECEPTION_DOOR_SCENARIO,
-             "label": "Reception corridor secured and reopened", "default": False,
-             "person_count": None, "guest_count": None, "staff_count": 11,
-             "experimental": True},
-        ],
+        "scenarios": scenarios_for_audience(audience),
         "profiler_scenarios": [capacity_study_configuration(MAX_SUPPORTED_PERSON_COUNT)],
         "meal_slot_capacity_values": MEAL_SLOT_CAPACITY_VALUES,
         "meal_preparation_duration_seconds": MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
@@ -250,7 +217,7 @@ def run_list(request):
         staff_room_time_sharing_enabled = body.get("staff_room_time_sharing_enabled", False)
         if not isinstance(provider, str) or provider not in {code.value for code in DECISION_PROVIDER_CATALOG}:
             raise DecisionError("invalid_provider", "Provider must be selected from the decision provider catalog")
-        if not isinstance(scenario, str) or scenario not in SCENARIO_NAMES:
+        if resolve_scenario(scenario) is None:
             raise ValueError("scenario must be one of the supported storm-hotel variants")
         ratio_scenario = scenario == RATIO_STAFFED_HOTEL_SCENARIO
         capacity_study_scenario = scenario == CAPACITY_STUDY_SCENARIO

@@ -291,7 +291,8 @@ class ManagementCoverageScenarioCreationTests(TestCase):
 
 class ReceptionObstructionScenarioCatalogTests(SimpleTestCase):
     def test_reception_locked_door_scenario_is_listed_as_an_experiment(self):
-        response = scenario_configuration(RequestFactory().get("/api/scenario-configuration/"))
+        response = scenario_configuration(RequestFactory().get(
+            "/api/scenario-configuration/?audience=tooling"))
 
         self.assertEqual(response.status_code, 200)
         scenarios = {item["code"]: item for item in json.loads(response.content)["scenarios"]}
@@ -303,7 +304,7 @@ class ReceptionObstructionScenarioCatalogTests(SimpleTestCase):
 
 class ManagementCoverageApiTests(TestCase):
     def test_scenario_configuration_declares_fixed_population_and_shift_arm(self):
-        response = self.client.get(reverse("scenario-configuration"))
+        response = self.client.get(reverse("scenario-configuration"), {"audience": "tooling"})
 
         self.assertEqual(response.status_code, 200)
         scenarios = {item["code"]: item for item in response.json()["scenarios"]}

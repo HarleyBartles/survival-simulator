@@ -42,6 +42,7 @@ from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START, STAFF_SER
                                      RECEPTION_SERVICE_CAPACITY_VALUES,
                                     STORM_START, STORM_START_EVENT_KEY, ScenarioName)
 from world.run_schedule import resolve_run_schedule
+from world.scenario_catalog import SCENARIO_NAMES, resolve_scenario
 from world.roster_validation import StaffRosterEntry, analyze_staff_roster
 
 
@@ -62,7 +63,6 @@ MANAGEMENT_COVERAGE_SCENARIOS = frozenset({MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                                             MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO})
 RATIO_STAFFED_HOTEL_SCENARIO = ScenarioName.RATIO_STAFFED_HOTEL.value
 MANAGEMENT_COVERAGE_PERSON_COUNT = 112
-SCENARIO_NAMES = frozenset(item.value for item in ScenarioName)
 
 
 def _scenario_rng(seed, namespace):
@@ -341,7 +341,7 @@ def create_storm_hotel_run(*, person_count=12, guest_count=None, seed=None, prov
                            observation_end_seconds=None, staff_room_count=None,
                            staff_room_offer_response_seconds=DEFAULT_STAFF_ROOM_OFFER_RESPONSE_SECONDS,
                            staff_room_time_sharing_enabled=False, staff_roster=None):
-    if not isinstance(scenario, str) or scenario not in SCENARIO_NAMES:
+    if resolve_scenario(scenario) is None:
         raise ValueError("scenario must be one of the supported storm-hotel variants")
     ratio_scenario = scenario == RATIO_STAFFED_HOTEL_SCENARIO
     capacity_study_scenario = scenario == CAPACITY_STUDY_SCENARIO
