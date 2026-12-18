@@ -366,6 +366,23 @@ export default function App() {
     && !['ready', 'not_loaded'].includes(selectedProviderDefinition.status)
     && !selectedProviderDefinition.fallback_ready
   const startupError = runsError || providerCatalogError || scenarioConfigurationError || personDetailError
+  const simulationPage = <SimulationPage
+    run={run} createRun={createRun} busy={busy} provider={provider} providerBlocked={providerBlocked}
+    cleaningDurationOptions={scenarioConfiguration?.guest_room_cleaning_duration_seconds || []}
+    updateCleaningSetting={changeRunCleaningSetting}
+    receptionServiceCapacityOptions={scenarioConfiguration?.reception_service_capacity_values || []}
+    updateReceptionServiceCapacity={changeRunReceptionCapacity}
+    runProviderDefinition={runProviderDefinition} playing={playing} setPlaying={setPlaying} togglePause={togglePause}
+    pendingCount={pendingCount} resolve={resolve} advance={advance} error={error} setError={setError}
+    freshClaimedDecisions={freshClaimedDecisions} canApplySavedAnswers={canApplySavedAnswers}
+    retryableDecisionCount={retryableDecisionCount} decisions={decisions} activities={activities} floor={floor}
+    setFloor={setFloor} selectPerson={selectPerson} selectedId={selectedId} selectedPerson={selectedPerson}
+    selectedPersonDetail={selectedPersonDetail} updatePersonDetail={updatePersonDetail}
+    closePerson={() => setSelectedId(null)} eventPlaybackActive={eventPlaybackActive} playbackEvents={playbackEvents}
+    timelineEvents={timelineEvents} selectedPlaybackEvent={selectedPlaybackEvent} playbackCursorIndex={playbackCursorIndex}
+    playbackAtStart={playbackAtStart} playbackAtEnd={playbackAtEnd} capturePlaybackWindow={capturePlaybackWindow}
+    stepEventPlayback={stepEventPlayback} toggleEventPlayback={toggleEventPlayback} hasOlderEvents={hasOlderEvents}
+    currentEventHistory={currentEventHistory} loadOlderEvents={loadOlderEvents} />
 
   return <AppFrame className="app-shell">
     <GlobalStyle />
@@ -472,31 +489,16 @@ export default function App() {
     </header>
 
     <nav className="app-navigation" aria-label="Primary">
-      <Link to="/" aria-current={location.pathname === '/' ? 'page' : undefined}>Simulation</Link>
-      <Link to="/dashboard" aria-current={location.pathname === '/dashboard' ? 'page' : undefined}>Dashboard</Link>
+      <Link to="/simulation" aria-current={location.pathname === '/' || location.pathname.startsWith('/simulation') ? 'page' : undefined}>Simulation</Link>
+      <Link to="/dashboard/stages/" aria-current={location.pathname.startsWith('/dashboard') ? 'page' : undefined}>Dashboard</Link>
     </nav>
 
     {startupError && <div className="error-banner" role="alert">{errorMessage(startupError)}</div>}
 
     <Routes>
-      <Route path="/dashboard" element={<ManagerDashboard />} />
-      <Route path="/" element={<SimulationPage
-        run={run} createRun={createRun} busy={busy} provider={provider} providerBlocked={providerBlocked}
-        cleaningDurationOptions={scenarioConfiguration?.guest_room_cleaning_duration_seconds || []}
-        updateCleaningSetting={changeRunCleaningSetting}
-        receptionServiceCapacityOptions={scenarioConfiguration?.reception_service_capacity_values || []}
-        updateReceptionServiceCapacity={changeRunReceptionCapacity}
-        runProviderDefinition={runProviderDefinition} playing={playing} setPlaying={setPlaying} togglePause={togglePause}
-        pendingCount={pendingCount} resolve={resolve} advance={advance} error={error} setError={setError}
-        freshClaimedDecisions={freshClaimedDecisions} canApplySavedAnswers={canApplySavedAnswers}
-        retryableDecisionCount={retryableDecisionCount} decisions={decisions} activities={activities} floor={floor}
-        setFloor={setFloor} selectPerson={selectPerson} selectedId={selectedId} selectedPerson={selectedPerson}
-        selectedPersonDetail={selectedPersonDetail} updatePersonDetail={updatePersonDetail}
-        closePerson={() => setSelectedId(null)} eventPlaybackActive={eventPlaybackActive} playbackEvents={playbackEvents}
-        timelineEvents={timelineEvents} selectedPlaybackEvent={selectedPlaybackEvent} playbackCursorIndex={playbackCursorIndex}
-        playbackAtStart={playbackAtStart} playbackAtEnd={playbackAtEnd} capturePlaybackWindow={capturePlaybackWindow}
-        stepEventPlayback={stepEventPlayback} toggleEventPlayback={toggleEventPlayback} hasOlderEvents={hasOlderEvents}
-        currentEventHistory={currentEventHistory} loadOlderEvents={loadOlderEvents} />} />
+      <Route path="/dashboard/*" element={<ManagerDashboard />} />
+      <Route path="/simulation" element={simulationPage} />
+      <Route path="/" element={<Navigate to="/simulation" replace />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   </AppFrame>

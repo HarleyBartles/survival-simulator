@@ -2,11 +2,11 @@ export interface ScenarioDefinition {
   code: string
   label?: string
   default?: boolean
-  guest_count?: number
-  staff_count?: number
+  guest_count: number | null
+  staff_count: number | null
   schedule?: string
   experimental?: boolean
-  person_count?: number | null
+  person_count: number | null
   staff_room_count_options?: number[]
   staff_room_time_sharing_supported?: boolean
 }
