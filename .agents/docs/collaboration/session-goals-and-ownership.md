@@ -20,6 +20,12 @@ For safe card edits, read the current file, build and validate a complete replac
 
 The worker owns implementation, applicable local validation, independent review and fixes, PR publication, and hosted-check repair until the exact PR head has fresh review approval and both required hosted checks pass. Then the worker reports the exact PR/base/head, review, validation, check URLs and resource state to the manager for serialized integration. See [PR testing and integration](pr-testing-and-integration.md).
 
+### Scope authority and PR integration
+
+An active goal/JIT defines the work scope, acceptance criteria, and genuine stop conditions. A limit on behavior changes, Runs, provider/model calls, APIs, or resources is a scope limit; by itself it does not hold an otherwise successful PR in draft or require another user approval for integration.
+
+For ordinary successful work, the owner publishes a draft PR and makes the one-way ready-for-review transition once applicable local validation, fresh exact-head review, and required hosted checks pass. The manager independently verifies the handoff and owns serialized merge. A plan's blanket “do not mark ready” or “do not merge” wording is not a separate approval gate by itself. Keep a PR in draft when a current user instruction or explicit manager hold requires it, or when acceptance, review, checks, or a relevant unresolved product decision remains open. A JIT may exclude behavior or runtime work without holding a separately authorized documentation PR; any PR that includes excluded work still needs its own scope authorization.
+
 Complete the goal only when its stated deliverable is achieved. A verified blocker handoff may be an alternate deliverable only when the goal includes it: after the same external blocker persists for two consecutive turns, progress has not cleared it, and no useful safe authorized work remains, report both observations, exhausted self-unblock options, responsible owner, exact clearing event, current artifacts/resources and a dependency-ready recommendation or idle recommendation. The roadmap work remains blocked. A cleared blocker or meaningful progress resets the consecutive count. This is separate from the goal tool's own threshold for assigning `blocked` status.
 
 The manager verifies goal status and the handoff package before assigning replacement work. Do not mark implementation complete from a draft PR, card entry or chat assertion alone.
