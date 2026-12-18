@@ -1145,7 +1145,7 @@ class Command(BaseCommand):
 
     def _resolve_scenario_selection(self, client, scenario, person_count, *, trace_sql=False):
         response, metrics = self._request(
-            client, "get", "/api/scenario-configuration/", trace_sql=trace_sql,
+            client, "get", "/api/scenario-configuration/?audience=tooling", trace_sql=trace_sql,
         )
         if response.status_code != 200:
             raise CommandError(

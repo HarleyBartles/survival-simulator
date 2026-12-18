@@ -247,7 +247,7 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
 
         def request(_client, method, path, **kwargs):
             calls.append((method, path, kwargs.get("data")))
-            self.assertEqual((method, path), ("get", "/api/scenario-configuration/"))
+            self.assertEqual((method, path), ("get", "/api/scenario-configuration/?audience=tooling"))
             return (self.response(200, self.scenario_configuration()),
                     self.metrics(path))
 
@@ -368,7 +368,7 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
 
             def request(_client, method, path, **kwargs):
                 calls.append((method, path))
-                if path == "/api/scenario-configuration/":
+                if path.split("?", 1)[0] == "/api/scenario-configuration/":
                     payload = self.scenario_configuration()
                 elif method == "post" and path == "/api/runs/":
                     payload = created
@@ -462,7 +462,7 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
 
                 def request(_client, method, path, **kwargs):
                     calls.append((method, path))
-                    if path == "/api/scenario-configuration/":
+                    if path.split("?", 1)[0] == "/api/scenario-configuration/":
                         result = self.scenario_configuration()
                     elif path in ("/api/runs/", "/api/runs/82/"):
                         result = payload
@@ -547,7 +547,7 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
 
             def request(_client, method, path, **kwargs):
                 calls.append((method, path))
-                if path == "/api/scenario-configuration/":
+                if path.split("?", 1)[0] == "/api/scenario-configuration/":
                     result = self.scenario_configuration()
                 elif method == "post" and path == "/api/runs/":
                     result = payload
@@ -614,7 +614,7 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
                 with mock.patch.object(Command, "_request", side_effect=request):
                     with self.assertRaisesMessage(CommandError, message):
                         Command().handle(**options)
-                self.assertEqual(calls, [("get", "/api/scenario-configuration/")])
+                self.assertEqual(calls, [("get", "/api/scenario-configuration/?audience=tooling")])
                 self.assertFalse(output_dir.exists())
 
     def test_explicit_empty_scenario_is_rejected_before_output_or_run_creation(self):
@@ -625,7 +625,7 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
 
             def request(_client, method, path, **kwargs):
                 calls.append((method, path))
-                if (method, path) == ("get", "/api/scenario-configuration/"):
+                if method == "get" and path.split("?", 1)[0] == "/api/scenario-configuration/":
                     return self.response(200, self.scenario_configuration()), self.metrics(path)
                 return self.response(400, {}), self.metrics(path)
 
@@ -636,7 +636,7 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
                 except CommandError as caught:
                     error = caught
 
-            self.assertEqual(calls, [("get", "/api/scenario-configuration/")])
+            self.assertEqual(calls, [("get", "/api/scenario-configuration/?audience=tooling")])
             self.assertFalse(output_dir.exists())
             self.assertIsInstance(error, CommandError)
             self.assertEqual(str(error), "scenario '' is not supported by this profiler revision")
@@ -664,7 +664,7 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
                     Command().handle(**options)
 
             mkdir.assert_not_called()
-            self.assertEqual(calls, [("get", "/api/scenario-configuration/")])
+            self.assertEqual(calls, [("get", "/api/scenario-configuration/?audience=tooling")])
 
     def exercise_profile(self, *, scenario, person_count, requested_scenario, output_dir,
                          fixed_endpoint=False, include_semantic_output=False):
@@ -703,7 +703,7 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
         def request(_client, method, path, **kwargs):
             nonlocal detail_reads
             calls.append((method, path, kwargs.get("data")))
-            if path == "/api/scenario-configuration/":
+            if path.split("?", 1)[0] == "/api/scenario-configuration/":
                 return self.response(200, self.scenario_configuration()), self.metrics(path)
             if method == "post" and path == "/api/runs/":
                 return self.response(201, created), self.metrics(path)
@@ -833,7 +833,7 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
 
                 def request(_client, method, path, **kwargs):
                     calls.append((method, path))
-                    if path == "/api/scenario-configuration/":
+                    if path.split("?", 1)[0] == "/api/scenario-configuration/":
                         payload = self.scenario_configuration()
                     elif method == "post" and path == "/api/runs/":
                         return self.response(201, created), self.metrics(path)

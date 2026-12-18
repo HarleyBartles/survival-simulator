@@ -97,12 +97,22 @@ paths:
     get:
       operationId: getScenarioConfiguration
       summary: Read scenarios and supported setup values
+      parameters:
+        - name: audience
+          in: query
+          description: Scenario projection for setup (default) or internal tooling.
+          required: false
+          schema:
+            type: string
+            enum: [setup, tooling]
+            default: setup
       responses:
         '200':
           description: Scenario definitions and setup defaults/options.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ScenarioConfiguration' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
   /api/runs/:
     get:

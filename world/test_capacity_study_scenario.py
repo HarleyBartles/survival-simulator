@@ -122,7 +122,10 @@ class CapacityStudyRunApiTests(TestCase):
         configuration = response.json()
         ui_scenario_codes = {item["code"] for item in configuration["scenarios"]}
         self.assertNotIn("capacity_study", ui_scenario_codes)
-        self.assertIn("ratio_staffed_hotel", ui_scenario_codes)
+        self.assertEqual(ui_scenario_codes, {"storm_hotel"})
+        tooling = self.client.get(reverse("scenario-configuration"), {"audience": "tooling"}).json()
+        tooling_scenario_codes = {item["code"] for item in tooling["scenarios"]}
+        self.assertIn("ratio_staffed_hotel", tooling_scenario_codes)
         self.assertEqual(len(configuration["profiler_scenarios"]), 1)
         study = configuration["profiler_scenarios"][0]
         self.assertEqual(study["code"], "capacity_study")

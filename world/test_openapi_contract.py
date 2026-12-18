@@ -108,6 +108,10 @@ class OpenApiResponseContractTests(TestCase):
         self.assertEqual(body["default_reception_service_capacity"], 1)
         self.assertEqual(body["reception_service_capacity_values"], [1, 2])
 
+        response = self.client.get(reverse("scenario-configuration"), {"audience": "unknown"})
+        error = self.assert_json_contract(response, "/api/scenario-configuration/", "get", 400)
+        self.assertEqual(error["error"], "invalid_request")
+
     def test_invalid_roster_request_matches_the_json_error_contract(self):
         response = self.client.post(reverse("staff-roster-validate"), data="{}",
                                     content_type="application/json")
