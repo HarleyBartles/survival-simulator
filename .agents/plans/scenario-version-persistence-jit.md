@@ -1,6 +1,6 @@
 # Stage 7 scenario version persistence JIT
 
-Status: active implementation slice. Exact base: `2dcc458459e0aae201f1fbc8c53d7ea2e96a9365` (PR #336 merged).
+Status: active implementation slice, refreshed after PR #338. Exact base: `10642f79cf3cb8dfe33fccc41dcc7272877da5c4`. PR #338 adds the external provenance envelope for capacity-study runs and updates Stage 6 profiler evidence/planning; it does not change Run creation, scenario manifests, the Run migration graph, or Run detail serialization. The source audit and implementation contract below remain applicable on this base.
 
 ## Goal and boundaries
 
