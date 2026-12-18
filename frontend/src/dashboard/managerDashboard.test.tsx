@@ -8,12 +8,12 @@ import type { DashboardSnapshot } from './dashboardTypes'
 
 const snapshot = {
   generated_at: '2026-12-17T10:00:00Z',
-  roadmap: { available: true, source: 'Fetched origin/main', revision: 'a'.repeat(40), stages: [], status_counts: {}, warnings: [{ code: 'stale-roadmap', message: 'Roadmap source is stale.' }] },
-  work_slices: { available: true, freshness: '2026-12-17T09:59:00Z', status_counts: {}, warnings: [] },
-  sessions: { available: true, summary: '1 session · 1 working', freshness: '2026-12-17T10:00:00Z', items: [{ session: 'Session 1', status: 'active', focus: 'Current task' }], warnings: [{ code: 'stale-roster', message: 'Session roster source is stale.' }] },
-  manager_queue: { available: true, freshness: '2026-12-17T09:59:00Z', status_counts: {}, items: [{ status: 'active', work_item: 'Review the dashboard', why_it_matters: 'Preserve handoff', next_action: 'Review', clears_when: 'Checks pass' }], completed: [], warnings: [{ code: 'queue-note', message: 'Queue source warning.' }] },
+  roadmap: { available: true, freshness: null, source: 'Fetched origin/main', revision: 'a'.repeat(40), stages: [], status_counts: {}, cross_stage_work: [], unassigned_work: [], cross_stage_queue: [], unassigned_queue: [], warnings: [{ code: 'stale-roadmap', message: 'Roadmap source is stale.' }] },
+  work_slices: { available: true, freshness: '2026-12-17T09:59:00Z', status_counts: {}, items: [], cross_stage_items: [], warnings: [] },
+  sessions: { available: true, summary: '1 session · 1 working', freshness: '2026-12-17T10:00:00Z', status_counts: { working: 1, blocked: 0, idle: 0, unknown: 0 }, items: [{ session: 'Session 1', session_status: 'working', goal_status: 'active', goal: 'Current task', stage_id: '7', slice_id: null, current_work: 'Current task', next_action: 'Review the dashboard', branch: 'codex/dashboard', worktree: 'manager-dashboard', pr: null, pr_number: null, pr_base: null, pr_head: null, blocker: 'none', clears_when: 'none', notes: 'Test evidence', verified_at: '2026-12-17T10:00:00Z', legacy_card: false }], warnings: [{ code: 'stale-roster', message: 'Session roster source is stale.' }] },
+  manager_queue: { available: true, freshness: '2026-12-17T09:59:00Z', status_counts: { active: 1 }, items: [{ status: 'active', work_item: 'Review the dashboard', why_it_matters: 'Preserve handoff', next_action: 'Review', clears_when: 'Checks pass', verified_at: '2026-12-17T09:59:00Z', stage_id: '7', pr_numbers: [12], association_state: 'valid' }], unassigned: [], completed: [], warnings: [{ code: 'queue-note', message: 'Queue source warning.' }] },
   design_questions: { available: true, freshness: '2026-12-17T09:58:00Z', items: [{ question: 'Which stage is next?', details: 'Context', consequence: 'Changes priorities', recommendation: 'Follow roadmap' }], warnings: [] },
-  sources: { sessions_roster_modified_at: '2026-12-17T09:58:00Z' },
+  sources: { roadmap_revision: 'a'.repeat(40), generated_at: '2026-12-17T10:00:00Z', work_slices_modified_at: '2026-12-17T09:59:00Z', sessions_roster_modified_at: '2026-12-17T09:58:00Z', manager_queue_modified_at: '2026-12-17T09:59:00Z', design_questions_modified_at: '2026-12-17T09:58:00Z' },
 } as unknown as DashboardSnapshot
 
 function renderDashboard(path = '/dashboard/stages/') {
@@ -44,10 +44,10 @@ test('dashboard query refreshes its read-only snapshot and navigation changes ad
     expect(screen.getByRole('heading', { name: 'Current sessions' })).toBeVisible()
     expect(screen.getByRole('link', { name: 'Sessions' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByText('Session roster source is stale.')).toBeVisible()
-    expect(screen.getByText('Review the dashboard')).toBeVisible()
+    expect(screen.getAllByText('Review the dashboard')).toHaveLength(2)
     expect(screen.getByText('Queue source warning.')).toBeVisible()
     expect(screen.getByText('Which stage is next?')).toBeVisible()
-    expect(screen.getByText('Latest assignment update 2026-12-17T10:00:00Z')).toBeVisible()
+    expect(screen.getByText('Latest owner verification 2026-12-17T10:00:00Z')).toBeVisible()
     expect(screen.getByText('Queue updated 2026-12-17T09:59:00Z')).toBeVisible()
     await user.click(screen.getByRole('link', { name: 'Stages' }))
     expect(screen.getByRole('heading', { name: 'Roadmap stages' })).toBeVisible()

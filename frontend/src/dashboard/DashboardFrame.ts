@@ -13,6 +13,16 @@ padding-bottom: 26px;
 .dashboard-summary strong { color: #2a4552; }
 .dashboard-stage-list, .dashboard-session-list, .dashboard-slices, .dashboard-queue, .dashboard-questions { display: grid; gap: 10px; }
 .dashboard-stage, .dashboard-session, .dashboard-section, .dashboard-cross-stage { padding: 15px; }
+.dashboard-completed-stage > summary { cursor: pointer; list-style-position: inside; }
+.dashboard-completed-stage > summary .dashboard-card-heading { display: inline-flex; width: calc(100% - 20px); vertical-align: middle; }
+.dashboard-session-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 9px 16px; margin: 0; }
+.dashboard-session-details dt { color: #607682; font-size: 10px; font-weight: 700; }
+.dashboard-session-details dd { margin: 2px 0 0; color: #243742; font-size: 11px; overflow-wrap: anywhere; }
+.dashboard-table-wrap { overflow-x: auto; }
+.dashboard-table-wrap table { width: 100%; border-collapse: collapse; font-size: 10px; }
+.dashboard-table-wrap th, .dashboard-table-wrap td { padding: 7px; border-bottom: 1px solid #e8edef; text-align: left; vertical-align: top; }
+.dashboard-table-wrap th { color: #607682; white-space: nowrap; }
+.dashboard-section h3 { margin: 0; color: #243742; font-size: 12px; }
 .dashboard-stage > p, .dashboard-slice p, .dashboard-session p { color: #627681; font-size: 12px; line-height: 1.5; }
 .dashboard-counts { display: flex; flex-wrap: wrap; gap: 12px; color: #71828b; font-size: 10px; }
 .dashboard-badge { padding: 4px 8px; border-radius: 20px; color: #536770; background: #eef2f3; font-size: 9px; text-transform: capitalize; }

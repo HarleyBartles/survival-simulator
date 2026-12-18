@@ -4,7 +4,7 @@
 
 Every worker assignment is owned by one session. An assignment, active chat or owner-card heading is not a Codex goal. Before task-specific inspection or worktree creation, the owner calls the goal tool in their own thread. If no goal exists and the assignment is authorized, the owner creates one, verifies the returned status and objective, and records the result on their card. Do not create a second goal while an unfinished goal exists.
 
-The goal tool is authoritative for active, blocked, paused and complete state. The manager verifies the tool result; the shared work-slice register mirrors it for the dashboard. If the goal tool refuses a transition, preserve the returned state and use only a supported recovery operation.
+The goal tool is authoritative for active, blocked, paused and complete state. The owner mirrors verified status on their structured card; the manager does not duplicate routine goal/status transitions in the work-slice register, which tracks slice lifecycle, dependencies and evidence. If the goal tool refuses a transition, preserve the returned state and use only a supported recovery operation.
 
 Use the goal tool's current blocked-status threshold: the same blocker must recur across at least three consecutive goal turns, including the original/user-triggered or automatic turns, with no meaningful progress. A cleared or revised blocker resets that count. This threshold governs setting the goal status to `blocked`; it is separate from the two-turn evidence threshold for the alternate blocker-handoff deliverable below.
 

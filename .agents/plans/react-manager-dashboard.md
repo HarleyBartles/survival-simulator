@@ -1,5 +1,7 @@
 # React Manager Dashboard Integration Implementation Plan
 
+> Successor disposition (2026-12-18): the dashboard-specific source schemas, status-source rules and view contract below are historical and superseded for current work by [manager-session-dashboard-operating-model.md](../docs/collaboration/manager-session-dashboard-operating-model.md) and its JIT. This includes the former 11-cell current register/7-cell queue contract, deriving owner status from the register, and the former Stages/Sessions content rules. Preserve this plan and all completed implementation history. Its visible-browser console-flash reproduction and final exact review/check handoff remain unresolved and are not covered by that supersession.
+
 > For agentic workers: REQUIRED SUB-SKILL: Use executing-plans to implement this plan task-by-task. Steps use checkbox syntax for tracking.
 
 Goal: Move the approved manager dashboard into the React application while preserving simulation playback, collaboration data, source freshness, and local-only boundaries.

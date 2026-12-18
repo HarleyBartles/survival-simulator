@@ -34,6 +34,19 @@ function jsonResponse(value: unknown) {
   return new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })
 }
 
+function dashboardSnapshot() {
+  const source = { available: true, freshness: null, warnings: [] }
+  return {
+    generated_at: 'now',
+    roadmap: { ...source, source: 'Fetched origin/main', revision: null, stages: [], status_counts: {}, cross_stage_work: [], unassigned_work: [], cross_stage_queue: [], unassigned_queue: [] },
+    work_slices: { ...source, status_counts: {}, items: [], cross_stage_items: [] },
+    sessions: { ...source, summary: '0 sessions', status_counts: {}, items: [] },
+    manager_queue: { ...source, status_counts: {}, items: [], unassigned: [], completed: [] },
+    design_questions: { ...source, items: [] },
+    sources: { roadmap_revision: null, generated_at: 'now', work_slices_modified_at: null, sessions_roster_modified_at: null, manager_queue_modified_at: null, design_questions_modified_at: null },
+  }
+}
+
 function RouteProbe() {
   const location = useLocation()
   return <output aria-label="Current route">{location.pathname}</output>
@@ -96,15 +109,7 @@ test('simulation shell and its single playback loop survive dashboard navigation
       currentRun = { ...currentRun, simulation_time: currentRun.simulation_time + 1, revision: currentRun.revision + 1, clock: '18:00:01' }
       return jsonResponse({})
     }
-    if (url === '/api/manager-dashboard/') return jsonResponse({
-      generated_at: 'now',
-      roadmap: { available: true, stages: [], status_counts: {}, warnings: [] },
-      work_slices: { available: true, status_counts: {}, warnings: [] },
-      sessions: { available: true, items: [], warnings: [] },
-      manager_queue: { available: true, items: [], completed: [], status_counts: {}, warnings: [] },
-      design_questions: { available: true, items: [], warnings: [] },
-      sources: {},
-    })
+    if (url === '/api/manager-dashboard/') return jsonResponse(dashboardSnapshot())
     throw new Error(`Unexpected request: ${method} ${url}`)
   }))
 
@@ -179,17 +184,10 @@ test('simulation shell and its single playback loop survive dashboard navigation
 
 test('manager dashboard renders its valid snapshot while preserving the simulation schema error', async () => {
   const databaseError = 'The database schema could not be checked. Verify the database and migrations, then restart the backend.'
-  const dashboard = {
-    generated_at: '2026-12-17T10:00:00Z',
-    roadmap: { available: true, stages: [], warnings: [] },
-    work_slices: { available: true, warnings: [] },
-    sessions: { available: true, items: [], warnings: [] },
-    manager_queue: { available: true, items: [], completed: [
-      { work_item: 'Refresh the RunRuntime JIT', verified_at: '2026-12-17T09:30:00Z' },
-    ], warnings: [] },
-    design_questions: { available: true, items: [], warnings: [] },
-    sources: {},
-  }
+  const dashboard = { ...dashboardSnapshot(), manager_queue: {
+    ...dashboardSnapshot().manager_queue,
+    completed: [{ work_item: 'Refresh the RunRuntime JIT', verified_at: '2026-12-17T09:30:00Z' }],
+  } }
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     if (String(input) === '/api/manager-dashboard/') return jsonResponse(dashboard)
     return new Response(JSON.stringify({ error: 'schema_status_unavailable', message: databaseError }), { status: 503 })

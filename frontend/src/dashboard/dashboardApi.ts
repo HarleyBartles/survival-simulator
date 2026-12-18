@@ -5,65 +5,88 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isString(value: unknown): value is string { return typeof value === 'string' }
+function isNullableString(value: unknown): value is string | null { return value === null || isString(value) }
 function isNumberOrNull(value: unknown): boolean { return value === null || (typeof value === 'number' && Number.isFinite(value)) }
-function isStringOrUndefined(value: unknown): boolean { return value === undefined || isString(value) }
-function isWarnings(value: unknown): boolean {
-  return value === undefined || (Array.isArray(value) && value.every((warning) => isRecord(warning)
-    && isString(warning.code) && isString(warning.message)))
-}
-function isSource(value: unknown): value is Record<string, unknown> {
-  return isRecord(value) && typeof value.available === 'boolean'
-    && isStringOrUndefined(value.freshness) && isWarnings(value.warnings)
-}
-function isSlice(value: unknown): boolean {
-  return isRecord(value) && isString(value.slice_id) && isString(value.sub_slice)
-    && isString(value.status) && isString(value.current_goal)
-    && isStringOrUndefined(value.assigned_session) && isStringOrUndefined(value.blocker)
-    && isStringOrUndefined(value.evidence)
-}
 function isCountRecord(value: unknown): boolean {
   return isRecord(value) && Object.values(value).every(isNumberOrNull)
 }
-function isStage(value: unknown): boolean {
-  return isRecord(value) && isString(value.stage_id) && isString(value.stage)
-    && isString(value.scope) && isString(value.stage_status)
-    && isStringOrUndefined(value.evidence) && isStringOrUndefined(value.status)
-    && (value.status_counts === undefined || isCountRecord(value.status_counts))
-    && (value.slice_counts === undefined || isCountRecord(value.slice_counts))
-    && Array.isArray(value.slices) && value.slices.every(isSlice)
+function isWarnings(value: unknown): boolean {
+  return Array.isArray(value) && value.every((warning) => isRecord(warning)
+    && isString(warning.code) && isString(warning.message))
+}
+function isSource(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) && typeof value.available === 'boolean'
+    && isNullableString(value.freshness) && isWarnings(value.warnings)
+}
+function isSlice(value: unknown): boolean {
+  return isRecord(value) && isString(value.slice_id) && isString(value.stage)
+    && isString(value.sub_slice) && isString(value.lifecycle_status) && isString(value.status)
+    && isString(value.dependency) && isString(value.evidence) && isString(value.verified_at)
+}
+function isOwnerWork(value: unknown): boolean {
+  return isRecord(value) && isString(value.session) && isString(value.session_status)
+    && isString(value.goal_status) && isString(value.goal) && isNullableString(value.slice_id)
+    && isString(value.current_work) && isString(value.next_action)
 }
 function isQueueItem(value: unknown): boolean {
   return isRecord(value) && isString(value.status) && isString(value.work_item)
-    && isString(value.why_it_matters) && isString(value.next_action)
-    && isString(value.clears_when) && isStringOrUndefined(value.verified_at)
+    && isString(value.why_it_matters) && isString(value.next_action) && isString(value.clears_when)
+    && isString(value.verified_at) && isNullableString(value.stage_id)
+    && Array.isArray(value.pr_numbers) && value.pr_numbers.every((number) => Number.isInteger(number) && number > 0)
+    && ['valid', 'missing', 'invalid'].includes(String(value.association_state))
 }
-function isCompletedQueueItem(value: unknown): boolean {
+function isStage(value: unknown): boolean {
+  return isRecord(value) && isString(value.stage_id) && isString(value.stage)
+    && isString(value.purpose) && isString(value.next_outcome) && isString(value.scope)
+    && isString(value.status) && isString(value.status_detail) && isString(value.stage_status)
+    && Array.isArray(value.owner_work) && value.owner_work.every(isOwnerWork)
+    && Array.isArray(value.manager_queue) && value.manager_queue.every(isQueueItem)
+}
+function isSession(value: unknown): boolean {
+  return isRecord(value) && isString(value.session) && isString(value.session_status)
+    && isString(value.goal_status) && isString(value.goal) && isNullableString(value.stage_id)
+    && isNullableString(value.slice_id) && isString(value.current_work) && isString(value.next_action)
+    && isString(value.branch) && isString(value.worktree) && isNullableString(value.pr)
+    && (value.pr_number === null || (Number.isInteger(value.pr_number) && Number(value.pr_number) > 0))
+    && isNullableString(value.pr_base) && isNullableString(value.pr_head)
+    && isString(value.blocker) && isString(value.clears_when) && isString(value.notes)
+    && isNullableString(value.verified_at) && typeof value.legacy_card === 'boolean'
+}
+function isCompletedItem(value: unknown): boolean {
   return isRecord(value) && isString(value.work_item) && isString(value.verified_at)
 }
+function isQuestion(value: unknown): boolean {
+  return isRecord(value) && isString(value.question) && isString(value.details)
+    && isString(value.consequence) && isString(value.recommendation)
+}
+function isNullableStringOrUndefined(value: unknown): boolean { return value === undefined || isNullableString(value) }
 
 function parseDashboardSnapshot(value: unknown): DashboardSnapshot {
-  if (!isRecord(value) || !isSource(value.roadmap) || !Array.isArray(value.roadmap.stages)
-      || !value.roadmap.stages.every(isStage)
-      || (value.roadmap.status_counts !== undefined && !isCountRecord(value.roadmap.status_counts))
-      || (value.roadmap.cross_stage_slices !== undefined
-        && (!Array.isArray(value.roadmap.cross_stage_slices) || !value.roadmap.cross_stage_slices.every(isSlice)))
-      || !isSource(value.work_slices)
-      || (value.work_slices.cross_stage_items !== undefined
-        && (!Array.isArray(value.work_slices.cross_stage_items) || !value.work_slices.cross_stage_items.every(isSlice)))
-      || !isSource(value.sessions) || !Array.isArray(value.sessions.items)
-      || !value.sessions.items.every((session) => isRecord(session) && isString(session.session)
-        && isString(session.status) && isString(session.focus) && isStringOrUndefined(session.verified_at))
-      || !isSource(value.manager_queue) || !Array.isArray(value.manager_queue.items)
-      || !value.manager_queue.items.every(isQueueItem) || !Array.isArray(value.manager_queue.completed)
-      || !value.manager_queue.completed.every(isCompletedQueueItem)
-      || (value.manager_queue.status_counts !== undefined && !isCountRecord(value.manager_queue.status_counts))
-      || !isSource(value.design_questions) || !Array.isArray(value.design_questions.items)
-      || !value.design_questions.items.every((question) => isRecord(question) && isString(question.question)
-        && isString(question.details) && isString(question.consequence) && isString(question.recommendation))
-      || !isRecord(value.sources) || !isStringOrUndefined(value.sources.sessions_roster_modified_at)
-      || !isStringOrUndefined(value.generated_at)
-      || !isStringOrUndefined(value.roadmap.source) || !isStringOrUndefined(value.roadmap.revision)
-      || !isStringOrUndefined(value.sessions.summary)) {
+  if (!isRecord(value) || !isString(value.generated_at)
+      || !isSource(value.roadmap) || !isString(value.roadmap.source)
+      || !isNullableString(value.roadmap.revision) || !Array.isArray(value.roadmap.stages)
+      || !value.roadmap.stages.every(isStage) || !isCountRecord(value.roadmap.status_counts)
+      || !Array.isArray(value.roadmap.cross_stage_work) || !value.roadmap.cross_stage_work.every(isOwnerWork)
+      || !Array.isArray(value.roadmap.unassigned_work) || !value.roadmap.unassigned_work.every(isOwnerWork)
+      || !Array.isArray(value.roadmap.cross_stage_queue) || !value.roadmap.cross_stage_queue.every(isQueueItem)
+      || !Array.isArray(value.roadmap.unassigned_queue) || !value.roadmap.unassigned_queue.every(isQueueItem)
+      || !isSource(value.work_slices) || !(value.work_slices.status_counts === null || isCountRecord(value.work_slices.status_counts))
+      || !Array.isArray(value.work_slices.items) || !value.work_slices.items.every(isSlice)
+      || !Array.isArray(value.work_slices.cross_stage_items) || !value.work_slices.cross_stage_items.every(isSlice)
+      || !isSource(value.sessions) || !isString(value.sessions.summary)
+      || !isCountRecord(value.sessions.status_counts) || !Array.isArray(value.sessions.items)
+      || !value.sessions.items.every(isSession) || !isSource(value.manager_queue)
+      || !isCountRecord(value.manager_queue.status_counts) || !Array.isArray(value.manager_queue.items)
+      || !value.manager_queue.items.every(isQueueItem) || !Array.isArray(value.manager_queue.unassigned)
+      || !value.manager_queue.unassigned.every(isQueueItem) || !Array.isArray(value.manager_queue.completed)
+      || !value.manager_queue.completed.every(isCompletedItem) || !isSource(value.design_questions)
+      || !Array.isArray(value.design_questions.items) || !value.design_questions.items.every(isQuestion)
+      || !isRecord(value.sources) || !isString(value.sources.generated_at)
+      || !isNullableStringOrUndefined(value.sources.roadmap_revision)
+      || !isNullableStringOrUndefined(value.sources.work_slices_modified_at)
+      || !isNullableStringOrUndefined(value.sources.sessions_roster_modified_at)
+      || !isNullableStringOrUndefined(value.sources.manager_queue_modified_at)
+      || !isNullableStringOrUndefined(value.sources.design_questions_modified_at)) {
     throw new Error('The manager dashboard returned an invalid response.')
   }
   return value as unknown as DashboardSnapshot
