@@ -7,7 +7,7 @@ A worker has an authorized source or documentation change that should be publish
 ## Compose
 
 - Owner procedure: [worker-session-goal skill](../../skills/worker-session-goal/SKILL.md).
-- Canonical policy: [PR testing and integration](../../docs/collaboration/pr-testing-and-integration.md), [session goals and ownership](../../docs/collaboration/session-goals-and-ownership.md), [resource leases and recovery](../../docs/collaboration/resource-leases-and-recovery.md).
+- Canonical policy: [PR testing and integration](../../docs/collaboration/pr-testing-and-integration.md), [session goals and ownership](../../docs/collaboration/session-goals-and-ownership.md), [owner-isolated resources and cleanup](../../docs/collaboration/owner-isolated-resources-and-cleanup.md).
 - Live truth: exact branch/base/head and diff, test results, review result, current PR status and hosted check runs.
 
 ## Steps

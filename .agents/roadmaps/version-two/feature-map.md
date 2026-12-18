@@ -35,7 +35,7 @@ The preserved observations define the following pre-run fix and evaluation list.
 - **Evaluate overnight routines:** 78 decisions offered rest and none selected sleep. Sleep was eligible but less attractive in this sample; compare pressures, option values, subsequent fatigue and interruption before treating this as an engine defect.
 - **Track provider admission separately:** observed local context-limit outcomes recovered through configured Jev fallback. Record exact input tokens and fallback cause; fallback count alone is not a repeated-decision pathology.
 
-The immediate pre-run code fix is complete in PR #117; the remaining entries are explicit monitor or evaluation items, not unverified automatic changes. A new proof requires fresh independent review of the updated Run 6 JIT, isolated resources and local-model lease. Monitor provider packets alongside engine outcomes and stop on a confirmed same-owner, same-time no-progress cascade, unexplained loss of demand-backed work, or inconsistent recovery.
+The immediate pre-run code fix is complete in PR #117; the remaining entries are explicit monitor or evaluation items, not unverified automatic changes. A new proof requires fresh independent review of the updated Run 6 JIT, isolated resources. Monitor provider packets alongside engine outcomes and stop on a confirmed same-owner, same-time no-progress cascade, unexplained loss of demand-backed work, or inconsistent recovery.
 
 ## Typed provider option serialization
 

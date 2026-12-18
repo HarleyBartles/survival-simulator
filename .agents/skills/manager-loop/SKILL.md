@@ -29,7 +29,7 @@ Use [shared records and dashboard](../../docs/collaboration/shared-records-and-d
 
 Before cross-session messages, resolve the intended owner/title from the current roster, refresh the live thread list, verify metadata with the exact returned ID and confirm the send result matches. Do not infer thread IDs from stages, card names or old messages. See [thread routing](../../docs/collaboration/thread-routing-and-communication.md).
 
-Before shared resource use or cleanup, verify the exact live owner and lease. See [resource leases and recovery](../../docs/collaboration/resource-leases-and-recovery.md) and the [local simulation operations skill](../local-simulation-operations/SKILL.md).
+Sessions own and clean resources in their own isolated worktrees; do not impose a global resource reservation or wait. The manager coordinates a single-run window only for evidenced shared-resource pressure or a measurement that must be isolated. See [owner-isolated resources and cleanup](../../docs/collaboration/owner-isolated-resources-and-cleanup.md) and the [local simulation operations skill](../local-simulation-operations/SKILL.md).
 
 ## Integrate PRs
 

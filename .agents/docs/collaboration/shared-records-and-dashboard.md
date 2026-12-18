@@ -8,7 +8,7 @@ The default coordination root is `Z:/_agent-scratch/survival-simulator/roadmap-c
 - `work-slices.md`: current sub-slice owner, goal state, handoff, dependency and evidence.
 - `manager-queue.md`: manager-owned ad hoc work, separate from worker goals.
 - `design-questions.md`: open questions and reviewed recommendations.
-- `resources.md`: live resource leases and cleanup evidence.
+- `resources.md`: exceptional shared-resource coordination and retained-resource custody. It is not a reservation board for routine per-worktree environments; historical entries do not reserve resources or block independent work.
 - `sessions/session-N.md`: owner-maintained chronological checkpoint cards.
 
 The tracked roadmap owns durable scope and dependencies. The manager updates `work-slices.md` from verified goal, card, branch, PR and live work. The manager queue is not inferred from worker cards. Update shared state at meaningful assignment, handoff, blocker, resource or PR transitions, not every operational micro-step.
