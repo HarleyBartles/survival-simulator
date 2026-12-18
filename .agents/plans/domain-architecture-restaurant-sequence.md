@@ -1,6 +1,6 @@
 # Domain architecture and restaurant sequence
 
-Status: agreed design direction and staged roadmap, not an execution JIT. Refresh each slice against current main, active ADRs, invariants, feature map and runtime before implementation. Restaurant and kitchen are the first proving ground; expand only after their interfaces are exercised. Refreshed baseline for the Stage 2 shared-work eligibility slice: main `aa536730ccb52c7a6fda465044911bf557399fc4`. PR #341 advanced main with Stage 6 documentation and roadmap updates only; the shared-work source audit found no affected contract or source seam.
+Status: agreed design direction and staged roadmap, not an execution JIT. Refresh each slice against current main, active ADRs, invariants, feature map and runtime before implementation. Restaurant and kitchen are the first proving ground; expand only after their interfaces are exercised. Refreshed baseline for the Stage 2 shared-work eligibility slice: main `a5cd7f4247088096c7f388f5d6e165f60ed5b7`. PR #342 updates Stage 3 notice plans and their acceptance tests only; the shared-work source audit found no affected contract, source seam, or test hunk.
 
 ## Ownership and composition
 
