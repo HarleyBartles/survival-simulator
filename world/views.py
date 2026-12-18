@@ -536,6 +536,11 @@ def _require_pending_decision_boundary(run):
 
 def _require_advanceable(run):
     _require_current_ruleset(run)
+    if RunCommand.objects.filter(
+            run=run, kind=RunCommand.Kind.ADVANCE,
+            status__in=(RunCommand.Status.QUEUED, RunCommand.Status.RUNNING),
+    ).exists():
+        raise DecisionError("advance_in_progress", "A Run advance command is already queued or running")
     if run.status == Run.Status.PAUSED:
         raise DecisionError("run_paused", "Resume the run before advancing it")
     boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()

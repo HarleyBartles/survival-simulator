@@ -735,6 +735,35 @@ class HotelRunApiTests(TestCase):
         ))
         self.assertEqual(status.json()["status"], "queued")
 
+    def test_advance_admission_rejects_a_second_queued_or_running_command_with_a_new_key(self):
+        for index, status in enumerate((RunCommand.Status.QUEUED, RunCommand.Status.RUNNING)):
+            with self.subTest(status=status):
+                run = Run.objects.create(scenario="storm_hotel", seed=4402 + index)
+                first = self.client.post(
+                    reverse("run-advance", args=[run.pk]), data="{}", content_type="application/json",
+                    HTTP_IDEMPOTENCY_KEY=f"first-advance-{index}",
+                )
+                self.assertEqual(first.status_code, 202, first.json())
+                if status == RunCommand.Status.RUNNING:
+                    command = RunCommand.objects.get(command_id=first.json()["command_id"])
+                    command.status = RunCommand.Status.RUNNING
+                    command.save(update_fields=["status"])
+
+                second = self.client.post(
+                    reverse("run-advance", args=[run.pk]), data="{}", content_type="application/json",
+                    HTTP_IDEMPOTENCY_KEY=f"second-advance-{index}",
+                )
+
+                self.assertEqual(second.status_code, 409, second.json())
+                self.assertEqual(second.json()["error"], "advance_in_progress")
+                self.assertEqual(
+                    RunCommand.objects.filter(
+                        run=run, kind=RunCommand.Kind.ADVANCE,
+                        status__in=(RunCommand.Status.QUEUED, RunCommand.Status.RUNNING),
+                    ).count(),
+                    1,
+                )
+
     def test_new_run_persists_one_personal_live_start_baseline_with_coverage_cursor(self):
         run = create_storm_hotel_run(person_count=12, seed=2205, provider="scripted")
 

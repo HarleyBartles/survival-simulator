@@ -358,15 +358,47 @@ function isRunCommandStatus(value: unknown): value is RunCommandStatus {
     && (item.error_code === null || isString(item.error_code)))
 }
 
+function runCommandStorageKey(runId: number, action: string): string {
+  return `survival-simulator:run-command:${runId}:${action}`
+}
+
+function pendingRunCommandKey(storageKey: string): string {
+  const existing = localStorage.getItem(storageKey)
+  if (existing) return existing
+  const created = crypto.randomUUID()
+  localStorage.setItem(storageKey, created)
+  return created
+}
+
+function clearPendingRunCommandKey(storageKey: string, key: string): void {
+  if (localStorage.getItem(storageKey) === key) localStorage.removeItem(storageKey)
+}
+
 async function runCommand(runId: number, action: string): Promise<Record<string, unknown>> {
-  const submission = await requestJson(`/api/runs/${runId}/${action}/`, isRunCommandSubmission, {
-    method: 'POST', body: '{}', headers: { 'Idempotency-Key': crypto.randomUUID() },
-  })
+  const storageKey = runCommandStorageKey(runId, action)
+  const idempotencyKey = pendingRunCommandKey(storageKey)
+  let submission: RunCommandSubmission
+  try {
+    submission = await requestJson(`/api/runs/${runId}/${action}/`, isRunCommandSubmission, {
+      method: 'POST', body: '{}', headers: { 'Idempotency-Key': idempotencyKey },
+    })
+  } catch (error) {
+    if (error instanceof Error && error.message === 'advance_in_progress') {
+      clearPendingRunCommandKey(storageKey, idempotencyKey)
+    }
+    throw error
+  }
   const deadline = Date.now() + 10 * 60 * 1000
   while (Date.now() < deadline) {
     const status = await requestJson(`/api/runs/${runId}/commands/${submission.command_id}/`, isRunCommandStatus)
-    if (status.status === 'complete') return status.result || {}
-    if (status.status === 'failed') throw new Error(status.error_code || 'The run command failed.')
+    if (status.status === 'complete') {
+      clearPendingRunCommandKey(storageKey, idempotencyKey)
+      return status.result || {}
+    }
+    if (status.status === 'failed') {
+      clearPendingRunCommandKey(storageKey, idempotencyKey)
+      throw new Error(status.error_code || 'The run command failed.')
+    }
     await new Promise((resolve) => window.setTimeout(resolve, 250))
   }
   throw new Error('The run command is still queued or running. Check the run before retrying.')
