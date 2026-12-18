@@ -1,0 +1,55 @@
+# Stage 2 movement route-selection boundary JIT
+
+## Status, authority and exact source base
+
+This is a plan-only, source-grounded child JIT for the people/work/operation sequence in the [domain architecture and restaurant sequence plan](domain-architecture-restaurant-sequence.md). It specifies a future behavior-preserving extraction of the existing route-selection helper. This planning slice does not authorize implementation source changes, a study Run, or changes to people, task, schedule, service, API, schema, persistence, or runtime behavior.
+
+**Audited base:** `main@c97b9f7b4f03af090468e7e6de7a46a4702b57fd`, verified against fetched `origin/main` on 2026-12-18. The base includes PR #334, merged at `b1be9bf19b54e9a0f850d59d7b254fcacd4c8b85`. That PR moved existing restaurant table inventory and seating allocation definitions into `world.restaurant`, with compatibility modules; it did not move meal request, staff-task, preparation, or Run transaction orchestration.
+
+The parent sequence remains active and mixed-scope. Completed Artifact Custody classification: preserve it and promote the precise #334 boundary and this child route in the parent and cross-stage roadmap. The completed `.agents/plans/restaurant-boundary-extraction-jit.md` remains through this PR because its promoted progress note is not yet in this JIT's starting base; a later successor can retire it only after the merged base contains both its result and the parent/roadmap record. Do not make a cleanup-only PR.
+
+## Source audit and first bounded seam
+
+The smallest current Stage 2 seam is the pure route selector, not the complete person journey or shared-work system:
+
+- `world.services._adjacency(run)` reads the persisted `Connection` rows into a directed adjacency mapping. It is SQL-facing and remains in `services.py`.
+- `world.services.route_between(graph, origin_id, destination_id)` is a pure weighted shortest-path calculation. It returns `[]` for the same origin and destination, `None` when unreachable, and an ordered list of `{"to": location_code, "seconds": edge_seconds}` legs otherwise. It sums travel seconds and uses the existing heap/predecessor logic. Keep that implementation and its treatment of equal-cost candidates and input adjacency order unchanged; do not sort or normalize the graph as part of extraction.
+- Route selection is not door authorization. The adjacency projection contains destination and travel seconds, while locked-door state is applied later by `world.engine._engine_boundary_stream` in its per-person `work(activity)` process. A planned route may therefore reach a locked crossing and then produce the existing failed-trip event and owner outcome. Do not suppress such routes or move lock checks into route selection.
+- Restaurant travel, meal demand, cleaning work, reception inquiries, direct offers, water travel and capability actions call `services.route_between`. The service layer also revalidates routes when applying frozen choices. `Activity.route` stores the chosen legs; the engine consumes them, emits departure/arrival events, and preserves the current same-time ordering. The existing `world.services.route_between` import name is used by tests and is a compatibility surface even though no direct test patch target was found.
+- Person movement itself is part of the nested SimPy `work(activity)` process in `world.engine`; each person has one current process. That process handles travel legs, locked crossings, room access, service waits, interruption, completion and emitted events. `prepare_order` runs as a separate preparation timer. This JIT does not extract or alter either process.
+- `world.run_runtime.RunRuntime` wraps one `EngineRuntime` and asserts Run/revision/owner-generation identity. `RunRuntimeWorker` serializes durable commands; `services.advance_run` computes a boundary, validates the owner/revision under the Run transaction, persists the result and command receipt atomically, and invalidates or retains the runtime according to the existing reconciliation rules. SQL remains the durable state authority under [ADR-0053](../../docs/decisions/0053-run-owned-simpy-runtime.md).
+- D1 is separate from route mechanics: `services.freeze_decisions` persists revision-bound person packets; `resolve_decisions` records provider results outside the Run transaction and applies frozen answers through `_apply_boundary` under Run-first locking and stale-state checks. The route extraction does not change packet contents, eligibility, provider calls, decisions, or activity creation.
+- Actual meal, housekeeping and reception demand are intentionally operation-specific. `services._ensure_meal_work`, `_ensure_housekeeping_work` and `_ensure_front_reception_service_task` build different demand-backed tasks. Typed roles, work and schedules live in `world.codex` and `world.run_schedule`; `world.rules.build_options` forms choices, and application revalidates work and operation constraints. A shared claim helper would cross policy and transaction boundaries, so it is deferred.
+
+The cross-layer audit anchors are `world/models.py` (`Person`, `Activity`, `StaffTask`, `MealRequest`, `MealCookSlot`, `MealPreparation`, `RunCommand` and `RunRuntimeLease`), `world/engine.py`, `world/services.py`, `world/rules.py`, `world/codex.py`, `world/run_schedule.py`, and `world/views.py`. HTTP advance/resolve/pause/resume enqueue durable commands; they do not execute the simulation in the request process. The API continues to expose the persisted route through the existing Run/person serializers.
+
+## Binding decisions and deferred semantics
+
+This route-only slice preserves the currently accepted decisions:
+
+- [ADR-0010](../../docs/decisions/0010-shared-staff-tasks-and-housekeeping-entry.md): task opportunity, ownership, person activity and operation outcome remain distinct; one worker owns at most one active or paused task, and housekeeping access/consent rules remain intact.
+- [ADR-0015](../../docs/decisions/0015-explicit-staff-reporting-and-role-work.md) is superseded by [ADR-0030](../../docs/decisions/0030-active-role-obligations-for-demand-backed-work.md): actual demand and typed job/schedule rules drive on-shift duty; off-duty workers may volunteer, and a job title does not force work or expose private coworker state.
+- [ADR-0029](../../docs/decisions/0029-durable-demand-backed-meal-service.md) and [ADR-0034](../../docs/decisions/0034-independent-meal-preparation-slots.md): SQL owns demand, order chronology and preparation state; accepted kitchen work fills independent slots in FIFO order; pause preserves remaining time and a reserved slot, and a released task transfers paused preparation on resume.
+- [ADR-0053](../../docs/decisions/0053-run-owned-simpy-runtime.md): one fenced Run owner, a shared environment, SQL boundary commits, revision checks and rebuild/reconciliation remain unchanged.
+
+The parent proposal for cooking to continue through interruption, require attendance at a hob, burn when unattended, and permit local takeover conflicts with ADR-0034's pause/resume mechanics. Its claim that a cook may remain obligated to clear pre-close orders after shift end also needs reconciliation with ADR-0030's explicit off-duty boundary. These are later product/ADR dependencies, not choices made by this route JIT. Preserve current behavior and keep them out of this slice. No new ADR is needed for a pure helper extraction.
+
+## Future implementation scope
+
+1. Add `world/movement.py` containing the existing `route_between` implementation without algorithm, input, output, edge-order or exception changes.
+2. Import that function in `world.services` under the existing module-level name `route_between`. Keep all service call sites, public imports and tests resolving through `world.services.route_between`; do not bulk-rewrite imports.
+3. Leave `_adjacency(run)` and its ORM query in `world.services`. Leave engine route consumption, lock/access handling, route persistence and event emission in their current owners. Remove the `heapq` import from `services.py` only if a fresh usage scan confirms the route helper is its sole use.
+4. Do not edit models, migrations, API/OpenAPI, serializers, URLs, frontend, D1 packets, options, staff-task generation/claims, meal FIFO/slot lifecycle, schedules, staff duties, RunRuntime ownership, transaction boundaries or event names. Do not add a second route representation or a dependency.
+
+## Falsifiable acceptance and validation for the later implementation
+
+- Add focused pure behavior coverage for the uncovered weighted-path contract and same-place result: give a direct edge a higher travel cost than a two-leg alternative and assert the selected ordered legs are the lower-total-time route; assert same-place returns `[]`. Existing `world.test_services` route-disappearance coverage continues to exercise `None` for an unreachable destination; add a direct `None` assertion only if that consumer coverage no longer reaches the route helper. These are behavior assertions, not import-path or symbol-identity checks. During implementation, mutate shortest-path selection to choose by hop count (or otherwise make the wrong weighted route win), confirm the weighted-path test fails for that reason, restore the algorithm, and confirm it passes.
+- Run existing consumer behavior coverage: `world.test_api` (including saved route readback), `world.test_engine` (persisted route-leg progression), `world.test_services` (route loss/revalidation and operation callers), `world.test_reception_service`, and `world.test_capability_interaction`. These retain the real API, persistence, lock and activity boundaries.
+- Run the full Django suite with `--parallel 4`, Django checks, applicable changed-file lint/static checks, and `git diff --check`. Frontend checks are not applicable unless frontend files are added. No simulation Run or provider/model call is needed. Any owner-isolated test helper is ordinary bounded BAU and must be cleaned by its owner.
+- Fresh independent review must inspect the exact implementation diff and verify unchanged weighted routes, service compatibility imports/patch targets, locked-door failure timing, persisted route payloads, and the absence of moved ORM queries, transactions, Run locks, task policy or API behavior.
+
+## Stop conditions and remaining Stage 2 scope
+
+Stop and refresh the JIT if the move requires changing route results, door/access semantics, route revalidation, travel time, event ordering, activity persistence, tests' `world.services` patch surface, or Run/transaction ownership. Do not broaden this into person-process extraction or shared task claims to make the module look larger.
+
+This child covers route planning only. Person journey/process ownership, shared task lifecycle, role/schedule eligibility, demand generation, operation events and claim-race/rollback behavior remain live parts of the parent Stage 2 sequence and need separately bounded JITs after this seam is integrated. Completing this route plan does not complete Stage 2 or authorize the parent cooking, stock, language, crisis or study work.
