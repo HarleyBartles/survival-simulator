@@ -74,7 +74,7 @@ The view also shows manager-queue work, open design questions, and a collapsed w
 
 ### Freshness, warnings and privacy
 
-The snapshot includes generation time, fetched roadmap revision and per-source freshness. Owner status freshness comes from the structured UTC checkpoint, not card-file modification time. Missing source, invalid schema, stale-but-readable owner timestamp, unrostered assignment, duplicate assignment, or explicit mismatch gets a safe warning. Do not hide the row or substitute a plausible value. A stale timestamp is visible to the manager, who asks the owner to refresh it.
+The snapshot includes generation time, fetched roadmap revision and per-source freshness. Owner status freshness comes from the structured UTC checkpoint, not card-file modification time. Missing source, invalid schema, unrostered assignment, duplicate assignment, or explicit mismatch gets a safe warning. Do not hide the row or substitute a plausible value. Display the timestamp and elapsed freshness without classifying a readable timestamp as stale; the manager uses current context and urgency to decide when to ask the owner to refresh it. There is no automatic status expiry or fixed staleness threshold.
 
 Keep the endpoint read-only, DEBUG-only, loopback-only and allowlisted. The browser consumes structured JSON and does not parse Markdown or read shared files. Do not serialize raw card bodies, resource records, secrets, credentials or unapproved local filesystem paths. PR and branch URLs are displayed only as explicit card/queue fields; the manager verifies live state before consequential use.
 

@@ -1,5 +1,7 @@
 # React Manager Dashboard Integration Implementation Plan
 
+> Successor disposition (2026-12-18): for current manager/session status, the earlier instruction below to avoid deriving progress from owner-card text is superseded by the structured owner-card contract in [manager-session-dashboard-operating-model.md](../docs/collaboration/manager-session-dashboard-operating-model.md) and its JIT. Preserve this plan and all completed implementation history. Its visible-browser console-flash reproduction and final exact review/check handoff remain unresolved and are not covered by that supersession.
+
 > For agentic workers: REQUIRED SUB-SKILL: Use executing-plans to implement this plan task-by-task. Steps use checkbox syntax for tracking.
 
 Goal: Move the approved manager dashboard into the React application while preserving simulation playback, collaboration data, source freshness, and local-only boundaries.
