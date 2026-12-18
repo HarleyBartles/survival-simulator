@@ -1,6 +1,6 @@
 # Stage 7 scenario version persistence JIT
 
-Status: active implementation slice, refreshed after PR #338. Exact base: `10642f79cf3cb8dfe33fccc41dcc7272877da5c4`. PR #338 adds the external provenance envelope for capacity-study runs and updates Stage 6 profiler evidence/planning; it does not change Run creation, scenario manifests, the Run migration graph, or Run detail serialization. The source audit and implementation contract below remain applicable on this base.
+Status: active implementation slice, refreshed after PR #339. Exact base: `fa62a271f24d01e3f0458e1f57d4b8a3974e80d1`. PR #339 extracts route selection into `world/movement.py` and adds focused movement tests; it does not change Run creation, scenario manifests, the Run migration graph, or Run detail serialization. PR #338's profiler provenance changes remain present in this base and do not overlap these contracts. The source audit and implementation contract below remain applicable on this base.
 
 ## Goal and boundaries
 
