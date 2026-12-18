@@ -47,11 +47,12 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          PressureName,
                          ReceptionInquiryNeedContext, ReceptionInquiryOption,
                          ReceptionInquiryStatusName, ReceptionQuestionName,
-                         staff_work_fits_shift, staff_work_fits_shift_and_break)
+                         staff_work_fits_shift)
 from world.knowledge import (EvidencePredicate, NoticeInterpretationProjection,
                              NoticeObservationProjection)
 from world.knowledge_projection import json_value, project_knowledge, project_understanding
 from world.room_use import personal_room_use_allowed
+from world.staff_work import staff_task_fits_schedule_window
 from world.decision_composition import (
     ActionAdapter, ActionDefinition as DomainActionDefinition, CandidateContext,
     DomainCatalog, IntentionDefinition as DomainIntentionDefinition,
@@ -1059,10 +1060,9 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
             task_fits_shift = (
                 duty_state == StaffDutyStateName.ON_SHIFT
                 and person.staff_profile.schedule_code is not None
-                and (staff_work_fits_shift_and_break if task_code == StaffWorkName.RECEPTION_SERVICE
-                     else staff_work_fits_shift)(
-                         person.staff_profile.schedule_code, simulation_time,
-                         task_travel_seconds, task_service_seconds)
+                and staff_task_fits_schedule_window(
+                    person.staff_profile.schedule_code, simulation_time,
+                    task_travel_seconds, task_service_seconds, task_code)
             )
             can_volunteer = (
                 duty_state == StaffDutyStateName.OFF_SHIFT
