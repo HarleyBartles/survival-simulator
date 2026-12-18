@@ -27,7 +27,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.map_layout import doorway_between
 from world.room_use import personal_room_use_allowed
-from world.restaurant_seating import RestaurantTableAllocator, meal_occurrence_opening_at
+from world.restaurant import RestaurantTableAllocator, meal_occurrence_opening_at
 from world.scenario_contract import SECONDS_PER_DAY
 
 
