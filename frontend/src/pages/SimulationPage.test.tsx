@@ -1,0 +1,145 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { useState, type ComponentProps } from 'react'
+import { afterEach, expect, test, vi } from 'vitest'
+import type { PersonDetail, SimulationRun } from '../app/simulationTypes'
+import SimulationPage from './SimulationPage'
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+const person = {
+  id: 7,
+  name: 'Avery Guest',
+  role: 'guest',
+  floor: 1,
+  location_id: 'lobby',
+  location_name: 'Lobby',
+  needs: { hunger: 0.2, tiredness: 0.1, danger: 0 },
+  intention_label: 'Ask reception',
+}
+
+const detail: PersonDetail = {
+  id: 7,
+  meal_history: [],
+  reception_service_history: [],
+  known_understanding: [{
+    subject_kind: 'service', subject_id: 'front-desk', predicate: 'reported_status',
+    value: 'open', status: 'consistent', effective_at: 90,
+    evidence: [{ value: 'open', kind: 'notice_observation', source: 'event 12', learned_at: 90, source_event_sequence: 12 }],
+  }],
+  known_evidence: [],
+  pressure_deferrals: {},
+  decision_history: [{ id: 123, selected_option: { label: 'Ask for current hours' }, status: 'applied',
+    time: 80, reasons: ['The posted hours were unclear'] }],
+  activities: [],
+  events: [],
+  room_visits: [],
+  history_has_older: { decision_history: true },
+}
+
+const run = {
+  id: 42,
+  status: 'paused',
+  scenario: 'calm_hotel',
+  seed: 5,
+  bootstrap_ruleset: 'v2',
+  provider: 'scripted',
+  meal_slot_capacity: 1,
+  meal_preparation_seconds: 600,
+  guest_room_cleaning_seconds: 600,
+  clock: 'Day 1 · 00:01:40',
+  day: 1,
+  simulation_time: 100,
+  revision: 1,
+  counts: { people: 1, events: 12, activities: 0, evidence: 1 },
+  pending_decisions: [],
+  people: [person],
+  locations: [],
+  connections: [],
+  events: [],
+  decision_input_signals: [],
+  staff_tasks: [],
+  meal_service: { unresolved_orders: 0, orders: { served: 0, cancelled: 0 },
+    preparations: { preparing: 0 }, seats: [], active_preparations: [] },
+  reception_service: { queued: 0, in_service: 0, capacity: 1, service_seconds: 600, requests: {} },
+} as unknown as SimulationRun
+
+const pageProps = {
+  run,
+  createRun: vi.fn(async () => {}),
+  cleaningDurationOptions: [600],
+  updateCleaningSetting: vi.fn(async () => {}),
+  receptionServiceCapacityOptions: [1],
+  updateReceptionServiceCapacity: vi.fn(async () => {}),
+  busy: false,
+  provider: 'scripted',
+  providerBlocked: false,
+  runProviderDefinition: undefined,
+  playing: false,
+  setPlaying: vi.fn(),
+  togglePause: vi.fn(async () => {}),
+  pendingCount: 0,
+  resolve: vi.fn(async () => {}),
+  advance: vi.fn(async () => {}),
+  error: '',
+  setError: vi.fn(),
+  freshClaimedDecisions: [],
+  canApplySavedAnswers: false,
+  retryableDecisionCount: 0,
+  decisions: [],
+  activities: 0,
+  floor: 1,
+  setFloor: vi.fn(),
+  selectPerson: vi.fn(),
+  selectedId: 7,
+  selectedPerson: person,
+  closePerson: vi.fn(),
+  eventPlaybackActive: false,
+  playbackEvents: [],
+  timelineEvents: [],
+  selectedPlaybackEvent: undefined,
+  playbackCursorIndex: 0,
+  playbackAtStart: true,
+  playbackAtEnd: true,
+  capturePlaybackWindow: vi.fn(),
+  stepEventPlayback: vi.fn(),
+  toggleEventPlayback: vi.fn(),
+  hasOlderEvents: false,
+  currentEventHistory: { runId: 42, events: [], limit: 50, hasOlder: false, loading: false },
+  loadOlderEvents: vi.fn(async () => {}),
+} satisfies Omit<ComponentProps<typeof SimulationPage>, 'selectedPersonDetail' | 'updatePersonDetail'>
+
+function PersonDetailHarness(props: typeof pageProps) {
+  const [currentDetail, setCurrentDetail] = useState<PersonDetail | null>(detail)
+  return <SimulationPage {...props} selectedPersonDetail={currentDetail} updatePersonDetail={setCurrentDetail} />
+}
+
+test('person history renders understanding and appends older decisions through the existing page-owned request', async () => {
+  const user = userEvent.setup()
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    expect(String(input)).toBe('/api/runs/42/people/7/history/decisions/?limit=50&before_id=123')
+    return new Response(JSON.stringify({ records: [{ id: 122, selected_option: { label: 'Read the posted hours' },
+      status: 'applied', time: 70, reasons: ['The board listed the opening time'] }], has_older: false }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<QueryClientProvider client={queryClient}><PersonDetailHarness {...pageProps} /></QueryClientProvider>)
+
+  expect(screen.getByRole('heading', { name: 'Current understanding' })).toBeVisible()
+  expect(screen.getByText('front-desk · reported status')).toBeVisible()
+  expect(screen.getByText(/open · notice_observation by event 12/)).toBeVisible()
+  expect(screen.getByText('Ask for current hours')).toBeVisible()
+
+  await user.click(screen.getByRole('button', { name: 'Load older decisions' }))
+
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+  expect(await screen.findByText('Read the posted hours')).toBeVisible()
+  expect(screen.getByText('Ask for current hours')).toBeVisible()
+  await act(async () => { await queryClient.cancelQueries() })
+  queryClient.clear()
+})
