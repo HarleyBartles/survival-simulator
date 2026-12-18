@@ -891,20 +891,21 @@ components:
       properties:
         code: { type: string }
         message: { type: string }
+        line: { type: integer, minimum: 1 }
       additionalProperties: false
     DashboardSource:
       type: object
       required: [available]
       properties:
         available: { type: boolean }
-        freshness: { type: string }
+        freshness: { type: [string, 'null'] }
         warnings: { type: array, items: { $ref: '#/components/schemas/DashboardWarning' } }
       additionalProperties: true
     DashboardSnapshot:
       type: object
-      required: [roadmap, work_slices, sessions, manager_queue, design_questions, sources]
+      required: [generated_at, roadmap, work_slices, sessions, manager_queue, design_questions, sources]
       properties:
-        generated_at: { type: string }
+        generated_at: { type: string, format: date-time }
         roadmap:
           allOf:
             - { $ref: '#/components/schemas/DashboardSource' }
@@ -912,15 +913,20 @@ components:
               required: [stages]
               properties:
                 source: { type: string }
-                revision: { type: string }
+                revision: { type: [string, 'null'] }
                 status_counts: { type: object, additionalProperties: { type: [integer, 'null'] } }
-                cross_stage_slices: { type: array, items: { $ref: '#/components/schemas/DashboardSlice' } }
+                cross_stage_work: { type: array, items: { $ref: '#/components/schemas/DashboardOwnerWork' } }
+                unassigned_work: { type: array, items: { $ref: '#/components/schemas/DashboardOwnerWork' } }
+                cross_stage_queue: { type: array, items: { $ref: '#/components/schemas/DashboardQueueItem' } }
+                unassigned_queue: { type: array, items: { $ref: '#/components/schemas/DashboardQueueItem' } }
                 stages: { type: array, items: { $ref: '#/components/schemas/DashboardStage' } }
         work_slices:
           allOf:
             - { $ref: '#/components/schemas/DashboardSource' }
             - type: object
               properties:
+                status_counts: { type: [object, 'null'], additionalProperties: { type: [integer, 'null'] } }
+                items: { type: array, items: { $ref: '#/components/schemas/DashboardSlice' } }
                 cross_stage_items: { type: array, items: { $ref: '#/components/schemas/DashboardSlice' } }
         sessions:
           allOf:
@@ -929,7 +935,7 @@ components:
               required: [items]
               properties:
                 summary: { type: string }
-                items: { type: array, items: { type: object, required: [session, status, focus], properties: { session: { type: string }, status: { type: string }, focus: { type: string }, verified_at: { type: string } }, additionalProperties: false } }
+                items: { type: array, items: { $ref: '#/components/schemas/DashboardSession' } }
         manager_queue:
           allOf:
             - { $ref: '#/components/schemas/DashboardSource' }
@@ -938,6 +944,7 @@ components:
               properties:
                 status_counts: { type: object, additionalProperties: { type: [integer, 'null'] } }
                 items: { type: array, items: { $ref: '#/components/schemas/DashboardQueueItem' } }
+                unassigned: { type: array, items: { $ref: '#/components/schemas/DashboardQueueItem' } }
                 completed: { type: array, items: { $ref: '#/components/schemas/DashboardCompletedItem' } }
         design_questions:
           allOf:
@@ -949,38 +956,81 @@ components:
         sources:
           type: object
           properties:
-            sessions_roster_modified_at: { type: string }
+            roadmap_revision: { type: [string, 'null'], pattern: '^[0-9a-f]{40}$' }
+            generated_at: { type: string, format: date-time }
+            work_slices_modified_at: { type: [string, 'null'], format: date-time }
+            sessions_roster_modified_at: { type: [string, 'null'], format: date-time }
+            manager_queue_modified_at: { type: [string, 'null'], format: date-time }
+            design_questions_modified_at: { type: [string, 'null'], format: date-time }
           additionalProperties: true
       additionalProperties: false
     DashboardSlice:
       type: object
-      required: [slice_id, sub_slice, status, current_goal]
+      required: [slice_id, stage, sub_slice, lifecycle_status, status, dependency, evidence, verified_at]
       properties:
         slice_id: { type: string }
+        stage: { type: string }
         sub_slice: { type: string }
-        status: { type: string }
-        current_goal: { type: string }
-        assigned_session: { type: string }
-        blocker: { type: string }
+        lifecycle_status: { type: string, enum: [todo, active, blocked, 'handed off', merged] }
+        status: { type: string, enum: [active, pending, blocked, done] }
+        dependency: { type: string }
         evidence: { type: string }
+        verified_at: { type: string }
       additionalProperties: false
     DashboardStage:
       type: object
-      required: [stage_id, stage, scope, stage_status, slices]
+      required: [stage_id, stage, purpose, next_outcome, scope, status, status_detail, stage_status, owner_work, manager_queue]
       properties:
         stage_id: { type: string }
         stage: { type: string }
+        purpose: { type: string }
+        next_outcome: { type: string }
         scope: { type: string }
-        stage_status: { type: string }
-        status: { type: string }
-        evidence: { type: string }
-        status_counts: { type: object, additionalProperties: { type: [integer, 'null'] } }
-        slice_counts: { type: object, additionalProperties: { type: [integer, 'null'] } }
-        slices: { type: array, items: { $ref: '#/components/schemas/DashboardSlice' } }
+        status: { type: string, enum: [active, paused, pending, complete, future, unknown] }
+        status_detail: { type: string }
+        stage_status: { type: string, enum: [active, pending, blocked, done, future, unknown] }
+        owner_work: { type: array, items: { $ref: '#/components/schemas/DashboardOwnerWork' } }
+        manager_queue: { type: array, items: { $ref: '#/components/schemas/DashboardQueueItem' } }
+      additionalProperties: false
+    DashboardOwnerWork:
+      type: object
+      required: [session, session_status, goal_status, goal, slice_id, current_work, next_action]
+      properties:
+        session: { type: string }
+        session_status: { type: string, enum: [working, blocked, idle, unknown] }
+        goal_status: { type: string, enum: [active, blocked, paused, complete, none, unknown] }
+        goal: { type: string }
+        slice_id: { type: [string, 'null'] }
+        current_work: { type: string }
+        next_action: { type: string }
+      additionalProperties: false
+    DashboardSession:
+      type: object
+      required: [session, session_status, goal_status, goal, stage_id, slice_id, current_work, next_action, branch, worktree, pr, pr_number, pr_base, pr_head, blocker, clears_when, notes, verified_at, legacy_card]
+      properties:
+        session: { type: string }
+        session_status: { type: string, enum: [working, blocked, idle, unknown] }
+        goal_status: { type: string, enum: [active, blocked, paused, complete, none, unknown] }
+        goal: { type: string }
+        stage_id: { type: [string, 'null'] }
+        slice_id: { type: [string, 'null'] }
+        current_work: { type: string }
+        next_action: { type: string }
+        branch: { type: string }
+        worktree: { type: string }
+        pr: { type: [string, 'null'] }
+        pr_number: { type: [integer, 'null'], minimum: 1 }
+        pr_base: { type: [string, 'null'], pattern: '^[0-9a-f]{40}$' }
+        pr_head: { type: [string, 'null'], pattern: '^[0-9a-f]{40}$' }
+        blocker: { type: string }
+        clears_when: { type: string }
+        notes: { type: string }
+        verified_at: { type: [string, 'null'], format: date-time }
+        legacy_card: { type: boolean }
       additionalProperties: false
     DashboardQueueItem:
       type: object
-      required: [status, work_item, why_it_matters, next_action, clears_when]
+      required: [status, work_item, why_it_matters, next_action, clears_when, verified_at, stage_id, pr_numbers, association_state]
       properties:
         status: { type: string }
         work_item: { type: string }
@@ -988,6 +1038,9 @@ components:
         next_action: { type: string }
         clears_when: { type: string }
         verified_at: { type: string }
+        stage_id: { type: [string, 'null'] }
+        pr_numbers: { type: array, items: { type: integer, minimum: 1 } }
+        association_state: { type: string, enum: [valid, missing, invalid] }
       additionalProperties: false
     DashboardCompletedItem:
       type: object

@@ -338,6 +338,7 @@ class OpenApiOperationalResponseTests(SimpleTestCase):
 
     def test_manager_dashboard_loopback_response_and_denial_match_contract(self):
         snapshot = {
+            "generated_at": "2026-12-18T10:00:00Z",
             "roadmap": {"available": True, "stages": []},
             "work_slices": {"available": True},
             "sessions": {"available": True, "items": []},
@@ -380,6 +381,7 @@ class OpenApiOperationalResponseTests(SimpleTestCase):
             "verified_at": "2026-12-17T13:00:00Z",
         }
         snapshot = {
+            "generated_at": "2026-12-18T10:00:00Z",
             "roadmap": {"available": True, "stages": []},
             "work_slices": {"available": True},
             "sessions": {"available": True, "items": []},

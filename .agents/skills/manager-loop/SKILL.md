@@ -21,7 +21,7 @@ Before assigning, verify the owner has no unfinished goal or that its current ob
 
 When assigning a substantive successor slice, identify in-scope completed planning artifacts from refreshed main and route the owner through [Completed Artifact Custody](../../contracts/standards-certification.md#completed-artifact-custody) at the first substantive commit. The completing owner promotes durable knowledge and keeps each artifact through its PR; the successor owner retires it only after refreshed main contains both the artifact and promoted content.
 
-Use [session goals and ownership](../../docs/collaboration/session-goals-and-ownership.md) and [parallel work and unblocking](../../docs/collaboration/parallel-work-and-unblocking.md). Follow the [assign and unblock playbook](../../playbooks/collaboration/assign-and-unblock-session.md) when converting a queue item into an assignment or resolving a dependency. Verify goal-tool state, owner-card mirror and shared register after assignment.
+Use [session goals and ownership](../../docs/collaboration/session-goals-and-ownership.md) and [parallel work and unblocking](../../docs/collaboration/parallel-work-and-unblocking.md). Follow the [assign and unblock playbook](../../playbooks/collaboration/assign-and-unblock-session.md) when converting a queue item into an assignment or resolving a dependency. Verify goal-tool state and owner-card checkpoint after assignment; update the shared register only when slice lifecycle, dependency or evidence changes.
 
 ## Maintain shared state
 

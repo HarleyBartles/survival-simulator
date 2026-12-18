@@ -87,7 +87,7 @@ class ManagerDashboardApiTests(SimpleTestCase):
         view = self._view()
         from tools import roadmap_dashboard
 
-        roadmap = "## Current sequence\n| Stage | Scope | Status |\n| --- | --- | --- |\n| 1. First | Scope. | Active: evidence. |\n"
+        roadmap = "## Current sequence\n| Stage | Purpose | Next outcome | Scope and dependencies | Status |\n| --- | --- | --- | --- | --- |\n| 1. First | Purpose. | none | Scope. | Active: evidence. |\n"
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "sessions").mkdir()
@@ -111,6 +111,11 @@ class ManagerDashboardApiTests(SimpleTestCase):
             response = view(request)
 
         serialized = response.content.decode("utf-8")
+        from tools.openapi_contract import load_openapi_document, validate_response
+        document = load_openapi_document()
+        response_schema = document["paths"]["/api/manager-dashboard/"]["get"]["responses"]["200"][
+            "content"]["application/json"]["schema"]
+        validate_response(json.loads(serialized), response_schema, document)
         self.assertIn("invalid_row", serialized)
         for secret in ("PRIVATE_CARD_SENTINEL", "RAW_INVALID_SENTINEL", "RAW_QUEUE_SENTINEL",
                        "RESOURCE_LEDGER_SENTINEL", "C:\\private\\path", str(root), "private.md"):
