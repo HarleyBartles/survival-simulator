@@ -4,6 +4,8 @@ The repository has one delivery roadmap: [`../roadmaps/version-two/roadmap.md`](
 
 The repository subscribes to [Completed Artifact Custody](../contracts/standards-certification.md#completed-artifact-custody), pinned in [`../contracts/operating-standards.json`](../contracts/operating-standards.json). At the first substantive commit of each successor slice, classify in-scope artifacts from their full scope and current repository evidence. Keep a plan through its completing PR; retire it in the successor slice only after full delivery or explicit abandonment, promotion of durable value, confirmation that the successor base contains that value, and updates to indexes and inbound links. Until a successor slice starts, a completed artifact may remain tracked without live authority.
 
+For environment setup, tests, local API/Run/provider work and cleanup, follow the canonical [owner-isolated resource policy](../docs/collaboration/owner-isolated-resources-and-cleanup.md). Older plans may retain historical session-resource reservation wording; it is superseded and does not create a live reservation, approval requirement, or blocker. A plan's explicit scope exclusions still apply. Only the manager-coordinated single-run exception for evidenced shared-resource pressure or required measurement isolation can schedule otherwise independent sessions.
+
 Keep a plan here while its work is active, future, mixed-scope, or explicitly uncertain. Before execution, refresh it against the current source and assignment, and obtain the required review.
 
 Do not infer a plan status from its age or presence in this directory. Verify its delivery and remaining scope against the current master roadmap, merged code and PR state before using or retiring it.

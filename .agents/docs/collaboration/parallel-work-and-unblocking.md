@@ -17,6 +17,8 @@ For a missing contract, inspect whether the assigned owner can define, implement
 
 If a broad roadmap-stage gate blocks unrelated work, split it into independently useful slices and reassess the dependency graph. Keep stages ordered only where the source contract truly requires it.
 
+An environment created for another worktree is owner-isolated, not a shared resource. Its existence or activity does not block this session from setting up its own environment, running its own tests, using configured providers, or running an in-scope simulation. The manager coordinates a single-run window only for evidenced shared-resource pressure or a measurement that must be isolated from concurrent work. Block only the exact operation affected by a real collision or that manager-coordinated exception; continue unrelated work.
+
 ## When a session is genuinely blocked
 
 A session is blocked only when no useful authorized work can proceed safely. Pending review, ordinary findings, CI failure, an isolated file collision or a merge wait is work or merge order, not a reason to stop the owner.

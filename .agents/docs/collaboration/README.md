@@ -8,7 +8,7 @@ These documents are the canonical shared reference for parallel work in this rep
 | [Parallel work and unblocking](parallel-work-and-unblocking.md) | Planning concurrent work, assessing a dependency, deciding whether a session can proceed or is genuinely blocked |
 | [Shared records and dashboard](shared-records-and-dashboard.md) | Editing the roster, work-slice register, manager queue, design questions or interpreting the dashboard |
 | [Thread routing and communication](thread-routing-and-communication.md) | Sending a cross-session message or routing a concrete dependency handoff |
-| [Resource leases and recovery](resource-leases-and-recovery.md) | Using a shared or disposable database, port, run, model, container, helper or Git stash |
+| [Owner-isolated resources and cleanup](owner-isolated-resources-and-cleanup.md) | Setting up and cleaning a session-owned environment, or coordinating a real shared-resource constraint |
 | [PR testing and integration](pr-testing-and-integration.md) | Validating, publishing, monitoring, handing off or merging a pull request |
 
 ## Source ownership
