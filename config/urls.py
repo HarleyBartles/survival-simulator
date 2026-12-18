@@ -41,4 +41,6 @@ urlpatterns = [
     path('api/runs/<int:run_id>/advance/', views.run_advance, name='run-advance'),
     path('api/runs/<int:run_id>/pause/', views.run_pause, name='run-pause'),
     path('api/runs/<int:run_id>/resume/', views.run_resume, name='run-resume'),
+    path('api/runs/<int:run_id>/commands/<uuid:command_id>/',
+         views.run_command_status, name='run-command-status'),
 ]

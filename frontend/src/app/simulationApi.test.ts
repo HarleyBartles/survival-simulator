@@ -1,12 +1,112 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { getEventHistoryPage, getPersonDetail, getPersonHistoryPage, getRun, getScenarioConfiguration,
-  listDecisionProviders, listRuns, requestJson, updateRunReceptionCapacity } from './simulationApi'
+  advanceRun, listDecisionProviders, listRuns, requestJson, updateRunReceptionCapacity } from './simulationApi'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  localStorage.clear()
+})
 
 function jsonResponse(value: unknown): Response {
   return new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })
 }
+
+test('advance waits for its durable Run command receipt before resolving', async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(jsonResponse({ command_id: 'c-1', status: 'queued', created: true }))
+    .mockResolvedValueOnce(jsonResponse({ command_id: 'c-1', status: 'complete', result: { no_future_work: true }, error_code: null }))
+  vi.stubGlobal('fetch', fetchMock)
+  vi.stubGlobal('crypto', { randomUUID: () => 'idempotency-1' })
+
+  await expect(advanceRun(17)).resolves.toEqual({ no_future_work: true })
+  expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/runs/17/advance/', expect.objectContaining({
+    method: 'POST', headers: expect.objectContaining({ 'Idempotency-Key': 'idempotency-1' }),
+  }))
+  expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/runs/17/commands/c-1/', expect.any(Object))
+})
+
+test('advance surfaces a failed durable Run command instead of reporting success', async () => {
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(jsonResponse({ command_id: 'c-2', status: 'queued', created: true }))
+    .mockResolvedValueOnce(jsonResponse({ command_id: 'c-2', status: 'failed', result: null, error_code: 'stale_owner' })))
+  vi.stubGlobal('crypto', { randomUUID: () => 'idempotency-2' })
+
+  await expect(advanceRun(18)).rejects.toThrow('stale_owner')
+})
+
+test('advance retry reuses its key when the enqueue response is lost after acceptance', async () => {
+  const commands = new Map<string, { command_id: string; status: string; created: boolean }>()
+  const submittedKeys: string[] = []
+  let acceptedCommands = 0
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input)
+    if (path === '/api/runs/31/advance/') {
+      const key = new Headers(init?.headers).get('Idempotency-Key')!
+      submittedKeys.push(key)
+      let command = commands.get(key)
+      if (!command) {
+        acceptedCommands += 1
+        command = { command_id: 'c-recovered', status: 'queued', created: true }
+        commands.set(key, command)
+      }
+      if (submittedKeys.length === 1) throw new TypeError('response lost after enqueue')
+      return jsonResponse({ ...command, created: false })
+    }
+    if (path === '/api/runs/31/commands/c-recovered/') {
+      return jsonResponse({ command_id: 'c-recovered', status: 'complete',
+        result: { no_future_work: true }, error_code: null })
+    }
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  let nextKey = 0
+  vi.stubGlobal('fetch', fetchMock)
+  vi.stubGlobal('crypto', { randomUUID: () => `lost-response-${++nextKey}` })
+
+  await expect(advanceRun(31)).rejects.toThrow('response lost after enqueue')
+  await expect(advanceRun(31)).resolves.toEqual({ no_future_work: true })
+
+  expect(acceptedCommands).toBe(1)
+  expect(submittedKeys).toEqual(['lost-response-1', 'lost-response-1'])
+  expect(localStorage.getItem('survival-simulator:run-command:31:advance')).toBeNull()
+})
+
+test('advance retry recovers the accepted command after status polling is interrupted', async () => {
+  const commands = new Map<string, { command_id: string; status: string; created: boolean }>()
+  const submittedKeys: string[] = []
+  let acceptedCommands = 0
+  let statusRequests = 0
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input)
+    if (path === '/api/runs/32/advance/') {
+      const key = new Headers(init?.headers).get('Idempotency-Key')!
+      submittedKeys.push(key)
+      let command = commands.get(key)
+      if (!command) {
+        acceptedCommands += 1
+        command = { command_id: 'c-polled', status: 'queued', created: true }
+        commands.set(key, command)
+      }
+      return jsonResponse({ ...command, created: submittedKeys.length === 1 })
+    }
+    if (path === '/api/runs/32/commands/c-polled/') {
+      statusRequests += 1
+      if (statusRequests === 1) throw new TypeError('status poll interrupted')
+      return jsonResponse({ command_id: 'c-polled', status: 'complete',
+        result: { no_future_work: true }, error_code: null })
+    }
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  let nextKey = 0
+  vi.stubGlobal('fetch', fetchMock)
+  vi.stubGlobal('crypto', { randomUUID: () => `poll-interrupted-${++nextKey}` })
+
+  await expect(advanceRun(32)).rejects.toThrow('status poll interrupted')
+  await expect(advanceRun(32)).resolves.toEqual({ no_future_work: true })
+
+  expect(acceptedCommands).toBe(1)
+  expect(submittedKeys).toEqual(['poll-interrupted-1', 'poll-interrupted-1'])
+  expect(localStorage.getItem('survival-simulator:run-command:32:advance')).toBeNull()
+})
 
 const djangoProviderCatalog = {
   default_provider: 'system_one',

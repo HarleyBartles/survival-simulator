@@ -1,3 +1,5 @@
+from collections import Counter
+from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -14,7 +16,8 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInter
                          HousekeepingDemandEventName,
                          MEAL_SERVICE_WINDOWS, ScenarioEventName, PressureName,
                          PRESSURE_DEFINITIONS, meal_seat_wait_seconds)
-from world.engine import NEED_RATES_PER_HOUR, advance_to_next_boundary
+from world.engine import (EngineRuntime, NEED_RATES_PER_HOUR, PHYSICAL_EXPOSURE_RECIPIENTS_KEY,
+                          _stable_same_time_event_order, advance_to_next_boundary)
 from world.history_views import reduce_person_state_events
 
 
@@ -63,7 +66,113 @@ def staff_schedule_snapshot(now, schedule_codes, staff_tasks=None):
     }
 
 
+def behavioral_boundary(result):
+    """Project a boundary onto observable simulation behavior, excluding engine internals."""
+    state_fields = (
+        "simulation_time", "observation_end_seconds", "observation_interval_start_seconds",
+        "observation_boundary_pending_at", "people", "locations", "connections", "activities",
+        "meal_requests", "meal_batches", "staff_tasks", "room_offers", "housekeeping_tasks",
+        "housekeeping_demand", "resource_claims", "resource_queues",
+    )
+    state = {key: deepcopy(result[key]) for key in state_fields if key in result}
+    arrivals = []
+    arrivals_by_person = {}
+    arrivals_by_destination = {}
+    exposure_by_arrival = {}
+    exposure_entries = result.get(PHYSICAL_EXPOSURE_RECIPIENTS_KEY, [])
+    for entry in exposure_entries:
+        event = result["events"][entry["event_index"]]
+        identity = (event["time"], event.get("person_id"), event.get("activity_id"),
+                    event.get("location_id"))
+        exposure_by_arrival[identity] = tuple(entry["recipient_codes"])
+    event_counts = Counter()
+    events_by_person = {}
+    for event in result.get("events", []):
+        payload = repr(sorted(event.items()))
+        event_counts[payload] += 1
+        if event.get("person_id") is not None:
+            events_by_person.setdefault(event["person_id"], []).append(payload)
+        if event.get("kind") == PersonHistoryEventName.ARRIVED.value:
+            identity = (event["time"], event.get("person_id"), event.get("activity_id"),
+                        event.get("location_id"))
+            arrivals.append(identity)
+            arrivals_by_person.setdefault(identity[1], []).append(identity)
+            arrivals_by_destination.setdefault(identity[3], []).append(identity)
+    return {
+        "state": state,
+        "event_meaning_counts": event_counts,
+        "per_person_event_sequence": events_by_person,
+        "arrivals": Counter(arrivals),
+        "arrivals_by_person": arrivals_by_person,
+        "arrivals_by_destination": arrivals_by_destination,
+        "exposure_by_arrival": exposure_by_arrival,
+    }
+
+
 class ReconstructedSimPyTests(SimpleTestCase):
+    def test_retained_restaurant_allocator_records_later_table_claim(self):
+        initial = {
+            "simulation_time": 0,
+            "people": [{"id": f"guest-{index}", "role": "guest",
+                        "location_id": "restaurant", "traits": {"patience": 0.5},
+                        "needs": {"hunger": 0.8, "thirst": 0.0, "fatigue": 0.0,
+                                  "recreation": 0.0, "danger": 0.0}}
+                       for index in range(1, 5)],
+            "locations": [{"id": "restaurant", "activities": ["eat"],
+                            "capacities": {"eat": 4}}],
+            "connections": [],
+            "restaurant_tables": [{"code": "table-one", "seat_capacity": 2},
+                                   {"code": "table-two", "seat_capacity": 2}],
+            "restaurant_table_claims": [
+                {"table_code": "table-one", "cohort_code": "solo-1"},
+                {"table_code": "table-two", "cohort_code": "solo-2"},
+            ],
+            "activities": [
+                {"id": index, "person_id": f"guest-{index}", "activity_code": "eat",
+                 "target_location_id": "restaurant", "route": [], "route_index": 0,
+                 "stage": "service", "status": "running", "remaining_seconds": duration,
+                 "duration_seconds": duration, "created_sequence": index,
+                 "started_at": 0, "service_window_code": "dinner"}
+                for index, duration in ((1, 10), (2, 20))
+            ] + [
+                {"id": index, "person_id": f"guest-{index}", "activity_code": "eat",
+                 "target_location_id": "restaurant", "route": [], "route_index": 0,
+                 "stage": "service", "status": "waiting_resource", "wait_reason": "seating",
+                 "remaining_seconds": 600, "duration_seconds": 600,
+                 "created_sequence": index, "started_at": 0,
+                 "service_window_code": "dinner", "resource_requested_at": 0}
+                for index in (3, 4)
+            ],
+            "meal_requests": [
+                {"activity_id": str(index), "person_id": f"guest-{index}",
+                 "status": "ready", "service_window": "dinner",
+                 "service_location_code": "restaurant", "table_code": f"table-{name}",
+                 "table_claim_code": f"solo-{index}"}
+                for index, name in ((1, "one"), (2, "two"))
+            ],
+        }
+        runtime = EngineRuntime(initial)
+        rebuild_state = initial
+
+        warm_first = runtime.advance_one_boundary()
+        rebuild_first = advance_to_next_boundary(rebuild_state)
+        warm_second = runtime.advance_one_boundary()
+        rebuild_second = advance_to_next_boundary(rebuild_first)
+
+        self.assertEqual(warm_first["simulation_time"], 10)
+        self.assertEqual(warm_second["simulation_time"], 20)
+        allocation = next(
+            event for event in warm_second["events"]
+            if event["kind"] == MealServiceEventName.TABLE_ALLOCATION_COMMITTED.value
+        )
+        rebuilt_allocation = next(
+            event for event in rebuild_second["events"]
+            if event["kind"] == MealServiceEventName.TABLE_ALLOCATION_COMMITTED.value
+        )
+        self.assertEqual(allocation["member_table_codes"], {"guest-4": "table-two"})
+        self.assertEqual(allocation["member_table_codes"], rebuilt_allocation["member_table_codes"])
+        runtime.discard()
+
     def test_housekeeping_due_at_observation_end_is_emitted_when_resumed_at_0600(self):
         opening = 6 * 3_600
         state = {
@@ -86,6 +195,158 @@ class ReconstructedSimPyTests(SimpleTestCase):
                   if event["kind"] == HousekeepingDemandEventName.GENERATION_DUE.value]
         self.assertEqual(len(demand), 1)
         self.assertEqual(demand[0]["time"], opening)
+
+    def test_run_runtime_reuses_environment_with_rebuild_path_semantic_parity(self):
+        initial = shared_resource_snapshot()
+        runtime = EngineRuntime(initial)
+        baseline = initial
+
+        warm_first = deepcopy(runtime.advance_one_boundary())
+        first_environment = runtime.environment
+        baseline_first = advance_to_next_boundary(baseline)
+        warm_second = deepcopy(runtime.advance_one_boundary())
+        baseline_second = advance_to_next_boundary(baseline_first)
+
+        self.assertIs(runtime.environment, first_environment)
+        self.assertEqual(behavioral_boundary(warm_first), behavioral_boundary(baseline_first))
+        self.assertEqual(behavioral_boundary(warm_second), behavioral_boundary(baseline_second))
+
+        runtime.discard()
+
+    def test_retained_process_deadlines_survive_multiple_semantic_boundaries(self):
+        initial = shared_resource_snapshot()
+        room = {"id": "quiet-room", "activities": ["read"], "capacities": {}}
+        initial["locations"].append(room)
+        for person_id in ("p3", "p4", "p5"):
+            initial["people"].append({
+                "id": person_id, "location_id": "quiet-room", "traits": {"patience": 0.5},
+                "needs": {"hunger": 0.0, "thirst": 0.0, "fatigue": 0.0,
+                          "recreation": 0.0, "danger": 0.0},
+            })
+        for activity_id, person_id, duration in ((3, "p3", 100), (4, "p4", 20),
+                                                  (5, "p5", 50)):
+            initial["activities"].append({
+                "id": activity_id, "person_id": person_id, "activity_code": "read",
+                "target_location_id": "quiet-room", "route": [], "route_index": 0,
+                "stage": "service", "status": "running", "remaining_seconds": duration,
+                "duration_seconds": duration, "created_sequence": activity_id,
+                "wait_reason": "",
+            })
+
+        runtime = EngineRuntime(initial)
+        rebuild_state = initial
+        observed_times = []
+        for _ in range(8):
+            warm_state = runtime.advance_one_boundary()
+            rebuild_state = advance_to_next_boundary(rebuild_state)
+            self.assertEqual(behavioral_boundary(warm_state), behavioral_boundary(rebuild_state))
+            observed_times.append(warm_state["simulation_time"])
+            if warm_state["simulation_time"] >= 50:
+                break
+
+        self.assertIn(20, observed_times)
+        self.assertIn(50, observed_times)
+        activity_at_50 = next(item for item in warm_state["activities"] if item["id"] == 3)
+        self.assertEqual(activity_at_50["remaining_seconds"], 50)
+        self.assertNotIn("_stage_due_at", activity_at_50)
+        runtime.discard()
+
+    def test_retained_and_rebuilt_same_destination_arrivals_preserve_exposure_behavior(self):
+        initial = {
+            "simulation_time": 0,
+            "people": [
+                {"id": "first", "location_id": "lobby", "needs": {
+                    "hunger": 0.1, "thirst": 0.1, "fatigue": 0.1, "recreation": 0.1}},
+                {"id": "second", "location_id": "lobby", "needs": {
+                    "hunger": 0.1, "thirst": 0.1, "fatigue": 0.1, "recreation": 0.1}},
+            ],
+            "locations": [
+                {"id": "lobby", "activities": [], "capacities": {}},
+                {"id": "hall", "activities": [], "capacities": {}},
+                {"id": "lounge", "activities": ["watch_tv"], "capacities": {"watch_tv": 2}},
+            ],
+            "connections": [],
+            "activities": [
+                {"id": 1, "person_id": "first", "activity_code": "watch_tv",
+                 "target_location_id": "lounge",
+                 "route": [{"from": "lobby", "to": "hall", "seconds": 10},
+                           {"from": "hall", "to": "lounge", "seconds": 10}],
+                 "route_index": 0, "stage": "travel", "status": "running",
+                 "remaining_seconds": 10, "duration_seconds": 600, "created_sequence": 1},
+                {"id": 2, "person_id": "second", "activity_code": "watch_tv",
+                 "target_location_id": "lounge",
+                 "route": [{"from": "lobby", "to": "lounge", "seconds": 20}],
+                 "route_index": 0, "stage": "travel", "status": "running",
+                 "remaining_seconds": 20, "duration_seconds": 600, "created_sequence": 2},
+            ],
+        }
+        runtime = EngineRuntime(initial)
+        rebuild_state = advance_to_next_boundary(initial)
+        warm_first = runtime.advance_one_boundary()
+        self.assertEqual(warm_first, rebuild_state)
+
+        warm_second = runtime.advance_one_boundary()
+        rebuild_second = advance_to_next_boundary(rebuild_state)
+        self.assertEqual(warm_second["simulation_time"], 20)
+
+        warm_behavior = behavioral_boundary(warm_second)
+        rebuild_behavior = behavioral_boundary(rebuild_second)
+        self.assertEqual(warm_behavior, rebuild_behavior)
+        self.assertEqual([key[1] for key in warm_behavior["arrivals_by_destination"]["lounge"]],
+                         ["first", "second"])
+        self.assertEqual(warm_behavior["exposure_by_arrival"][(20, "first", 1, "lounge")], ())
+        self.assertEqual(warm_behavior["exposure_by_arrival"][(20, "second", 2, "lounge")],
+                         ("first",))
+        runtime.discard()
+
+    def test_retained_and_rebuilt_processes_match_behavior_across_distinct_destinations(self):
+        people = [
+            {"id": person_id, "location_id": origin, "needs": {
+                "hunger": 0.1, "thirst": 0.1, "fatigue": 0.1, "recreation": 0.1}}
+            for person_id, origin in (("first", "lobby"), ("second", "entrance"),
+                                      ("third", "staff-room"), ("fourth", "lounge-d"))
+        ]
+        locations = [
+            {"id": code, "activities": ["watch_tv"], "capacities": {"watch_tv": 3}}
+            for code in ("lobby", "entrance", "staff-room", "hall", "lounge-a",
+                         "lounge-b", "lounge-c", "lounge-d")
+        ]
+        activities = [
+            {"id": 1, "person_id": "first", "activity_code": "watch_tv",
+             "target_location_id": "lounge-a",
+             "route": [{"from": "lobby", "to": "hall", "seconds": 10},
+                       {"from": "hall", "to": "lounge-a", "seconds": 10}],
+             "route_index": 0, "stage": "travel", "status": "running",
+             "remaining_seconds": 10, "duration_seconds": 600, "created_sequence": 1},
+            {"id": 2, "person_id": "second", "activity_code": "watch_tv",
+             "target_location_id": "lounge-b",
+             "route": [{"from": "entrance", "to": "lounge-b", "seconds": 20}],
+             "route_index": 0, "stage": "travel", "status": "running",
+             "remaining_seconds": 20, "duration_seconds": 600, "created_sequence": 2},
+            {"id": 3, "person_id": "third", "activity_code": "watch_tv",
+             "target_location_id": "lounge-c",
+             "route": [{"from": "staff-room", "to": "lounge-c", "seconds": 20}],
+             "route_index": 0, "stage": "travel", "status": "running",
+             "remaining_seconds": 20, "duration_seconds": 600, "created_sequence": 3},
+            {"id": 4, "person_id": "fourth", "activity_code": "watch_tv",
+             "target_location_id": "lounge-d", "route": [], "route_index": 0,
+             "stage": "service", "status": "running", "remaining_seconds": 20,
+             "duration_seconds": 20, "created_sequence": 4, "wait_reason": ""},
+        ]
+        initial = {"simulation_time": 0, "people": people, "locations": locations,
+                   "connections": [], "activities": activities}
+        runtime = EngineRuntime(initial)
+        rebuild_state = advance_to_next_boundary(initial)
+        warm_first = runtime.advance_one_boundary()
+        self.assertEqual(warm_first, rebuild_state)
+
+        warm_second = runtime.advance_one_boundary()
+        rebuild_second = advance_to_next_boundary(rebuild_state)
+
+        self.assertEqual(warm_second["simulation_time"], 20)
+
+        self.assertEqual(behavioral_boundary(warm_second), behavioral_boundary(rebuild_second))
+        runtime.discard()
 
     def test_late_reception_service_arrival_emits_typed_deadline_cancellation(self):
         state = {
@@ -2640,6 +2901,29 @@ class ReconstructedSimPyTests(SimpleTestCase):
         self.assertEqual([event["kind"] for event in result["events"]],
                          ["person_departed", "person_arrived",
                           ActivityEventName.STATE_CHANGED.value, "activity_completed"])
+
+    def test_same_time_ordering_preserves_actor_and_destination_contracts_without_false_cycle(self):
+        events = [
+            {"kind": PersonHistoryEventName.ARRIVED.value, "person_id": "guest-b",
+             "location_id": "hall"},
+            {"kind": "actor_mark", "person_id": "guest-b", "marker": "after-arrival"},
+            {"kind": "actor_mark", "person_id": "guest-a", "marker": "before-arrival"},
+            {"kind": PersonHistoryEventName.ARRIVED.value, "person_id": "guest-a",
+             "location_id": "hall"},
+        ]
+
+        ordered = [events[index] for index in
+                   _stable_same_time_event_order(events, [[3, 0]])]
+
+        positions = {(event.get("person_id"), event.get("marker", event["kind"])): index
+                     for index, event in enumerate(ordered)}
+        self.assertLess(positions[("guest-a", "before-arrival")],
+                        positions[("guest-a", PersonHistoryEventName.ARRIVED.value)])
+        self.assertLess(positions[("guest-b", PersonHistoryEventName.ARRIVED.value)],
+                        positions[("guest-b", "after-arrival")])
+        arrivals = [event["person_id"] for event in ordered
+                    if event["kind"] == PersonHistoryEventName.ARRIVED.value]
+        self.assertEqual(arrivals, ["guest-a", "guest-b"])
 
     def test_all_people_reaching_the_same_pressure_threshold_are_recorded(self):
         state = {

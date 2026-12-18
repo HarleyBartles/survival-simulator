@@ -10,7 +10,10 @@ from django.test import SimpleTestCase
 
 from world.capacity_study import CAPACITY_STUDY_SCENARIO, capacity_study_configuration
 from world.codex import STAFF_SCHEDULE_DEFINITIONS
-from world.management.commands.profile_longitudinal_run import Command
+from world.engine import EngineRuntime
+from world.management.commands.profile_longitudinal_run import (
+    Command, _engine_measurement, _semantic_output_json,
+)
 from world.models import Run
 from world.run_schedule import resolve_run_schedule
 from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
@@ -20,6 +23,40 @@ from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
 
 
 class ProfileLongitudinalRunCommandTests(SimpleTestCase):
+    def test_engine_profiler_reaches_the_retained_runtime_advance(self):
+        runtime = EngineRuntime({
+            "simulation_time": 0, "people": [], "locations": [],
+            "connections": [], "activities": [], "observation_end_seconds": 1,
+        })
+        timings = []
+
+        with _engine_measurement(timings):
+            result = runtime.advance_one_boundary()
+
+        self.assertTrue(result["observation_window_ended"])
+        self.assertEqual(len(timings), 1)
+        self.assertGreaterEqual(timings[0], 0)
+
+    def test_semantic_output_artifact_preserves_ordered_events_and_decision_evidence(self):
+        document = {
+            "events": [
+                {"sequence": 12, "kind": "person_arrived", "payload": {"location": "lounge"}},
+                {"sequence": 13, "kind": "activity_completed", "payload": {"reason": "done"}},
+            ],
+            "boundaries": [{"sequence": 4, "decisions": [{
+                "person": "guest-01", "packet": {"option_ids": ["rest", "eat"]},
+                "answer": {"option_id": "rest"},
+            }]}],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            artifact = Path(directory) / "semantic-output-71.json"
+            Command._write_exclusive(artifact, _semantic_output_json(document))
+
+            self.assertEqual(json.loads(artifact.read_text(encoding="utf-8")), document)
+            with self.assertRaisesMessage(CommandError, "refusing to overwrite existing output"):
+                Command._write_exclusive(artifact, _semantic_output_json({"events": []}))
+            self.assertEqual(json.loads(artifact.read_text(encoding="utf-8")), document)
+
     def parse(self, *args):
         return vars(Command().create_parser("manage.py", "profile_longitudinal_run")
                     .parse_args(args))
@@ -164,7 +201,7 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
         return staff + [{"role": "guest"} for _ in range(person_count - len(staff))]
 
     def run_payload(self, scenario, *, run_id=71, person_count=112, status="paused",
-                    simulation_time=64_800):
+                    simulation_time=64_800, observation_end_seconds=None):
         return {
             "id": run_id,
             "scenario": scenario,
@@ -175,14 +212,20 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
             "latest_boundary": None,
             "pending_decisions": [],
             "bootstrap_ruleset": "test-ruleset",
+            "observation_end_seconds": observation_end_seconds,
         }
 
-    def profile_options(self, output_dir, *, scenario=None, person_count=112):
+    def profile_options(self, output_dir, *, scenario=None, person_count=112, fixed_endpoint=False,
+                        include_semantic_output=False):
         args = ["--person-count", str(person_count), "--provider", "scripted", "--seed", "7",
                 "--max-simulation-seconds", "300", "--wall-seconds", "60",
                 "--output-dir", str(output_dir)]
         if scenario is not None:
             args.extend(["--scenario", scenario])
+        if fixed_endpoint:
+            args.append("--fixed-endpoint")
+        if include_semantic_output:
+            args.append("--include-semantic-output")
         return self.parse(*args)
 
     @staticmethod
@@ -623,18 +666,36 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
             mkdir.assert_not_called()
             self.assertEqual(calls, [("get", "/api/scenario-configuration/")])
 
-    def exercise_profile(self, *, scenario, person_count, requested_scenario, output_dir):
+    def exercise_profile(self, *, scenario, person_count, requested_scenario, output_dir,
+                         fixed_endpoint=False, include_semantic_output=False):
         options = self.profile_options(output_dir,
-                                       scenario=requested_scenario, person_count=person_count)
-        created = self.run_payload(scenario, person_count=person_count)
-        detail_initial = self.run_payload(scenario, person_count=person_count)
+                                       scenario=requested_scenario, person_count=person_count,
+                                       fixed_endpoint=fixed_endpoint,
+                                       include_semantic_output=include_semantic_output)
+        endpoint = 64_800 + 300 if fixed_endpoint else None
+        created = self.run_payload(scenario, person_count=person_count,
+                                   observation_end_seconds=endpoint)
+        detail_initial = self.run_payload(scenario, person_count=person_count,
+                                          observation_end_seconds=endpoint)
         detail_complete = self.run_payload(scenario, person_count=person_count,
-                                           status="complete")
-        run = SimpleNamespace(
-            pk=71, simulation_time=64_800, scenario=scenario,
+                                           status="complete", observation_end_seconds=endpoint)
+        run = Run(
+            pk=71, simulation_time=64_800, scenario=scenario, seed=7,
+            status=Run.Status.PAUSED,
             meal_slot_capacity=1, meal_preparation_seconds=600,
             bootstrap_ruleset="test-ruleset",
         )
+        run.refresh_from_db = mock.Mock()
+        semantic_document = {
+            "events": [
+                {"sequence": 12, "kind": "person_arrived", "payload": {"location": "lounge"}},
+                {"sequence": 13, "kind": "activity_completed", "payload": {"reason": "done"}},
+            ],
+            "boundaries": [{"sequence": 4, "decisions": [{
+                "person": "guest-01", "packet": {"option_ids": ["rest", "eat"]},
+                "answer": {"option_id": "rest"},
+            }]}],
+        }
         calls = []
         summaries = {}
         detail_reads = 0
@@ -670,15 +731,17 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
                        return_value={"total_rows": 0}),
             mock.patch("world.management.commands.profile_longitudinal_run._memory_reading",
                        return_value={"metric": "test", "value": 0}),
+            mock.patch("world.management.commands.profile_longitudinal_run._semantic_output_document",
+                       return_value=semantic_document),
             mock.patch.object(Run.objects, "get", return_value=run),
         ):
             command.handle(**options)
         metadata = json.loads(summaries["summary-71.json"])
-        return calls, metadata
+        return calls, metadata, summaries
 
     def test_explicit_scenario_reaches_run_request_and_persisted_profile_metadata(self):
         with tempfile.TemporaryDirectory() as directory:
-            calls, metadata = self.exercise_profile(
+            calls, metadata, _artifacts = self.exercise_profile(
                 scenario=MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO,
                 person_count=112,
                 requested_scenario=MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO,
@@ -691,6 +754,7 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
                          MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO)
         self.assertEqual(metadata["scenario_selection"]["persisted"]["guest_count"], 100)
         self.assertEqual(metadata["scenario_selection"]["persisted"]["staff_count"], 12)
+        self.assertIsNone(metadata["semantic_output_file"])
         self.assertEqual(metadata["scenario_selection"]["advertised"]["staff_schedule"],
                          "Manager 08:00-20:00; deputy 20:00-08:00")
         actual_schedules = metadata["scenario_selection"]["persisted"]["staff_schedule_counts"]
@@ -698,9 +762,43 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
         self.assertTrue(any(item["shift_code"] == "coverage_overnight"
                             for item in actual_schedules))
 
+    def test_profile_opt_in_writes_full_semantic_output_artifact(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _calls, metadata, artifacts = self.exercise_profile(
+                scenario=STORM_HOTEL_SCENARIO,
+                person_count=12,
+                requested_scenario=None,
+                output_dir=Path(directory) / "output",
+                include_semantic_output=True,
+            )
+
+        self.assertEqual(metadata["semantic_output_file"], "semantic-output-71.json")
+        self.assertIn("semantic-output-71.json", artifacts)
+        artifact = json.loads(artifacts["semantic-output-71.json"])
+        self.assertEqual([event["sequence"] for event in artifact["events"]], [12, 13])
+        self.assertEqual(artifact["events"][0]["payload"], {"location": "lounge"})
+        self.assertEqual(artifact["boundaries"][0]["decisions"][0]["answer"],
+                         {"option_id": "rest"})
+
+    def test_fixed_endpoint_is_sent_and_verified_as_run_observation_end(self):
+        with tempfile.TemporaryDirectory() as directory:
+            calls, metadata, _artifacts = self.exercise_profile(
+                scenario=MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
+                person_count=112,
+                requested_scenario=MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
+                output_dir=Path(directory) / "profile-output",
+                fixed_endpoint=True,
+            )
+
+        create = next(data for method, path, data in calls
+                      if method == "post" and path == "/api/runs/")
+        self.assertEqual(create["observation_end_seconds"], 65_100)
+        self.assertTrue(metadata["fixed_endpoint"])
+        self.assertEqual(metadata["observation_end_seconds"], 65_100)
+
     def test_omitted_scenario_is_sent_as_explicit_ordinary_default(self):
         with tempfile.TemporaryDirectory() as directory:
-            calls, metadata = self.exercise_profile(
+            calls, metadata, _artifacts = self.exercise_profile(
                 scenario=STORM_HOTEL_SCENARIO, person_count=12, requested_scenario=None,
                 output_dir=Path(directory) / "output",
             )

@@ -355,6 +355,66 @@ def test_worktree_runserver_can_inherit_only_openrouter_fallback(
     assert lifecycle._parse_env(root / ".env")["OPENROUTER_API_KEY"] == ""
 
 
+def test_worktree_runtime_worker_can_inherit_only_openrouter_fallback(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, identity = worktree
+    manifest = lifecycle._new_environment(root, identity)
+    manifest["setup_state"] = "ready"
+    lifecycle._write_manifest(root, manifest)
+    python = lifecycle._venv_python(root)
+    python.parent.mkdir(parents=True)
+    python.touch()
+    monkeypatch.setattr(lifecycle, "_registered_worktree_paths", lambda _: {root.resolve()})
+    monkeypatch.setenv("OPENROUTER_API_KEY", "ambient-openrouter-secret")
+    monkeypatch.setenv("TYPESAFE_API_KEY", "ambient-typesafe-secret")
+    monkeypatch.setenv("JEV_API_KEY", "ambient-jev-secret")
+    observed: dict[str, object] = {}
+
+    def run(args, **kwargs):
+        observed.update(kwargs)
+        return CompletedProcess(args, 0)
+
+    monkeypatch.setattr(lifecycle.subprocess, "run", run)
+    assert lifecycle.run_worktree_python(
+        root, ["manage.py", "run_runtime_worker", "--poll-seconds", "0.25"],
+    ) == 0
+    child_environment = observed["env"]
+    assert child_environment["OPENROUTER_API_KEY"] == "ambient-openrouter-secret"
+    assert child_environment["TYPESAFE_API_KEY"] == ""
+    assert child_environment["JEV_API_KEY"] == ""
+    assert lifecycle._parse_env(root / ".env")["OPENROUTER_API_KEY"] == ""
+
+
+@pytest.mark.parametrize("command", [
+    ["manage.py", "test", "world"],
+    ["manage.py", "profile_longitudinal_run", "--help"],
+])
+def test_worktree_tests_and_profilers_do_not_inherit_openrouter_fallback(
+    worktree: tuple[Path, dict[str, object]],
+    monkeypatch: pytest.MonkeyPatch,
+    command: list[str],
+) -> None:
+    root, identity = worktree
+    manifest = lifecycle._new_environment(root, identity)
+    manifest["setup_state"] = "ready"
+    lifecycle._write_manifest(root, manifest)
+    python = lifecycle._venv_python(root)
+    python.parent.mkdir(parents=True)
+    python.touch()
+    monkeypatch.setattr(lifecycle, "_registered_worktree_paths", lambda _: {root.resolve()})
+    monkeypatch.setenv("OPENROUTER_API_KEY", "ambient-openrouter-secret")
+    observed: dict[str, object] = {}
+
+    def run(args, **kwargs):
+        observed.update(kwargs)
+        return CompletedProcess(args, 0)
+
+    monkeypatch.setattr(lifecycle.subprocess, "run", run)
+    assert lifecycle.run_worktree_python(root, command) == 0
+    assert observed["env"]["OPENROUTER_API_KEY"] == ""
+
+
 def test_worktree_python_refuses_unprepared_environment(
     worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

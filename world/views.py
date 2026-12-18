@@ -1,6 +1,7 @@
 import json
 
 from django.db import DatabaseError, transaction
+from django.utils import timezone
 from django.db.migrations.exceptions import InconsistentMigrationHistory
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
@@ -20,7 +21,8 @@ from world.capacity_study import (CAPACITY_STUDY_GUEST_COUNTS, CAPACITY_STUDY_SC
                                   capacity_study_configuration,
                                   validate_capacity_study_roster)
 from world.decision import DecisionError
-from world.models import Run
+from world.models import Run, RunCommand, RunRuntimeLease
+from world.models import Boundary
 from world.middleware import pending_migrations
 from world.provider_catalog import (DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER,
                                     DecisionProviderCode)
@@ -33,8 +35,9 @@ from world.scenario_contract import (MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      MEAL_SLOT_CAPACITY_VALUES,
                                      DEFAULT_RECEPTION_SERVICE_CAPACITY,
                                      RECEPTION_SERVICE_CAPACITY_VALUES)
-from world.services import (advance_run, clock_label, continue_run, create_run, resolve_decisions,
+from world.services import (_require_current_ruleset, clock_label, create_run,
                             serialize_person, serialize_run)
+from world.run_runtime_commands import RunCommandConflict, submit_run_command
 from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                             MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO,
                             INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO,
@@ -391,9 +394,30 @@ def run_sandbox_settings(request, run_id):
                 return JsonResponse({"error": "run_settings_frozen",
                                      "message": "Sandbox settings can only change while a Run is READY"},
                                     status=409)
-            for field, value in settings.items():
-                setattr(run, field, value)
-            run.save(update_fields=list(settings))
+            changed_settings = {
+                field: value for field, value in settings.items()
+                if getattr(run, field) != value
+            }
+            if changed_settings:
+                now = timezone.now()
+                lease = RunRuntimeLease.objects.select_for_update().filter(run=run).first()
+                has_live_owner = bool(
+                    lease is not None and lease.owner_id is not None
+                    and lease.lease_expires_at is not None and lease.lease_expires_at > now
+                )
+                has_pending_commands = RunCommand.objects.filter(
+                    run=run,
+                    status__in=(RunCommand.Status.QUEUED, RunCommand.Status.RUNNING),
+                ).exists()
+                if has_live_owner or has_pending_commands:
+                    return JsonResponse({
+                        "error": "run_settings_frozen",
+                        "message": "Sandbox settings cannot change while Run commands or an owner are active",
+                    }, status=409)
+                for field, value in changed_settings.items():
+                    setattr(run, field, value)
+                run.revision += 1
+                run.save(update_fields=[*changed_settings, "revision"])
         return JsonResponse(serialize_run(run))
     except (ValueError, DatabaseError) as error:
         return _error(error)
@@ -423,9 +447,12 @@ def run_resolve(request, run_id):
         body = _body(request)
         if "provider" in body:
             raise DecisionError("provider_fixed_to_run", "Decision provider is fixed when a run is created")
-        result = resolve_decisions(run)
-        return JsonResponse(result, status=202 if result["waiting_for_provider"] else 200)
-    except (DecisionError, ValueError, ValidationError) as error:
+        command = _enqueue_run_command(
+            request, run, RunCommand.Kind.RESOLVE, body,
+            validate=_require_pending_decision_boundary,
+        )
+        return JsonResponse(command, status=202)
+    except (DecisionError, RunCommandConflict, ValueError, ValidationError) as error:
         return _error(error)
 
 
@@ -436,10 +463,14 @@ def run_advance(request, run_id):
     if run is None:
         return JsonResponse({"error": "not_found"}, status=404)
     try:
-        result = advance_run(run)
-        result["clock"] = clock_label(result["simulation_time"])
-        return JsonResponse(result)
-    except (DecisionError, ValueError) as error:
+        body = _body(request)
+        if body:
+            raise ValueError("advance does not accept a request body")
+        command = _enqueue_run_command(
+            request, run, RunCommand.Kind.ADVANCE, {}, validate=_require_advanceable,
+        )
+        return JsonResponse(command, status=202)
+    except (DecisionError, RunCommandConflict, ValueError) as error:
         return _error(error)
 
 
@@ -449,9 +480,15 @@ def run_pause(request, run_id):
     run = Run.objects.filter(pk=run_id).first()
     if run is None:
         return JsonResponse({"error": "not_found"}, status=404)
-    run.status = Run.Status.PAUSED
-    run.save(update_fields=["status"])
-    return JsonResponse({"id": run.pk, "status": run.status})
+    try:
+        body = _body(request)
+        if body:
+            raise ValueError("pause does not accept a request body")
+        return JsonResponse(_enqueue_run_command(
+            request, run, RunCommand.Kind.PAUSE, {}, validate=_require_pauseable,
+        ), status=202)
+    except (DecisionError, RunCommandConflict, ValueError) as error:
+        return _error(error)
 
 
 @csrf_exempt
@@ -467,9 +504,81 @@ def run_resume(request, run_id):
             raise ValueError("resume accepts only observation_end_seconds")
         kwargs = ({"observation_end_seconds": body["observation_end_seconds"]}
                   if "observation_end_seconds" in body else {})
-        run = continue_run(run, **kwargs)
-        return JsonResponse({"id": run.pk, "status": run.status,
-                             "simulation_time": run.simulation_time,
-                             "observation_end_seconds": run.observation_end_seconds})
-    except (DecisionError, ValueError, ValidationError) as error:
+        command = _enqueue_run_command(
+            request, run, RunCommand.Kind.RESUME, kwargs,
+            validate=lambda locked_run: _require_resumeable(locked_run, kwargs),
+        )
+        return JsonResponse(command, status=202)
+    except (DecisionError, RunCommandConflict, ValueError, ValidationError) as error:
         return _error(error)
+
+
+def _enqueue_run_command(request, run, kind, payload, *, validate=None):
+    key = request.headers.get("Idempotency-Key") or payload.pop("idempotency_key", None)
+    command, created = submit_run_command(
+        run.pk, idempotency_key=key, kind=kind, payload=payload, validate=validate,
+    )
+    return {"command_id": str(command.command_id), "status": command.status,
+            "created": created}
+
+
+def _require_pending_decision_boundary(run):
+    _require_current_ruleset(run)
+    boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
+    if boundary is None or boundary.status == Boundary.Status.APPLIED:
+        raise DecisionError("no_pending_boundary", "There is no unapplied decision boundary")
+    if RunCommand.objects.filter(
+            run=run, kind=RunCommand.Kind.RESOLVE,
+            status__in=(RunCommand.Status.QUEUED, RunCommand.Status.RUNNING),
+    ).exists():
+        raise DecisionError("resolve_in_progress", "A decision resolve command is already queued or running")
+
+
+def _require_advanceable(run):
+    _require_current_ruleset(run)
+    if RunCommand.objects.filter(
+            run=run, kind=RunCommand.Kind.ADVANCE,
+            status__in=(RunCommand.Status.QUEUED, RunCommand.Status.RUNNING),
+    ).exists():
+        raise DecisionError("advance_in_progress", "A Run advance command is already queued or running")
+    if run.status == Run.Status.PAUSED:
+        raise DecisionError("run_paused", "Resume the run before advancing it")
+    boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
+    if boundary and boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+        raise DecisionError("decision_pending", "Resolve the frozen decision boundary before advancing")
+
+
+def _require_pauseable(run):
+    _require_current_ruleset(run)
+
+
+def _require_resumeable(run, payload):
+    _require_current_ruleset(run)
+    if run.status != Run.Status.PAUSED:
+        raise DecisionError("run_not_paused", "Pause the run before continuing it")
+    ended = (run.observation_end_seconds is not None
+             and run.simulation_time >= run.observation_end_seconds)
+    if ended and "observation_end_seconds" not in payload:
+        raise DecisionError("observation_window_ended",
+                            "Choose a later observation end or explicitly continue without an end")
+    requested_end = payload.get("observation_end_seconds")
+    if ended and requested_end is not None and (
+            type(requested_end) is not int or requested_end <= run.simulation_time):
+        raise ValueError("observation_end_seconds must be null or a later integer simulation time")
+    if not ended and "observation_end_seconds" in payload:
+        if (run.observation_end_seconds is not None
+                and requested_end != run.observation_end_seconds):
+            raise DecisionError("observation_window_active",
+                                "An observation end can change only after its boundary is reached")
+        if run.observation_end_seconds is None and requested_end is not None and (
+                type(requested_end) is not int or requested_end <= run.simulation_time):
+            raise ValueError("observation_end_seconds must be null or a later integer simulation time")
+
+
+@require_http_methods(["GET"])
+def run_command_status(request, run_id, command_id):
+    command = RunCommand.objects.filter(run_id=run_id, command_id=command_id).first()
+    if command is None:
+        return JsonResponse({"error": "not_found"}, status=404)
+    return JsonResponse({"command_id": str(command.command_id), "status": command.status,
+                         "result": command.result, "error_code": command.error_code or None})

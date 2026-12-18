@@ -309,28 +309,24 @@ paths:
     post:
       operationId: resolveRunDecisions
       summary: Resolve the current decision boundary
-      description: Returns 202 while waiting for provider work, otherwise 200.
+      description: Queue resolution of the current frozen decision boundary. Poll the returned command ID for completion.
       x-csrf-exempt: true
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: false
         content:
           application/json:
             schema: { type: object, additionalProperties: false }
       responses:
-        '200':
-          description: Resolution settled without waiting for provider work.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/ResolveResult' }
         '202':
-          description: Resolution is waiting for provider work.
+          description: Durable resolve command receipt.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/ResolveResult' }
+              schema: { $ref: '#/components/schemas/RunCommandSubmission' }
         '400': { $ref: '#/components/responses/InvalidRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/DomainConflict' }
-        '502': { $ref: '#/components/responses/ProviderFailure' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
   /api/runs/{run_id}/advance/:
     parameters:
@@ -339,16 +335,17 @@ paths:
       operationId: advanceRun
       summary: Advance a Run to its next boundary
       x-csrf-exempt: true
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
-        '200':
-          description: Advance result, including possible no_future_work.
+        '202':
+          description: Durable advance command receipt.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/AdvanceResult' }
+              schema: { $ref: '#/components/schemas/RunCommandSubmission' }
         '400': { $ref: '#/components/responses/InvalidRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/DomainConflict' }
-        '502': { $ref: '#/components/responses/ProviderFailure' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
   /api/runs/{run_id}/pause/:
     parameters:
@@ -357,13 +354,17 @@ paths:
       operationId: pauseRun
       summary: Pause a Run
       x-csrf-exempt: true
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
-        '200':
-          description: Run identifier and updated status.
+        '202':
+          description: Durable pause command receipt.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/RunActionResult' }
+              schema: { $ref: '#/components/schemas/RunCommandSubmission' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/DomainConflict' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
   /api/runs/{run_id}/resume/:
     parameters:
@@ -372,6 +373,8 @@ paths:
       operationId: resumeRun
       summary: Resume a Run and optionally set its observation end
       x-csrf-exempt: true
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: false
         content:
@@ -380,17 +383,34 @@ paths:
               type: object
               additionalProperties: false
               properties:
-                observation_end_seconds: { type: integer, minimum: 0 }
+                observation_end_seconds: { type: [integer, 'null'], minimum: 0 }
       responses:
-        '200':
-          description: Resumed Run position and status.
+        '202':
+          description: Durable resume command receipt.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/ResumeResult' }
+              schema: { $ref: '#/components/schemas/RunCommandSubmission' }
         '400': { $ref: '#/components/responses/InvalidRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/DomainConflict' }
-        '502': { $ref: '#/components/responses/ProviderFailure' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+  /api/runs/{run_id}/commands/{command_id}/:
+    parameters:
+      - $ref: '#/components/parameters/RunId'
+      - name: command_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getRunCommandStatus
+      summary: Read a durable Run command receipt
+      responses:
+        '200':
+          description: Current command status and its committed result, if complete.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RunCommandStatus' }
+        '404': { $ref: '#/components/responses/NotFound' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
 components:
   parameters:
@@ -399,6 +419,12 @@ components:
       in: path
       required: true
       schema: { type: integer, minimum: 1 }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Stable key for retrying this exact command payload. Reusing it with a different command returns 409.
+      schema: { type: string, minLength: 1, maxLength: 128 }
   responses:
     InvalidRequest:
       description: Invalid JSON, query, cursor, or domain input.
@@ -430,6 +456,23 @@ components:
         text/html:
           schema: { type: string }
   schemas:
+    RunCommandSubmission:
+      type: object
+      required: [command_id, status, created]
+      properties:
+        command_id: { type: string, format: uuid }
+        status: { type: string, enum: [queued, running, complete, failed] }
+        created: { type: boolean }
+      additionalProperties: false
+    RunCommandStatus:
+      type: object
+      required: [command_id, status, result, error_code]
+      properties:
+        command_id: { type: string, format: uuid }
+        status: { type: string, enum: [queued, running, complete, failed] }
+        result: { type: [object, 'null'], additionalProperties: true }
+        error_code: { type: [string, 'null'], maxLength: 64 }
+      additionalProperties: false
     Error:
       type: object
       required: [error]
@@ -648,39 +691,6 @@ components:
         known: { type: boolean }
         reason: { type: [string, 'null'] }
         coverage: { type: object, required: [contract_version, from, through, through_sequence], properties: { contract_version: { type: [integer, 'null'] }, from: { type: [integer, 'null'] }, through: { type: [integer, 'null'] }, through_sequence: { type: [integer, 'null'] } }, additionalProperties: false }
-      additionalProperties: false
-    ResolveResult:
-      type: object
-      required: [waiting_for_provider]
-      properties:
-        waiting_for_provider: { type: boolean }
-        applied: { type: integer }
-        pending: { type: integer }
-        failed: { type: integer }
-      additionalProperties: true
-    AdvanceResult:
-      type: object
-      required: [simulation_time, clock]
-      properties:
-        simulation_time: { type: integer }
-        clock: { type: string }
-        no_future_work: { type: boolean }
-      additionalProperties: true
-    RunActionResult:
-      type: object
-      required: [id, status]
-      properties:
-        id: { type: integer }
-        status: { type: string }
-      additionalProperties: false
-    ResumeResult:
-      type: object
-      required: [id, status, simulation_time, observation_end_seconds]
-      properties:
-        id: { type: integer }
-        status: { type: string }
-        simulation_time: { type: integer }
-        observation_end_seconds: { type: [integer, 'null'] }
       additionalProperties: false
     ProviderCatalog:
       type: object

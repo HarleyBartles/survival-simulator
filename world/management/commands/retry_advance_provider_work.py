@@ -2,7 +2,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.db.models import Max
 
-from world.models import AdvanceProviderWork, Run, WorldEvent
+from world.models import AdvanceProviderWork, Run, RunRuntimeLease, WorldEvent
 
 
 class Command(BaseCommand):
@@ -33,6 +33,14 @@ class Command(BaseCommand):
                 raise CommandError("Run not found.")
             if run.revision != options["source_revision"]:
                 raise CommandError("Run revision has changed; the provider-work claim is no longer current.")
+            lease = RunRuntimeLease.objects.select_for_update().filter(run=run).first()
+            if lease is not None:
+                lease.owner_id = None
+                lease.fencing_generation += 1
+                lease.lease_expires_at = None
+                lease.heartbeat_at = None
+                lease.save(update_fields=["owner_id", "fencing_generation",
+                                          "lease_expires_at", "heartbeat_at"])
             work = AdvanceProviderWork.objects.select_for_update().filter(
                 run=run, source_revision=options["source_revision"],
             ).first()
@@ -55,6 +63,8 @@ class Command(BaseCommand):
                 },
             )
             work.delete()
+            run.revision += 1
+            run.save(update_fields=["revision"])
 
         self.stdout.write(self.style.SUCCESS(
             f"Authorized provider-work retry for run {run.pk} revision {options['source_revision']}. "

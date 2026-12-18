@@ -1,3 +1,5 @@
+import uuid
+
 from django.db import models
 from django.db.models import F, Q
 
@@ -141,6 +143,50 @@ class Run(models.Model):
                 ),
                 name="run_phys_candidate_coverage_consistent",
             ),
+        ]
+
+
+class RunRuntimeLease(models.Model):
+    run = models.OneToOneField(Run, on_delete=models.CASCADE, related_name="runtime_lease")
+    owner_id = models.UUIDField(null=True, blank=True)
+    fencing_generation = models.PositiveBigIntegerField(default=0)
+    lease_expires_at = models.DateTimeField(null=True, blank=True)
+    heartbeat_at = models.DateTimeField(null=True, blank=True)
+
+
+class RunCommand(models.Model):
+    class Kind(models.TextChoices):
+        ADVANCE = "advance", "Advance one meaningful boundary"
+        RESOLVE = "resolve", "Resolve frozen decisions"
+        PAUSE = "pause", "Pause run"
+        RESUME = "resume", "Resume run"
+
+    class Status(models.TextChoices):
+        QUEUED = "queued", "Queued"
+        RUNNING = "running", "Running"
+        COMPLETE = "complete", "Complete"
+        FAILED = "failed", "Failed"
+
+    command_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="commands")
+    sequence = models.PositiveBigIntegerField()
+    idempotency_key = models.CharField(max_length=128)
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    payload = models.JSONField(default=dict)
+    payload_hash = models.CharField(max_length=64)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.QUEUED)
+    source_revision = models.PositiveIntegerField(null=True, blank=True)
+    owner_generation = models.PositiveBigIntegerField(null=True, blank=True)
+    result = models.JSONField(null=True, blank=True)
+    error_code = models.CharField(max_length=64, blank=True, default="")
+    submitted_at = models.DateTimeField(auto_now_add=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("run", "sequence"), name="uniq_run_command_sequence"),
+            models.UniqueConstraint(fields=("run", "idempotency_key"), name="uniq_run_command_key"),
         ]
 
 

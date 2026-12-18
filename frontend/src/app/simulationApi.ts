@@ -344,18 +344,76 @@ export function updateRunReceptionCapacity(runId: number, capacity: number): Pro
     { method: 'POST', body: JSON.stringify({ reception_service_capacity: capacity }) })
 }
 
-export function advanceRun(runId: number): Promise<{ no_future_work?: boolean }> {
-  return requestJson(`/api/runs/${runId}/advance/`, (value): value is { no_future_work?: boolean } =>
-    hasFields(value, (item) => item.no_future_work === undefined || typeof item.no_future_work === 'boolean'),
-  { method: 'POST', body: '{}' })
+interface RunCommandSubmission { command_id: string; status: string; created: boolean }
+interface RunCommandStatus { command_id: string; status: string; result: Record<string, unknown> | null; error_code: string | null }
+
+function isRunCommandSubmission(value: unknown): value is RunCommandSubmission {
+  return hasFields<RunCommandSubmission>(value, (item) =>
+    isString(item.command_id) && isString(item.status) && typeof item.created === 'boolean')
 }
 
-export function resolveRun(runId: number): Promise<unknown> {
-  return requestJson(`/api/runs/${runId}/resolve/`, isRecord, { method: 'POST', body: '{}' })
+function isRunCommandStatus(value: unknown): value is RunCommandStatus {
+  return hasFields<RunCommandStatus>(value, (item) => isString(item.command_id) && isString(item.status)
+    && (item.result === null || isRecord(item.result))
+    && (item.error_code === null || isString(item.error_code)))
 }
 
-export function setRunPaused(runId: number, action: SimulationAction): Promise<unknown> {
-  return requestJson(`/api/runs/${runId}/${action}/`, isRecord, { method: 'POST', body: '{}' })
+function runCommandStorageKey(runId: number, action: string): string {
+  return `survival-simulator:run-command:${runId}:${action}`
+}
+
+function pendingRunCommandKey(storageKey: string): string {
+  const existing = localStorage.getItem(storageKey)
+  if (existing) return existing
+  const created = crypto.randomUUID()
+  localStorage.setItem(storageKey, created)
+  return created
+}
+
+function clearPendingRunCommandKey(storageKey: string, key: string): void {
+  if (localStorage.getItem(storageKey) === key) localStorage.removeItem(storageKey)
+}
+
+async function runCommand(runId: number, action: string): Promise<Record<string, unknown>> {
+  const storageKey = runCommandStorageKey(runId, action)
+  const idempotencyKey = pendingRunCommandKey(storageKey)
+  let submission: RunCommandSubmission
+  try {
+    submission = await requestJson(`/api/runs/${runId}/${action}/`, isRunCommandSubmission, {
+      method: 'POST', body: '{}', headers: { 'Idempotency-Key': idempotencyKey },
+    })
+  } catch (error) {
+    if (error instanceof Error && error.message === 'advance_in_progress') {
+      clearPendingRunCommandKey(storageKey, idempotencyKey)
+    }
+    throw error
+  }
+  const deadline = Date.now() + 10 * 60 * 1000
+  while (Date.now() < deadline) {
+    const status = await requestJson(`/api/runs/${runId}/commands/${submission.command_id}/`, isRunCommandStatus)
+    if (status.status === 'complete') {
+      clearPendingRunCommandKey(storageKey, idempotencyKey)
+      return status.result || {}
+    }
+    if (status.status === 'failed') {
+      clearPendingRunCommandKey(storageKey, idempotencyKey)
+      throw new Error(status.error_code || 'The run command failed.')
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 250))
+  }
+  throw new Error('The run command is still queued or running. Check the run before retrying.')
+}
+
+export async function advanceRun(runId: number): Promise<{ no_future_work?: boolean }> {
+  return await runCommand(runId, 'advance') as { no_future_work?: boolean }
+}
+
+export function resolveRun(runId: number): Promise<Record<string, unknown>> {
+  return runCommand(runId, 'resolve')
+}
+
+export function setRunPaused(runId: number, action: SimulationAction): Promise<Record<string, unknown>> {
+  return runCommand(runId, action)
 }
 
 export function getPersonDetail(runId: number, personId: number | string): Promise<PersonDetail> {

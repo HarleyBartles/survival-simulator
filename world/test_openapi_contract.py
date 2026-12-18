@@ -10,6 +10,7 @@ from world.decision import DecisionError
 from world.test_capacity_study_scenario import capacity_study_roster
 from world.models import Run
 from world.scenario import create_storm_hotel_run
+from world.services import freeze_decisions
 
 
 class OpenApiRouteInventoryTests(SimpleTestCase):
@@ -21,6 +22,11 @@ class OpenApiRouteInventoryTests(SimpleTestCase):
     @staticmethod
     def _sample_path(route):
         route = re.sub(r"<int:([a-zA-Z_][a-zA-Z_0-9]*)>", "1", route)
+        route = re.sub(
+            r"<uuid:([a-zA-Z_][a-zA-Z_0-9]*)>",
+            "00000000-0000-0000-0000-000000000001",
+            route,
+        )
         route = re.sub(r"<str:person_code>", "person-contract-test", route)
         route = re.sub(r"<str:stream>", "decisions", route)
         return f"/{route}"
@@ -58,7 +64,8 @@ class OpenApiRouteInventoryTests(SimpleTestCase):
                 )
                 allowed = {method.strip().lower() for method in response["Allow"].split(",")}
                 normalized_path = re.sub(
-                    r"<(?:(?:int|str):)?([a-zA-Z_][a-zA-Z_0-9]*)>", r"{\1}", pattern.pattern._route,
+                    r"<(?:(?:int|str|uuid):)?([a-zA-Z_][a-zA-Z_0-9]*)>",
+                    r"{\1}", pattern.pattern._route,
                 )
                 actual_operations.update((f"/{normalized_path}", method) for method in allowed)
 
@@ -275,13 +282,37 @@ class OpenApiResponseContractTests(TestCase):
         )
         self.assertEqual(state_body["person"], "guest-001")
 
-    def test_waiting_provider_202_and_domain_conflict_use_documented_error_contracts(self):
+    def test_run_command_submission_and_status_bodies_match_documented_contracts(self):
         run = create_storm_hotel_run(person_count=12, seed=81105, provider="scripted")
-        with self.mock_resolve_waiting():
-            response = self.client.post(reverse("run-resolve", args=[run.pk]), data="{}",
-                                        content_type="application/json")
+        boundary = freeze_decisions(run)
+        self.assertTrue(boundary.decisions.exists())
+        response = self.client.post(
+            reverse("run-resolve", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="contract-resolve-1",
+        )
         body = self.assert_json_contract(response, "/api/runs/{run_id}/resolve/", "post", 202)
-        self.assertTrue(body["waiting_for_provider"])
+        self.assertTrue(body["created"])
+        self.assertEqual(body["status"], "queued")
+
+        status = self.client.get(reverse(
+            "run-command-status", args=[run.pk, body["command_id"]],
+        ))
+        status_body = self.assert_json_contract(
+            status, "/api/runs/{run_id}/commands/{command_id}/", "get", 200,
+        )
+        self.assertEqual(status_body["command_id"], body["command_id"])
+        self.assertEqual(status_body["status"], "queued")
+        self.assertIsNone(status_body["result"])
+        self.assertIsNone(status_body["error_code"])
+
+        for path in (
+            "/api/runs/{run_id}/resolve/", "/api/runs/{run_id}/advance/",
+            "/api/runs/{run_id}/pause/", "/api/runs/{run_id}/resume/",
+        ):
+            parameters = self.document["paths"][path]["post"]["parameters"]
+            self.assertIn(
+                {"$ref": "#/components/parameters/IdempotencyKey"}, parameters,
+            )
 
         with self.mock_create_conflict():
             conflict = self.client.post(
@@ -292,13 +323,6 @@ class OpenApiResponseContractTests(TestCase):
             )
         conflict_body = self.assert_json_contract(conflict, "/api/runs/", "post", 409)
         self.assertEqual(conflict_body["error"], "test_conflict")
-
-    @staticmethod
-    def mock_resolve_waiting():
-        from unittest.mock import patch
-        return patch("world.views.resolve_decisions", return_value={
-            "waiting_for_provider": True, "applied": 0, "pending": 1, "failed": 0,
-        })
 
     @staticmethod
     def mock_create_conflict():

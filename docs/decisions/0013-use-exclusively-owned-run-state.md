@@ -1,6 +1,6 @@
 # ADR-0013: Use exclusively owned mutable state within a simulation run
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0053](0053-run-owned-simpy-runtime.md)
 - Date: 2026-12-08
 - Supersedes: None
 - Amends: None
@@ -23,4 +23,4 @@ Remove only full-world copies demonstrated redundant by the ownership contract. 
 
 ## Consequences
 
-The engine can avoid repeated traversal and allocation for internal transitions. Single-run state is not safe for concurrent mutation; independent Jev work may read only frozen request packets, and world effects remain serialized at deterministic boundaries. The initial clone and all external snapshots still cost time and memory. Tests must cover shared-resource decisions, answer completion order, cross-run isolation, persisted snapshot immutability and restart/replay. The 6c.3 timing result motivates implementation but is not a general speed guarantee; the 30-minute acceptance comparison in plan 6c.4 must demonstrate a repeatable improvement before replacing the production path.
+The engine can avoid repeated traversal and allocation for internal transitions. Single-run state is not safe for concurrent mutation; independent Jev work may read only frozen request packets, and world effects remain serialized at deterministic boundaries. The initial clone and all external snapshots still cost time and memory. Tests must cover shared-resource decisions, answer completion order, cross-run isolation, persisted snapshot immutability and restart/replay. The 6c.3 timing result motivates implementation but is not a general speed guarantee; plan 6c.4's repeatable improvement criterion applies to replacing the repeated full-world-copy path. It does not gate the separately selected Run-owned SimPy lifecycle; see ADR-0053.
