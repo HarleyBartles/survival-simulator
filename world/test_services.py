@@ -704,8 +704,11 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
             self.assertEqual(request.status, MealRequestStatusName.PENDING.value)
         self.assertFalse(run.meal_preparations.exists())
 
+        runtime = None
         for _ in range(8):
-            advance_run(run)
+            if runtime is None or runtime.invalidated:
+                runtime = create_run_runtime(run)
+            advance_run(run, runtime=runtime)
             run.refresh_from_db()
             started = [event for event in run.events.filter(
                 kind=MealServiceEventName.PREPARATION_STARTED.value,
@@ -724,6 +727,10 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertEqual(task_activity.status, Activity.Status.RUNNING)
         self.assertEqual(start_event.simulation_time, run.simulation_time)
         self.assertEqual(start_event.simulation_time, task_activity.started_at)
+        self.assertTrue(
+            runtime.invalidated,
+            "persisting new meal preparation timers must rebuild the retained environment",
+        )
 
         preparations = list(run.meal_preparations.filter(task=task).select_related(
             "request__causal_event", "slot", "causal_event",
@@ -742,7 +749,6 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
             kind=MealServiceEventName.PREPARATION_STARTED.value,
             payload__task_id=task.code,
         ).count(), 1)
-
         assignments = list(run.events.filter(
             kind=MealServiceEventName.ORDER_ASSIGNED.value,
             causal_decision=decision,

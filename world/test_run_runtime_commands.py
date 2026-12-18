@@ -1,13 +1,19 @@
+import threading
+import time
 from datetime import timedelta
 from uuid import uuid4
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from django.test import SimpleTestCase, TestCase
+from django.core.management import call_command
+from django.db.models import Max
+from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase
+from django.urls import reverse
 from django.utils import timezone
 
-from world.models import Boundary, Run, RunCommand
+from world.codex import ActivityKindName, ActivityName, ActivityStageName
+from world.models import Activity, Boundary, Person, Run, RunCommand
 from world.decision import DecisionError
 from world.run_runtime_commands import (
     RunCommandConflict,
@@ -19,7 +25,13 @@ from world.run_runtime_commands import (
     renew_run_lease,
     submit_run_command,
 )
-from world.run_runtime_worker import RunRuntimeWorker
+from world.run_runtime_worker import (
+    RunRuntimeDispatcher,
+    RunRuntimeWorker,
+    pending_worker_run_ids,
+    run_worker_loop,
+)
+from world.scenario_contract import BOOTSTRAP_RULESET_ID
 from world.services import create_run, resolve_decisions
 
 
@@ -50,7 +62,7 @@ class RunCommandTakeoverDecisionTests(SimpleTestCase):
     def test_resolve_precondition_rejects_an_active_resolve(self):
         from world.views import _require_pending_decision_boundary
 
-        run = SimpleNamespace(pk=11)
+        run = SimpleNamespace(pk=11, bootstrap_ruleset=BOOTSTRAP_RULESET_ID)
         boundary = SimpleNamespace(status=Boundary.Status.FROZEN)
         boundary_manager = Mock()
         boundary_manager.filter.return_value.order_by.return_value.first.return_value = boundary
@@ -97,6 +109,85 @@ class RunCommandTakeoverDecisionTests(SimpleTestCase):
         command.save.assert_called_once_with(
             update_fields=["status", "source_revision", "owner_generation", "started_at"],
         )
+
+
+class RunRuntimeDispatcherTests(SimpleTestCase):
+    def test_management_command_starts_the_default_multi_run_dispatcher(self):
+        with patch(
+            "world.management.commands.run_runtime_worker.run_runtime_dispatcher_loop",
+        ) as dispatcher:
+            call_command(
+                "run_runtime_worker", poll_seconds=0.5, idle_seconds=12,
+                max_active_runs=3, stdout=Mock(),
+            )
+
+        dispatcher.assert_called_once()
+        self.assertEqual(dispatcher.call_args.kwargs["poll_seconds"], 0.5)
+        self.assertEqual(dispatcher.call_args.kwargs["idle_seconds"], 12)
+        self.assertEqual(dispatcher.call_args.kwargs["max_active_runs"], 3)
+        self.assertIsInstance(dispatcher.call_args.kwargs["stop_event"], threading.Event)
+
+    def test_dispatcher_reaches_a_bounded_worker_and_signals_graceful_stop(self):
+        entered = threading.Event()
+        stopped = threading.Event()
+        started_ids = []
+
+        def worker_loop(run_id, *, stop_event, **_options):
+            started_ids.append(run_id)
+            entered.set()
+            stop_event.wait(2)
+            stopped.set()
+
+        with patch("world.run_runtime_worker.pending_worker_run_ids", return_value=[11, 12]), \
+                patch("world.run_runtime_worker.run_worker_loop", side_effect=worker_loop):
+            dispatcher = RunRuntimeDispatcher(max_active_runs=1)
+            self.assertEqual(dispatcher.dispatch_once(), 1)
+            self.assertTrue(entered.wait(1))
+            self.assertEqual(started_ids, [11])
+            dispatcher.shutdown()
+
+        self.assertTrue(stopped.is_set())
+
+    def test_idle_run_worker_closes_its_runtime_and_releases_ownership(self):
+        worker = Mock()
+        worker.run_once.return_value = False
+        with patch("world.run_runtime_worker.RunRuntimeWorker", return_value=worker):
+            run_worker_loop(11, poll_seconds=0.001, idle_seconds=0.003)
+
+        worker.close.assert_called_once_with()
+
+
+class RunRuntimeDispatcherIntegrationTests(TransactionTestCase):
+    def test_committed_api_command_is_consumed_by_the_separate_worker_loop(self):
+        run = create_run(person_count=12, seed=99182, provider="scripted")
+        client = Client()
+        response = client.post(
+            reverse("run-pause", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="dispatcher-pause",
+        )
+        self.assertEqual(response.status_code, 202, response.json())
+        command_id = response.json()["command_id"]
+        self.assertEqual(
+            RunCommand.objects.get(command_id=command_id).status,
+            RunCommand.Status.QUEUED,
+        )
+        self.assertNotEqual(Run.objects.get(pk=run.pk).status, Run.Status.PAUSED)
+
+        dispatcher = RunRuntimeDispatcher(poll_seconds=0.01, idle_seconds=1, max_active_runs=1)
+        try:
+            self.assertEqual(dispatcher.dispatch_once(), 1)
+            deadline = timezone.now() + timedelta(seconds=3)
+            command = RunCommand.objects.get(command_id=command_id)
+            while command.status not in (RunCommand.Status.COMPLETE, RunCommand.Status.FAILED):
+                if timezone.now() >= deadline:
+                    self.fail("separate worker did not complete the durable pause command")
+                time.sleep(0.01)
+                command.refresh_from_db()
+        finally:
+            dispatcher.shutdown()
+
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(Run.objects.get(pk=run.pk).status, Run.Status.PAUSED)
 
 
 class RunRuntimeLeaseTests(TestCase):
@@ -154,6 +245,19 @@ class RunCommandTests(TestCase):
                 self.run.pk, idempotency_key="client-1", kind=RunCommand.Kind.ADVANCE,
                 payload={"expected_revision": 1},
             )
+
+    def test_dispatcher_discovers_queued_runs_but_not_runs_with_live_leases(self):
+        queued_run = self.run
+        leased_run = Run.objects.create(scenario="storm_hotel", seed=99181)
+        submit_run_command(
+            queued_run.pk, idempotency_key="queued", kind=RunCommand.Kind.ADVANCE,
+        )
+        submit_run_command(
+            leased_run.pk, idempotency_key="leased", kind=RunCommand.Kind.ADVANCE,
+        )
+        acquire_run_lease(leased_run.pk, uuid4(), lease_seconds=60)
+
+        self.assertEqual(pending_worker_run_ids(), [queued_run.pk])
 
     def test_worker_claims_commands_in_order_and_records_source_generation(self):
         lease_owner = uuid4()
@@ -290,6 +394,26 @@ class RunCommandTests(TestCase):
         run = create_run(person_count=12, seed=9920, provider="scripted")
         resolve_decisions(run)
         run.refresh_from_db()
+        run.people.update(intention="")
+        guest = next((person for person in run.people.filter(role=Person.Role.GUEST).order_by("code")
+                      if not Activity.objects.filter(
+                          run=run, person=person,
+                          status__in=(Activity.Status.QUEUED, Activity.Status.RUNNING,
+                                      Activity.Status.WAITING_RESOURCE, Activity.Status.WAITING_ACCESS),
+                      ).exists()), None)
+        self.assertIsNotNone(guest, "fixture needs a guest without another active activity")
+        lounge = run.locations.get(code="lounge")
+        guest.location = lounge
+        guest.save(update_fields=["location"])
+        next_activity_sequence = (run.activities.aggregate(value=Max("created_sequence"))["value"] or 0) + 1
+        Activity.objects.create(
+            run=run, person=guest, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.WATCH_TV.value, status=Activity.Status.RUNNING,
+            origin=lounge, target=lounge, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=next_activity_sequence,
+            started_at=run.simulation_time, due_at=run.simulation_time + 1,
+            duration_seconds=1, remaining_seconds=1,
+        )
         before = (run.revision, run.simulation_time, run.events.count())
         command, _ = submit_run_command(
             run.pk, idempotency_key="ack-lost-after-commit", kind=RunCommand.Kind.ADVANCE,
@@ -306,6 +430,8 @@ class RunCommandTests(TestCase):
         command.refresh_from_db()
         committed = (run.revision, run.simulation_time, run.events.count())
         self.assertGreater(committed[0], before[0])
+        self.assertGreater(committed[1], before[1])
+        self.assertGreater(command.result["event_count"], 0)
         self.assertEqual(command.status, RunCommand.Status.COMPLETE)
         self.assertEqual(command.owner_generation, first_worker.generation)
 

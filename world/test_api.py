@@ -5,7 +5,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from django.db.models.deletion import RestrictedError
-from django.db import connection
+from django.db import connection, transaction
 from django.db import close_old_connections
 from django.test import Client, TestCase, TransactionTestCase
 from django.test.utils import CaptureQueriesContext
@@ -28,10 +28,11 @@ from world.map_layout import SELECTED_MARKER_RADIUS, doorway_between, grid_capac
 from world.models import (Activity, AdvanceProviderWork, Boundary, DecisionRequest, Evidence, Location,
                           MealRequest, Person,
                           ReceptionInquiryNeed, ReceptionServiceRequest,
-                          RoomVisitRequest, RoomVisitResponse, Run, RunCommand,
+                          RoomVisitRequest, RoomVisitResponse, Run, RunCommand, RunRuntimeLease,
                           StaffTask, WorldEvent)
 from world.run_runtime_worker import RunRuntimeWorker
-from world.run_runtime_commands import acquire_run_lease
+from world.run_runtime_commands import (RunRuntimeOwnershipError, acquire_run_lease,
+                                        release_run_lease)
 from world.knowledge import EvidenceKind, EvidencePredicate
 from world.decision import DecisionError
 from world.services import _snapshot
@@ -41,8 +42,11 @@ from world.services import (_apply_boundary, _current_evidence_for_people, _know
                             _prepare_completed_notice_interpretations,
                             _advance_has_notice_provider_work,
                             _claim_advance_provider_work,
+                            _claim_decision,
+                            _persist_advance_provider_work,
                             _scenario_event_schedule,
-                            advance_run, continue_run, create_room_visit_request, create_run, freeze_decisions,
+                            advance_run, continue_run, create_room_visit_request, create_run,
+                            create_run_runtime, freeze_decisions,
                             record_corrective_evidence, resolve_decisions,
                             route_between, DECISION_CLAIM_LEASE)
 from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO, create_storm_hotel_run)
@@ -389,6 +393,12 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(created.status_code, 201, created.json())
         self.assertEqual(created.json()["guest_room_cleaning_seconds"], 900)
         run = Run.objects.get(pk=created.json()["id"])
+        bootstrap_boundary = run.boundaries.order_by("-sequence").first()
+        bootstrap_boundary.status = Boundary.Status.STALE
+        bootstrap_boundary.save(update_fields=["status"])
+        run.refresh_from_db()
+        runtime = create_run_runtime(run)
+        original_revision = run.revision
         detail = self.client.get(reverse("run-detail", args=[run.pk]))
         self.assertEqual(detail.status_code, 200, detail.json())
         self.assertEqual(detail.json()["guest_room_cleaning_seconds"], 900)
@@ -402,6 +412,13 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(response.json()["guest_room_cleaning_seconds"], 300)
         run.refresh_from_db()
         self.assertEqual(run.guest_room_cleaning_seconds, 300)
+        self.assertEqual(run.revision, original_revision + 1)
+        with patch.object(runtime, "advance_one_boundary",
+                          side_effect=AssertionError("stale runtime reached SimPy")) as advance:
+            with self.assertRaisesRegex(RuntimeError, "does not match the committed Run revision"):
+                advance_run(run, runtime=runtime)
+            advance.assert_not_called()
+        runtime.invalidate()
         run.status = Run.Status.RUNNING
         run.save(update_fields=["status"])
         frozen = self.client.post(
@@ -412,6 +429,69 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(frozen.status_code, 409)
         run.refresh_from_db()
         self.assertEqual(run.guest_room_cleaning_seconds, 300)
+
+    def test_sandbox_settings_cannot_change_while_a_run_runtime_lease_is_live(self):
+        created = self.client.post(
+            reverse("run-list"),
+            data=json.dumps({"provider": "scripted", "seed": 2207,
+                             "guest_room_cleaning_seconds": 900}),
+            content_type="application/json",
+        )
+        self.assertEqual(created.status_code, 201, created.json())
+        run = Run.objects.get(pk=created.json()["id"])
+        owner_id = uuid4()
+        generation = acquire_run_lease(run.pk, owner_id, lease_seconds=60)
+        runtime = create_run_runtime(
+            run, owner_id=owner_id, fencing_generation=generation,
+        )
+        original_revision = run.revision
+
+        response = self.client.post(
+            reverse("run-sandbox-settings", args=[run.pk]),
+            data=json.dumps({"guest_room_cleaning_seconds": 300}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 409, response.json())
+        run.refresh_from_db()
+        self.assertEqual(run.guest_room_cleaning_seconds, 900)
+        self.assertEqual(run.revision, original_revision)
+        runtime.assert_current(
+            run_id=run.pk, revision=run.revision,
+            owner_id=owner_id, fencing_generation=generation,
+        )
+        runtime.invalidate()
+        release_run_lease(run.pk, owner_id, generation)
+
+    def test_sandbox_settings_cannot_change_while_a_run_command_is_queued(self):
+        created = self.client.post(
+            reverse("run-list"),
+            data=json.dumps({"provider": "scripted", "seed": 2208,
+                             "guest_room_cleaning_seconds": 900}),
+            content_type="application/json",
+        )
+        self.assertEqual(created.status_code, 201, created.json())
+        run = Run.objects.get(pk=created.json()["id"])
+        resolve_decisions(run)
+        run.refresh_from_db()
+        command = self.client.post(
+            reverse("run-advance", args=[run.pk]),
+            data="{}", content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="settings-queued-command",
+        )
+        self.assertEqual(command.status_code, 202, command.json())
+        original_revision = run.revision
+
+        response = self.client.post(
+            reverse("run-sandbox-settings", args=[run.pk]),
+            data=json.dumps({"guest_room_cleaning_seconds": 300}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 409, response.json())
+        run.refresh_from_db()
+        self.assertEqual(run.guest_room_cleaning_seconds, 900)
+        self.assertEqual(run.revision, original_revision)
 
     def execute_runtime_command(self, run_id, action, payload=None):
         response = self.client.post(
@@ -430,6 +510,171 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(status.status_code, 200)
         self.assertEqual(status.json()["status"], "complete", status.json())
         return status.json()["result"]
+
+    def test_advance_retry_returns_committed_receipt_before_current_state_validation(self):
+        run = create_run(person_count=12, seed=8220, provider="scripted")
+        self.assertTrue(resolve_decisions(run)["applied"])
+        key = "advance-receipt-retry"
+        first = self.client.post(
+            reverse("run-advance", args=[run.pk]), data="{}", content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY=key,
+        )
+        self.assertEqual(first.status_code, 202, first.json())
+        command_id = first.json()["command_id"]
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+        finally:
+            worker.close()
+        command = RunCommand.objects.get(command_id=command_id)
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+
+        run.status = Run.Status.PAUSED
+        run.save(update_fields=["status"])
+        retry = self.client.post(
+            reverse("run-advance", args=[run.pk]), data="{}", content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY=key,
+        )
+
+        self.assertEqual(retry.status_code, 202, retry.json())
+        self.assertFalse(retry.json()["created"])
+        self.assertEqual(retry.json()["command_id"], str(command.command_id))
+        self.assertEqual(RunCommand.objects.filter(run=run).count(), 1)
+
+    def test_resume_retry_returns_committed_receipt_before_current_state_validation(self):
+        run = create_run(person_count=12, seed=8221, provider="scripted")
+        run.status = Run.Status.PAUSED
+        run.save(update_fields=["status"])
+        pause = self.client.post(
+            reverse("run-resume", args=[run.pk]), data="{}", content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="resume-receipt-retry",
+        )
+        self.assertEqual(pause.status_code, 202, pause.json())
+        command_id = pause.json()["command_id"]
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+        finally:
+            worker.close()
+        command = RunCommand.objects.get(command_id=command_id)
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+
+        retry = self.client.post(
+            reverse("run-resume", args=[run.pk]), data="{}", content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="resume-receipt-retry",
+        )
+
+        self.assertEqual(retry.status_code, 202, retry.json())
+        self.assertFalse(retry.json()["created"])
+        self.assertEqual(retry.json()["command_id"], str(command.command_id))
+        self.assertEqual(RunCommand.objects.filter(run=run).count(), 1)
+
+    def test_reusing_command_key_with_different_command_returns_conflict(self):
+        run = create_run(person_count=12, seed=8222, provider="scripted")
+        first = self.client.post(
+            reverse("run-pause", args=[run.pk]), data="{}", content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="same-command-key",
+        )
+        self.assertEqual(first.status_code, 202, first.json())
+
+        conflict = self.client.post(
+            reverse("run-advance", args=[run.pk]), data="{}", content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="same-command-key",
+        )
+
+        self.assertEqual(conflict.status_code, 409, conflict.json())
+        self.assertEqual(conflict.json()["error"], "idempotency_key_conflict")
+        self.assertEqual(RunCommand.objects.filter(run=run).count(), 1)
+
+    def test_stale_owner_cannot_claim_advance_provider_work(self):
+        run = create_run(person_count=12, seed=8223, provider="scripted")
+        stale_owner = uuid4()
+        stale_generation = acquire_run_lease(run.pk, stale_owner, lease_seconds=60)
+        acquire_run_lease(
+            run.pk, uuid4(), lease_seconds=60,
+            now=timezone.now() + timedelta(seconds=61),
+        )
+
+        with self.assertRaises(RunRuntimeOwnershipError):
+            _claim_advance_provider_work(
+                run, run.revision, owner_id=stale_owner,
+                fencing_generation=stale_generation,
+            )
+
+        self.assertFalse(AdvanceProviderWork.objects.filter(run=run).exists())
+
+    def test_stale_advance_owner_does_not_start_notice_provider_work(self):
+        run = create_run(person_count=12, seed=8225, provider="scripted")
+        stale_owner = uuid4()
+        stale_generation = acquire_run_lease(run.pk, stale_owner, lease_seconds=60)
+        runtime = create_run_runtime(
+            run, owner_id=stale_owner, fencing_generation=stale_generation,
+        )
+        acquire_run_lease(
+            run.pk, uuid4(), lease_seconds=60,
+            now=timezone.now() + timedelta(seconds=61),
+        )
+
+        with patch("world.services._selected_intentions_requiring_action", return_value={}), \
+                patch("world.services.freeze_decisions", return_value=None), \
+                patch.object(runtime, "advance_one_boundary", return_value={
+                    "simulation_time": run.simulation_time + 60, "events": [],
+                    "people": [], "activities": [], "no_future_work": False,
+                }), \
+                patch("world.services._advance_has_notice_provider_work", return_value=True), \
+                patch("world.services._prepare_completed_notice_generation") as prepare:
+            with self.assertRaises(RunRuntimeOwnershipError):
+                advance_run(
+                    run, runtime=runtime, owner_id=stale_owner,
+                    fencing_generation=stale_generation,
+                )
+
+        prepare.assert_not_called()
+        self.assertFalse(AdvanceProviderWork.objects.filter(run=run).exists())
+        runtime.invalidate()
+
+    def test_stale_owner_cannot_persist_advance_provider_result(self):
+        run = create_run(person_count=12, seed=8224, provider="scripted")
+        stale_owner = uuid4()
+        stale_generation = acquire_run_lease(run.pk, stale_owner, lease_seconds=60)
+        work, cached = _claim_advance_provider_work(
+            run, run.revision, owner_id=stale_owner, fencing_generation=stale_generation,
+        )
+        self.assertIsNone(cached)
+        acquire_run_lease(
+            run.pk, uuid4(), lease_seconds=60,
+            now=timezone.now() + timedelta(seconds=61),
+        )
+
+        with self.assertRaises(RunRuntimeOwnershipError):
+            _persist_advance_provider_work(
+                work, run.revision, owner_id=stale_owner,
+                fencing_generation=stale_generation, result={"events": []},
+            )
+
+        work.refresh_from_db()
+        self.assertEqual(work.status, AdvanceProviderWork.Status.CLAIMED)
+        self.assertIsNone(work.result)
+
+    def test_stale_owner_cannot_claim_a_decision(self):
+        run = create_run(person_count=12, seed=8226, provider="scripted")
+        stale_owner = uuid4()
+        stale_generation = acquire_run_lease(run.pk, stale_owner, lease_seconds=60)
+        decision = run.boundaries.order_by("sequence").first().decisions.order_by("id").first()
+        acquire_run_lease(
+            run.pk, uuid4(), lease_seconds=60,
+            now=timezone.now() + timedelta(seconds=61),
+        )
+
+        with self.assertRaises(RunRuntimeOwnershipError):
+            _claim_decision(
+                decision.pk, runtime_owner_id=stale_owner,
+                fencing_generation=stale_generation,
+            )
+
+        decision.refresh_from_db()
+        self.assertEqual(decision.status, DecisionRequest.Status.PENDING)
+        self.assertEqual(decision.attempt_count, 0)
 
     def test_resolve_admission_rechecks_pending_boundary_under_run_lock(self):
         run = create_run(person_count=12, seed=8214, provider="scripted")
@@ -815,6 +1060,8 @@ class HotelRunApiTests(TestCase):
                     person_count=12, seed=2208 + index, provider="scripted",
                     scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
                 )
+                old_owner = uuid4()
+                old_generation = acquire_run_lease(run.pk, old_owner, lease_seconds=60)
                 work = AdvanceProviderWork.objects.create(
                     run=run, source_revision=run.revision, status=status,
                 )
@@ -835,7 +1082,19 @@ class HotelRunApiTests(TestCase):
                 self.assertEqual(event.payload["previous_status"], status)
                 self.assertEqual(event.payload["operator"], "test operator")
                 self.assertTrue(event.payload["possible_duplicate_provider_call"])
-                retry_claim, cached_result = _claim_advance_provider_work(run, run.revision)
+                with self.assertRaises(RunRuntimeOwnershipError):
+                    _claim_advance_provider_work(
+                        run, run.revision, owner_id=old_owner,
+                        fencing_generation=old_generation,
+                    )
+
+                run.refresh_from_db()
+                retry_owner = uuid4()
+                retry_generation = acquire_run_lease(run.pk, retry_owner, lease_seconds=60)
+                retry_claim, cached_result = _claim_advance_provider_work(
+                    run, run.revision, owner_id=retry_owner,
+                    fencing_generation=retry_generation,
+                )
                 self.assertIsNone(cached_result)
                 self.assertEqual(retry_claim.status, AdvanceProviderWork.Status.CLAIMED)
 
@@ -1502,7 +1761,8 @@ class HotelRunApiTests(TestCase):
         )
 
         missing = self.client.post(reverse("run-resume", args=[run.pk]), data="{}",
-                                   content_type="application/json")
+                                   content_type="application/json",
+                                   HTTP_IDEMPOTENCY_KEY="resume-missing-window-end")
         self.assertEqual(missing.status_code, 409)
         self.assertEqual(missing.json()["error"], "observation_window_ended")
         run.refresh_from_db()
@@ -3092,3 +3352,82 @@ class RunResolveAdmissionConcurrencyTests(TransactionTestCase):
         command.refresh_from_db()
         self.assertEqual(command.status, RunCommand.Status.COMPLETE)
         self.assertFalse(RunCommand.objects.filter(run=run, idempotency_key="racing-resolve").exists())
+
+
+class RunSandboxSettingsLeaseConcurrencyTests(TransactionTestCase):
+    def test_settings_wait_for_an_inflight_lease_renewal_before_editing(self):
+        run = create_run(person_count=12, seed=8217, provider="scripted",
+                         guest_room_cleaning_seconds=900)
+        owner_id = uuid4()
+        generation = acquire_run_lease(run.pk, owner_id, lease_seconds=60)
+        lease = RunRuntimeLease.objects.get(run=run)
+        lease.lease_expires_at = timezone.now() - timedelta(seconds=1)
+        lease.save(update_fields=["lease_expires_at"])
+
+        renewal_locked = threading.Event()
+        finish_renewal = threading.Event()
+        settings_lease_query_started = threading.Event()
+        response_ready = threading.Event()
+        renewal_errors = []
+        request_errors = []
+        responses = []
+
+        def renew_lease_in_transaction():
+            close_old_connections()
+            try:
+                with transaction.atomic():
+                    current = RunRuntimeLease.objects.select_for_update().get(run_id=run.pk)
+                    current.lease_expires_at = timezone.now() + timedelta(seconds=60)
+                    current.save(update_fields=["lease_expires_at"])
+                    renewal_locked.set()
+                    if not finish_renewal.wait(10):
+                        raise TimeoutError("test did not release the lease renewal")
+            except Exception as error:
+                renewal_errors.append(error)
+            finally:
+                close_old_connections()
+
+        def update_settings():
+            close_old_connections()
+            try:
+                def observe_lease_query(execute, sql, params, many, context):
+                    if "world_runruntimelease" in sql.lower():
+                        settings_lease_query_started.set()
+                    return execute(sql, params, many, context)
+
+                with connection.execute_wrapper(observe_lease_query):
+                    response = Client().post(
+                        reverse("run-sandbox-settings", args=[run.pk]),
+                        data=json.dumps({"guest_room_cleaning_seconds": 300}),
+                        content_type="application/json",
+                    )
+                responses.append(response)
+            except Exception as error:
+                request_errors.append(error)
+            finally:
+                response_ready.set()
+                close_old_connections()
+
+        renewal_thread = threading.Thread(target=renew_lease_in_transaction)
+        request_thread = threading.Thread(target=update_settings)
+        renewal_thread.start()
+        try:
+            self.assertTrue(renewal_locked.wait(5), "renewal did not lock and update the lease")
+            request_thread.start()
+            self.assertTrue(settings_lease_query_started.wait(5), "settings did not read the lease row")
+            self.assertFalse(response_ready.wait(0.2), "settings bypassed the locked lease row")
+        finally:
+            finish_renewal.set()
+            renewal_thread.join(5)
+            if request_thread.ident is not None:
+                request_thread.join(5)
+
+        self.assertFalse(renewal_thread.is_alive(), "lease renewal transaction did not finish")
+        self.assertFalse(request_thread.is_alive(), "settings request did not finish")
+        self.assertEqual(renewal_errors, [])
+        self.assertEqual(request_errors, [])
+        self.assertEqual(len(responses), 1)
+        self.assertEqual(responses[0].status_code, 409, responses[0].content)
+        run.refresh_from_db()
+        self.assertEqual(run.guest_room_cleaning_seconds, 900)
+        release_run_lease(run.pk, owner_id, generation)

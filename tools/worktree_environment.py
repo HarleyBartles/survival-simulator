@@ -711,7 +711,10 @@ def run_worktree_python(
     if not command:
         command = ["--version"]
     child_environment = _worktree_python_environment(
-        root, include_openrouter_fallback=_is_manage_runserver(command)
+        root,
+        include_openrouter_fallback=(
+            _is_manage_runserver(command) or _is_manage_runtime_worker(command)
+        ),
     )
     result = subprocess.run(
         [str(python), *command],
@@ -730,10 +733,18 @@ def _is_manage_runserver(command: list[str]) -> bool:
     )
 
 
+def _is_manage_runtime_worker(command: list[str]) -> bool:
+    return (
+        len(command) >= 2
+        and Path(command[0]).name.lower() == "manage.py"
+        and command[1].lower() == "run_runtime_worker"
+    )
+
+
 def _worktree_python_environment(
     root: Path, *, include_openrouter_fallback: bool = False
 ) -> dict[str, str]:
-    """Build a scrubbed environment, with optional runserver-only OpenRouter access."""
+    """Build a scrubbed environment, with scoped server/worker OpenRouter access."""
     operating_system_keys = {
         "PATH",
         "PATHEXT",

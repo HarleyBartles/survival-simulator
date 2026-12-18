@@ -8,7 +8,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('world', '0064_run_guest_room_cleaning_seconds'),
+        ('world', '0065_run_capacity_study_guest_count'),
     ]
 
     operations = [

@@ -19,6 +19,8 @@ class RunRuntimeOwnershipError(Exception):
 class RunCommandConflict(Exception):
     """An idempotency key was reused with a different command payload."""
 
+    code = "idempotency_key_conflict"
+
 
 def _payload_hash(kind, payload):
     encoded = json.dumps(

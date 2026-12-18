@@ -38,7 +38,13 @@ The standard single-checkout setup below is unchanged. The generic Marketplace w
    .\.venv\Scripts\python.exe manage.py runserver 127.0.0.1:8011
    ```
 
-5. Start React/Vite in another terminal and open `http://127.0.0.1:5175`:
+5. Start the separate Run command worker in another terminal. It polls durable SQL commands and owns the in-memory Run runtimes; keep it running while using the UI:
+
+   ```powershell
+   .\.venv\Scripts\python.exe manage.py run_runtime_worker
+   ```
+
+6. Start React/Vite in another terminal and open `http://127.0.0.1:5175`:
 
    ```powershell
    Set-Location frontend
@@ -70,7 +76,13 @@ $djangoPort = (Select-String '^DJANGO_PORT=' .env).Line.Split('=')[1]
 python tools/run.py worktree-python -- manage.py runserver "127.0.0.1:$djangoPort"
 ```
 
-For `manage.py runserver`, the helper passes the launching user's `OPENROUTER_API_KEY` to that API process when it is available. The key is never written into the worktree. Tests and other Python commands remain credential-free.
+In another terminal, start the Run command worker:
+
+```powershell
+python tools/run.py worktree-python -- manage.py run_runtime_worker
+```
+
+For `manage.py runserver` and `manage.py run_runtime_worker`, the helper passes the launching user's `OPENROUTER_API_KEY` when it is available. The key is never written into the worktree. Tests, profilers and other Python commands remain credential-free.
 
 Then run `npm run dev` from `frontend/`; Vite reads the repository `.env` for its port and API proxy. Use `worktree-python -- manage.py test ...` for Django tests. To inspect and then remove only the verified Compose resources for this registered worktree:
 

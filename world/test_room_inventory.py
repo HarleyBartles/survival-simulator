@@ -364,9 +364,11 @@ class RoomInventoryScenarioTests(LegacyJointChoiceServiceTests, TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["bootstrap_ruleset"], "storm-hotel-bootstrap-v13")
-        for endpoint in ("run-resolve", "run-advance"):
+        for index, endpoint in enumerate(
+                ("run-resolve", "run-advance", "run-pause", "run-resume"), 1):
             api_response = self.client.post(reverse(endpoint, args=[run.pk]), data="{}",
-                                            content_type="application/json")
+                                            content_type="application/json",
+                                            HTTP_IDEMPOTENCY_KEY=f"legacy-state-change-{index}")
             self.assertEqual(api_response.status_code, 409)
             self.assertEqual(api_response.json()["error"], "incompatible_ruleset")
         with self.assertRaisesRegex(DecisionError, "older ruleset") as freeze_error:

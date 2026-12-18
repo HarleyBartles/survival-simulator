@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from collections import defaultdict
+from heapq import heapify, heappop, heappush
 
 import simpy
 
@@ -49,6 +50,46 @@ NEED_THRESHOLDS = {
     name.value: definition.offers_at for name, definition in PRESSURE_DEFINITIONS.items()
     if name != PressureName.DANGER
 }
+
+
+def _stable_same_time_event_order(events, destination_arrival_priorities):
+    """Keep actor order while applying each destination's meaningful arrival order."""
+    outgoing = [set() for _ in events]
+    incoming = [0 for _ in events]
+
+    def add_order(before, after):
+        if before != after and after not in outgoing[before]:
+            outgoing[before].add(after)
+            incoming[after] += 1
+
+    actor_events = defaultdict(list)
+    for index, event in enumerate(events):
+        actors = set(event.get("actor_ids", []))
+        if event.get("person_id") is not None:
+            actors.add(event["person_id"])
+        for actor in actors:
+            actor_events[actor].append(index)
+    for indices in actor_events.values():
+        for before, after in zip(indices, indices[1:]):
+            add_order(before, after)
+
+    for indices in destination_arrival_priorities:
+        for before, after in zip(indices, indices[1:]):
+            add_order(before, after)
+
+    ready = [index for index, degree in enumerate(incoming) if degree == 0]
+    heapify(ready)
+    ordered_indices = []
+    while ready:
+        current = heappop(ready)
+        ordered_indices.append(current)
+        for following in outgoing[current]:
+            incoming[following] -= 1
+            if incoming[following] == 0:
+                heappush(ready, following)
+    if len(ordered_indices) != len(events):
+        raise RuntimeError("Same-time actor and destination ordering constraints conflict")
+    return ordered_indices
 
 
 def _retain_future_interruptions(state, boundary_time):
@@ -186,6 +227,13 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
     boundaries. Discard it when SQL state changes outside the generated result.
     """
     state = deepcopy(snapshot)
+    for activity in state.get("activities", []):
+        route = activity.get("route", [])
+        route_index = activity.get("route_index", 0)
+        if type(route_index) is not int or not 0 <= route_index <= len(route):
+            raise ValueError(
+                f"activity {activity.get('id')} route_index must be between 0 and {len(route)}"
+            )
     now = state["simulation_time"]
     process_current_deadlines = state.get("observation_boundary_pending_at") == now
     observation_end = state.get("observation_end_seconds")
@@ -204,6 +252,7 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
     meal_requests = {str(item["activity_id"]): item for item in state.get("meal_requests", [])}
     meal_preparations = state.setdefault("meal_preparations", [])
     state["events"] = []
+    released_party_cohorts = set()
     state[PHYSICAL_EXPOSURE_RECIPIENTS_KEY] = []
     state[PHYSICAL_EXPOSURE_CONTRACT_VERSION_KEY] = PHYSICAL_EXPOSURE_CONTRACT_VERSION
 
@@ -216,6 +265,97 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
             and activity.get("route_index", 0) < len(activity.get("route", []))
             for activity in state.get("activities", [])
         )
+
+    arrival_exposure_candidates = []
+
+    def exposure_phase_start():
+        locations_at_start = {person_id: person.get("location_id")
+                              for person_id, person in people.items()}
+        in_flight_at_start = {
+            activity["person_id"] for activity in state.get("activities", [])
+            if activity.get("status") in (ActivityStatusName.RUNNING.value,
+                                            ActivityStatusName.WAITING_RESOURCE.value)
+            and activity.get("stage") == ActivityStageName.TRAVEL.value
+            and activity.get("route_index", 0) < len(activity.get("route", []))
+        }
+        return locations_at_start, in_flight_at_start
+
+    def finalize_arrival_exposures(phase_time, phase_start):
+        if arrival_exposure_candidates:
+            phase_indices = [index for index, event in enumerate(state["events"])
+                             if event.get("time") == phase_time]
+            local_index_by_global = {global_index: local_index
+                                     for local_index, global_index in enumerate(phase_indices)}
+            phase_events = [state["events"][index] for index in phase_indices]
+            metadata_event_objects = [
+                (metadata, state["events"][metadata["event_index"]])
+                for metadata in state[PHYSICAL_EXPOSURE_RECIPIENTS_KEY]
+                if metadata["event_index"] in local_index_by_global
+            ]
+            candidates_by_destination = defaultdict(list)
+            for candidate in arrival_exposure_candidates:
+                candidate["event_object"] = state["events"][candidate["event_index"]]
+                candidates_by_destination[candidate["destination"]].append(candidate)
+            arrival_priorities = []
+            for candidates in candidates_by_destination.values():
+                ordered_candidates = sorted(candidates, key=lambda item: (
+                    item["created_sequence"], str(item["activity_id"]),
+                ))
+                arrival_priorities.append([
+                    local_index_by_global[item["event_index"]]
+                    for item in ordered_candidates
+                ])
+            ordered_indices = _stable_same_time_event_order(phase_events, arrival_priorities)
+            ordered_events = [phase_events[index] for index in ordered_indices]
+            for global_index, event in zip(phase_indices, ordered_events):
+                state["events"][global_index] = event
+            event_index_by_object = {id(event): global_index
+                                     for global_index, event in zip(phase_indices, ordered_events)}
+            for candidate in arrival_exposure_candidates:
+                candidate["event_index"] = event_index_by_object[id(candidate["event_object"])]
+                candidate.pop("event_object", None)
+            for metadata, event in metadata_event_objects:
+                metadata["event_index"] = event_index_by_object[id(event)]
+
+        locations_at_start, in_flight_at_start = phase_start
+        departures = defaultdict(list)
+        for event_index, event in enumerate(state["events"]):
+            if (event.get("kind") == PersonHistoryEventName.DEPARTED.value
+                    and event.get("time") == phase_time):
+                departures[event.get("person_id")].append((
+                    event_index, event.get("from_location_code", event.get("location_id")),
+                ))
+        ordered = sorted(arrival_exposure_candidates, key=lambda item: (
+            item["destination"], item["created_sequence"], str(item["activity_id"]),
+        ))
+        earlier_arrivals = defaultdict(list)
+        for candidate in ordered:
+            destination = candidate["destination"]
+            arrival_index = candidate["event_index"]
+            recipients = {
+                person_id for person_id, location_id in locations_at_start.items()
+                if location_id == destination and person_id != candidate["person_id"]
+                and person_id not in in_flight_at_start
+                and not any(departed_location == destination and departure_index < arrival_index
+                            for departure_index, departed_location in departures.get(person_id, ()))
+            }
+            for earlier in earlier_arrivals[destination]:
+                if earlier["person_id"] == candidate["person_id"]:
+                    continue
+                left_before_arrival = any(
+                    departed_location == destination and departure_index < arrival_index
+                    for departure_index, departed_location in departures.get(earlier["person_id"], ())
+                )
+                if not left_before_arrival:
+                    recipients.add(earlier["person_id"])
+            state[PHYSICAL_EXPOSURE_RECIPIENTS_KEY].append({
+                "event_index": arrival_index,
+                "recipient_codes": sorted(recipients),
+            })
+            if candidate["final_route_arrival"]:
+                earlier_arrivals[destination].append(candidate)
+        state[PHYSICAL_EXPOSURE_RECIPIENTS_KEY].sort(key=lambda item: item["event_index"])
+        arrival_exposure_candidates.clear()
 
     connections_by_direction = {
         (item["origin"], item["destination"]): item
@@ -292,76 +432,37 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
             "location_id": destination,
         })
         event_index = len(state["events"]) - 1
-        recipient_codes = sorted(
-            other["id"] for other in people.values()
-            if other["id"] != person["id"]
-            and other.get("location_id") == destination
-            and not person_is_in_flight(other["id"])
-        )
-        state[PHYSICAL_EXPOSURE_RECIPIENTS_KEY].append({
-            "event_index": event_index,
-            "recipient_codes": recipient_codes,
+        arrival_exposure_candidates.append({
+            "event_index": event_index, "destination": destination,
+            "person_id": person["id"], "activity_id": activity.get("id"),
+            "created_sequence": activity.get("created_sequence", 0),
+            "final_route_arrival": activity.get("route_index", 0) + 1
+            >= len(activity.get("route", [])),
         })
 
-    arrival_batches = {}
-
-    def arrival_is_due(activity, batch_time):
-        if (activity["status"] != ActivityStatusName.RUNNING.value
+    def travel_reaches_destination_at_time(activity, batch_time, destination_id):
+        if (activity["status"] not in (ActivityStatusName.RUNNING.value,
+                                        ActivityStatusName.WAITING_RESOURCE.value)
+                or activity.get("stage") != ActivityStageName.TRAVEL.value
                 or activity.get("_stage_due_at") != batch_time):
             return False
-        if activity.get("stage") == ActivityStageName.TRAVEL.value:
-            route = activity.get("route", [])
-            index = activity.get("route_index", 0)
-            return index < len(route)
-        return (activity.get("stage") == ActivityStageName.SERVICE.value
-                and activity.get("target_location_id") is not None)
-
-    def resolve_person_arrival_batch(batch_key, batch):
-        batch_time = batch_key
-        while True:
-            yield env.timeout(0)
-            queued_ids = {item["activity"]["id"] for item in batch["candidates"]}
-            other_due_arrival = any(
-                activity["id"] not in queued_ids
-                and arrival_is_due(activity, batch_time)
-                for activity in active
-            )
-            if not other_due_arrival:
-                break
-        ordered = sorted(batch["candidates"], key=lambda item: (
-            item["activity"].get("created_sequence", 0), str(item["activity"]["id"]),
-        ))
-        for item in ordered:
-            set_person_location(
-                item["person"], item["destination"], item["activity"],
-                departure_recorded=item["departure_recorded"],
-            )
-            item["ready"].succeed()
-            yield env.timeout(0)
-        arrival_batches.pop(batch_key, None)
+        route = activity.get("route", [])
+        index = activity.get("route_index", 0)
+        for route_position in range(index, len(route)):
+            segment = route[route_position]
+            if route_position > index and segment.get("seconds") != 0:
+                return False
+            segment_destination = segment.get("to") or segment.get("destination")
+            if segment_destination == destination_id:
+                return True
+        return False
 
     def queue_person_location(person, destination, activity, *, departure_recorded=False):
-        batch_time = env.now
-        has_competitor = any(
-            candidate["id"] != activity["id"]
-            and arrival_is_due(candidate, batch_time)
-            for candidate in active
-        )
-        if not has_competitor:
-            set_person_location(person, destination, activity, departure_recorded=departure_recorded)
-            return
-        batch_key = batch_time
-        batch = arrival_batches.get(batch_key)
-        if batch is None:
-            batch = {"candidates": []}
-            arrival_batches[batch_key] = batch
-            env.process(resolve_person_arrival_batch(batch_key, batch))
-        ready = env.event()
-        batch["candidates"].append({
-            "person": person, "activity": activity, "destination": destination,
-            "departure_recorded": departure_recorded, "ready": ready,
-        })
-        yield ready
+        # Location transitions are synchronous and never wait on arrivals at a
+        # different destination. Room capacity has its own ordered admission
+        # coordinator; coupling route progress to destination batches can form
+        # a cycle with that coordinator on mixed multi-leg routes.
+        set_person_location(person, destination, activity, departure_recorded=departure_recorded)
 
     def inject_scenario_event(event_spec):
         yield env.timeout(max(0, event_spec["time"] - now))
@@ -484,58 +585,94 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
             personal_room_occupants[location["id"]].add(person["id"])
     bedroom_admission_batches = {}
 
-    def resolve_bedroom_admission_batch(batch_time, batch):
-        # Drain due travel continuations, including zero-duration route segments,
-        # before applying any admission in this logical-time phase.
-        yield env.timeout(0)
+    def resolve_bedroom_admission_batch(batch_key, batch):
+        batch_time, room_id = batch_key
+        last_wait_signature = None
+        unchanged_waits = 0
         while True:
-            queued_candidate_ids = {item["activity"]["id"] for item in batch["candidates"]}
-            other_due_travel = any(
-                activity["id"] not in queued_candidate_ids
+            yield env.timeout(0)
+            queued = [item for item in batch["candidates"] if not item["resolved"]]
+            batch_activity_ids = {item["activity"]["id"] for item in batch["candidates"]}
+            pending_travel = [
+                activity
+                for activity in active
+                if activity["id"] not in batch_activity_ids
                 and activity["status"] in (ActivityStatusName.RUNNING.value,
                                             ActivityStatusName.WAITING_RESOURCE.value)
-                and activity.get("stage") == ActivityStageName.TRAVEL.value
-                and activity.get("_stage_due_at") == batch_time
-                for activity in active
-            )
-            if not other_due_travel:
-                break
-            yield env.timeout(0)
-        for candidate in sorted(batch["candidates"],
-                                key=lambda item: (item["person"]["id"], item["activity"]["id"])):
-            activity = candidate["activity"]
-            person = candidate["person"]
-            location = candidate["location"]
-            occupants = personal_room_occupants[location["id"]]
-            if len(occupants) >= location["occupant_capacity"]:
-                record_activity_change(activity, status=ActivityStatusName.FAILED.value)
-                activity["remaining_seconds"] = 0
-                activity["resource_requested_at"] = None
-                activity["open_token"] = None
-                state["events"].append({
-                    "kind": ActivityEventName.FAILED.value, "time": batch_time,
-                    "person_id": person["id"], "activity_id": activity["id"],
-                    "activity_code": activity["activity_code"],
-                    "location_id": location["id"],
-                    "reason_code": ActivityFailureReason.BEDROOM_OCCUPANCY_FULL.value,
-                })
-                candidate["admitted"] = False
+                and travel_reaches_destination_at_time(activity, batch_time, room_id)
+            ]
+            pending_keys = [(activity["person_id"], str(activity["id"]))
+                            for activity in pending_travel]
+            first_pending_key = min(pending_keys, default=None)
+            eligible = [item for item in queued
+                        if first_pending_key is None
+                        or (item["person"]["id"], str(item["activity"]["id"])) < first_pending_key]
+            if not eligible:
+                if not queued:
+                    # A higher-key traveler may reach this room later, but no
+                    # queued decision depends on it now. Retire this resolver;
+                    # that traveler will start a fresh batch when it arrives.
+                    bedroom_admission_batches.pop(batch_key, None)
+                    return
+                signature = (
+                    tuple(sorted((item["person"]["id"], str(item["activity"]["id"]))
+                                 for item in queued)),
+                    tuple(sorted((activity["person_id"], str(activity["id"]),
+                                  activity.get("route_index"), activity.get("status"),
+                                  activity.get("stage"), activity.get("_stage_due_at"),
+                                  people[activity["person_id"]].get("location_id"))
+                                 for activity in pending_travel)),
+                    len(state["events"]),
+                )
+                if signature == last_wait_signature:
+                    unchanged_waits += 1
+                else:
+                    unchanged_waits = 0
+                    last_wait_signature = signature
+                if unchanged_waits >= max(8, len(active) * 2):
+                    raise RuntimeError(
+                        "Bedroom admission stalled while waiting for a lower-priority same-time traveler"
+                    )
                 continue
-            occupants.add(person["id"])
-            candidate["admitted"] = True
-        batch["done"].succeed()
+            last_wait_signature = None
+            unchanged_waits = 0
+            for candidate in sorted(eligible, key=lambda item: (
+                    item["person"]["id"], str(item["activity"]["id"]))):
+                activity = candidate["activity"]
+                person = candidate["person"]
+                location = candidate["location"]
+                occupants = personal_room_occupants[location["id"]]
+                if len(occupants) >= location["occupant_capacity"]:
+                    record_activity_change(activity, status=ActivityStatusName.FAILED.value)
+                    activity["remaining_seconds"] = 0
+                    activity["resource_requested_at"] = None
+                    activity["open_token"] = None
+                    state["events"].append({
+                        "kind": ActivityEventName.FAILED.value, "time": batch_time,
+                        "person_id": person["id"], "activity_id": activity["id"],
+                        "activity_code": activity["activity_code"],
+                        "location_id": location["id"],
+                        "reason_code": ActivityFailureReason.BEDROOM_OCCUPANCY_FULL.value,
+                    })
+                    candidate["admitted"] = False
+                else:
+                    occupants.add(person["id"])
+                    candidate["admitted"] = True
+                candidate["resolved"] = True
+                candidate["done"].succeed()
 
     def queue_bedroom_admission(person, activity, location):
         batch_time = env.now
-        batch = bedroom_admission_batches.get(batch_time)
+        batch_key = (batch_time, location["id"])
+        batch = bedroom_admission_batches.get(batch_key)
         if batch is None:
-            batch = {"candidates": [], "done": env.event()}
-            bedroom_admission_batches[batch_time] = batch
-            env.process(resolve_bedroom_admission_batch(batch_time, batch))
+            batch = {"candidates": []}
+            bedroom_admission_batches[batch_key] = batch
+            env.process(resolve_bedroom_admission_batch(batch_key, batch))
         candidate = {"person": person, "activity": activity, "location": location,
-                     "admitted": None}
+                     "admitted": None, "resolved": False, "done": env.event()}
         batch["candidates"].append(candidate)
-        yield batch["done"]
+        yield candidate["done"]
         return candidate["admitted"]
 
     processes = {}
@@ -704,7 +841,7 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
                     admitted = yield from queue_bedroom_admission(person, activity, destination)
                     if not admitted:
                         return
-                yield from queue_person_location(
+                queue_person_location(
                     person, segment_destination, activity, departure_recorded=True,
                 )
                 person["room_entry_activity_kind"] = (
@@ -1081,7 +1218,7 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
             record_activity_change(activity, wait_reason="")
             if meal_request is not None:
                 meal_request["activity_status"] = ActivityStatusName.COMPLETE.value
-            yield from queue_person_location(person, activity["target_location_id"], activity)
+            queue_person_location(person, activity["target_location_id"], activity)
             completed_activities.append(activity)
             if table_store and table_token is not None:
                 if meal_request is None:
@@ -1138,9 +1275,10 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
                         or str(item.get("activity_id")) in completed_ids
                         for item in cohort_requests
                     )
-                    if cohort_requests and fully_terminal:
+                    if cohort_requests and fully_terminal and cohort_code not in released_party_cohorts:
                         table_codes = sorted(restaurant_allocator.allocated.get(cohort_code, set()))
                         restaurant_allocator.release(cohort_code, table_codes)
+                        released_party_cohorts.add(cohort_code)
                         state["events"].append({
                             "kind": MealServiceEventName.TABLE_ALLOCATION_RELEASED.value,
                             "time": env.now, "cohort_code": cohort_code,
@@ -1303,12 +1441,17 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
         if first_boundary:
             first_boundary = False
         else:
-            state["events"] = []
+            # The retained restaurant allocator writes to the list supplied
+            # when it was created. Preserve that shared list identity across
+            # boundaries while clearing the previous boundary's events.
+            state["events"].clear()
             state[PHYSICAL_EXPOSURE_RECIPIENTS_KEY] = []
             state.pop("no_future_work", None)
             completed_activities.clear()
+        phase_start = exposure_phase_start()
         while env.peek() == now:
             env.step()
+        finalize_arrival_exposures(now, phase_start)
 
         scenario_event_kinds = {item.value for item in ScenarioEventName}
         scenario_event_kinds.add(HousekeepingDemandEventName.GENERATION_DUE.value)
@@ -1474,8 +1617,10 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
             state["no_future_work"] = True
             yield state
             return
+        phase_start = exposure_phase_start()
         while (env.peek() < next_time if capped_at_observation_end else env.peek() <= next_time):
             env.step()
+        finalize_arrival_exposures(next_time, phase_start)
         if not capped_at_observation_end and next_time == housekeeping_due:
             state["events"].append({"kind": HousekeepingDemandEventName.GENERATION_DUE.value,
                                     "time": next_time})

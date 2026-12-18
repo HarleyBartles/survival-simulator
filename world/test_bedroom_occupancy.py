@@ -7,7 +7,7 @@ from django.test import TestCase as DjangoTestCase
 
 from world.codex import (ActivityEventName, ActivityFailureReason,
                          PersonHistoryEventName, RoomVisitEventName)
-from world.engine import advance_to_next_boundary
+from world.engine import PHYSICAL_EXPOSURE_RECIPIENTS_KEY, advance_to_next_boundary
 from world.models import Activity, Evidence, Person, StaffRoomAllocation, WorldEvent
 from world.services import (OPEN_ACTIVITY_STATUSES, _snapshot, advance_run, create_run,
                             resolve_decisions)
@@ -156,6 +156,112 @@ class BedroomOccupancyEngineTests(TestCase):
         self.assertEqual([event["person_id"] for event in events
                           if event.get("reason_code")
                           == ActivityFailureReason.BEDROOM_OCCUPANCY_FULL.value], ["guest-z"])
+
+    def test_reciprocal_routes_with_positive_next_legs_do_not_wait_on_final_targets(self):
+        state = _engine_snapshot(
+            [_person("guest-a", "lobby"), _person("guest-b", "hall")],
+            [_activity(1, "guest-a", [{"to": "hall", "seconds": 10},
+                                       {"to": "lobby", "seconds": 5}],
+                       target_location_id="lobby"),
+             _activity(2, "guest-b", [{"to": "lobby", "seconds": 10},
+                                       {"to": "hall", "seconds": 5}],
+                       created_sequence=2, target_location_id="hall")],
+        )
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 10)
+        self.assertEqual({person["id"]: person["location_id"] for person in result["people"]},
+                         {"guest-a": "hall", "guest-b": "lobby"})
+        activities_by_id = {activity["id"]: activity for activity in result["activities"]}
+        self.assertEqual({activity_id: (activity["route_index"], activity["remaining_seconds"])
+                          for activity_id, activity in activities_by_id.items()},
+                         {1: (1, 5), 2: (1, 5)})
+        arrivals = [event for event in result["events"]
+                    if event.get("kind") == PersonHistoryEventName.ARRIVED.value]
+        self.assertEqual(len(arrivals), 2)
+        self.assertEqual({(event["person_id"], event["location_id"]) for event in arrivals},
+                         {("guest-a", "hall"), ("guest-b", "lobby")})
+
+    def test_negative_route_index_is_rejected_before_a_traveler_is_scheduled(self):
+        for invalid_index in (-1, 1.0, True):
+            with self.subTest(route_index=invalid_index):
+                activity = _activity(1, "guest-a", [{"to": "hall", "seconds": 10}])
+                activity["route_index"] = invalid_index
+                state = _engine_snapshot([_person("guest-a", "lobby")], [activity])
+
+                with self.assertRaisesRegex(ValueError, "route_index must be between 0 and 1"):
+                    advance_to_next_boundary(state)
+
+    def test_mixed_zero_duration_routes_progress_without_cross_destination_wait(self):
+        activities = [
+            _activity(1, "guest-a", [{"to": "hall", "seconds": 10},
+                                     {"to": "bedroom", "seconds": 0}],
+                      created_sequence=2, kind="personal_activity",
+                      target_location_id="bedroom"),
+            _activity(2, "guest-b", [{"to": "bedroom", "seconds": 10},
+                                     {"to": "hall", "seconds": 0}],
+                      created_sequence=1, kind="personal_activity",
+                      target_location_id="hall"),
+        ]
+        state = _engine_snapshot([_person("guest-a", "lobby"),
+                                  _person("guest-b", "lobby")], activities,
+                                 occupant_capacity=1)
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 10)
+        self.assertEqual({person["id"]: person["location_id"] for person in result["people"]},
+                         {"guest-a": "bedroom", "guest-b": "hall"})
+        activities_by_id = {activity["id"]: activity for activity in result["activities"]}
+        self.assertEqual(activities_by_id[1]["status"], "running")
+        self.assertEqual(activities_by_id[2]["status"], "failed")
+        self.assertFalse(any(event.get("reason_code") ==
+                             ActivityFailureReason.BEDROOM_OCCUPANCY_FULL.value
+                             for event in result["events"]))
+        arrivals = [event for event in result["events"]
+                    if event.get("kind") == PersonHistoryEventName.ARRIVED.value]
+        self.assertCountEqual(
+            [(event["person_id"], event["location_id"]) for event in arrivals],
+            [("guest-a", "hall"), ("guest-a", "bedroom"), ("guest-b", "bedroom"),
+             ("guest-b", "hall")],
+        )
+
+    def test_mixed_cycle_keeps_bedroom_and_destination_exposure_orders(self):
+        activities = [
+            _activity(1, "guest-a", [{"to": "hall", "seconds": 10},
+                                     {"to": "bedroom", "seconds": 0}],
+                      created_sequence=2, kind="personal_activity",
+                      target_location_id="bedroom"),
+            _activity(2, "guest-b", [{"to": "bedroom", "seconds": 10},
+                                     {"to": "hall", "seconds": 0}],
+                      created_sequence=1, kind="personal_activity",
+                      target_location_id="hall"),
+        ]
+        people = [_person("guest-a", "lobby"), _person("guest-b", "lobby"),
+                  _person("hall-observer", "hall")]
+        state = _engine_snapshot(people, activities, occupant_capacity=2)
+
+        result = advance_to_next_boundary(state)
+
+        self.assertEqual(result["simulation_time"], 10)
+        self.assertEqual({person["id"]: person["location_id"] for person in result["people"]},
+                         {"guest-a": "bedroom", "guest-b": "hall",
+                          "hall-observer": "hall"})
+        arrivals_by_person_and_location = {}
+        for event_index, event in enumerate(result["events"]):
+            if event.get("kind") != PersonHistoryEventName.ARRIVED.value:
+                continue
+            exposure, = [item for item in result.get(PHYSICAL_EXPOSURE_RECIPIENTS_KEY, [])
+                         if item["event_index"] == event_index]
+            arrivals_by_person_and_location[(event["person_id"], event["location_id"])] = (
+                exposure["recipient_codes"]
+            )
+
+        self.assertEqual(arrivals_by_person_and_location[("guest-b", "hall")],
+                         ["hall-observer"])
+        self.assertEqual(arrivals_by_person_and_location[("guest-a", "hall")],
+                         ["guest-b", "hall-observer"])
 
     def test_staff_room_visit_reaches_full_bedroom_without_using_personal_slot(self):
         people = [_person("guest-a", "bedroom"), _person("guest-b", "bedroom"),

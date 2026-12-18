@@ -157,12 +157,112 @@ class RunRuntimeWorker:
                               now=timezone.now())
 
 
-def run_worker_loop(run_id, *, poll_seconds=0.25, stop_event=None):
-    worker = RunRuntimeWorker(run_id)
+def pending_worker_run_ids(*, now=None):
+    """Return pending Runs without a live owner lease for dispatcher startup."""
+    now = now or timezone.now()
+    return list(
+        RunCommand.objects.filter(
+            status__in=(RunCommand.Status.QUEUED, RunCommand.Status.RUNNING),
+        ).exclude(
+            run__runtime_lease__lease_expires_at__gt=now,
+        ).order_by("run_id").values_list("run_id", flat=True).distinct()
+    )
+
+
+def _run_dispatched_worker(run_id, *, stop_event, poll_seconds, idle_seconds):
+    try:
+        run_worker_loop(
+            run_id, poll_seconds=poll_seconds, idle_seconds=idle_seconds,
+            stop_event=stop_event,
+        )
+    except RunRuntimeOwnershipError:
+        # Another dispatcher won the database lease between candidate scan and acquire.
+        return
+
+
+class RunRuntimeDispatcher:
+    """Poll SQL and host bounded per-Run actors in this separate worker process."""
+
+    def __init__(self, *, poll_seconds=0.25, idle_seconds=30, max_active_runs=8):
+        if poll_seconds <= 0 or idle_seconds <= 0 or max_active_runs < 1:
+            raise ValueError("poll, idle, and active-run limits must be positive")
+        self.poll_seconds = poll_seconds
+        self.idle_seconds = idle_seconds
+        self.max_active_runs = max_active_runs
+        self._workers = {}
+
+    def dispatch_once(self):
+        self._workers = {
+            run_id: pair for run_id, pair in self._workers.items()
+            if pair[0].is_alive()
+        }
+        available = self.max_active_runs - len(self._workers)
+        if available <= 0:
+            return 0
+        started = 0
+        for run_id in pending_worker_run_ids():
+            if run_id in self._workers:
+                continue
+            stop_event = threading.Event()
+            worker_thread = threading.Thread(
+                target=_run_dispatched_worker,
+                kwargs={
+                    "run_id": run_id,
+                    "stop_event": stop_event,
+                    "poll_seconds": self.poll_seconds,
+                    "idle_seconds": self.idle_seconds,
+                },
+                name=f"run-runtime-{run_id}",
+                daemon=True,
+            )
+            self._workers[run_id] = (worker_thread, stop_event)
+            worker_thread.start()
+            started += 1
+            if started >= available:
+                break
+        return started
+
+    def shutdown(self):
+        workers = list(self._workers.values())
+        for _, stop_event in workers:
+            stop_event.set()
+        for worker_thread, _ in workers:
+            worker_thread.join()
+        self._workers.clear()
+
+
+def run_runtime_dispatcher_loop(*, poll_seconds=0.25, idle_seconds=30,
+                                max_active_runs=8, stop_event=None):
+    dispatcher = RunRuntimeDispatcher(
+        poll_seconds=poll_seconds, idle_seconds=idle_seconds,
+        max_active_runs=max_active_runs,
+    )
     stop_event = stop_event or threading.Event()
     try:
         while not stop_event.is_set():
-            if not worker.run_once():
-                time.sleep(poll_seconds)
+            close_old_connections()
+            dispatcher.dispatch_once()
+            stop_event.wait(poll_seconds)
+    finally:
+        dispatcher.shutdown()
+        close_old_connections()
+
+
+def run_worker_loop(run_id, *, poll_seconds=0.25, idle_seconds=30, stop_event=None):
+    if poll_seconds <= 0 or idle_seconds <= 0:
+        raise ValueError("poll_seconds and idle_seconds must be positive")
+    worker = RunRuntimeWorker(run_id)
+    stop_event = stop_event or threading.Event()
+    idle_since = time.monotonic()
+    try:
+        while not stop_event.is_set():
+            close_old_connections()
+            if worker.run_once():
+                idle_since = time.monotonic()
+                continue
+            if time.monotonic() - idle_since >= idle_seconds:
+                break
+            stop_event.wait(poll_seconds)
     finally:
         worker.close()
+        close_old_connections()
