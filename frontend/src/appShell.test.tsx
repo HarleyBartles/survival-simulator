@@ -106,8 +106,13 @@ test('simulation shell and its single playback loop survive dashboard navigation
     ] })
     if (url === '/api/runs/42/advance/' && method === 'POST') {
       advanceCalls += 1
-      currentRun = { ...currentRun, simulation_time: currentRun.simulation_time + 1, revision: currentRun.revision + 1, clock: '18:00:01' }
-      return jsonResponse({})
+      return jsonResponse({ command_id: `advance-${advanceCalls}`, status: 'queued', created: true })
+    }
+    const advanceCommand = url.match(/^\/api\/runs\/42\/commands\/(advance-\d+)\/$/)
+    if (advanceCommand && method === 'GET') {
+      currentRun = { ...currentRun, simulation_time: currentRun.simulation_time + 1,
+        revision: currentRun.revision + 1, clock: '18:00:01' }
+      return jsonResponse({ command_id: advanceCommand[1], status: 'complete', result: {}, error_code: null })
     }
     if (url === '/api/manager-dashboard/') return jsonResponse(dashboardSnapshot())
     throw new Error(`Unexpected request: ${method} ${url}`)
