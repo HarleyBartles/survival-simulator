@@ -77,6 +77,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
 from world.codex import meal_window_at, next_meal_opening_after
 from world.capacity_study import CAPACITY_STUDY_SCENARIO
 from world.decision import DecisionError, provider_for
+from world.scenario_manifest import scenario_manifest_payload
 from world.communication import (NoticeGenerationError, generate_notice,
                                  generate_notice_distribution, interpret_notice)
 from world.provider_catalog import (DECISION_CLAIM_LEASE_SECONDS, DecisionProviderCode,
@@ -9204,7 +9205,8 @@ def serialize_run(run):
     return {
         **ratio_summary,
         **capacity_study_summary,
-        "id": run.pk, "scenario": run.scenario, "status": run.status,
+        "id": run.pk, "scenario": run.scenario,
+        "scenario_manifest": scenario_manifest_payload(run), "status": run.status,
         "simulation_time": run.simulation_time, "clock": clock_label(run.simulation_time),
         "seed": run.seed, "bootstrap_ruleset": run.bootstrap_ruleset,
         "schedule": run_schedule.model_dump(mode="json"),

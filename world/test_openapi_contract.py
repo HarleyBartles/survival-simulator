@@ -140,6 +140,11 @@ class OpenApiResponseContractTests(TestCase):
         )
         created = self.assert_json_contract(response, "/api/runs/", "post", 201)
         self.assertEqual(created["guest_room_cleaning_seconds"], 300)
+        self.assertEqual(created["scenario_manifest"], {
+            "schema_version": 1,
+            "scenario_code": "storm_hotel",
+            "definition_version": "1",
+        })
         run_id = created["id"]
         run = Run.objects.get(pk=run_id)
 
@@ -149,7 +154,8 @@ class OpenApiResponseContractTests(TestCase):
         self.assertEqual(listed_run["guest_room_cleaning_seconds"], 300)
 
         detail = self.client.get(reverse("run-detail", args=[run_id]))
-        self.assert_json_contract(detail, "/api/runs/{run_id}/", "get", 200)
+        detail_body = self.assert_json_contract(detail, "/api/runs/{run_id}/", "get", 200)
+        self.assertEqual(detail_body["scenario_manifest"], created["scenario_manifest"])
 
         event_page = self.client.get(reverse("run-event-history", args=[run_id]))
         self.assert_json_contract(event_page, "/api/runs/{run_id}/events/", "get", 200)
