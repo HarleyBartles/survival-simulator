@@ -1,5 +1,6 @@
 """Seeded storm-hotel scenario and its no-Jev SimPy bootstrap."""
 
+from copy import deepcopy
 import random
 import secrets
 from collections import defaultdict
@@ -35,7 +36,8 @@ from world.room_inventory import (STAFF_ROOM_COUNT_VALUES, ROOMS_PER_FLOOR as RO
                                   make_staff_room_inventory)
 from world.restaurant_tables import (DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                                      restaurant_table_definitions)
-from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START, STAFF_SERVICE_COVERAGE_WINDOWS,
+from world.scenario_contract import (BOOTSTRAP_RULESET_ID, CAPACITY_STUDY_BOOTSTRAP_RULESET_ID,
+                                    LIVE_START, STAFF_SERVICE_COVERAGE_WINDOWS,
                                     DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
                                     GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS,
                                      DEFAULT_RECEPTION_SERVICE_CAPACITY,
@@ -64,6 +66,92 @@ MANAGEMENT_COVERAGE_SCENARIOS = frozenset({MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                                             MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO})
 RATIO_STAFFED_HOTEL_SCENARIO = ScenarioName.RATIO_STAFFED_HOTEL.value
 MANAGEMENT_COVERAGE_PERSON_COUNT = 112
+
+_BOOTSTRAP_EVENT_REFERENCE_FIELDS = frozenset({
+    "presence_cause_key", "request_id", "activity_started_key", "meal_request_key",
+    "preparation_completion_key", "meal_request_keys", "preparation_request_keys",
+    "last_meal_reference", "last_water_reference",
+})
+
+
+def _remap_bootstrap_event_references(value, key_map):
+    if isinstance(value, dict):
+        return {
+            key: (_remap_bootstrap_event_key_reference(item, key_map)
+                  if key in _BOOTSTRAP_EVENT_REFERENCE_FIELDS
+                  else _remap_bootstrap_event_references(item, key_map))
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_remap_bootstrap_event_references(item, key_map) for item in value]
+    return value
+
+
+def _remap_bootstrap_event_key_reference(value, key_map):
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return [_remap_bootstrap_event_key_reference(item, key_map) for item in value]
+    if isinstance(value, str) and value in key_map.values():
+        return value
+    if not isinstance(value, str) or value not in key_map:
+        raise ValueError(f"Bootstrap reference points to an unmapped event key: {value!r}")
+    return key_map[value]
+
+
+def _merge_capacity_study_bootstrap_lanes(guest_bootstrap, staff_bootstrap):
+    if guest_bootstrap["simulation_time"] != staff_bootstrap["simulation_time"]:
+        raise ValueError("Capacity-study bootstrap lanes must end at the same simulation time")
+
+    lane_results = {"guest": guest_bootstrap, "staff": staff_bootstrap}
+    lane_key_maps = {}
+    lane_root_events = {}
+    for lane, bootstrap in lane_results.items():
+        events = bootstrap["events"]
+        keys = [event["key"] for event in events]
+        if len(keys) != len(set(keys)):
+            raise ValueError(f"Capacity-study {lane} bootstrap event keys must be unique")
+        roots = [event for event in events if event["key"] == STORM_START_EVENT_KEY]
+        if len(roots) != 1:
+            raise ValueError(f"Capacity-study {lane} bootstrap must contain one storm-start event")
+        lane_root_events[lane] = roots[0]
+        lane_key_maps[lane] = {
+            key: (STORM_START_EVENT_KEY if key == STORM_START_EVENT_KEY
+                  else f"capacity-study:{lane}:{key}")
+            for key in keys
+        }
+
+    guest_root = {key: value for key, value in lane_root_events["guest"].items() if key != "key"}
+    staff_root = {key: value for key, value in lane_root_events["staff"].items() if key != "key"}
+    if guest_root != staff_root:
+        raise ValueError("Capacity-study bootstrap lanes disagree on the shared storm-start event")
+
+    guest_people = guest_bootstrap["people"]
+    staff_people = staff_bootstrap["people"]
+    if set(guest_people).intersection(staff_people):
+        raise ValueError("Capacity-study guest and staff bootstrap person codes must be disjoint")
+    people = {**guest_people, **staff_people}
+
+    events = [deepcopy(lane_root_events["guest"])]
+    for lane, bootstrap in lane_results.items():
+        key_map = lane_key_maps[lane]
+        for source in bootstrap["events"]:
+            if source["key"] == STORM_START_EVENT_KEY:
+                continue
+            event = deepcopy(source)
+            event["key"] = key_map[source["key"]]
+            if event.get("causal_key") is not None:
+                event["causal_key"] = _remap_bootstrap_event_key_reference(
+                    event["causal_key"], key_map)
+            event["payload"] = _remap_bootstrap_event_references(event["payload"], key_map)
+            events.append(event)
+
+    merged = {
+        **guest_bootstrap,
+        "people": people,
+        "events": events,
+    }
+    return merged, lane_key_maps
 
 
 def _scenario_rng(seed, namespace):
@@ -452,7 +540,9 @@ def create_storm_hotel_run(*, person_count=12, guest_count=None, seed=None, prov
                              staff_room_time_sharing_enabled=staff_room_time_sharing_enabled,
                              staff_room_offer_response_seconds=staff_room_offer_response_seconds,
                              simulation_time=START_TIME,
-                             bootstrap_ruleset=BOOTSTRAP_RULESET_ID)
+                             bootstrap_ruleset=(CAPACITY_STUDY_BOOTSTRAP_RULESET_ID
+                                                if capacity_study_scenario
+                                                else BOOTSTRAP_RULESET_ID))
     RestaurantTable.objects.bulk_create([
         RestaurantTable(run=run, code=table.code, seat_capacity=table.seat_capacity)
         for table in restaurant_tables
@@ -707,23 +797,43 @@ def create_storm_hotel_run(*, person_count=12, guest_count=None, seed=None, prov
                          "bootstrap_public_locations": public_locations})
 
     profile_inputs = [{**profile, "traits": profile["traits"]} for profile in profiles]
-    bootstrap = simulate_bootstrap_day(
-        profile_inputs,
-        [{"code": location.code, "name": location.name, "activities": location.activities,
-          "capacities": location.capacities, "access_roles": location.access_roles,
-          "known_to_roles": location.known_to_roles,
-          "party_code": location.party_code or None, "setting": location.setting,
-          "sleeping_capacity": location.sleeping_capacity}
-         for location in locations.values()],
+    bootstrap_locations = [
+        {"code": location.code, "name": location.name, "activities": location.activities,
+         "capacities": location.capacities, "access_roles": location.access_roles,
+         "known_to_roles": location.known_to_roles,
+         "party_code": location.party_code or None, "setting": location.setting,
+         "sleeping_capacity": location.sleeping_capacity}
+        for location in locations.values()
+    ]
+    bootstrap_connections = (
         [{"origin": origin, "destination": destination, "travel_seconds": duration}
          for origin, destination, duration in edges]
         + [{"origin": destination, "destination": origin, "travel_seconds": duration}
-           for origin, destination, duration in edges],
-        seed, meal_slot_capacity=meal_slot_capacity,
-        meal_preparation_seconds=meal_preparation_seconds,
-        meal_windows=tuple((name.value, (item.start_seconds, item.end_seconds))
-                           for name, item in resolved_schedule.meal_windows.items()),
+           for origin, destination, duration in edges]
     )
+    meal_windows = tuple((name.value, (item.start_seconds, item.end_seconds))
+                         for name, item in resolved_schedule.meal_windows.items())
+
+    def simulate_bootstrap(profiles_to_bootstrap):
+        return simulate_bootstrap_day(
+            profiles_to_bootstrap, bootstrap_locations, bootstrap_connections, seed,
+            meal_slot_capacity=meal_slot_capacity,
+            meal_preparation_seconds=meal_preparation_seconds,
+            meal_windows=meal_windows,
+        )
+
+    if capacity_study_scenario:
+        guest_bootstrap = simulate_bootstrap([
+            profile for profile in profile_inputs if profile["role"] == Person.Role.GUEST
+        ])
+        staff_bootstrap = simulate_bootstrap([
+            profile for profile in profile_inputs if profile["role"] == Person.Role.STAFF
+        ])
+        bootstrap, bootstrap_event_key_maps = _merge_capacity_study_bootstrap_lanes(
+            guest_bootstrap, staff_bootstrap)
+    else:
+        bootstrap = simulate_bootstrap(profile_inputs)
+        bootstrap_event_key_maps = None
 
     people_by_code = {}
     for profile in profiles:
@@ -766,9 +876,17 @@ def create_storm_hotel_run(*, person_count=12, guest_count=None, seed=None, prov
                 BOOTSTRAP_EVENT["WOKE"]}:
             actor = generated["actors"][0]
             if actor in people_by_code:
+                generated_payload = generated["payload"]
+                if bootstrap_event_key_maps is not None:
+                    lane = ("guest" if people_by_code[actor].role == Person.Role.GUEST else "staff")
+                    lane_key_map = bootstrap_event_key_maps[lane]
+                    if generated["key"] not in lane_key_map.values():
+                        raise ValueError("Bootstrap event evidence has an unmapped event key")
+                    generated_payload = _remap_bootstrap_event_references(
+                        generated_payload, lane_key_map)
                 evidence_specs.append({"event_key": generated["key"], "owner": people_by_code[actor],
                                       "subject_kind": "event", "subject_code": generated["key"],
-                                      "predicate": generated["kind"], "value": generated["payload"],
+                                      "predicate": generated["kind"], "value": generated_payload,
                                       "kind": EvidenceKind.EXPERIENCED.value,
                                       "source": "seeded_bootstrap_simulation",
                                       "learned_at": generated["time"],
@@ -908,7 +1026,7 @@ def create_storm_hotel_run(*, person_count=12, guest_count=None, seed=None, prov
     event_specs.append({"key": "simulation-start", "time": START_TIME, "priority": 9,
                         "kind": "simulation_started", "actors": [], "location": None,
                         "payload": {"clock": "18:00:00", "storm_shelter": True,
-                                    "bootstrap_ruleset": BOOTSTRAP_RULESET_ID}})
+                    "bootstrap_ruleset": run.bootstrap_ruleset}})
     for person in people_by_code.values():
         event_specs.append({
             "key": f"person-state-init:{person.code}", "time": START_TIME, "priority": 8,
@@ -919,6 +1037,13 @@ def create_storm_hotel_run(*, person_count=12, guest_count=None, seed=None, prov
 
     event_specs = _ordered_event_specs(event_specs)
     sequence_by_key = {item["key"]: sequence for sequence, item in enumerate(event_specs, start=1)}
+    if bootstrap_event_key_maps is not None:
+        mapped_bootstrap_keys = {
+            key for lane_key_map in bootstrap_event_key_maps.values()
+            for key in lane_key_map.values()
+        }
+        if not mapped_bootstrap_keys.issubset(sequence_by_key):
+            raise ValueError("Capacity-study bootstrap event-key map is incomplete after merge")
     WorldEvent.objects.bulk_create([_event(run, item, sequence_by_key, locations) for item in event_specs])
     coverage_sequence = max(
         item.sequence for item in run.events.filter(simulation_time=START_TIME)

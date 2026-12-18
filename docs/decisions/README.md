@@ -61,7 +61,8 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0051](0051-first-class-sandbox-settings.md) | Treat Sandbox settings as first-class Run inputs | Accepted; amends 0003 and 0043 |
 | [0052](0052-schedule-aware-pre-service-meal-wait.md) | Let guests choose a wait for a known meal opening | Accepted; amends 0029, 0031 and 0043 |
 | [0053](0053-run-owned-simpy-runtime.md) | Reuse a fenced SimPy runtime within each Run | Accepted; amends 0001, 0029 and 0013 |
-| [0054](0054-curated-versioned-scenario-definitions.md) | Define curated, versioned simulation scenarios in code | Accepted; amends 0003, 0018 and 0051 |
+| [0054](0054-curated-versioned-scenario-definitions.md) | Define curated, versioned simulation scenarios in code | Accepted; amends 0003, 0018 and 0051; amended by 0055 |
+| [0055](0055-matched-staffing-arm-guest-bootstrap.md) | Keep guest bootstrap history matched across staffing arms | Accepted; amends 0054 |
 
 ## Writing and changing decisions
 
