@@ -19,8 +19,9 @@ from uuid import uuid4
 from django.apps import apps
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.db import connection
-from django.db import transaction
+from django.db import connection, transaction
+from django.db.migrations.executor import MigrationExecutor
+from django.db.migrations.recorder import MigrationRecorder
 from django.db.models import F, Sum, TextField
 from django.db.models.functions import Cast, Length
 from django.test import Client
@@ -39,8 +40,7 @@ from world.scenario import (MAX_SUPPORTED_PERSON_COUNT, MINIMUM_PERSON_COUNT,
                             staff_roster_for_scenario, validate_scenario_population)
 from world.scenario_contract import (MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      MEAL_SLOT_CAPACITY_VALUES,
-                                     GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS,
-                                     RECEPTION_SERVICE_CAPACITY_VALUES, LIVE_START)
+                                     LIVE_START)
 
 
 SCRIPTED_WALL_CAP_SECONDS = 28_800
@@ -365,6 +365,124 @@ def _worktree_dirty():
         return None
 
 
+def _canonical_json_bytes(document):
+    return json.dumps(
+        document, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def _receipt(document):
+    return {"data": document, "sha256": hashlib.sha256(_canonical_json_bytes(document)).hexdigest()}
+
+
+def _source_provenance_receipt():
+    """Capture a clean whole-tree identity without recording machine paths."""
+    root = Path(settings.BASE_DIR).resolve()
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD"], cwd=root, check=True,
+            capture_output=True, text=True,
+        ).stdout.strip()
+        tree = subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD^{tree}"], cwd=root, check=True,
+            capture_output=True, text=True,
+        ).stdout.strip()
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
+            cwd=root, check=True, capture_output=True, text=True,
+        ).stdout
+        profiler_digest = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise CommandError("capacity-study source provenance could not be verified") from error
+    if not commit or not tree:
+        raise CommandError("capacity-study source provenance could not be verified")
+    if status.strip():
+        raise CommandError("capacity-study source worktree is dirty; refusing Run creation")
+    document = {
+        "commit": commit,
+        "tree": tree,
+        "worktree_clean": True,
+        "profiler_sha256": profiler_digest,
+    }
+    return _receipt(document)
+
+
+def _applied_migration_provenance_receipt():
+    """Capture consistent Django migration recorder state, not physical DDL."""
+    try:
+        executor = MigrationExecutor(connection)
+        executor.loader.check_consistent_history(connection)
+        applied = sorted([
+            {"app_label": app_label, "name": name}
+            for app_label, name in MigrationRecorder(connection).applied_migrations()
+        ], key=lambda item: (item["app_label"], item["name"]))
+        pending = sorted(
+            f"{migration.app_label}.{migration.name}"
+            for migration, backwards in executor.migration_plan(
+                executor.loader.graph.leaf_nodes(),
+            ) if not backwards
+        )
+        alias = connection.alias
+        vendor = connection.vendor
+    except Exception as error:  # Fail closed for loader, recorder, and backend failures.
+        raise CommandError("capacity-study applied-migration provenance could not be verified") from error
+    if pending:
+        raise CommandError("capacity-study has pending Django migrations; refusing Run creation")
+    return _receipt({
+        "database_alias": alias,
+        "database_vendor": vendor,
+        "history_consistent": True,
+        "applied_migrations": applied,
+        "pending_migrations": [],
+    })
+
+
+def _capacity_study_config_projection(selection, seed, provider):
+    expected = selection["capacity_study"]
+    return {
+        "scenario": CAPACITY_STUDY_SCENARIO,
+        "guest_count": expected["guest_count"],
+        "person_count": selection["person_count"],
+        "staff_count": selection["staff_count"],
+        "seed": seed,
+        "configured_provider": provider,
+        "staff_schedule_counts": expected["staff_schedule_counts"],
+        "staff_reporting_counts": expected["staff_reporting_counts"],
+        "resolved_schedule": expected["resolved_schedule"],
+        "sandbox_settings": expected["sandbox_settings"],
+    }
+
+
+def _run_binding_projection(run_id, persisted_observation, seed, provider):
+    return {
+        "run_id": run_id,
+        "scenario": persisted_observation["scenario"],
+        "guest_count": persisted_observation["guest_count"],
+        "person_count": persisted_observation["person_count"],
+        "staff_count": persisted_observation["staff_count"],
+        "seed": seed,
+        "configured_provider": provider,
+        "staff_schedule_counts": persisted_observation["staff_schedule_counts"],
+        "staff_reporting_counts": persisted_observation["staff_reporting_counts"],
+        "resolved_schedule": persisted_observation["resolved_schedule"],
+        "sandbox_settings": persisted_observation["sandbox_settings"],
+    }
+
+
+def _write_envelope_record(path, record_type, **fields):
+    document = {"schema_version": 1, "record_type": record_type, **fields}
+    digest = hashlib.sha256(_canonical_json_bytes(document)).hexdigest()
+    document["record_sha256"] = digest
+    try:
+        with path.open("xb") as output:
+            output.write(_canonical_json_bytes(document) + b"\n")
+    except FileExistsError as error:
+        raise CommandError(f"refusing to overwrite existing provenance record: {record_type}") from error
+    except OSError as error:
+        raise CommandError(f"could not write provenance record: {record_type}") from error
+    return digest
+
+
 class Command(BaseCommand):
     help = "Profile one bounded disposable scripted or Jev simulation run."
 
@@ -485,11 +603,43 @@ class Command(BaseCommand):
         deadline = started + wall_limit
 
         output_dir = options["output_dir"].resolve()
+        if scenario == CAPACITY_STUDY_SCENARIO:
+            checkout_root = Path(settings.BASE_DIR).resolve()
+            try:
+                output_dir.relative_to(checkout_root)
+            except ValueError:
+                pass
+            else:
+                raise CommandError(
+                    "capacity-study output-dir must be outside the source checkout"
+                )
         output_dir.mkdir(parents=True, exist_ok=True)
         if not output_dir.is_dir():
             raise CommandError("output-dir must be a directory")
         if any(output_dir.iterdir()):
             raise CommandError("output-dir must be empty so existing evidence cannot be overwritten")
+
+        envelope_dir = None
+        intent_digest = None
+        if scenario == CAPACITY_STUDY_SCENARIO:
+            source_receipt = _source_provenance_receipt()
+            migration_receipt = _applied_migration_provenance_receipt()
+            envelope_dir = output_dir / "provenance-envelope"
+            try:
+                envelope_dir.mkdir()
+            except FileExistsError as error:
+                raise CommandError("provenance envelope already exists; choose a new output directory") from error
+            except OSError as error:
+                raise CommandError("provenance envelope could not be created") from error
+            config_projection = _capacity_study_config_projection(selection, seed, provider)
+            intent_digest = _write_envelope_record(
+                envelope_dir / "intent.json",
+                "intent",
+                config_projection=config_projection,
+                config_sha256=hashlib.sha256(_canonical_json_bytes(config_projection)).hexdigest(),
+                source_receipt=source_receipt,
+                applied_migration_receipt=migration_receipt,
+            )
 
         create_data = ({"provider": provider, "seed": seed, **selection["create_data"]}
                        if scenario == CAPACITY_STUDY_SCENARIO else {
@@ -506,12 +656,24 @@ class Command(BaseCommand):
             trace_sql=options["trace_sql"],
         )
         if create.status_code != 201:
+            if scenario == CAPACITY_STUDY_SCENARIO:
+                raise CommandError(
+                    "capacity-study create result is unverified; intent retained and no automatic retry was attempted"
+                )
             raise CommandError(f"run creation failed with HTTP {create.status_code}")
         created_payload = create.json()
         if not isinstance(created_payload, dict):
+            if scenario == CAPACITY_STUDY_SCENARIO:
+                raise CommandError(
+                    "capacity-study create response is invalid; intent retained and no automatic retry was attempted"
+                )
             raise CommandError("run creation response is invalid")
         run_id = created_payload.get("id")
         if run_id is None:
+            if scenario == CAPACITY_STUDY_SCENARIO:
+                raise CommandError(
+                    "capacity-study create response omitted the Run ID; intent retained and no automatic retry was attempted"
+                )
             raise CommandError("run creation response omitted the run ID")
         if scenario == CAPACITY_STUDY_SCENARIO:
             self._verify_capacity_study_observation(
@@ -580,6 +742,26 @@ class Command(BaseCommand):
             persisted_observation = self._verify_capacity_study_run(
                 run_id, run, selection, seed, provider,
             )
+            try:
+                _write_envelope_record(
+                    envelope_dir / "run-binding.json",
+                    "run-binding",
+                    intent_sha256=intent_digest,
+                    run_projection=_run_binding_projection(
+                        run_id, persisted_observation, seed, provider,
+                    ),
+                    verification_status="verified",
+                    checks={
+                        "create_response": "verified",
+                        "initial_run_detail": "verified",
+                        "persisted_run_orm": "verified",
+                    },
+                )
+            except CommandError as error:
+                raise CommandError(
+                    f"run {run_id} was verified but its provenance binding could not be written; "
+                    "no profiling was attempted"
+                ) from error
         last_event_sequence = 0
         rows = []
         request_calls = [scenario_config_metrics, create_metrics, detail_metrics]
@@ -1101,6 +1283,18 @@ class Command(BaseCommand):
             {"job_code": job_code, "schedule_code": schedule_code, "count": count}
             for (job_code, schedule_code), count in sorted(expected_schedule_counts.items())
         ]
+        job_by_code = {member["code"]: member["job_code"] for member in staff_roster}
+        expected_reporting_counts = Counter(
+            (member["job_code"], member["schedule_code"],
+             job_by_code.get(member["supervisor_code"]))
+            for member in staff_roster
+        )
+        expected_reporting_summary = [
+            {"job_code": job_code, "schedule_code": schedule_code,
+             "supervisor_job_code": supervisor_job_code, "count": count}
+            for (job_code, schedule_code, supervisor_job_code), count
+            in sorted(expected_reporting_counts.items())
+        ]
         resolved_schedule_data = resolved_schedule.model_dump(mode="json")
         sandbox_settings = {
             field: config[field] for field in (
@@ -1134,6 +1328,7 @@ class Command(BaseCommand):
                 "guest_count": guest_count,
                 "staff_roster": staff_roster,
                 "staff_schedule_counts": expected_schedule_summary,
+                "staff_reporting_counts": expected_reporting_summary,
                 "resolved_schedule": resolved_schedule_data,
                 "sandbox_settings": sandbox_settings,
             },
