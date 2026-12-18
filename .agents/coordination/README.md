@@ -10,7 +10,7 @@ The operational board is `Z:/_agent-scratch/survival-simulator/roadmap-coordinat
 - `work-slices.md`: manager-reconciled session assignments, goal states and handoffs.
 - `manager-queue.md`: ad hoc work owned by the session manager.
 - `design-questions.md`: open product decisions and reviewed working defaults.
-- `resources.md`: resource leases, ownership and cleanup evidence.
+- `resources.md`: exceptional shared-resource coordination and retained-resource custody. Routine per-worktree environments are owner-managed and are not scheduled in this ledger.
 - `sessions/session-N.md`: chronological owner checkpoint cards.
 
 Use `SURVIVAL_COORDINATION_ROOT` only when the dashboard or procedure explicitly points to another coordination root. Keep credentials and private decision packets out of shared records.

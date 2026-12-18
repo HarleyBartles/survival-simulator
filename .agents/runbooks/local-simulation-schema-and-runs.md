@@ -7,7 +7,7 @@ For linked worktrees, use the lifecycle below. Each worktree has separate loopba
 ## Linked-worktree environment lifecycle
 
 - Bootstrap only the exact target worktree with `python tools/run.py worktree-bootstrap --apply`. Run Django commands through `python tools/run.py worktree-python -- ...`; Django tests use the ordinary test-database create/destroy lifecycle. Keep one test runner per helper schema.
-- The generated ignored `.env` and ownership marker belong to that worktree. Never copy credentials or resource identifiers from another checkout. Before the first API/test use, derive the lease from this worktree and verify the live Compose project, database/user, container, volume, network and ports match. A mismatch is a hold point.
+- The generated ignored `.env` and ownership marker belong to that worktree. Never copy credentials or resource identifiers from another checkout. Before the first API/test use, derive the environment identity from this worktree and verify its live Compose project, database/user, container, volume, network and ports match. A mismatch is a hold point.
 - Before removal, confirm the exact helper is disposable and contains no run/evidence state that must be retained. Use `python tools/run.py worktree-remove --check --worktree-root <path>` and then `--apply` for that same verified path. Verify only that project's containers, volume, network and listeners are gone. Never use broad Docker pruning.
 
 ## Sequential study runs and completion evidence
@@ -81,8 +81,8 @@ The current engine persists timed activity state and frozen decision requests in
 After restart, open the run again and inspect its decision banner and people/activity state:
 
 - A decision with `pending` or `failed` status can be resolved through the usual UI action.
-- A `claimed` decision younger than the configured real-time lease is still treated as owned by a potentially live provider request. The UI reports its age and does not advance the simulation while it is unresolved.
-- A `claimed` decision beyond the lease is marked stale and can be retried through the normal resolve action. Saved `answered` choices are reused and are not sent to the provider again.
+- A `claimed` decision younger than the configured real-time claim timeout is still treated as owned by a potentially live provider request. The UI reports its age and does not advance the simulation while it is unresolved.
+- A `claimed` decision beyond the claim timeout is marked stale and can be retried through the normal resolve action. Saved `answered` choices are reused and are not sent to the provider again.
 - Provider-return-before-persist remains an uncertain interval: if the process dies before MySQL stores the answer, retrying may duplicate the external request. Do not describe provider delivery as exactly once.
 
 For a local restart acceptance check, use a disposable scripted run with a timed activity and a separate frozen decision batch containing one saved answer and one expired claim. Restart Django only, leave MySQL running, reopen the run, advance/resume it, and verify that timed work has one terminal outcome, saved answers keep their attempt count, and only the expired claim is reclaimed. Keep this manual process-restart check out of the regular test suite.

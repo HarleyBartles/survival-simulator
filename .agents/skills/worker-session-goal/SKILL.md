@@ -9,7 +9,7 @@ The worker owns their goal, isolated branch/worktree, validation, independent re
 
 ## Routine owner-run work
 
-An active owner goal authorizes its stated scope. Ordinary bounded Django tests, an owner-isolated disposable test helper, and routine local API, Run or provider work within that scope are BAU; they do not need separate manager clearance. Record and verify helper identity, use one runner at a time, keep workloads finite, and clean only the exact owned helper. This does not override a goal or user/product instruction that excludes a test, API, Run, provider/model call or resource. Escalate only for unusual shared-resource pressure, cross-session impact, credential/access changes or an explicit user/product boundary.
+An active owner goal authorizes its stated scope. Ordinary bounded Django tests, an owner-isolated disposable test helper, and routine local API, Run or provider work within that scope are BAU; they do not need separate manager clearance. Verify the helper identity, run one top-level test command per helper schema at a time, keep workloads finite, and clean only the exact owned helper. This local test-runner rule is not a global schedule across sessions. This does not override a goal or user/product instruction that excludes a test, API, Run, provider/model call or resource. Escalate only for unusual shared-resource pressure, cross-session impact, credential/access changes or an explicit user/product boundary.
 
 ## Establish the actual goal
 
@@ -25,7 +25,7 @@ Refresh the assigned JIT against the actual base. Keep work scoped and use a sep
 
 At the first substantive commit of a successor slice, apply [Completed Artifact Custody](../../contracts/standards-certification.md#completed-artifact-custody) to in-scope plans and other planning artifacts. Retain them through their completing PR; retire only after refreshed main contains both the artifact and its promoted durable content and its full scope is complete or explicitly abandoned.
 
-Use [parallel work and unblocking](../../docs/collaboration/parallel-work-and-unblocking.md). For shared resource setup or recovery, use [resource leases and recovery](../../docs/collaboration/resource-leases-and-recovery.md) and the [local simulation operations skill](../local-simulation-operations/SKILL.md).
+Use [parallel work and unblocking](../../docs/collaboration/parallel-work-and-unblocking.md). For owner-isolated setup/cleanup or an actual shared-resource conflict, use [owner-isolated resources and cleanup](../../docs/collaboration/owner-isolated-resources-and-cleanup.md) and the [local simulation operations skill](../local-simulation-operations/SKILL.md).
 
 ## Validate, review and publish
 
