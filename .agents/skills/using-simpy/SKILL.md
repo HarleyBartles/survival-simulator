@@ -17,11 +17,11 @@ SimPy schedules mechanical simulation work. People make choices through the exis
 
 ### Trace map for this repository
 
-- `world/engine.py::_engine_boundary_stream` builds a fresh environment at the snapshot's simulation time, reconstructs processes from persisted activities and other domain rows, and yields serializable state at meaningful boundaries. The active generator retains the environment between yields. `EngineRuntime.advance_one_boundary` returns a detached copy and removes private stage timestamps from that copy.
+- [`world/engine.py`](../../../world/engine.py) `_engine_boundary_stream` builds a fresh environment at the snapshot's simulation time, reconstructs processes from persisted activities and other domain rows, and yields serializable state at meaningful boundaries. The active generator retains the environment between yields. `EngineRuntime.advance_one_boundary` returns a detached copy and removes private stage timestamps from that copy.
 - The engine's `work(activity)` process represents an active persisted activity, not a durable job object. Its stage, route index, remaining time, target, request chronology and resulting events must be represented in the projection that the next rebuild consumes.
-- `world/run_runtime.py::RunRuntime` binds an `EngineRuntime` to a Run revision and fenced owner generation. `world/run_runtime_worker.py` consumes durable commands and invalidates the cache after commands that change the SQL projection. `world/services.py` owns transactional persistence; `world/run_runtime_commands.py` owns command admission and receipts.
-- Start with `world/test_engine.py::ReconstructedSimPyTests` for engine behavior and `world/test_run_runtime.py` / `world/test_run_runtime_worker.py` for retention, recovery and fencing contracts. Use the corresponding service/API tests for persisted outcomes. These names are navigation aids; verify the current test layout before editing.
-- `world/bootstrap.py` is a different simulation path. Live-engine correctness does not prove bootstrap parity, and a shared seed does not prove identical guest initialization if staff processes interact during bootstrap.
+- [`world/run_runtime.py`](../../../world/run_runtime.py) `RunRuntime` binds an `EngineRuntime` to a Run revision and fenced owner generation. [`world/run_runtime_worker.py`](../../../world/run_runtime_worker.py) consumes durable commands and invalidates the cache after commands that change the SQL projection. [`world/services.py`](../../../world/services.py) owns transactional persistence; [`world/run_runtime_commands.py`](../../../world/run_runtime_commands.py) owns command admission and receipts.
+- Start with [`world/test_engine.py`](../../../world/test_engine.py) `ReconstructedSimPyTests` for engine behavior, [`world/test_run_runtime_commands.py`](../../../world/test_run_runtime_commands.py) for command contract units, and [`world/test_api.py`](../../../world/test_api.py) for worker, persistence and fencing integration. These names are navigation aids; verify the current test layout before editing.
+- [`world/bootstrap.py`](../../../world/bootstrap.py) is a different simulation path. Live-engine correctness does not prove bootstrap parity, and a shared seed does not prove identical guest initialization if staff processes interact during bootstrap.
 
 ## Choose a primitive for the actual domain
 
@@ -35,6 +35,16 @@ SimPy schedules mechanical simulation work. People make choices through the exis
 | Wait for alternatives | `AnyOf` / `AllOf` | Define which outcomes win ties and clean up losing pending requests. |
 
 These are candidates, not mandates. The [resource sequence](../../plans/07f-simpy-shared-resource-mapping-sequence.md) records concrete staff, food, table, housekeeping, reception, corridor and water questions and their dependencies. In particular, the later cooking/hob/takeover design requires ADR reconciliation before behavioral changes; do not treat it as existing behavior.
+
+### Keep simulation mechanics under domain ownership
+
+The accepted domain direction is that a person owns their journey and choices while a service owns its demand, queue and work lifecycle. See the [domain architecture and restaurant sequence](../../plans/domain-architecture-restaurant-sequence.md). This is the target for staged work, not a claim that every domain already has that module boundary.
+
+- The decision system determines what a person chooses from what they know and are eligible to do. SimPy advances the selected activity and mechanical consequences; a resource request must not silently become a new choice or durable task claim.
+- A service can use SimPy to model elapsed work and contention, but its demand, task status, actor, ownership and history must have an explicit durable projection and transaction owner. Rebuild ephemeral requests from those facts.
+- Duty/rota eligibility, queue closure, completion obligations and whether an off-duty worker may volunteer are domain rules. Resource capacity alone cannot express them. Put the rules in the owning service/decision boundary and make the scheduler follow their persisted result.
+- Qwen may compose a person's perceptual narrative for D1 when the approved design calls for it. It does not decide mechanical timing, assign a SimPy slot or replace the typed evidence and option checks.
+- For meals, separate the guest journey, restaurant order queue and kitchen work. A timeout can represent cook duration and a resource may represent an explicitly accepted hob/staff slot, but burning, pause, takeover, task claims and service-window completion need defined domain semantics and durable history before wiring them into the live runtime.
 
 Choose the primitive by the domain fact it models. A `Resource` expresses a number of simultaneous users; it does not identify which physical table or item a group received. A `Store` holds identifiable objects, but its `get()` policy still must match selection and grouping rules. The restaurant table allocator currently commits grouped table claims atomically and records their identities, so replacing it with a generic capacity counter would lose behavior. Likewise, a SimPy `Resource.count` is a runtime observation, not persisted ownership or proof that a SQL task is claimed.
 
