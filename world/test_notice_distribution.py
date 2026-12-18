@@ -1,3 +1,4 @@
+from itertools import combinations, product
 from django.db import IntegrityError
 from django.db.models import Max
 from django.test import TestCase
@@ -5,8 +6,9 @@ from unittest.mock import patch
 
 from world.codex import (NoticeAudience, NoticeBoardId, NoticeDistributionMode,
                          NoticeEventName, NoticeDistributionOption,
-                         NoticeReadOption, ActivityEventName, ActivityName,
-                         DecisionPhaseName, IntentionName, ActivityStageName,
+                         NoticeReadOption, ActivityEventName, ActivityName, ActivityKindName,
+                         DecisionPacket,
+                         DecisionPhaseName, IntentionName, NoticeIntentName, ActivityStageName,
                          ScenarioEventName)
 from world.communication import NoticeCompositionResult, NoticeInterpretationResult
 from world.knowledge import EvidencePredicate
@@ -99,6 +101,163 @@ class ManagerNoticeDistributionTests(TestCase):
         with patch("world.services.generate_notice_distribution", side_effect=compose):
             advance_run(run)
         return list(NoticeBoardPost.objects.filter(run=run).order_by("board_id"))
+
+    def test_max_manager_packet_roundtrips_all_64_distribution_configurations(self):
+        # Exercise the largest supported population while keeping every manager
+        # pressure option eligible, so the 64 choices coexist with ordinary options.
+        run = create_storm_hotel_run(
+            person_count=112, seed=49017, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        manager = run.people.get(code="staff-manager")
+        manager.location = run.locations.get(code="lounge")
+        manager.hunger = 0.9
+        manager.thirst = 0.9
+        manager.fatigue = 0.9
+        manager.recreation = 0.9
+        manager.perceived_danger = 0.9
+        manager.save(update_fields=["location", "hunger", "thirst", "fatigue", "recreation", "perceived_danger"])
+        report = self._manager_report(run, manager)
+
+        boundary = freeze_decisions(
+            run, person_codes=[manager.code], decision_phase_enabled=False,
+        )
+        decision = boundary.decisions.get(person=manager)
+        packet = DecisionPacket.model_validate(decision.packet)
+        distributions = [option for option in packet.options
+                         if option.kind == "notice_distribution"]
+
+        meanings = {
+            (option.mode.value,
+             tuple((item.board_id.value, item.claim_bundle_id.value)
+                   for item in option.board_assignments))
+            for option in distributions
+        }
+        board_ids = [board.value for board in NoticeBoardId]
+        claim_bundle_ids = [intent.value for intent in NoticeIntentName]
+        expected_meanings = {(NoticeDistributionMode.NONE.value, ())}
+        for size in range(1, len(board_ids) + 1):
+            for selected in combinations(board_ids, size):
+                expected_meanings.update(
+                    (NoticeDistributionMode.MIRROR.value,
+                     tuple((board_id, bundle_id) for board_id in selected))
+                    for bundle_id in claim_bundle_ids
+                )
+                if size > 1:
+                    expected_meanings.update(
+                        (NoticeDistributionMode.PER_BOARD.value,
+                         tuple(zip(selected, assignment, strict=True)))
+                        for assignment in product(claim_bundle_ids, repeat=size)
+                        if len(set(assignment)) > 1
+                    )
+        self.assertEqual(len(distributions), 64)
+        self.assertEqual(len({option.id for option in distributions}), 64)
+        self.assertEqual(len(meanings), 64)
+        self.assertEqual(meanings, expected_meanings)
+        self.assertEqual(
+            {size: sum(len(option.board_assignments) == size for option in distributions)
+             for size in range(4)},
+            {0: 1, 1: 9, 2: 27, 3: 27},
+        )
+        self.assertTrue(all(option.source_report_event_sequence == report.sequence
+                            for option in distributions))
+        self.assertFalse(any(option.mode == NoticeDistributionMode.PER_BOARD
+                             and len(option.board_assignments) == 1
+                             for option in distributions))
+        self.assertTrue(all(len({item.claim_bundle_id for item in option.board_assignments}) > 1
+                            for option in distributions
+                            if option.mode == NoticeDistributionMode.PER_BOARD))
+        self.assertGreater(len(packet.options), len(distributions))
+        self.assertLessEqual(len(packet.options), 255)
+        round_tripped = DecisionPacket.model_validate(packet.model_dump(mode="json"))
+        self.assertEqual(round_tripped, packet)
+
+    def test_real_advance_persists_public_passage_and_projects_exact_post_to_its_owner(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=49018, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        manager = run.people.get(code="staff-manager")
+        guest = run.people.get(code="guest-001")
+        other_owner = run.people.exclude(pk__in=[manager.pk, guest.pk]).first()
+        self.assertIsNotNone(other_owner)
+        corridor = run.locations.get(code="corridor-f0")
+        restaurant = run.locations.get(code="restaurant")
+        other_owner.location = run.locations.get(code="lobby")
+        other_owner.save(update_fields=["location"])
+        guest.location = corridor
+        guest.save(update_fields=["location"])
+        report = self._manager_report(run, manager)
+        post, = self._choose_and_publish(
+            run, manager, report, [NoticeBoardId.RESTAURANT_ENTRANCE.value],
+        )
+
+        activity = Activity.objects.create(
+            run=run, person=guest, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.READ.value, status=Activity.Status.RUNNING,
+            origin=corridor, target=restaurant,
+            route=[{"from": corridor.code, "to": restaurant.code, "seconds": 30}],
+            route_index=0, stage=ActivityStageName.TRAVEL.value,
+            created_sequence=(run.activities.aggregate(value=Max("created_sequence"))["value"] or 0) + 1,
+            started_at=run.simulation_time, due_at=run.simulation_time + 30,
+            duration_seconds=30, remaining_seconds=30,
+        )
+
+        current = run.boundaries.order_by("-sequence").first()
+        if current is not None and current.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+            current.status = Boundary.Status.STALE
+            current.save(update_fields=["status"])
+        advance_run(run)
+        run.refresh_from_db()
+        attempt_key = f"{activity.pk}:0:{corridor.code}:{restaurant.code}"
+        attempt = WorldEvent.objects.get(
+            run=run, kind=NoticeEventName.PASSAGE_ATTEMPTED.value,
+            payload__attempt_key=attempt_key,
+        )
+        arrival = WorldEvent.objects.get(
+            run=run, kind="person_arrived", activity_pk=activity.pk,
+        )
+        self.assertLess(attempt.sequence, arrival.sequence)
+        self.assertEqual((attempt.payload["from_location_code"],
+                          attempt.payload["to_location_code"]),
+                         (corridor.code, restaurant.code))
+
+        observation = Evidence.objects.get(
+            run=run, owner=guest, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(post.pk),
+        )
+        self.assertEqual(observation.event.kind, NoticeEventName.OBSERVED.value)
+        self.assertEqual(observation.event.causal_event_sequence, attempt.sequence)
+        self.assertEqual(observation.event.payload["trigger_key"], attempt_key)
+        self.assertEqual(Evidence.objects.filter(
+            run=run, owner=guest, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(post.pk),
+        ).count(), 1)
+        self.assertFalse(Evidence.objects.filter(
+            run=run, owner=other_owner, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+            subject_code=str(post.pk),
+        ).exists())
+
+        current = run.boundaries.order_by("-sequence").first()
+        if current is not None and current.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+            current.status = Boundary.Status.STALE
+            current.save(update_fields=["status"])
+        projection_boundary = freeze_decisions(
+            run, person_codes=[guest.code, other_owner.code], decision_phase_enabled=False,
+        )
+        guest_packet = DecisionPacket.model_validate(
+            projection_boundary.decisions.get(person=guest).packet,
+        )
+        other_packet = DecisionPacket.model_validate(
+            projection_boundary.decisions.get(person=other_owner).packet,
+        )
+        self.assertEqual(len(guest_packet.notice_observations.items), 1)
+        self.assertEqual(guest_packet.notice_observations.items[0].posted_event_sequence,
+                         post.posted_event.sequence)
+        self.assertEqual(guest_packet.notice_observations.items[0].trigger_event_sequence,
+                         attempt.sequence)
+        self.assertEqual(guest_packet.notice_observations.items[0].text, post.text)
+        self.assertEqual(other_packet.notice_observations.items, [])
 
     def test_manager_distribution_persists_exact_board_set_and_private_text(self):
         run = create_storm_hotel_run(
