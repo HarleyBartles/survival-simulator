@@ -31,6 +31,10 @@ This Stage 2 implementation enforces `Location.occupant_capacity` for personally
 
 The historical Stage 7 person-history query comparison and its source-snapshot limits are preserved in the [research record](../../research/version-two/stage7-person-history-query-comparison.md).
 
+### Cross-stage: hotel operations and person journeys
+
+The agreed domain direction composes hotel-owned restaurant, reception and housekeeping operations with physical spaces, person-owned journeys, shared work, and D1 decision coordination on the single RunRuntime environment. Start with a behavior-preserving restaurant boundary, then prove work/people seams and the cooking timer and takeover contract before expanding. Qwen-shaped person-specific decision language and later crisis behavior have separate evaluation and implementation slices. See [domain architecture and restaurant sequence](../../plans/domain-architecture-restaurant-sequence.md). Reconcile ADR-0029/0034 and the shared-resource sequence before changing cooking semantics. Each slice requires a current-main JIT; the plan is not an assertion of completed behavior.
+
 ## Next assignment queue
 
 These are bounded queue items, not blanket stage gates. The manager can assign a ready item as a session finishes and can update its status from the live goal, owner handoff and PR state.
