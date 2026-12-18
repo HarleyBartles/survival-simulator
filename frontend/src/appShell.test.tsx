@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { expect, test, vi } from 'vitest'
 import App from './App'
 import type { SimulationRun } from './app/simulationTypes'
@@ -34,6 +34,11 @@ function jsonResponse(value: unknown) {
   return new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })
 }
 
+function RouteProbe() {
+  const location = useLocation()
+  return <output aria-label="Current route">{location.pathname}</output>
+}
+
 test('simulation shell and its single playback loop survive dashboard navigation', async () => {
   let currentRun = { ...run }
   let advanceCalls = 0
@@ -62,14 +67,30 @@ test('simulation shell and its single playback loop survive dashboard navigation
     ] })
     if (url === '/api/runs/42/' && method === 'GET') return jsonResponse(currentRun)
     if (url === '/api/scenario-configuration/') return jsonResponse({
-      scenarios: [{ code: 'storm_hotel', default: true }], default_meal_slot_capacity: 4,
-      default_meal_preparation_seconds: 900, meal_slot_capacity_values: [4], meal_preparation_duration_seconds: [900],
+      scenarios: [
+        { code: 'storm_hotel', label: 'Storm hotel', default: true,
+          person_count: null, guest_count: null, staff_count: 11, experimental: false },
+        { code: 'ratio_staffed_hotel', label: 'Ratio-scaled roster', default: false,
+          person_count: null, guest_count: null, staff_count: null, experimental: true,
+          staff_room_count_default: 'ceil(staff_count/3)', staff_room_count_override_supported: true,
+          staff_room_time_sharing_supported: false },
+        { code: 'management_coverage_control', label: 'Management coverage - control', default: false,
+          person_count: 112, guest_count: 100, staff_count: 12, experimental: false,
+          schedule: 'Manager 06:00-18:00; deputy 18:00-06:00', staff_room_count_options: [0, 6],
+          staff_room_time_sharing_supported: true, default_staff_room_time_sharing_enabled: false },
+      ],
+      default_meal_slot_capacity: 4,
+      default_meal_preparation_seconds: 900, meal_slot_capacity_values: [2, 4], meal_preparation_duration_seconds: [600, 900],
       default_guest_room_cleaning_seconds: 600, guest_room_cleaning_duration_seconds: [300, 600, 900],
       default_reception_service_capacity: 1, reception_service_capacity_values: [1, 2],
     })
-    if (url === '/api/decision-providers/') return jsonResponse({ default_provider: 'jev', providers: [{
-      code: 'jev', id: 'jev', label: 'Jev', readiness: 'ready', supported: true, status: 'ready', default: true,
-    }] })
+    if (url === '/api/decision-providers/') return jsonResponse({ default_provider: 'jev', providers: [
+      { code: 'scripted', label: 'Scripted', status: 'ready', action: 'Deterministic local decisions are available.', default: false },
+      { code: 'system_one', label: 'Local System One', status: 'not_loaded', action: 'Start a run to load the local model.',
+        default: false, version: null, model: 'd1:3b-v2-32768', expected_context_tokens: 32768,
+        output_reserve_tokens: 1, fallback_ready: false },
+      { code: 'jev', label: 'Jev', status: 'ready', action: 'Hosted fallback credentials are configured.', default: true },
+    ] })
     if (url === '/api/runs/42/advance/' && method === 'POST') {
       advanceCalls += 1
       currentRun = { ...currentRun, simulation_time: currentRun.simulation_time + 1, revision: currentRun.revision + 1, clock: '18:00:01' }
@@ -89,15 +110,34 @@ test('simulation shell and its single playback loop survive dashboard navigation
 
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const user = userEvent.setup()
-  const view = render(<QueryClientProvider client={queryClient}><MemoryRouter initialEntries={['/']}><App /></MemoryRouter></QueryClientProvider>)
+  const view = render(<QueryClientProvider client={queryClient}><MemoryRouter initialEntries={['/']}>
+    <RouteProbe /><App />
+  </MemoryRouter></QueryClientProvider>)
   try {
+    expect(screen.getByLabelText('Current route')).toHaveTextContent('/simulation')
     await screen.findByRole('option', { name: /Run 42/ })
+    await waitFor(() => {
+      expect(screen.getByRole('combobox', { name: /PROVIDER FOR NEW RUNS/ })).toBeEnabled()
+      expect(within(screen.getByRole('combobox', { name: /PROVIDER FOR NEW RUNS/ })).getByRole('option', { name: 'Scripted' })).toBeInTheDocument()
+      expect(within(screen.getByRole('combobox', { name: /PROVIDER FOR NEW RUNS/ })).getByRole('option', { name: /Local System One/ })).toBeInTheDocument()
+      expect(screen.getByRole('combobox', { name: /SCENARIO/ })).toBeEnabled()
+      expect(within(screen.getByRole('combobox', { name: /SCENARIO/ })).getByRole('option', { name: 'Ratio-scaled roster' })).toBeInTheDocument()
+      expect(screen.getByRole('combobox', { name: /COOK SLOTS/ })).toBeEnabled()
+      expect(within(screen.getByRole('combobox', { name: /COOK SLOTS/ })).getByRole('option', { name: '2 per cook' })).toHaveValue('2')
+      expect(within(screen.getByRole('combobox', { name: /PREP TIME/ })).getByRole('option', { name: '10 min/order' })).toHaveValue('600')
+      expect(within(screen.getByRole('combobox', { name: /ROOM CLEANING TIME/ })).getAllByRole('option')).toHaveLength(3)
+      expect(within(screen.getByRole('combobox', { name: /RECEPTION SERVICE SLOTS/ })).getAllByRole('option')).toHaveLength(2)
+    })
+    await user.selectOptions(screen.getByRole('combobox', { name: 'SCENARIO' }), 'management_coverage_control')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'STAFF BEDROOMS' }), '6')
+    expect(screen.getByRole('checkbox', { name: /TIME-SHARE STAFF ROOMS/ })).toBeInTheDocument()
     await user.selectOptions(screen.getByLabelText('RUN'), '42')
     expect(await screen.findByRole('heading', { name: 'Storm shelter' })).toBeVisible()
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
     fireEvent.click(screen.getByRole('button', { name: /Auto-advance simulation/ }))
     await user.click(screen.getByRole('link', { name: 'Dashboard' }))
     expect(await screen.findByRole('heading', { name: 'Roadmap stages' })).toBeVisible()
+    expect(screen.getByLabelText('Current route')).toHaveTextContent('/dashboard/stages/')
     await act(async () => { await vi.advanceTimersByTimeAsync(650) })
     expect(advanceCalls).toBe(1)
     await user.click(screen.getByRole('link', { name: 'Simulation' }))
@@ -122,8 +162,11 @@ test('simulation shell and its single playback loop survive dashboard navigation
     expect(settingBodies).toEqual([{ guest_room_cleaning_seconds: 300 }])
     view.unmount()
     const directClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    const directView = render(<QueryClientProvider client={directClient}><MemoryRouter initialEntries={['/dashboard']}><App /></MemoryRouter></QueryClientProvider>)
+    const directView = render(<QueryClientProvider client={directClient}><MemoryRouter initialEntries={['/dashboard']}>
+      <RouteProbe /><App />
+    </MemoryRouter></QueryClientProvider>)
     expect(await screen.findByRole('heading', { name: 'Roadmap stages' })).toBeVisible()
+    expect(screen.getByLabelText('Current route')).toHaveTextContent('/dashboard/stages/')
     directView.unmount()
     directClient.clear()
   } finally {
@@ -153,10 +196,12 @@ test('manager dashboard renders its valid snapshot while preserving the simulati
   }))
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
   const user = userEvent.setup()
-  const view = render(<QueryClientProvider client={queryClient}><MemoryRouter initialEntries={['/dashboard']}><App /></MemoryRouter></QueryClientProvider>)
+  const view = render(<QueryClientProvider client={queryClient}><MemoryRouter initialEntries={['/dashboard']}>
+    <RouteProbe /><App />
+  </MemoryRouter></QueryClientProvider>)
   try {
     expect(await screen.findByRole('heading', { name: 'Roadmap stages' })).toBeVisible()
-    await user.click(screen.getByRole('button', { name: 'Sessions' }))
+    await user.click(screen.getByRole('link', { name: 'Sessions' }))
     await user.click(screen.getByText('Completed manager work (1)'))
     expect(screen.getByText('Refresh the RunRuntime JIT')).toBeVisible()
     expect(screen.getAllByRole('alert').some((alert) => alert.textContent?.includes(databaseError))).toBe(true)
