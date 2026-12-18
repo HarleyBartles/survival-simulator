@@ -16,6 +16,6 @@ Use this shared entrypoint when coordination, session assignments or parallel wo
 
 ## Apply shared policy
 
-The goal tool owns actual goal state. The owner creates/verifies their goal and maintains the owner card; the manager reconciles slice lifecycle, dependencies and evidence in the work-slice register and owns serialized integration. Routine goal/status transitions are not duplicated in that register. File overlap alone is merge order, not a blocker. Owners run applicable local checks before publishing, own their PR through passing required hosted checks on the exact head, and hand off green PRs for manager integration.
+The goal tool owns actual goal state. The owner creates/verifies their goal and maintains the owner card; the manager reconciles slice lifecycle, dependencies and evidence in the work-slice register and owns serialized integration. Routine goal/status transitions are not duplicated in that register. File overlap alone is merge order, not a blocker. Owners run applicable local checks before publishing, own their PR through passing required hosted checks on the exact head, and hand off green PRs for manager integration. Use [session goals and ownership](../../docs/collaboration/session-goals-and-ownership.md#scope-authority-and-pr-integration) to distinguish JIT work scope from routine PR readiness and manager integration.
 
 Read the detailed concern document at the task trigger. Do not copy its full policy into another skill or playbook; update the canonical source and its route when policy changes.
