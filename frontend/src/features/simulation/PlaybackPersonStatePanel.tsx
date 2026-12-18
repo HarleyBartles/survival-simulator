@@ -1,12 +1,4 @@
-export type PlaybackPersonStateContent =
-  | { kind: 'instruction'; message: string }
-  | { kind: 'status'; message: string }
-  | {
-      kind: 'facts'
-      location: string | undefined
-      activity: string | undefined
-      coverage: { contract_version: number; from: number; through: number } | null | undefined
-    }
+import type { PlaybackPersonStateContent } from './playbackPersonStateContent'
 
 interface PlaybackPersonStatePanelProps {
   cursorLabel: string

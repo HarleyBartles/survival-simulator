@@ -1,11 +1,21 @@
 import { render, screen } from '@testing-library/react'
 import { expect, test } from 'vitest'
+import { historicalPersonStateView } from '../../personStatePlayback'
 import PlaybackPersonStatePanel from './PlaybackPersonStatePanel'
+import { playbackPersonStateContent } from './playbackPersonStateContent'
 
 test('unknown historical coverage stays explicit and separate from current person state', () => {
+  const content = playbackPersonStateContent({
+    personCode: 'guest-42',
+    isPlaying: false,
+    requestUrl: '/api/runs/1/people/guest-42/state-at/?time=300&sequence=9',
+    projection: { key: 'guest-42:300:9', status: 'loaded', value: { known: false } },
+    view: historicalPersonStateView({ known: false, reason: 'outside_declared_coverage' }),
+  })
+
   render(<PlaybackPersonStatePanel
     cursorLabel="Day 1 · 00:05:00 · through sequence 9"
-    content={{ kind: 'status', message: 'Historical state unknown: outside declared coverage.' }}
+    content={content}
   />)
 
   expect(screen.getByRole('region', { name: 'Historical person state' })).toBeVisible()

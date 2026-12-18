@@ -7,7 +7,8 @@ import { getHistoricalPersonState, getPersonHistoryPage } from '../app/simulatio
 import type { ProviderDefinition } from '../app/simulationApi'
 import type { Decision, EventHistory, HistoryRecord, Person, PersonDetail, SimulationRun } from '../app/simulationTypes'
 import HotelMap from '../features/simulation/HotelMap'
-import PlaybackPersonStatePanel, { type PlaybackPersonStateContent } from '../features/simulation/PlaybackPersonStatePanel'
+import PlaybackPersonStatePanel from '../features/simulation/PlaybackPersonStatePanel'
+import { playbackPersonStateContent } from '../features/simulation/playbackPersonStateContent'
 import SimulationPageFrame from './SimulationPage.styles'
 
 function errorMessage(reason: unknown): string {
@@ -63,16 +64,9 @@ function PlaybackPersonState({ runId, person, event, isPlaying, locations }: {
   const currentProjection = projection?.key === requestKey ? projection : null
   const view = currentProjection?.status === 'loaded'
     ? historicalPersonStateView(currentProjection.value as HistoricalProjection, locations) : null
-  const content: PlaybackPersonStateContent = !personCode
-    ? { kind: 'instruction', message: 'Select a person to inspect their covered historical state.' }
-    : isPlaying ? { kind: 'instruction', message: 'Pause playback to inspect the selected person at this cursor.' }
-      : !requestUrl ? { kind: 'status', message: 'The selected event has no valid history cursor.' }
-        : currentProjection?.status === 'error'
-          ? { kind: 'status', message: `Historical state unavailable: ${currentProjection.message}` }
-          : !currentProjection ? { kind: 'status', message: 'Loading covered history…' }
-            : !view ? { kind: 'status', message: 'Historical state unavailable.' }
-              : !view.known ? { kind: 'status', message: `Historical state unknown: ${view.reason}.` }
-                : { kind: 'facts', location: view.location, activity: view.activity, coverage: view.coverage }
+  const content = playbackPersonStateContent({
+    personCode, isPlaying, requestUrl, projection: currentProjection, view,
+  })
 
   return <PlaybackPersonStatePanel
     cursorLabel={`${formatClock(event.time ?? 0)} · through sequence ${event.sequence}`}
