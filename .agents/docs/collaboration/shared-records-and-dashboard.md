@@ -13,7 +13,7 @@ The default coordination root is `Z:/_agent-scratch/survival-simulator/roadmap-c
 
 The tracked roadmap owns durable scope and dependencies. The manager updates `work-slices.md` from verified goal, card, branch, PR and live work. The manager queue is not inferred from worker cards. Update shared state at meaningful assignment, handoff, blocker, resource or PR transitions, not every operational micro-step.
 
-For a product decision, put the concrete question, relevant context/evidence, viable options, recommendation and response window in `design-questions.md`. Keep open questions visible until answered or the window ends. A recommendation becomes a revisable working default only under the recorded decision policy; it is not silent implementation authorization.
+For a product decision, ask the user in chat before recording it. Put the concrete question, relevant context/evidence, viable options, recommendation, and the ten-minute response deadline in the `Waiting for response` table in `design-questions.md`. Keep it visible until the user answers or the deadline passes. If answered, carry the decision into the relevant JIT, roadmap, ADR or feature map, then remove the waiting row. If unanswered at the deadline, move it to the `Open questions` table with its recommendation and consequence. That recommendation is a revisable working default only; it is not user approval or implementation authorization. Reconcile the register after either outcome, and check it at the start of every manager-loop turn, including after context compaction or handoff.
 
 ## Dashboard contract
 
