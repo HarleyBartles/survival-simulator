@@ -31,6 +31,46 @@ test('advance surfaces a failed durable Run command instead of reporting success
   await expect(advanceRun(18)).rejects.toThrow('stale_owner')
 })
 
+const djangoProviderCatalog = {
+  default_provider: 'system_one',
+  providers: [
+    { code: 'scripted', label: 'Scripted', default: false, status: 'ready', action: 'Deterministic local decisions are available.' },
+    { code: 'system_one', label: 'Local System One (hosted Jev fallback)', default: true,
+      status: 'not_loaded', version: null, model: 'd1:3b-v2-32768', expected_context_tokens: 32768,
+      output_reserve_tokens: 1, action: 'Start a run to load the local model, or issue a warm-up decision.', fallback_ready: false },
+    { code: 'jev', label: 'Hosted Jev', default: false, status: 'unavailable',
+      action: 'Configure the Jev provider credential to enable hosted decisions.' },
+  ],
+}
+
+const djangoScenarioConfiguration = {
+  scenarios: [
+    { code: 'storm_hotel', label: 'Storm hotel', default: true, person_count: null,
+      guest_count: null, staff_count: 11, experimental: false },
+    { code: 'management_coverage_control', label: 'Management coverage - control', default: false,
+      person_count: 112, guest_count: 100, staff_count: 12, staff_room_count_options: [0, 6],
+      staff_room_time_sharing_supported: true, default_staff_room_time_sharing_enabled: false,
+      experimental: false, schedule: 'Manager 06:00-18:00; deputy 18:00-06:00' },
+    { code: 'management_coverage_experimental', label: 'Management coverage - experimental shifts', default: false,
+      person_count: 112, guest_count: 100, staff_count: 12, staff_room_count_options: [0, 6],
+      staff_room_time_sharing_supported: true, default_staff_room_time_sharing_enabled: false,
+      experimental: true, schedule: 'Manager 08:00-20:00; deputy 20:00-08:00' },
+    { code: 'ratio_staffed_hotel', label: 'Ratio-scaled roster', default: false,
+      person_count: null, guest_count: null, staff_count: null, staff_room_count_default: 'ceil(staff_count/3)',
+      staff_room_count_override_supported: true, staff_room_time_sharing_supported: false, experimental: true },
+    { code: 'locked_restaurant_entrance', label: 'Restaurant entrance secured and reopened', default: false,
+      person_count: null, guest_count: null, staff_count: 11, experimental: true },
+    { code: 'locked_reception_door', label: 'Reception corridor secured and reopened', default: false,
+      person_count: null, guest_count: null, staff_count: 11, experimental: true },
+  ],
+  profiler_scenarios: [],
+  meal_slot_capacity_values: [1, 2, 3, 4, 6], default_meal_slot_capacity: 4,
+  meal_preparation_duration_seconds: [600, 900, 1200], default_meal_preparation_seconds: 900,
+  guest_room_cleaning_duration_seconds: [300, 600, 900], default_guest_room_cleaning_seconds: 600,
+  reception_service_capacity_values: [1, 2], default_reception_service_capacity: 1,
+  population_guidance: 'person_count is total people.',
+}
+
 test('run list parsing accepts a valid response and rejects a malformed nested run summary', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({ runs: [{ id: 8, clock: '18:00', status: 'ready' }] }))
     .mockResolvedValueOnce(jsonResponse({ runs: [{ id: 'eight', clock: 18, status: null }] })))
@@ -103,6 +143,53 @@ test('provider and scenario parsing validates declared optional catalog fields',
     meal_slot_capacity_values: [4], meal_preparation_duration_seconds: [60],
     default_guest_room_cleaning_seconds: 600, guest_room_cleaning_duration_seconds: [300, 600, 900],
   })))
+
+  await expect(listDecisionProviders()).rejects.toThrow('invalid response')
+  await expect(getScenarioConfiguration()).rejects.toThrow('invalid response')
+})
+
+test('provider parser accepts the current Django endpoint contract', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse(djangoProviderCatalog)))
+
+  await expect(listDecisionProviders()).resolves.toMatchObject({
+    default_provider: 'system_one',
+    providers: [
+      { code: 'scripted', status: 'ready' },
+      { code: 'system_one', status: 'not_loaded', fallback_ready: false, expected_context_tokens: 32768 },
+      { code: 'jev', status: 'unavailable' },
+    ],
+  })
+})
+
+test('scenario parser accepts current Django nullable counts and setup choices', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse(djangoScenarioConfiguration)))
+
+  const configuration = await getScenarioConfiguration()
+  expect(configuration.scenarios.find(({ code }) => code === 'storm_hotel'))
+    .toMatchObject({ guest_count: null, staff_count: 11 })
+  expect(configuration.scenarios.find(({ code }) => code === 'ratio_staffed_hotel'))
+    .toMatchObject({ person_count: null, guest_count: null, staff_count: null })
+  expect(configuration).toMatchObject({
+    meal_slot_capacity_values: [1, 2, 3, 4, 6],
+    meal_preparation_duration_seconds: [600, 900, 1200],
+  })
+})
+
+test('provider and scenario parsers keep malformed fields rejected', async () => {
+  const malformedProviders = {
+    ...djangoProviderCatalog,
+    providers: djangoProviderCatalog.providers.map((provider) => provider.code === 'system_one'
+      ? { ...provider, expected_context_tokens: '32768' }
+      : provider),
+  }
+  const malformedScenarios = {
+    ...djangoScenarioConfiguration,
+    scenarios: djangoScenarioConfiguration.scenarios.map((scenario) => scenario.code === 'management_coverage_control'
+      ? { ...scenario, guest_count: '100' }
+      : scenario),
+  }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse(malformedProviders))
+    .mockResolvedValueOnce(jsonResponse(malformedScenarios)))
 
   await expect(listDecisionProviders()).rejects.toThrow('invalid response')
   await expect(getScenarioConfiguration()).rejects.toThrow('invalid response')

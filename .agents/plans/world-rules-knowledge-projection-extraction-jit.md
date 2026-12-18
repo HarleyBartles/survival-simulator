@@ -2,7 +2,7 @@
 
 ## Purpose and authority
 
-This is a plan-only, behavior-preserving follow-up to the repository decomposition audit. It is grounded in exact current `main@43e31069401c23eb6448e3121fa24aee08ca1d2a` (2026-12-17). It authorizes no implementation, test behavior edits, database/API/Run/provider/model calls, or runtime/resource work. Implementation requires a separate assigned goal and a refresh against its exact base.
+This is the implementation JIT for the behavior-preserving knowledge projection extraction. It is refreshed to exact current `main@699c283d41a2996c5e675d92c57826ce5bd12f5b` (2026-12-18). Since the implementation refresh at `8d9f6230ebf2def9d9f061aa3153253348e1bd74`, PR #323 changed only the parent decomposition plan to record a decision-boundary audit; source and behavior tests remain unchanged. This JIT authorizes only the extraction and compatibility imports described below, with no semantic changes, DB/API server, Run/provider/model calls, or shared runtime/resource use.
 
 The parent audit remains at [repository-source-decomposition-plan.md](repository-source-decomposition-plan.md). The repository uses [Completed Artifact Custody](../contracts/standards-certification.md#completed-artifact-custody): retain both the parent and this child plan through the implementing PR; classify them again at the next substantive successor slice.
 
@@ -21,6 +21,7 @@ The selected projection is independent of decision eligibility and ADR-0049 phas
 - `world/rules.py:464-466`, `json_value`, serializes structured claim values with sorted keys and compact separators for stable conflict comparison.
 - `world/rules.py:1480-1667`, `build_packet`, invokes both projections while constructing the owner packet. It separately validates packet contracts, builds the legacy option list, and in phase-aware mode derives an intention/action composition and frozen envelope. This orchestration and its ordering stay in `rules.py`.
 - `world/services.py:112-113` imports `project_understanding` from `world.rules`; it also calls the same projection for a history/read response at line 9224. Preserve that compatibility path. `build_packet` must continue resolving the imported names through `world.rules`.
+- `tools/memory_eval/packets.py:19` lazily imports both projection helpers from `world.rules`; `tools/memory_eval/contracts.py:217` lazily imports `project_knowledge`. Preserve these compatibility paths too. `tools/test_memory_eval.py` exercises the packet adapter through these imports.
 - `world/knowledge.py` owns `EvidenceRecord`, `EvidencePredicate`, `CLAIM_POLICIES`, `ClaimPredicate`, `ClaimResolution`, `EvidenceCitation`, `KnownEvidence`, `KnownUnderstanding`, and `UnderstandingStatus`. The proposed module should depend on these types and policies, not on service or persistence modules.
 - `world/decision_composition.py` owns the generic registered candidate/action composition. `rules.py` registers domain data/providers in `DOMAIN_CATALOG` and its `_build_domain_catalog` section; do not move or alter those registrations, eligibility handlers, adapters, or compatibility option logic.
 
@@ -42,16 +43,18 @@ Current falsifiable coverage exists in `world/test_rules.py`:
 - `PersonalUnderstandingTests` covers same-value source combination, simultaneous conflict, latest effective status, future-learned evidence, explicit correction, correction chains, absence of undeclared freshness, and undeclared facts remaining only in the evidence ledger.
 - `world/test_rules.py` also verifies owner-filtered evidence and the 30-record projection bound in its knowledge projection tests.
 - `world/test_api.py` covers the serialized owner-specific `known_understanding` projection for decision/history responses.
+- `tools.test_memory_eval.MemoryEvaluationTests.test_projection_keeps_selected_ledger_separate_from_full_understanding` covers the memory-evaluation adapter's use of both compatibility exports.
 
-The implementation slice should first confirm the existing coverage against its exact base. Do not add a test solely to assert the new module or import shape. Preserve `world.rules` compatibility by exercising the existing imports/callers through the focused behavior suite. Run the focused `world.test_rules` projection/packet group and relevant API projection tests, then the repository-required backend suite and exact diff checks. If a real behavior-contract gap appears during the move, stop and propose the smallest falsifiable test before changing behavior.
+The implementation slice should first confirm the existing coverage against its exact base. Do not add a test solely to assert the new module or import shape. Preserve `world.rules` compatibility by exercising the existing imports/callers through the focused behavior suite. Run the focused `world.test_rules` projection/packet cases, relevant API projection tests, and the memory-evaluation packet projection test, then the repository-required backend suite and exact diff checks. If a real behavior-contract gap appears during the move, stop and propose the smallest falsifiable test before changing behavior.
 
 Acceptance:
 
 1. All three helpers reside in the knowledge-projection module with no semantic edits.
 2. Existing imports from `world.rules` resolve to the same helper behavior; `world.services` does not need a caller change.
 3. Existing projection, packet, and API behavior tests pass; serialized fields and ordering remain unchanged.
-4. `build_options`, `build_packet` phase composition, domain catalog registration, provider calls, database writes, and transactions have no behavior or ownership changes.
-5. Fresh exact-head review confirms the dependency direction and compatibility surface; hosted required checks pass.
+4. The memory-evaluation packet adapter continues consuming the compatibility exports with the same projected output.
+5. `build_options`, `build_packet` phase composition, domain catalog registration, provider calls, database writes, and transactions have no behavior or ownership changes.
+6. Fresh exact-head review confirms the dependency direction and compatibility surface; hosted required checks pass.
 
 ## Reopen trigger for the broader option-provider audit
 

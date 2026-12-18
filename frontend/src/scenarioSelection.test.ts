@@ -3,9 +3,11 @@ import { test } from 'vitest'
 
 import { buildRunCreationRequest, scenarioPopulationForDisplay } from './scenarioSelection'
 
-const ordinary = { code: 'storm_hotel', person_count: null }
+const ordinary = { code: 'storm_hotel', label: 'Storm hotel', default: true,
+  person_count: null, guest_count: null, staff_count: 11, experimental: false }
 const experimental = {
-  code: 'management_coverage_experimental', person_count: 112,
+  code: 'management_coverage_experimental', label: 'Management coverage - experimental shifts', default: false,
+  person_count: 112, guest_count: 100, staff_count: 12, experimental: true,
   staff_room_count_options: [0, 6], staff_room_time_sharing_supported: true,
 }
 

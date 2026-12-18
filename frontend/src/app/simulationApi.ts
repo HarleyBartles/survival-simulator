@@ -2,33 +2,35 @@ import type { HistoryPage, Person, PersonDetail, RunSummary, SimulationRun } fro
 import type { PlaybackEvent } from '../eventPlayback'
 
 export interface ProviderDefinition {
-  code: string
-  id: string
+  code: 'scripted' | 'system_one' | 'jev'
   label: string
-  readiness: string
-  supported: boolean
-  status: string
-  default?: boolean
+  default: boolean
+  status: 'ready' | 'not_loaded' | 'unsupported_version' | 'model_missing' | 'unavailable'
+  action: string
   fallback_ready?: boolean
+  expected_context_tokens?: number
+  output_reserve_tokens?: number
   loaded_context_tokens?: number
-  action?: string
   model?: string | null
-  reason?: string
+  version?: string | null
 }
 
-export interface ProviderCatalog { default_provider: string; providers: ProviderDefinition[] }
+export interface ProviderCatalog { default_provider: ProviderDefinition['code']; providers: ProviderDefinition[] }
 export interface ScenarioConfiguration {
   scenarios: Array<{
     code: string
-    label?: string
-    default?: boolean
-    guest_count?: number
-    staff_count?: number
+    label: string
+    default: boolean
+    guest_count: number | null
+    staff_count: number | null
     schedule?: string
-    experimental?: boolean
-    person_count?: number | null
+    experimental: boolean
+    person_count: number | null
     staff_room_count_options?: number[]
     staff_room_time_sharing_supported?: boolean
+    default_staff_room_time_sharing_enabled?: boolean
+    staff_room_count_default?: string
+    staff_room_count_override_supported?: boolean
   }>
   default_meal_slot_capacity: number
   default_meal_preparation_seconds: number
@@ -74,23 +76,33 @@ function isRunSummary(value: unknown): value is RunSummary {
 }
 
 function isProvider(value: unknown): value is ProviderDefinition {
-  return hasFields<ProviderDefinition>(value, (item) => isString(item.code) && isString(item.id)
-    && isString(item.label) && isString(item.readiness) && typeof item.supported === 'boolean' && isString(item.status)
-    && isOptionalBoolean(item.default) && isOptionalBoolean(item.fallback_ready)
+  return hasFields<ProviderDefinition>(value, (item) =>
+    (item.code === 'scripted' || item.code === 'system_one' || item.code === 'jev')
+    && isString(item.label) && typeof item.default === 'boolean'
+    && ['ready', 'not_loaded', 'unsupported_version', 'model_missing', 'unavailable'].includes(String(item.status))
+    && isString(item.action)
+    && (item.code !== 'system_one' || (isStringOrNull(item.version) && isStringOrNull(item.model)
+      && isNumber(item.expected_context_tokens) && isNumber(item.output_reserve_tokens)
+      && typeof item.fallback_ready === 'boolean'))
+    && isOptionalBoolean(item.fallback_ready)
+    && (item.expected_context_tokens === undefined || isNumber(item.expected_context_tokens))
+    && (item.output_reserve_tokens === undefined || isNumber(item.output_reserve_tokens))
     && (item.loaded_context_tokens === undefined || isNumber(item.loaded_context_tokens))
-    && isStringOrUndefined(item.action) && (item.model === undefined || item.model === null || isString(item.model))
-    && isStringOrUndefined(item.reason))
+    && isOptional(item.model, isStringOrNull) && isOptional(item.version, isStringOrNull))
 }
 
+function isStringOrNull(value: unknown): value is string | null { return value === null || isString(value) }
+
 function isScenario(value: unknown): value is ScenarioConfiguration['scenarios'][number] {
-  return hasFields(value, (item) => isString(item.code)
-    && (item.label === undefined || isString(item.label))
-    && isOptionalBoolean(item.default) && (item.guest_count === undefined || isNumber(item.guest_count))
-    && (item.staff_count === undefined || isNumber(item.staff_count)) && isStringOrUndefined(item.schedule)
-    && isOptionalBoolean(item.experimental)
-    && (item.person_count === undefined || item.person_count === null || isNumber(item.person_count))
+  return hasFields(value, (item) => isString(item.code) && isString(item.label)
+    && typeof item.default === 'boolean' && isNullableNumber(item.guest_count)
+    && isNullableNumber(item.staff_count) && isOptional(item.schedule, isString)
+    && typeof item.experimental === 'boolean' && isNullableNumber(item.person_count)
     && (item.staff_room_count_options === undefined || isArrayOf(item.staff_room_count_options, isNumber))
-    && isOptionalBoolean(item.staff_room_time_sharing_supported))
+    && isOptionalBoolean(item.staff_room_time_sharing_supported)
+    && isOptionalBoolean(item.default_staff_room_time_sharing_enabled)
+    && isOptional(item.staff_room_count_default, isString)
+    && isOptionalBoolean(item.staff_room_count_override_supported))
 }
 
 function isPerson(value: unknown): value is Person {
@@ -296,7 +308,9 @@ export async function listRuns(): Promise<RunSummary[]> {
 
 export function listDecisionProviders(): Promise<ProviderCatalog> {
   return requestJson('/api/decision-providers/', (value): value is ProviderCatalog =>
-    hasFields(value, (item) => isString(item.default_provider) && isArrayOf(item.providers, isProvider)))
+    hasFields(value, (item) => ['scripted', 'system_one', 'jev'].includes(String(item.default_provider))
+      && isArrayOf(item.providers, isProvider)
+      && item.providers.some((provider) => provider.code === item.default_provider)))
 }
 
 export function getScenarioConfiguration(): Promise<ScenarioConfiguration> {
