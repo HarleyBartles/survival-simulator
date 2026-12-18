@@ -25,7 +25,7 @@ Use [session goals and ownership](../../docs/collaboration/session-goals-and-own
 
 ## Maintain shared state
 
-The manager owns operational reconciliation in the shared board, not owner cards. Update `work-slices.md` when verified goal, assignment, blocker, handoff or PR state changes. Keep manager follow-through in the separate `manager-queue.md`. At turn start and after context changes, read that queue before selecting manager work. Preserve its seven-column parser contract.
+The manager owns slice lifecycle/dependency reconciliation and manager follow-through, not owner status cards. Update `work-slices.md` when slice lifecycle, dependency or evidence changes, not on every verified goal/status transition; owners report those changes on their cards. Keep manager follow-through in the separate `manager-queue.md`, including explicit roadmap/PR association metadata where known. At turn start and after context changes, read that queue before selecting manager work. Preserve six-/seven-cell compatibility and the optional eighth association field.
 
 Use [shared records and dashboard](../../docs/collaboration/shared-records-and-dashboard.md). After editing shared tables, validate the row schema and load Sessions and Stages views with no warning. After a merge, fast-forward main and confirm the dashboard shows the new revision and expected assignments.
 

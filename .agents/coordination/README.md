@@ -7,7 +7,7 @@ This directory documents where live collaboration state is stored. It is an inde
 The operational board is `Z:/_agent-scratch/survival-simulator/roadmap-coordination/`. It is shared state outside Git, not the product roadmap. Durable scope and dependencies live in the [agent-owned v2 roadmap](../roadmaps/version-two/roadmap.md). It contains:
 
 - `current-sessions.txt`: roster and current owner-card paths.
-- `work-slices.md`: manager-reconciled session assignments, goal states and handoffs.
+- `work-slices.md`: manager-maintained slice lifecycle, dependencies and evidence; owner cards carry current session/goal status.
 - `manager-queue.md`: ad hoc work owned by the session manager.
 - `design-questions.md`: open product decisions and reviewed working defaults.
 - `resources.md`: exceptional shared-resource coordination and retained-resource custody. Routine per-worktree environments are owner-managed and are not scheduled in this ledger.

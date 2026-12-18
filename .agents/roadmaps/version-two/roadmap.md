@@ -72,7 +72,7 @@ These are bounded queue items, not blanket stage gates. The manager can assign a
 
 ## Current session work
 
-The live work-slice register is operational coordination data maintained in the shared coordination directory as `work-slices.md`. It retains manager-reconciled slice assignment, lifecycle, dependency and evidence; the dashboard reports current owner status from structured cards and flags explicit conflicts. This roadmap retains stage scope, dependencies, and durable product decisions. See the [manager/session/dashboard operating model](../../docs/collaboration/manager-session-dashboard-operating-model.md).
+The live work-slice register is operational coordination data maintained in the shared coordination directory as `work-slices.md`. It retains manager-maintained slice lifecycle, dependency and evidence; the dashboard reports current owner status from structured cards and flags explicit identity/association conflicts. This roadmap retains stage scope, dependencies, and durable product decisions. See the [manager/session/dashboard operating model](../../docs/collaboration/manager-session-dashboard-operating-model.md).
 
 ## Future work
 
