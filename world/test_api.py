@@ -19,7 +19,8 @@ from world.codex import (ActivityEventName, ActivityKindName, ActivityName, Acti
                          CONTRACT_ID, CONTRACT_VERSION,
                          ActivityWaitReasonName, MealRequestStatusName, MealServiceEventName, MealWindowName,
                          NoticeEventName, RoomVisitEventName, ScenarioEventName,
-                         StaffJobName, StaffWorkEventName, StaffWorkName, NoticeIntentName)
+                         StaffJobName, StaffWorkEventName, StaffWorkName,
+                         StaffWorkOfferStatusName, NoticeIntentName)
 from world.communication import (NOTICE_CLAIM_PHRASES, NoticeCompositionResult, NoticeGenerationAttempt,
                                  NoticeGenerationError, NoticeGenerationResult,
                                  NoticeInterpretationResult)
@@ -29,7 +30,7 @@ from world.models import (Activity, AdvanceProviderWork, Boundary, DecisionReque
                           MealRequest, Person,
                           ProviderInvocation, ProviderSubmission, ReceptionInquiryNeed, ReceptionServiceRequest,
                           RoomVisitRequest, RoomVisitResponse, Run, RunCommand, RunRuntimeLease,
-                          StaffTask, WorldEvent)
+                          StaffTask, StaffWorkOffer, WorldEvent)
 from world.run_runtime_worker import RunRuntimeWorker
 from world.run_runtime_commands import (RunRuntimeOwnershipError, acquire_run_lease,
                                         release_run_lease)
@@ -1551,6 +1552,10 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(detail["staff_tasks"][0]["owner_id"], cook.code)
         self.assertEqual(people[cook.code]["staff_task"]["id"], task.code)
         self.assertIsNone(people["staff-cook-2"]["staff_task"])
+        cook_detail = self.client.get(reverse("person-detail", args=[run.pk, cook.code])).json()
+        self.assertEqual(cook_detail["staff_task"]["id"], task.code)
+        self.assertEqual(cook_detail["staff_task"]["meal_service_location_id"],
+                         task.meal_service_location.code)
 
     def test_operator_schedule_projection_tracks_shift_boundaries_without_leaking_rota_to_guest_packet(self):
         run = create_storm_hotel_run(person_count=12, seed=20261244, provider="scripted")
@@ -1674,6 +1679,63 @@ class HotelRunApiTests(TestCase):
         } for item in other_detail["events"]))
         self.assertFalse(any(item["is_staff_task_offer_event"] for item in other_detail["events"]))
         self.assertEqual(other_detail["staff_task_offers"], [])
+
+    def test_category_staff_work_offer_projection_preserves_payload_and_recipient_scope(self):
+        run = create_storm_hotel_run(person_count=20, seed=20261243, provider="scripted")
+        manager = run.people.get(code="staff-manager")
+        recipient = run.people.get(code="staff-housekeeping")
+        other_staff = run.people.get(code="staff-cook-1")
+        rooms = list(run.locations.filter(party_code__gt="").order_by("code")[:2])
+        tasks = [StaffTask.objects.create(
+            run=run, code=f"room-cleaning:payload-{index}",
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=StaffTask.Status.AVAILABLE, target=room,
+            available_at=run.simulation_time, expires_at=run.simulation_time + 3_600,
+        ) for index, room in enumerate(rooms, start=1)]
+        expiry = run.simulation_time + 600
+        offer = StaffWorkOffer.objects.create(
+            run=run, code="room-work:payload-fixture",
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            offered_by=manager, offered_to=recipient,
+            candidate_task_codes=[task.code for task in tasks],
+            created_at=run.simulation_time, expires_at=expiry,
+            status=StaffWorkOfferStatusName.PENDING.value,
+            active_key="room-work:payload-fixture-active",
+        )
+
+        run_detail = self.client.get(reverse("run-detail", args=[run.pk])).json()
+        people = {person["id"]: person for person in run_detail["people"]}
+        run_offer = next(item for item in people[recipient.code]["staff_task_offers"]
+                         if item["id"] == offer.code)
+        expected_offer = {
+            "id": offer.code,
+            "template_code": StaffWorkName.GUEST_ROOM_CLEANING.value,
+            "meaning": "Clean this guest room.",
+            "status": "offered",
+            "target_id": None,
+            "target": None,
+            "category_offer": True,
+            "candidate_count": 2,
+            "offered_by_id": manager.code,
+            "offered_by_name": manager.name,
+            "offered_to_id": recipient.code,
+            "offered_to_name": recipient.name,
+            "offer_expires_at": expiry,
+            "available_at": run.simulation_time,
+            "expires_at": expiry,
+        }
+        self.assertEqual(run_offer, expected_offer)
+        self.assertFalse(any(item["id"] == offer.code
+                             for item in people[other_staff.code]["staff_task_offers"]))
+
+        recipient_detail = self.client.get(
+            reverse("person-detail", args=[run.pk, recipient.code]),
+        ).json()
+        other_detail = self.client.get(
+            reverse("person-detail", args=[run.pk, other_staff.code]),
+        ).json()
+        self.assertIn(expected_offer, recipient_detail["staff_task_offers"])
+        self.assertFalse(any(item["id"] == offer.code for item in other_detail["staff_task_offers"]))
 
     def test_create_run_rejects_population_that_cannot_include_one_guest(self):
         response = self.client.post(
