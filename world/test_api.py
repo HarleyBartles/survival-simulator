@@ -27,7 +27,7 @@ from world.engine import advance_to_next_boundary
 from world.map_layout import SELECTED_MARKER_RADIUS, doorway_between, grid_capacity, marker_grid_for
 from world.models import (Activity, AdvanceProviderWork, Boundary, DecisionRequest, Evidence, Location,
                           MealRequest, Person,
-                          ReceptionInquiryNeed, ReceptionServiceRequest,
+                          ProviderInvocation, ProviderSubmission, ReceptionInquiryNeed, ReceptionServiceRequest,
                           RoomVisitRequest, RoomVisitResponse, Run, RunCommand, RunRuntimeLease,
                           StaffTask, WorldEvent)
 from world.run_runtime_worker import RunRuntimeWorker
@@ -45,7 +45,7 @@ from world.services import (_apply_boundary, _current_evidence_for_people, _know
                             _claim_decision,
                             _persist_advance_provider_work,
                             _scenario_event_schedule,
-                            advance_run, continue_run, create_room_visit_request, create_run,
+                            advance_run, continue_run, create_room_visit_request, create_run as _create_run,
                             create_run_runtime, freeze_decisions,
                             record_corrective_evidence, resolve_decisions,
                             route_between, DECISION_CLAIM_LEASE)
@@ -55,6 +55,19 @@ from world.test_staff_roster_coverage import roster_fixture
 from world.scenario_contract import (INJECTED_BREAKFAST_REPORT_AT, INJECTED_BREAKFAST_STOCKOUT_AT,
                                      ROOM_VISIT_RESPONSE_WINDOW_SECONDS)
 from world.room_inventory import make_room_inventory
+
+
+def create_run(*args, **kwargs):
+    """Use legacy Runs for direct-service fixtures in this API test module.
+
+    HTTP-created Runs and provider-attempt tests cover the version-1 contract.
+    These fixtures predate runtime ownership and exercise unrelated API/service
+    behavior through direct calls.
+    """
+    run = _create_run(*args, **kwargs)
+    Run.objects.filter(pk=run.pk).update(provider_attempt_contract_version=None)
+    run.provider_attempt_contract_version = None
+    return run
 
 
 MINIMUM_MARKER_CLEARANCE = 2
@@ -397,7 +410,12 @@ class HotelRunApiTests(TestCase):
         bootstrap_boundary.status = Boundary.Status.STALE
         bootstrap_boundary.save(update_fields=["status"])
         run.refresh_from_db()
-        runtime = create_run_runtime(run)
+        owner_id = uuid4()
+        initial_generation = acquire_run_lease(run.pk, owner_id, lease_seconds=60)
+        runtime = create_run_runtime(
+            run, owner_id=owner_id, fencing_generation=initial_generation,
+        )
+        release_run_lease(run.pk, owner_id, initial_generation)
         original_revision = run.revision
         detail = self.client.get(reverse("run-detail", args=[run.pk]))
         self.assertEqual(detail.status_code, 200, detail.json())
@@ -413,11 +431,16 @@ class HotelRunApiTests(TestCase):
         run.refresh_from_db()
         self.assertEqual(run.guest_room_cleaning_seconds, 300)
         self.assertEqual(run.revision, original_revision + 1)
+        generation = acquire_run_lease(run.pk, owner_id, lease_seconds=60)
         with patch.object(runtime, "advance_one_boundary",
                           side_effect=AssertionError("stale runtime reached SimPy")) as advance:
             with self.assertRaisesRegex(RuntimeError, "does not match the committed Run revision"):
-                advance_run(run, runtime=runtime)
+                advance_run(
+                    run, runtime=runtime, owner_id=owner_id,
+                    fencing_generation=generation,
+                )
             advance.assert_not_called()
+        release_run_lease(run.pk, owner_id, generation)
         runtime.invalidate()
         run.status = Run.Status.RUNNING
         run.save(update_fields=["status"])
@@ -472,7 +495,12 @@ class HotelRunApiTests(TestCase):
         )
         self.assertEqual(created.status_code, 201, created.json())
         run = Run.objects.get(pk=created.json()["id"])
-        resolve_decisions(run)
+        owner_id = uuid4()
+        generation = acquire_run_lease(run.pk, owner_id, lease_seconds=60)
+        resolve_decisions(
+            run, runtime_owner_id=owner_id, fencing_generation=generation,
+        )
+        release_run_lease(run.pk, owner_id, generation)
         run.refresh_from_db()
         command = self.client.post(
             reverse("run-advance", args=[run.pk]),
@@ -1105,7 +1133,8 @@ class HotelRunApiTests(TestCase):
                              operator="test operator", reason="worker stopped",
                              confirm_no_worker=True, verbosity=0)
 
-                self.assertFalse(AdvanceProviderWork.objects.filter(pk=work.pk).exists())
+                work.refresh_from_db()
+                self.assertEqual(work.status, AdvanceProviderWork.Status.FAILED)
                 event = run.events.get(kind="provider_work_retry_authorized")
                 self.assertEqual(event.payload["source_revision"], run.revision)
                 self.assertEqual(event.payload["previous_status"], status)
@@ -1126,6 +1155,7 @@ class HotelRunApiTests(TestCase):
                 )
                 self.assertIsNone(cached_result)
                 self.assertEqual(retry_claim.status, AdvanceProviderWork.Status.CLAIMED)
+                self.assertNotEqual(retry_claim.pk, work.pk)
 
     def test_reception_projection_shows_capacity_and_delivered_answer_only_to_requester(self):
         run = create_run(person_count=12, seed=202612121, provider="scripted")
@@ -2057,9 +2087,27 @@ class HotelRunApiTests(TestCase):
             status=AdvanceProviderWork.Status.COMPLETED, result=cached_result,
         )
 
+        run.provider_attempt_contract_version = 1
+        run.save(update_fields=["provider_attempt_contract_version"])
+        owner_id = uuid4()
+        generation = acquire_run_lease(run.pk, owner_id, lease_seconds=300)
+        work = AdvanceProviderWork.objects.get(run=run, source_revision=run.revision)
+        invocation = ProviderInvocation.objects.create(
+            run=run, advance_provider_work=work, source_revision=run.revision,
+            ordinal=1, owner_generation=generation, claim_token=str(uuid4()),
+            requested_provider="language", status=ProviderInvocation.Status.COMPLETED,
+            result_persisted=True, resolution_code="provider_submissions_recorded",
+            completed_at=timezone.now(),
+        )
+        ProviderSubmission.objects.create(
+            invocation=invocation, ordinal=1, task=ProviderSubmission.Task.NOTICE_INTERPRETATION,
+            provider=ProviderSubmission.Provider.OLLAMA, model_code="notice_local_qwen3_v1",
+            status=ProviderSubmission.Status.ANSWERED, completed_at=timezone.now(),
+        )
+
         with patch("world.services.advance_to_next_boundary", return_value=result), \
                 patch("world.services.interpret_notice") as interpret:
-            advance_run(run)
+            advance_run(run, owner_id=owner_id, fencing_generation=generation)
 
         interpret.assert_not_called()
         self.assertEqual(run.events.filter(kind=NoticeEventName.READ.value,
@@ -2279,6 +2327,37 @@ class HotelRunApiTests(TestCase):
         self.assertNotIn("failure", read_event.payload)
         self.assertFalse(Evidence.objects.filter(run=run, owner=guest,
                                                  predicate="notice_interpretation").exists())
+
+    def test_ambiguous_notice_interpretation_fails_boundary_work_for_operator_recovery(self):
+        run, _guest, _notice, _, _, result, _ = guest_notice_read_fixture(
+            seed=2284, notice_text="Breakfast service is unavailable.",
+        )
+        failure = NoticeGenerationError(
+            prompt="reader text and context", fallback_reason="hosted_ambiguous_delivery",
+            attempts=(NoticeGenerationAttempt(provider="openrouter", model="qwen/qwen3.5-9b",
+                                              status="failed", error_code="provider_error"),),
+            ambiguous=True,
+        )
+        activity = Activity.objects.get(run=run, activity_code=ActivityName.READ.value)
+        result["events"] = [{
+            "kind": ActivityEventName.COMPLETED.value,
+            "activity_id": activity.pk,
+            "person_id": activity.person.code,
+            "time": run.simulation_time + 60,
+        }]
+        self.assertTrue(_advance_has_notice_provider_work(run, result))
+        run.refresh_from_db()
+        source_revision = run.revision
+
+        with patch("world.services.advance_to_next_boundary", return_value=result), \
+                patch("world.services.interpret_notice", side_effect=failure), \
+                patch("world.services._selected_intentions_requiring_action", return_value={}):
+            with self.assertRaises(NoticeGenerationError):
+                advance_run(run)
+
+        work = AdvanceProviderWork.objects.get(run=run, source_revision=source_revision)
+        self.assertEqual(work.status, AdvanceProviderWork.Status.FAILED)
+        self.assertEqual(Run.objects.get(pk=run.pk).revision, source_revision)
 
     def test_hidden_breakfast_outage_does_not_change_guest_options_or_knowledge(self):
         ordinary = create_storm_hotel_run(
@@ -2579,6 +2658,18 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(failed_result["activities"][0]["status"], Activity.Status.INTERRUPTED)
         self.assertEqual(failed_result["events"][0]["kind"], StaffWorkEventName.PAUSED.value)
         self.assertEqual(failed_result["events"][1]["kind"], NoticeEventName.GENERATION_FAILED.value)
+
+        ambiguous_failure = NoticeGenerationError(
+            prompt="selected claims only", fallback_reason="local_ambiguous_delivery",
+            attempts=(NoticeGenerationAttempt(provider="ollama", model="qwen3.5:4b",
+                                              status="failed", error_code="provider_error"),),
+            ambiguous=True,
+        )
+        ambiguous_result = json.loads(json.dumps(base_result))
+        with patch("world.services.generate_notice", side_effect=ambiguous_failure):
+            with self.assertRaises(NoticeGenerationError):
+                _prepare_completed_notice_generation(run, ambiguous_result)
+        self.assertEqual(ambiguous_result["events"][0]["kind"], StaffWorkEventName.COMPLETED.value)
 
         engine_result = json.loads(json.dumps(_snapshot(run)))
         completed_at = run.simulation_time + 900

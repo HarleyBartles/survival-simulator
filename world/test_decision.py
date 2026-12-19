@@ -783,6 +783,50 @@ class DecisionProviderTests(SimpleTestCase):
         self.assertEqual(error.exception.provider_evidence["attempts"][0]["outcome"],
                          ProviderAttemptOutcome.DEADLINE_EXCEEDED.value)
 
+    def test_lost_system_one_response_stops_local_retry_and_hosted_fallback(self):
+        inference_posts = []
+        hosted_factory_calls = []
+
+        def transport_handler(request):
+            inference_posts.append(request.url.path)
+            raise httpx.ReadTimeout("response lost after local inference POST")
+
+        local = SystemOneProvider(
+            transport=httpx.MockTransport(transport_handler),
+        )
+        provider = SystemOneWithJevFallback(
+            local_provider=local,
+            hosted_factory=lambda: hosted_factory_calls.append(True),
+            deadline_seconds=2,
+        )
+
+        with patch("world.systemone_context.count_prompt_tokens", return_value=1), \
+                patch.object(SystemOneProvider, "_verify_profile", new=AsyncMock()):
+            with self.assertRaises(DecisionError) as error:
+                async_to_sync(provider.choose)(packet())
+
+        self.assertEqual(error.exception.code, "ambiguous_provider_outcome")
+        self.assertEqual(inference_posts, ["/v1/systemone"])
+        self.assertEqual(hosted_factory_calls, [])
+
+    def test_lost_jev_response_does_not_repeat_its_post(self):
+        calls = []
+
+        def transport_handler(request):
+            calls.append(request.url.path)
+            raise httpx.ReadTimeout("response lost after hosted inference POST")
+
+        provider = JevProvider(
+            route="typesafe", api_key="test-key",
+            transport=httpx.MockTransport(transport_handler),
+        )
+
+        with self.assertRaises(DecisionError) as error:
+            async_to_sync(provider.choose)(packet())
+
+        self.assertEqual(error.exception.code, "ambiguous_provider_outcome")
+        self.assertEqual(calls, ["/v1/systemone"])
+
     def test_provider_chain_deadline_cancels_a_slow_jev_fallback(self):
         hosted_cancelled = []
 

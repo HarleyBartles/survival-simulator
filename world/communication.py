@@ -86,11 +86,12 @@ class NoticeCompositionResult:
 
 
 class NoticeGenerationError(Exception):
-    def __init__(self, *, prompt, fallback_reason, attempts):
+    def __init__(self, *, prompt, fallback_reason, attempts, ambiguous=False):
         super().__init__("No provider produced a structurally valid notice")
         self.prompt = prompt
         self.fallback_reason = fallback_reason
         self.attempts = tuple(attempts)
+        self.ambiguous = ambiguous
 
     def as_payload(self):
         return {
@@ -199,6 +200,10 @@ def _generate_with_fallback(prompt, validator, *, max_tokens, local_url=None, lo
     with httpx.Client(transport=transport, follow_redirects=False, timeout=timeout) as client:
         response = None
         started = time.perf_counter()
+        from world.provider_attempt_history import (
+            finish_current_submission_sync, start_current_submission_sync,
+        )
+        local_submission = start_current_submission_sync(provider="ollama", model=local_model)
         try:
             response = client.post(
                 f"{local_url}/api/generate",
@@ -210,6 +215,14 @@ def _generate_with_fallback(prompt, validator, *, max_tokens, local_url=None, lo
             text = _read_local_response(response)
             raw_response = response.content.decode("utf-8", errors="replace")
             error_code = validator(text)
+            finish_current_submission_sync(
+                local_submission, provider="ollama",
+                status="invalid_response" if error_code else "answered",
+                error_code=error_code or "",
+                elapsed_ms=int((time.perf_counter() - started) * 1000),
+                input_tokens=_usage("ollama", response).get("input_tokens"),
+                output_tokens=_usage("ollama", response).get("output_tokens"),
+            )
             attempts.append(NoticeGenerationAttempt(
                 provider="ollama", model=local_model,
                 status="invalid" if error_code else "success",
@@ -223,6 +236,10 @@ def _generate_with_fallback(prompt, validator, *, max_tokens, local_url=None, lo
             fallback_reason = f"local_{error_code}"
         except httpx.HTTPStatusError as error:
             code = f"http_{error.response.status_code}"
+            finish_current_submission_sync(
+                local_submission, provider="ollama", status="provider_error", error_code="provider_error",
+                elapsed_ms=int((time.perf_counter() - started) * 1000),
+            )
             attempts.append(NoticeGenerationAttempt(
                 provider="ollama", model=local_model, status="failed",
                 raw_response=error.response.content.decode("utf-8", errors="replace"), error_code=code,
@@ -232,6 +249,13 @@ def _generate_with_fallback(prompt, validator, *, max_tokens, local_url=None, lo
             fallback_reason = f"local_{code}"
         except (httpx.HTTPError, ValueError, json.JSONDecodeError) as error:
             code = str(error) if isinstance(error, ValueError) else "provider_error"
+            ambiguous = isinstance(error, httpx.HTTPError)
+            finish_current_submission_sync(
+                local_submission, provider="ollama",
+                status="ambiguous" if ambiguous else "invalid_response",
+                error_code="ambiguous_provider_outcome" if ambiguous else "invalid_response",
+                elapsed_ms=int((time.perf_counter() - started) * 1000),
+            )
             attempts.append(NoticeGenerationAttempt(
                 provider="ollama", model=local_model, status="failed",
                 raw_response=(response.content.decode("utf-8", errors="replace") if response else ""),
@@ -239,6 +263,11 @@ def _generate_with_fallback(prompt, validator, *, max_tokens, local_url=None, lo
                 elapsed_ms=max(0, int((time.perf_counter() - started) * 1000)),
                 usage=_usage("ollama", response) if response else {},
             ))
+            if ambiguous:
+                raise NoticeGenerationError(
+                    prompt=prompt, fallback_reason="local_ambiguous_delivery", attempts=attempts,
+                    ambiguous=True,
+                ) from error
             fallback_reason = f"local_{code}"
 
         if not hosted_api_key:
@@ -259,6 +288,7 @@ def _generate_with_fallback(prompt, validator, *, max_tokens, local_url=None, lo
             body["reasoning_effort"] = hosted_reasoning_effort
         response = None
         started = time.perf_counter()
+        hosted_submission = start_current_submission_sync(provider="openrouter", model=hosted_model)
         try:
             response = client.post(
                 HOSTED_NOTICE_URL, json=body,
@@ -269,6 +299,14 @@ def _generate_with_fallback(prompt, validator, *, max_tokens, local_url=None, lo
             text = _read_hosted_response(response)
             raw_response = response.content.decode("utf-8", errors="replace")
             error_code = validator(text)
+            finish_current_submission_sync(
+                hosted_submission, provider="openrouter",
+                status="invalid_response" if error_code else "answered",
+                error_code=error_code or "",
+                elapsed_ms=int((time.perf_counter() - started) * 1000),
+                input_tokens=_usage("openrouter", response).get("input_tokens"),
+                output_tokens=_usage("openrouter", response).get("output_tokens"),
+            )
             attempts.append(NoticeGenerationAttempt(
                 provider="openrouter", model=hosted_model,
                 status="invalid" if error_code else "success",
@@ -283,6 +321,10 @@ def _generate_with_fallback(prompt, validator, *, max_tokens, local_url=None, lo
             fallback_reason = f"{fallback_reason};hosted_{error_code}"
         except httpx.HTTPStatusError as error:
             code = f"http_{error.response.status_code}"
+            finish_current_submission_sync(
+                hosted_submission, provider="openrouter", status="provider_error", error_code="provider_error",
+                elapsed_ms=int((time.perf_counter() - started) * 1000),
+            )
             attempts.append(NoticeGenerationAttempt(
                 provider="openrouter", model=hosted_model, status="failed",
                 raw_response=error.response.content.decode("utf-8", errors="replace"), error_code=code,
@@ -292,6 +334,13 @@ def _generate_with_fallback(prompt, validator, *, max_tokens, local_url=None, lo
             fallback_reason = f"{fallback_reason};hosted_{code}"
         except (httpx.HTTPError, ValueError, json.JSONDecodeError) as error:
             code = str(error) if isinstance(error, ValueError) else "provider_error"
+            ambiguous = isinstance(error, httpx.HTTPError)
+            finish_current_submission_sync(
+                hosted_submission, provider="openrouter",
+                status="ambiguous" if ambiguous else "invalid_response",
+                error_code="ambiguous_provider_outcome" if ambiguous else "invalid_response",
+                elapsed_ms=int((time.perf_counter() - started) * 1000),
+            )
             attempts.append(NoticeGenerationAttempt(
                 provider="openrouter", model=hosted_model, status="failed",
                 raw_response=(response.content.decode("utf-8", errors="replace") if response else ""),
@@ -299,6 +348,11 @@ def _generate_with_fallback(prompt, validator, *, max_tokens, local_url=None, lo
                 elapsed_ms=max(0, int((time.perf_counter() - started) * 1000)),
                 usage=_usage("openrouter", response) if response else {},
             ))
+            if ambiguous:
+                raise NoticeGenerationError(
+                    prompt=prompt, fallback_reason=f"{fallback_reason};hosted_ambiguous_delivery",
+                    attempts=attempts, ambiguous=True,
+                ) from error
             fallback_reason = f"{fallback_reason};hosted_{code}"
 
     raise NoticeGenerationError(prompt=prompt, fallback_reason=fallback_reason, attempts=attempts)

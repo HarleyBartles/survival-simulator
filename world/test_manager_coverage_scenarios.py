@@ -15,7 +15,8 @@ from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
 from world.rules import build_options
 from world.codex import DecisionOption, PersonState
 from world.engine import advance_to_next_boundary
-from world.services import _snapshot, freeze_decisions
+from world.services import _snapshot
+from world.test_runtime_fixtures import freeze_decisions_with_owner
 from world.views import scenario_configuration
 
 
@@ -401,8 +402,9 @@ class ManagementCoverageApiTests(TestCase):
         manager.save(update_fields=["location", "known_location_codes", "fatigue", "intention"])
         run.boundaries.filter(status="frozen").update(status="stale")
 
-        boundary = freeze_decisions(run, person_codes=[manager.code],
-                                    decision_phase_enabled=True)
+        boundary = freeze_decisions_with_owner(
+            run, person_codes=[manager.code], decision_phase_enabled=True,
+        )
         manager_decision = boundary.decisions.get(person=manager)
 
         self.assertIsNotNone(boundary)

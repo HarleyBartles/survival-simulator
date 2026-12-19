@@ -11,6 +11,8 @@ from world.engine import PHYSICAL_EXPOSURE_RECIPIENTS_KEY, advance_to_next_bound
 from world.models import Activity, Evidence, Person, StaffRoomAllocation, WorldEvent
 from world.services import (OPEN_ACTIVITY_STATUSES, _snapshot, advance_run, create_run,
                             resolve_decisions)
+from world.test_runtime_fixtures import (advance_run_with_owner,
+                                         resolve_decisions_with_owner)
 
 
 def _person(code, location, *, role="guest", party="party-a", personal_room=None,
@@ -285,7 +287,7 @@ class BedroomOccupancyEngineTests(TestCase):
 class BedroomOccupancySnapshotTests(DjangoTestCase):
     def test_capacity_failure_persists_only_as_entrant_owned_source_linked_evidence(self):
         run = create_run(person_count=20, seed=2026121302, provider="scripted")
-        resolve_decisions(run)
+        resolve_decisions_with_owner(run)
         # Isolate the capacity failure from follow-on choices for other owners.
         run.people.update(intention="")
         guests = list(run.people.filter(role="guest").order_by("code")[:3])
@@ -319,7 +321,7 @@ class BedroomOccupancySnapshotTests(DjangoTestCase):
             duration_seconds=30, remaining_seconds=1, open_token=entrant.code,
         )
 
-        advance_run(run)
+        advance_run_with_owner(run)
 
         activity.refresh_from_db()
         failure = WorldEvent.objects.get(run=run, kind=ActivityEventName.FAILED.value,

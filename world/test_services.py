@@ -44,7 +44,8 @@ from world.provider_catalog import ProviderAttemptOutcome
 from world.rules import DOMAIN_CATALOG
 from world.roster_validation import StaffRosterEntry
 from world.services import (_apply_boundary, _apply_meal_preparation_started,
-                             _assign_meal_preparations, _person_state, _snapshot, advance_run, create_run,
+                             _assign_meal_preparations, _person_state, _snapshot, advance_run,
+                             create_run as _create_run,
                              create_run_runtime,
                              create_room_visit_request, freeze_decisions, resolve_decisions,
                              _suppress_persisted_restaurant_passage_replays,
@@ -64,6 +65,20 @@ from world.scenario_contract import (INJECTED_RESTAURANT_ENTRANCE_SECURED_AT, LI
                                      ROOM_VISIT_RESPONSE_WINDOW_SECONDS, SECONDS_PER_DAY)
 from world.run_schedule import resolve_run_schedule
 from world.test_staff_fixtures import add_kitchen_work_fixture, create_staff_work_run
+
+
+def create_run(*args, **kwargs):
+    """Create a legacy fixture for service tests unless they opt into v1 explicitly.
+
+    Most tests in this module exercise established simulation mechanics through
+    direct service calls. Version-1 provider work requires the same fenced owner
+    context supplied by the runtime worker, so those cases live in the dedicated
+    provider-attempt history tests instead of silently bypassing that contract.
+    """
+    run = _create_run(*args, **kwargs)
+    Run.objects.filter(pk=run.pk).update(provider_attempt_contract_version=None)
+    run.provider_attempt_contract_version = None
+    return run
 
 
 def _add_room_cleaning_fixture(run, target=None):

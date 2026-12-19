@@ -108,8 +108,15 @@ from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, D
                           StaffRoomOffer,
                           Location, Person, RestaurantTable, RestaurantTableClaim,
                           RoomVisitRequest, RoomVisitResponse,
-                          Run, StaffTask, StaffTaskResponse, StaffWorkOffer,
+                          ProviderInvocation, ProviderSubmission, Run, StaffTask, StaffTaskResponse, StaffWorkOffer,
                           StaffWorkOfferCooldown, WorldEvent)
+from world.provider_attempt_history import (
+    ProviderAttemptHistoryError,
+    ProviderAttemptRecorder,
+    bind_provider_attempt_recorder,
+    create_advance_invocation_locked,
+    create_decision_invocation_locked,
+)
 from world.pressures import pressure_decimal
 from world.rules import (DOMAIN_CATALOG, _active_role_work_obligation, build_options,
                          build_packet, project_understanding)
@@ -355,6 +362,14 @@ def _require_current_ruleset(run):
         return
     raise DecisionError("incompatible_ruleset",
                         "This run uses an older ruleset and cannot be advanced or changed safely")
+
+
+def _require_provider_attempt_owner(run, owner_id, fencing_generation, *, operation):
+    if (run.provider_attempt_contract_version == 1
+            and (owner_id is None or fencing_generation is None)):
+        raise ProviderAttemptHistoryError(
+            f"Versioned Run {operation} requires a fenced owner context",
+        )
 
 
 def clock_label(simulation_time):
@@ -1530,6 +1545,8 @@ def create_run(*, person_count=12, guest_count=None, seed=None, provider=None,
     if observation_end_seconds is not None:
         _record_observation_window_started(run, LIVE_START, observation_end_seconds)
     freeze_decisions(run)
+    run.provider_attempt_contract_version = 1
+    run.save(update_fields=["provider_attempt_contract_version"])
     return run
 
 
@@ -1564,6 +1581,9 @@ def continue_run(run, *, observation_end_seconds=_UNSET, runtime_owner_id=None,
                  fencing_generation=None, command_id=None):
     """Resume a paused run, explicitly opening another observation interval when needed."""
     current_run = Run.objects.select_for_update().get(pk=run.pk)
+    _require_provider_attempt_owner(
+        current_run, runtime_owner_id, fencing_generation, operation="continuation",
+    )
     if runtime_owner_id is not None:
         from world.run_runtime_commands import assert_run_lease_locked
         assert_run_lease_locked(run.pk, runtime_owner_id, fencing_generation)
@@ -1758,6 +1778,9 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
                      decision_phase_enabled=True, domain_catalog=None,
                      runtime_owner_id=None, fencing_generation=None, command_id=None):
     run = Run.objects.select_for_update().get(pk=run.pk)
+    _require_provider_attempt_owner(
+        run, runtime_owner_id, fencing_generation, operation="decision freezing",
+    )
     if runtime_owner_id is not None:
         from world.run_runtime_commands import assert_run_lease_locked
         assert_run_lease_locked(run.pk, runtime_owner_id, fencing_generation)
@@ -3623,23 +3646,50 @@ def _claim_decision(decision_id, *, runtime_owner_id=None, fencing_generation=No
     token = str(uuid.uuid4())
     now = timezone.now()
     with transaction.atomic():
-        _, decision = _lock_run_and_decision(
+        run, decision = _lock_run_and_decision(
             decision_id, runtime_owner_id=runtime_owner_id,
             fencing_generation=fencing_generation,
         )
+        if run.provider_attempt_contract_version == 1 and (
+                runtime_owner_id is None or fencing_generation is None):
+            raise ProviderAttemptHistoryError("Versioned decision claims require a fenced Run owner")
         if decision.status in (DecisionRequest.Status.ANSWERED, DecisionRequest.Status.APPLIED):
             return None
+        if run.provider_attempt_contract_version == 1 and decision.provider_invocations.filter(
+                submissions__status__in=(ProviderSubmission.Status.STARTED,
+                                         ProviderSubmission.Status.AMBIGUOUS),
+        ).exists():
+            raise DecisionError(
+                "ambiguous_provider_outcome",
+                "A prior provider submission may have been delivered; decision recovery requires a separate protocol",
+            )
         stale_claim = (decision.status == DecisionRequest.Status.CLAIMED
                        and (decision.claimed_at is None
                             or decision.claimed_at < now - DECISION_CLAIM_LEASE))
         if decision.status == DecisionRequest.Status.CLAIMED and not stale_claim:
             return None
+        if stale_claim and run.provider_attempt_contract_version == 1:
+            stale_invocation = decision.provider_invocations.filter(
+                claim_token=decision.claim_token,
+            ).first()
+            if stale_invocation is not None and not stale_invocation.submissions.exists():
+                stale_invocation.status = ProviderInvocation.Status.FAILED
+                stale_invocation.resolution_code = "stale_claim_before_submission"
+                stale_invocation.error_category = "provider_error"
+                stale_invocation.completed_at = now
+                stale_invocation.save(update_fields=(
+                    "status", "resolution_code", "error_category", "completed_at",
+                ))
         decision.status = DecisionRequest.Status.CLAIMED
         decision.claim_token = token
         decision.claimed_at = now
         decision.attempt_count += 1
         decision.error_code = ""
         decision.save(update_fields=["status", "claim_token", "claimed_at", "attempt_count", "error_code"])
+        if run.provider_attempt_contract_version == 1:
+            create_decision_invocation_locked(
+                run, decision, owner_generation=fencing_generation, claim_token=token,
+            )
     return token
 
 
@@ -3793,10 +3843,17 @@ def _resolve_one(decision_id, provider, *, runtime_owner_id=None, fencing_genera
     )
     if token is None:
         return False
+    recorder = None
+    if decision.boundary.run.provider_attempt_contract_version == 1:
+        invocation = ProviderInvocation.objects.get(
+            decision_request=decision, claim_token=token,
+        )
+        recorder = ProviderAttemptRecorder(invocation, runtime_owner_id, fencing_generation)
     provider_started = time.perf_counter()
     try:
         packet = DecisionPacket.model_validate(decision.packet)
-        answer, evidence = _choose_provider(provider, packet)
+        with bind_provider_attempt_recorder(recorder, task=ProviderSubmission.Task.PERSON_DECISION):
+            answer, evidence = _choose_provider(provider, packet)
         evidence = _provider_success_evidence(
             provider, answer, evidence, int((time.perf_counter() - provider_started) * 1_000),
             decision.boundary.run,
@@ -3823,6 +3880,15 @@ def _resolve_one(decision_id, provider, *, runtime_owner_id=None, fencing_genera
             current.error_code = provider_error.code
             current.provider_evidence = failure_evidence
             current.save(update_fields=["status", "error_code", "provider_evidence"])
+            if recorder is not None:
+                recorder.finish_invocation_locked(
+                    status=(ProviderInvocation.Status.AMBIGUOUS
+                            if recorder.has_ambiguous_submission()
+                            else ProviderInvocation.Status.FAILED),
+                    error_code=provider_error.code,
+                    resolution_code=("ambiguous_submission" if recorder.has_ambiguous_submission()
+                                     else "provider_failure"),
+                )
         raise
     with transaction.atomic():
         _, decision = _lock_run_and_decision(
@@ -3835,6 +3901,13 @@ def _resolve_one(decision_id, provider, *, runtime_owner_id=None, fencing_genera
         decision.provider_evidence = evidence
         decision.status = DecisionRequest.Status.ANSWERED
         decision.save(update_fields=["answer", "provider_evidence", "status"])
+        if recorder is not None:
+            recorder.finish_invocation_locked(
+                status=ProviderInvocation.Status.COMPLETED,
+                resolution_code=("provider_answered" if recorder.has_submissions()
+                                 else "no_provider_call"),
+                answer_persisted=True,
+            )
     return True
 
 
@@ -4049,6 +4122,9 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
         if runtime_owner_id is not None:
             from world.run_runtime_commands import assert_run_lease_locked
             assert_run_lease_locked(run.pk, runtime_owner_id, fencing_generation)
+        _require_provider_attempt_owner(
+            run, runtime_owner_id, fencing_generation, operation="boundary application",
+        )
         _require_current_ruleset(run)
         staff_break_windows = run_schedule_for(run).staff_breaks
         if boundary.status == Boundary.Status.APPLIED:
@@ -4081,13 +4157,17 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
         if room_conflicts:
             boundary.status = Boundary.Status.STALE
             boundary.save(update_fields=["status"])
-            freeze_decisions(run, person_codes=room_conflicts, domain_catalog=catalog)
+            freeze_decisions(
+                run, person_codes=room_conflicts, domain_catalog=catalog,
+                runtime_owner_id=runtime_owner_id, fencing_generation=fencing_generation,
+            )
             return -1
         if boundary.base_revision != run.revision:
             boundary.status = Boundary.Status.STALE
             boundary.save(update_fields=["status"])
             freeze_decisions(run, person_codes=[item.person.code for item in decisions],
-                             domain_catalog=catalog)
+                             domain_catalog=catalog, runtime_owner_id=runtime_owner_id,
+                             fencing_generation=fencing_generation)
             return -2
         graph = _adjacency(run)
         next_activity_sequence = (run.activities.aggregate(value=Max("created_sequence"))["value"] or 0) + 1
@@ -6319,7 +6399,10 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
             )
             retry_person_codes.update(reception_retry_codes)
         if retry_person_codes:
-            freeze_decisions(run, person_codes=retry_person_codes, domain_catalog=catalog)
+            freeze_decisions(
+                run, person_codes=retry_person_codes, domain_catalog=catalog,
+                runtime_owner_id=runtime_owner_id, fencing_generation=fencing_generation,
+            )
         if command_id is not None:
             from world.run_runtime_commands import complete_run_command_locked
             complete_run_command_locked(
@@ -6333,6 +6416,9 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
 def resolve_decisions(run, domain_catalog=None, *, runtime_owner_id=None,
                       fencing_generation=None, command_id=None):
     run.refresh_from_db()
+    _require_provider_attempt_owner(
+        run, runtime_owner_id, fencing_generation, operation="decision resolution",
+    )
     _require_current_ruleset(run)
     boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
     if boundary is None or boundary.status == Boundary.Status.APPLIED:
@@ -6729,7 +6815,8 @@ def _persist_manager_notice_distributions(run, distributions, locations_by_code)
     return created_posts
 
 
-def _prepare_completed_notice_generation(run, result, *, before_provider_call=None):
+def _prepare_completed_notice_generation(run, result, *, before_provider_call=None,
+                                         provider_attempt_recorder=None):
     """Generate text outside the persistence transaction and attach it to this engine step."""
     for event in list(result.get("events", [])):
         if (event.get("kind") != StaffWorkEventName.COMPLETED.value
@@ -6771,8 +6858,12 @@ def _prepare_completed_notice_generation(run, result, *, before_provider_call=No
         try:
             if before_provider_call is not None:
                 before_provider_call()
-            generated = generate_notice(claims)
+            with bind_provider_attempt_recorder(
+                    provider_attempt_recorder, task=ProviderSubmission.Task.NOTICE_GENERATION):
+                generated = generate_notice(claims)
         except NoticeGenerationError as error:
+            if error.ambiguous:
+                raise
             event["kind"] = StaffWorkEventName.PAUSED.value
             event["outcome"] = "Notice wording failed; the manager retains the owned task."
             task_state = next(item for item in result["staff_tasks"] if item["id"] == task.code)
@@ -6801,7 +6892,8 @@ def _prepare_completed_notice_generation(run, result, *, before_provider_call=No
     result["_manager_notice_distributions"] = _prepare_manager_notice_distributions(run)
 
 
-def _prepare_completed_notice_interpretations(run, result, *, before_provider_call=None):
+def _prepare_completed_notice_interpretations(run, result, *, before_provider_call=None,
+                                              provider_attempt_recorder=None):
     """Read the board state persisted when this advance began, before same-time posts."""
     for event in result.get("events", []):
         if event.get("kind") != ActivityEventName.COMPLETED.value:
@@ -6851,11 +6943,15 @@ def _prepare_completed_notice_interpretations(run, result, *, before_provider_ca
         try:
             if before_provider_call is not None:
                 before_provider_call()
-            interpretation = interpret_notice(notice_text, reader_context)
+            with bind_provider_attempt_recorder(
+                    provider_attempt_recorder, task=ProviderSubmission.Task.NOTICE_INTERPRETATION):
+                interpretation = interpret_notice(notice_text, reader_context)
             value = {"reader_code": activity.person.code,
                      "notice_event_sequence": notice.sequence, "text": notice_text,
                      "interpretation": interpretation.as_payload(), "failure": None}
         except NoticeGenerationError as error:
+            if error.ambiguous:
+                raise
             value = {"reader_code": activity.person.code,
                      "notice_event_sequence": notice.sequence, "text": notice_text,
                      "interpretation": None, "failure": error.as_payload()}
@@ -6905,11 +7001,37 @@ def _claim_advance_provider_work(run, source_revision, *, owner_id=None, fencing
         current_run = _lock_advance_provider_owner(
             run.pk, source_revision, owner_id, fencing_generation,
         )
+        if current_run.provider_attempt_contract_version == 1 and (
+                owner_id is None or fencing_generation is None):
+            raise ProviderAttemptHistoryError("Versioned notice work requires a fenced Run owner")
         work, created = AdvanceProviderWork.objects.get_or_create(
             run=current_run, source_revision=source_revision,
             defaults={"status": AdvanceProviderWork.Status.CLAIMED},
         )
         if created:
+            if current_run.provider_attempt_contract_version == 1:
+                retry_event = WorldEvent.objects.filter(
+                    run=current_run, kind="provider_work_retry_authorized",
+                    payload__replacement_source_revision=source_revision,
+                ).order_by("sequence").last()
+                retry_of = None
+                if retry_event is not None:
+                    previous_revision = retry_event.payload.get("source_revision")
+                    previous_work = AdvanceProviderWork.objects.filter(
+                        run=current_run, source_revision=previous_revision,
+                    ).first()
+                    retry_of = (ProviderInvocation.objects.filter(
+                        advance_provider_work=previous_work,
+                    ).order_by("ordinal", "started_at").last() if previous_work is not None else None)
+                    if retry_of is None:
+                        raise DecisionError(
+                            "provider_retry_history_missing",
+                            "Authorized notice retry has no retained prior invocation to link",
+                        )
+                create_advance_invocation_locked(
+                    current_run, work, owner_generation=fencing_generation,
+                    retry_of=retry_of, retry_authorization_event=retry_event,
+                )
             return work, None
         work = AdvanceProviderWork.objects.select_for_update().get(pk=work.pk)
         if work.status == AdvanceProviderWork.Status.COMPLETED:
@@ -6941,6 +7063,26 @@ def _persist_advance_provider_work(work, source_revision, *, owner_id=None,
         current.error_code = error_code or ""
         current.completed_at = timezone.now()
         current.save(update_fields=["result", "status", "error_code", "completed_at"])
+        invocation = current.provider_invocations.filter(
+            owner_generation=fencing_generation,
+        ).first()
+        if invocation is not None:
+            recorder = ProviderAttemptRecorder(invocation, owner_id, fencing_generation)
+            if error_code:
+                ambiguous = recorder.has_ambiguous_submission()
+                recorder.finish_invocation_locked(
+                    status=(ProviderInvocation.Status.AMBIGUOUS if ambiguous
+                            else ProviderInvocation.Status.FAILED),
+                    resolution_code=("ambiguous_submission" if ambiguous else "provider_work_failed"),
+                    error_code=error_code,
+                )
+            else:
+                recorder.finish_invocation_locked(
+                    status=ProviderInvocation.Status.COMPLETED,
+                    resolution_code=("provider_submissions_recorded" if recorder.has_submissions()
+                                     else "no_provider_call"),
+                    result_persisted=True,
+                )
         return current
 
 
@@ -7310,11 +7452,16 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
                 command_id=None):
     catalog = domain_catalog or DOMAIN_CATALOG
     run.refresh_from_db()
-    if runtime is not None and runtime.owner_id is not None:
+    _require_provider_attempt_owner(
+        run, owner_id, fencing_generation, operation="advancement",
+    )
+    if owner_id is not None:
         from world.run_runtime_commands import assert_run_lease_locked
         with transaction.atomic():
             Run.objects.select_for_update().get(pk=run.pk)
             assert_run_lease_locked(run.pk, owner_id, fencing_generation)
+    elif runtime is not None and runtime.owner_id is not None:
+        raise ProviderAttemptHistoryError("Owned RunRuntime advancement requires its fencing context")
     _require_current_ruleset(run)
     if run.status == Run.Status.PAUSED:
         raise DecisionError("run_paused", "Resume the run before advancing it")
@@ -7333,7 +7480,7 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
     if ready_codes:
         phase_boundary = freeze_decisions(
             run, person_codes=ready_codes, domain_catalog=catalog,
-            runtime_owner_id=owner_id if runtime is not None else None,
+            runtime_owner_id=owner_id,
             fencing_generation=fencing_generation, command_id=command_id,
         )
         if phase_boundary is not None and phase_boundary.decisions.exists():
@@ -7381,8 +7528,8 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
     if _advance_has_notice_provider_work(run, result):
         provider_work, cached_result = _claim_advance_provider_work(
             run, source_revision,
-            owner_id=owner_id if runtime is not None else None,
-            fencing_generation=fencing_generation if runtime is not None else None,
+            owner_id=owner_id,
+            fencing_generation=fencing_generation,
         )
         if cached_result is not None:
             result = cached_result
@@ -7390,29 +7537,39 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
                 runtime.invalidate()
     if provider_work is not None:
         before_provider_call = None
-        if runtime is not None:
+        if owner_id is not None:
             before_provider_call = lambda: _revalidate_advance_provider_owner(
                 run.pk, source_revision, owner_id, fencing_generation,
+            )
+        provider_attempt_recorder = None
+        if run.provider_attempt_contract_version == 1:
+            invocation = ProviderInvocation.objects.get(
+                advance_provider_work=provider_work, owner_generation=fencing_generation,
+            )
+            provider_attempt_recorder = ProviderAttemptRecorder(
+                invocation, owner_id, fencing_generation,
             )
         try:
             _prepare_completed_notice_generation(
                 run, result, before_provider_call=before_provider_call,
+                provider_attempt_recorder=provider_attempt_recorder,
             )
             _prepare_completed_notice_interpretations(
                 run, result, before_provider_call=before_provider_call,
+                provider_attempt_recorder=provider_attempt_recorder,
             )
         except Exception:
             _persist_advance_provider_work(
                 provider_work, source_revision,
-                owner_id=owner_id if runtime is not None else None,
-                fencing_generation=fencing_generation if runtime is not None else None,
+                owner_id=owner_id,
+                fencing_generation=fencing_generation,
                 error_code="provider_work_failed",
             )
             raise
         _persist_advance_provider_work(
             provider_work, source_revision,
-            owner_id=owner_id if runtime is not None else None,
-            fencing_generation=fencing_generation if runtime is not None else None,
+            owner_id=owner_id,
+            fencing_generation=fencing_generation,
             result=result,
         )
     elif provider_work is None and _advance_has_notice_provider_work(run, result):
@@ -7445,7 +7602,7 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
             current_run = Run.objects.select_for_update().get(pk=run.pk)
             if current_run.revision != source_revision:
                 raise DecisionError("stale_state", "The run changed while SimPy was advancing")
-            if runtime is not None and runtime.owner_id is not None:
+            if owner_id is not None:
                 from world.run_runtime_commands import assert_run_lease_locked
                 assert_run_lease_locked(run.pk, owner_id, fencing_generation)
             locations_by_code = {location.code: location for location in current_run.locations.all()}
@@ -7500,7 +7657,7 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
         current_run = Run.objects.select_for_update().get(pk=run.pk)
         if current_run.revision != source_revision:
             raise DecisionError("stale_state", "The run changed while SimPy was advancing")
-        if runtime is not None and runtime.owner_id is not None:
+        if owner_id is not None:
             from world.run_runtime_commands import assert_run_lease_locked
             assert_run_lease_locked(run.pk, owner_id, fencing_generation)
         source_simulation_time = current_run.simulation_time
@@ -9087,7 +9244,9 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
                                             str(item["activity_id"]): item
                                             for item in result["events"]
                                             if item["kind"] == MealServiceEventName.SEAT_QUEUE_JOINED.value
-                                        }, domain_catalog=catalog)
+                                        }, domain_catalog=catalog,
+                                        runtime_owner_id=owner_id,
+                                        fencing_generation=fencing_generation)
         # Empty output at this boundary is not proof that the engine has no future work.
         # advance_run marks completion only from advance_to_next_boundary's explicit signal.
         _advance_person_history_watermark(current_run)

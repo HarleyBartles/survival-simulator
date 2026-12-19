@@ -33,6 +33,7 @@ from world.run_runtime_worker import (
 )
 from world.scenario_contract import BOOTSTRAP_RULESET_ID
 from world.services import create_run, resolve_decisions
+from world.test_runtime_fixtures import resolve_decisions_with_owner
 
 
 class RunCommandTakeoverDecisionTests(SimpleTestCase):
@@ -364,7 +365,7 @@ class RunCommandTests(TestCase):
 
     def test_boundary_and_command_receipt_roll_back_together_on_receipt_failure(self):
         run = create_run(person_count=12, seed=9919, provider="scripted")
-        resolve_decisions(run)
+        resolve_decisions_with_owner(run)
         run.refresh_from_db()
         before = (run.revision, run.simulation_time, run.events.count())
         command, _ = submit_run_command(
@@ -392,7 +393,7 @@ class RunCommandTests(TestCase):
 
     def test_worker_ack_failure_after_boundary_commit_does_not_advance_again_on_takeover(self):
         run = create_run(person_count=12, seed=9920, provider="scripted")
-        resolve_decisions(run)
+        resolve_decisions_with_owner(run)
         run.refresh_from_db()
         run.people.update(intention="")
         guest = next((person for person in run.people.filter(role=Person.Role.GUEST).order_by("code")

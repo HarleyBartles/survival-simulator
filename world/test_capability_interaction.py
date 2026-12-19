@@ -12,6 +12,10 @@ from world.models import Activity, Boundary, DecisionRequest, Evidence, Person, 
 from world.rules import DOMAIN_CATALOG
 from world.services import (_adjacency, _apply_boundary, advance_run, create_run,
                             freeze_decisions, resolve_decisions, route_between)
+from world.test_runtime_fixtures import (advance_run_with_owner,
+                                         apply_boundary_with_owner,
+                                         freeze_decisions_with_owner,
+                                         resolve_decisions_with_owner)
 
 
 class RegisteredLocalCapabilityInteractionTests(TestCase):
@@ -76,7 +80,7 @@ class RegisteredLocalCapabilityInteractionTests(TestCase):
                     or option.activity_code != ActivityName.DRINK_WATER.value]
 
         with patch("world.services.build_options", side_effect=without_legacy_drink):
-            boundary = freeze_decisions(
+            boundary = freeze_decisions_with_owner(
                 run, person_codes=[guest.code], domain_catalog=catalog,
                 allow_open_activity_person_codes=([guest.code] if open_activity else ()),
             )
@@ -126,7 +130,7 @@ class RegisteredLocalCapabilityInteractionTests(TestCase):
             seed=202612161,
         )
 
-        result = resolve_decisions(run, domain_catalog=catalog)
+        result = resolve_decisions_with_owner(run, domain_catalog=catalog)
 
         self.assertTrue(result["applied"])
         request.refresh_from_db()
@@ -143,13 +147,13 @@ class RegisteredLocalCapabilityInteractionTests(TestCase):
         ).count(), 1)
 
         with self.assertRaisesRegex(DecisionError, "already applied"):
-            _apply_boundary(boundary.pk, domain_catalog=catalog)
+            apply_boundary_with_owner(boundary.pk, domain_catalog=catalog)
         self.assertEqual(Activity.objects.filter(person=guest, causal_decision=request).count(), 1)
         self.assertEqual(WorldEvent.objects.filter(
             run=run, causal_decision=request, kind=DecisionEventName.APPLIED.value,
         ).count(), 1)
 
-        advance_run(run, domain_catalog=catalog)
+        advance_run_with_owner(run, domain_catalog=catalog)
 
         activity.refresh_from_db()
         guest.refresh_from_db()
@@ -183,7 +187,9 @@ class RegisteredLocalCapabilityInteractionTests(TestCase):
         request.status = DecisionRequest.Status.ANSWERED
         request.save(update_fields=["answer", "status"])
 
-        self.assertEqual(_apply_boundary(boundary.pk, domain_catalog=catalog), -2)
+        self.assertEqual(
+            apply_boundary_with_owner(boundary.pk, domain_catalog=catalog), -2,
+        )
 
         boundary.refresh_from_db()
         guest.refresh_from_db()
@@ -202,7 +208,7 @@ class RegisteredLocalCapabilityInteractionTests(TestCase):
         self.assertIsNotNone(option.interrupts_activity)
         self.assertEqual(option.interrupts_activity.activity_id, str(previous.pk))
 
-        result = resolve_decisions(run, domain_catalog=catalog)
+        result = resolve_decisions_with_owner(run, domain_catalog=catalog)
 
         self.assertTrue(result["applied"])
         previous.refresh_from_db()

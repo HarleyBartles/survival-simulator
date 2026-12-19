@@ -294,19 +294,41 @@ class JevProvider:
         payload = None
         async with httpx.AsyncClient(transport=self.transport, follow_redirects=False) as client:
             for attempts in range(1, 4):
+                submission_started = time.perf_counter()
+                from world.provider_attempt_history import start_current_submission
+                submission_id = await start_current_submission(provider=self.name, model=self.model)
                 try:
                     response = await client.post(self.endpoint, json=body, headers=headers, timeout=self.timeout)
-                except (httpx.TimeoutException, httpx.NetworkError, httpx.RequestError) as error:
-                    if attempts < 3:
-                        await asyncio.sleep(0.05 * 2 ** (attempts - 1))
-                        continue
-                    raise DecisionError("provider_unavailable", "Jev transport failed", retryable=True) from error
+                except httpx.HTTPError as error:
+                    from world.provider_attempt_history import finish_current_submission
+                    await finish_current_submission(
+                        submission_id, provider=self.name,
+                        status="ambiguous",
+                        error_code="ambiguous_provider_outcome",
+                        elapsed_ms=int((time.perf_counter() - submission_started) * 1_000),
+                    )
+                    raise DecisionError("ambiguous_provider_outcome",
+                                        "Jev delivery is unknown; automatic retry is unsafe") from error
                 if response.status_code == 200:
                     try:
                         payload = response.json()
                     except (ValueError, json.JSONDecodeError) as error:
+                        from world.provider_attempt_history import finish_current_submission
+                        await finish_current_submission(
+                            submission_id, provider=self.name, status="invalid_response",
+                            error_code="invalid_response",
+                            elapsed_ms=int((time.perf_counter() - submission_started) * 1_000),
+                        )
                         raise DecisionError("invalid_answer", "Jev returned unreadable JSON") from error
                     break
+                from world.provider_attempt_history import finish_current_submission
+                await finish_current_submission(
+                    submission_id, provider=self.name, status="provider_error",
+                    error_code="provider_unavailable" if response.status_code in (
+                        429, 500, 502, 503, 504, 524, 529,
+                    ) else "provider_error",
+                    elapsed_ms=int((time.perf_counter() - submission_started) * 1_000),
+                )
                 if response.status_code in (429, 500, 502, 503, 504, 524, 529) and attempts < 3:
                     await asyncio.sleep(0.05 * 2 ** (attempts - 1))
                     continue
@@ -317,6 +339,8 @@ class JevProvider:
                                     retryable=retryable)
         if payload is None:
             raise DecisionError("provider_unavailable", "Jev returned no response")
+        submission_id = locals().get("submission_id")
+        submission_started = locals().get("submission_started", time.perf_counter())
         try:
             model = payload["model"]
             usage = payload["usage"]
@@ -334,7 +358,20 @@ class JevProvider:
             typed = ChoiceAnswer(request_id=packet.request_id, option_id=option_id, provider=self.name,
                                  model=model, probabilities=probabilities, usage=usage)
         except (KeyError, TypeError, ValueError, ValidationError) as error:
+            from world.provider_attempt_history import finish_current_submission
+            await finish_current_submission(
+                submission_id, provider=self.name, status="invalid_response",
+                error_code="invalid_response",
+                elapsed_ms=int((time.perf_counter() - submission_started) * 1_000),
+            )
             raise DecisionError("invalid_answer", "Jev returned an invalid choice distribution") from error
+        from world.provider_attempt_history import finish_current_submission
+        await finish_current_submission(
+            submission_id, provider=self.name, status="answered",
+            elapsed_ms=int((time.perf_counter() - submission_started) * 1_000),
+            input_tokens=usage.get("input_tokens") if isinstance(usage, dict) else None,
+            output_tokens=usage.get("output_tokens") if isinstance(usage, dict) else None,
+        )
         evidence = {"provider": self.name, "route": self.route, "model": model,
                     "attempts": attempts, "usage": usage, "response": payload,
                     "question": body["questions"]}
@@ -357,20 +394,49 @@ class SystemOneProvider:
         self.tokenizer_path = tokenizer_path
         self._profile_verified = False
 
-    async def _json(self, client, method, path, *, json_body=None):
+    async def _json(self, client, method, path, *, json_body=None, track_inference=False):
         import httpx
 
+        submission_started = time.perf_counter()
+        submission_id = None
+        if track_inference:
+            from world.provider_attempt_history import start_current_submission
+            submission_id = await start_current_submission(provider=self.name, model=self.model)
         try:
             response = await client.request(method, f"{self.base_url}{path}", json=json_body,
                                             timeout=self.timeout)
-        except (httpx.TimeoutException, httpx.NetworkError, httpx.RequestError) as error:
+        except httpx.HTTPError as error:
+            if track_inference:
+                from world.provider_attempt_history import finish_current_submission
+                await finish_current_submission(
+                    submission_id, provider=self.name, status="ambiguous",
+                    error_code="ambiguous_provider_outcome",
+                    elapsed_ms=int((time.perf_counter() - submission_started) * 1_000),
+                )
+                raise DecisionError("ambiguous_provider_outcome",
+                                    "Local decision delivery is unknown; automatic retry is unsafe") from error
             raise DecisionError("local_unavailable", "Local System One endpoint is unavailable",
                                 retryable=True) from error
         try:
             payload = response.json()
         except (ValueError, json.JSONDecodeError) as error:
+            if track_inference:
+                from world.provider_attempt_history import finish_current_submission
+                await finish_current_submission(
+                    submission_id, provider=self.name, status="invalid_response",
+                    error_code="invalid_response",
+                    elapsed_ms=int((time.perf_counter() - submission_started) * 1_000),
+                )
             raise DecisionError("local_invalid_response", "Ollama returned unreadable JSON") from error
         if response.status_code >= 400:
+            if track_inference:
+                from world.provider_attempt_history import finish_current_submission
+                await finish_current_submission(
+                    submission_id, provider=self.name, status="provider_error",
+                    error_code="provider_unavailable" if response.status_code in (429, 500, 502, 503, 504)
+                    else "provider_error",
+                    elapsed_ms=int((time.perf_counter() - submission_started) * 1_000),
+                )
             message = str(payload.get("error", "")) if isinstance(payload, dict) else ""
             lowered = message.casefold()
             if "exceeds the available context size" in lowered or "context length" in lowered:
@@ -381,7 +447,7 @@ class SystemOneProvider:
                 raise DecisionError("local_unavailable", f"Local System One request failed (HTTP {response.status_code})",
                                     retryable=True)
             raise DecisionError("local_provider_error", f"Local System One request failed (HTTP {response.status_code})")
-        return payload
+        return (payload, submission_id, submission_started) if track_inference else payload
 
     async def _verify_profile(self, client):
         from world.systemone_context import verify_context_profile
@@ -437,7 +503,9 @@ class SystemOneProvider:
             if not self._profile_verified:
                 await self._verify_profile(client)
                 self._profile_verified = True
-            payload = await self._json(client, "POST", "/v1/systemone", json_body=body)
+            payload, submission_id, submission_started = await self._json(
+                client, "POST", "/v1/systemone", json_body=body, track_inference=True,
+            )
         try:
             model = payload["model"]
             usage_data = payload["usage"]
@@ -465,7 +533,19 @@ class SystemOneProvider:
             typed = ChoiceAnswer(request_id=packet.request_id, option_id=option_id, provider=self.name,
                                  model=model, probabilities=probabilities, usage=usage)
         except (KeyError, TypeError, ValueError, ValidationError) as error:
+            from world.provider_attempt_history import finish_current_submission
+            await finish_current_submission(
+                submission_id, provider=self.name, status="invalid_response",
+                error_code="invalid_response",
+                elapsed_ms=int((time.perf_counter() - submission_started) * 1_000),
+            )
             raise DecisionError("invalid_answer", "Local System One returned an invalid choice distribution") from error
+        from world.provider_attempt_history import finish_current_submission
+        await finish_current_submission(
+            submission_id, provider=self.name, status="answered",
+            elapsed_ms=int((time.perf_counter() - submission_started) * 1_000),
+            input_tokens=input_tokens, output_tokens=output_tokens,
+        )
         evidence = {"provider": self.name, "model": model, "usage": usage,
                     "confidence": confidence, "prompt_tokens": prompt_tokens}
         return typed, evidence
@@ -609,6 +689,8 @@ class SystemOneWithJevFallback:
                         self._record_failure(attempts, DecisionProviderCode.SYSTEM_ONE,
                                              active_started, error)
                         active_started = None
+                        if error.code == "ambiguous_provider_outcome":
+                            raise self._failure(error, attempts) from error
                         if attempt_number < self.local_attempt_limit and (
                                 error.retryable or error.code in {"invalid_answer", "local_invalid_response"}):
                             continue

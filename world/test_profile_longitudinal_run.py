@@ -719,6 +719,7 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
                               for number in range(1, config["guest_count"] + 1))
                 run = SimpleNamespace(
                     scenario=CAPACITY_STUDY_SCENARIO, guest_count=config["guest_count"], seed=7,
+                    provider_attempt_contract_version=None,
                     provider="scripted", schedule=resolve_run_schedule({}).model_dump(mode="json"),
                     meal_slot_capacity=config["meal_slot_capacity"],
                     meal_preparation_seconds=config["meal_preparation_seconds"],
@@ -807,6 +808,7 @@ class ProfileLongitudinalRunCommandTests(SimpleTestCase):
             ]
             run = SimpleNamespace(
                 scenario=CAPACITY_STUDY_SCENARIO, guest_count=config["guest_count"], seed=7,
+                provider_attempt_contract_version=None,
                 provider="scripted", schedule=resolve_run_schedule({}).model_dump(mode="json"),
                 meal_slot_capacity=config["meal_slot_capacity"],
                 meal_preparation_seconds=config["meal_preparation_seconds"],
