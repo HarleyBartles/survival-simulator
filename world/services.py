@@ -116,6 +116,7 @@ from world.advance_provider_work import (
 )
 from world.decision_claims import (
     DECISION_CLAIM_LEASE,
+    _decision_claim_state,
     _claim_decision,
     _lock_run_and_decision,
 )
@@ -3142,15 +3143,6 @@ def _apply_meal_preparation_boundary(run, result, tasks, activities, persisted_e
         persisted_events[completion.sequence] = completion
         persisted_events[activity_event.sequence] = activity_event
     return completed_cook_codes
-
-
-def _decision_claim_state(decision, now=None):
-    now = now or timezone.now()
-    age = (max(0, int((now - decision.claimed_at).total_seconds()))
-           if decision.claimed_at is not None else None)
-    stale = (decision.status == DecisionRequest.Status.CLAIMED
-             and (decision.claimed_at is None or now - decision.claimed_at > DECISION_CLAIM_LEASE))
-    return age, stale
 
 
 def _release_room_visit_task(run, visit, causal_decision):

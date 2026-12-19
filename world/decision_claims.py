@@ -19,6 +19,15 @@ from world.run_runtime_commands import assert_run_lease_locked
 DECISION_CLAIM_LEASE = timedelta(seconds=DECISION_CLAIM_LEASE_SECONDS)
 
 
+def _decision_claim_state(decision, now=None):
+    now = now or timezone.now()
+    age = (max(0, int((now - decision.claimed_at).total_seconds()))
+           if decision.claimed_at is not None else None)
+    stale = (decision.status == DecisionRequest.Status.CLAIMED
+             and (decision.claimed_at is None or now - decision.claimed_at > DECISION_CLAIM_LEASE))
+    return age, stale
+
+
 def _lock_run_and_decision(decision_id, *, runtime_owner_id=None, fencing_generation=None):
     run_id = DecisionRequest.objects.filter(pk=decision_id).values_list(
         "boundary__run_id", flat=True,
