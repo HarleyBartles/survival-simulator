@@ -81,11 +81,11 @@ from world.engine import (PHYSICAL_EXPOSURE_CONTRACT_VERSION,
 from world.run_lifecycle import (
     _UNSET,
     _next_event_sequence,
-    RunOperationContext,
     continue_run_transaction,
     create_run_runtime_from_sql,
     record_observation_window_started as _record_observation_window_started,
 )
+from world.run_unit_of_work import RunOperationContext, run_unit_of_work
 from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, EvidenceKind,
                              EvidencePredicate, EvidenceSubjectKind, NoticeObservation,
                              NoticeObservationProjection,
@@ -2863,11 +2863,13 @@ DOMAIN_CATALOG.validate(require_handlers=True)
 def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                     fencing_generation=None, command_id=None):
     catalog = domain_catalog or DOMAIN_CATALOG
-    with transaction.atomic():
-        # Match command admission's lock order so both paths serialize on the Run first.
-        boundary_run_id = Boundary.objects.filter(pk=boundary_id).values_list("run_id", flat=True).get()
-        run = Run.objects.select_for_update().get(pk=boundary_run_id)
-        boundary = Boundary.objects.select_for_update().select_related("run").get(pk=boundary_id)
+    context = RunOperationContext(
+        run_id=None, operation="apply_boundary", owner_id=runtime_owner_id,
+        fencing_generation=fencing_generation, command_id=command_id,
+    )
+    with run_unit_of_work(context, boundary_id=boundary_id) as locked_operation:
+        run = locked_operation.run
+        boundary = locked_operation.boundary
         if runtime_owner_id is not None:
             from world.run_runtime_commands import assert_run_lease_locked
             assert_run_lease_locked(run.pk, runtime_owner_id, fencing_generation)
@@ -2911,7 +2913,7 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                 runtime_owner_id=runtime_owner_id, fencing_generation=fencing_generation,
             )
             return -1
-        if boundary.base_revision != run.revision:
+        if not locked_operation.revision_matches:
             boundary.status = Boundary.Status.STALE
             boundary.save(update_fields=["status"])
             freeze_decisions(run, person_codes=[item.person.code for item in decisions],
