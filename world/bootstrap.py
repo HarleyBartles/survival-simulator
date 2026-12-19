@@ -3,7 +3,6 @@
 from copy import deepcopy
 from enum import StrEnum
 from hashlib import sha256
-import math
 import random
 
 import simpy
@@ -16,6 +15,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          STAFF_JOB_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
                          staff_duty_context)
 from world.meal_capacity import normalize_meal_preparation_seconds, normalize_meal_slot_capacity
+from world.movement import route_between as _route
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.rules import build_options
 from world.scenario_contract import (BOOTSTRAP_MEAL_WINDOWS, BOOTSTRAP_START, LIVE_START, SECONDS_PER_DAY,
@@ -91,36 +91,6 @@ _THRESHOLDS = {name.value: definition.offers_at for name, definition in PRESSURE
 def _person_rng(seed, code):
     digest = sha256(f"{seed}:hotel-bootstrap:{code}".encode("utf-8")).digest()
     return random.Random(int.from_bytes(digest[:8], "big"))
-
-
-def _route(graph, origin, destination):
-    if origin == destination:
-        return []
-    frontier = [(0, origin)]
-    costs = {origin: 0}
-    previous = {}
-    while frontier:
-        frontier.sort()
-        cost, current = frontier.pop(0)
-        if cost != costs[current]:
-            continue
-        if current == destination:
-            break
-        for neighbor, seconds in graph.get(current, ()):
-            candidate = cost + seconds
-            if candidate < costs.get(neighbor, math.inf):
-                costs[neighbor] = candidate
-                previous[neighbor] = current, seconds
-                frontier.append((candidate, neighbor))
-    if destination not in previous:
-        return None
-    result = []
-    current = destination
-    while current != origin:
-        parent, seconds = previous[current]
-        result.append({"to": current, "seconds": seconds})
-        current = parent
-    return list(reversed(result))
 
 
 def _initial_history(profile, rng, stay_days, events):
