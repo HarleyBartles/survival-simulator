@@ -79,6 +79,7 @@ class ProviderAttemptHistoryPersistenceTests(TransactionTestCase):
             owner_id=self.owner_id, fencing_generation=self.generation,
             result={"notice": "A bounded result."},
         )
+        self.invocation.refresh_from_db()
         return ProviderSubmission.objects.get(pk=submission_id)
 
     def test_lost_local_notice_response_is_recorded_before_post_and_never_falls_back(self):
@@ -257,6 +258,37 @@ class ProviderAttemptHistoryPersistenceTests(TransactionTestCase):
         self._complete_notice_history()
 
         ProviderInvocation.objects.filter(pk=self.invocation.pk).update(completed_at=None)
+
+        self.assertEqual(reconcile_run_provider_attempts(self.run.pk)["coverage_status"], "incomplete")
+
+    def test_reconciliation_rejects_submission_started_before_its_invocation(self):
+        submission = self._complete_notice_history()
+        started_at = self.invocation.started_at - timedelta(seconds=2)
+        completed_at = self.invocation.started_at - timedelta(seconds=1)
+
+        ProviderSubmission.objects.filter(pk=submission.pk).update(
+            started_at=started_at, completed_at=completed_at,
+        )
+
+        self.assertEqual(reconcile_run_provider_attempts(self.run.pk)["coverage_status"], "incomplete")
+
+    def test_reconciliation_rejects_submission_started_after_terminal_invocation(self):
+        submission = self._complete_notice_history()
+        started_at = self.invocation.completed_at + timedelta(seconds=1)
+        completed_at = self.invocation.completed_at + timedelta(seconds=2)
+
+        ProviderSubmission.objects.filter(pk=submission.pk).update(
+            started_at=started_at, completed_at=completed_at,
+        )
+
+        self.assertEqual(reconcile_run_provider_attempts(self.run.pk)["coverage_status"], "incomplete")
+
+    def test_reconciliation_rejects_submission_completed_after_terminal_invocation(self):
+        submission = self._complete_notice_history()
+
+        ProviderSubmission.objects.filter(pk=submission.pk).update(
+            completed_at=self.invocation.completed_at + timedelta(seconds=1),
+        )
 
         self.assertEqual(reconcile_run_provider_attempts(self.run.pk)["coverage_status"], "incomplete")
 

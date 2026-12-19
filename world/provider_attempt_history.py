@@ -415,6 +415,12 @@ def reconcile_run_provider_attempts(run_id):
             if (submission_is_started != (row.completed_at is None)
                     or (row.completed_at is not None and row.completed_at < row.started_at)):
                 invalid = True
+            if (row.started_at < invocation.started_at
+                    or (invocation.completed_at is not None
+                        and (row.started_at > invocation.completed_at
+                             or (row.completed_at is not None
+                                 and row.completed_at > invocation.completed_at)))):
+                invalid = True
             if (invocation.decision_request_id is not None
                     and row.task != ProviderSubmission.Task.PERSON_DECISION):
                 invalid = True
