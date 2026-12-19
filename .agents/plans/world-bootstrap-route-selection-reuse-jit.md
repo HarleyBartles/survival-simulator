@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-- Status: Proposed implementation JIT, refreshed to exact integration base `4a5cf402125ff08d2dba0e80784eaf73088ca560`. The bootstrap and movement sources are unchanged from the prior audit base `271f9297c4dc01d9ae2c109174c166f6478f45f6`; the intervening integration delta did not touch either source file.
+- Status: Proposed implementation JIT, refreshed to exact shared integration base `8554d44b0179b3536e5158593a4f2b69c95e4562`. `world/bootstrap.py` and `world/movement.py` are unchanged from audit base `271f9297c4dc01d9ae2c109174c166f6478f45f6`; intervening integration commits touched service code and planning docs, not these modules. The latest `4a5cf402..8554d44b` integration delta is planning-only and adds the separate same-time event-ordering JIT for the engine follow-on, which the current parent plan retains.
 - Work type: one behavior-preserving helper consolidation. This plan does not authorize a change to the bootstrap model or seeded simulation behavior.
 - Target: remove the duplicate shortest-route algorithm from `world/bootstrap.py` and bind its existing `_route` name to `world.movement.route_between`.
 - Out of scope: extracting or restructuring `simulate_bootstrap_day`, moving its nested processes, changing option eligibility or order, changing RNG use, events, profiles, Run construction, persistence, or transaction ownership. The parent decomposition plan now routes this follow-on as compatibility-preserving reuse, not phase extraction.
