@@ -55,9 +55,9 @@ Do not add a layout-only test. These existing cases exercise the moved helper di
 - `world.test_services.BoundaryRecoveryTests.test_deadline_failure_is_persisted_and_reclaimable_before_the_lease`
 - `world.test_services.BoundaryRecoveryTests.test_late_provider_answer_cannot_overwrite_a_new_claim_owner`
 - `world.test_services.BoundaryRecoveryTests.test_failed_local_and_hosted_attempts_are_persisted_under_the_claim`
-- `world.test_services.SharedIntentActionPhaseTests.test_injected_registered_provider_freezes_and_applies_with_empty_legacy_options`
+- `world.test_services.KnownWaterSourceCompositionTests.test_injected_registered_provider_freezes_and_applies_with_empty_legacy_options`
 
-Run these through the owner-isolated Django helper. The first six cases are in `world/test_provider_attempt_history.py::DecisionProviderAttemptPersistenceTests`; the next four are in `world/test_services.py::BoundaryRecoveryTests`; the final case is in `world/test_services.py::SharedIntentActionPhaseTests`. The coordinator case proves the service-level `resolve_decisions` path still freezes, resolves and applies a provider choice after the compatibility import is introduced. Do not edit Session 2's kitchen-preparation behavior tests or Session 4's room-visit/person-knowledge projection hunks.
+Run these through the owner-isolated Django helper. The first six cases are in `world/test_provider_attempt_history.py::DecisionProviderAttemptPersistenceTests`; the next four are in `world/test_services.py::BoundaryRecoveryTests`; the final case is in `world/test_services.py::KnownWaterSourceCompositionTests`. The coordinator case proves the service-level `resolve_decisions` path still freezes, resolves and applies a provider choice after the compatibility import is introduced. Do not edit Session 2's kitchen-preparation behavior tests or Session 4's room-visit/person-knowledge projection hunks.
 
 ## Implementation, review and handoff
 
