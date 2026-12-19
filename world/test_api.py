@@ -1160,6 +1160,7 @@ class HotelRunApiTests(TestCase):
 
     def test_reception_projection_shows_capacity_and_delivered_answer_only_to_requester(self):
         run = create_run(person_count=12, seed=202612121, provider="scripted")
+        simulation_start = run.simulation_time
         guest = run.people.get(code="guest-001")
         reception = run.locations.get(code="reception")
         trigger = WorldEvent.objects.create(
@@ -1193,10 +1194,10 @@ class HotelRunApiTests(TestCase):
                                   "effective_at": run.simulation_time - 60, "source": "road_report"}},
         )
         request = ReceptionServiceRequest.objects.create(
-            run=run, inquiry=need, code="reception-api-0001", sequence=1,
-            queued_at=run.simulation_time, deadline_at=run.simulation_time + 300,
+            run=run, inquiry=need, code="reception-api-delivered", sequence=3,
+            queued_at=simulation_start, deadline_at=simulation_start + 600,
             status=ReceptionServiceRequest.Status.DELIVERED,
-            service_started_at=run.simulation_time + 30,
+            service_started_at=simulation_start + 30,
             response_delivered_at=response_event.simulation_time,
             closed_at=response_event.simulation_time,
             source_evidence=source_evidence,
@@ -1218,14 +1219,140 @@ class HotelRunApiTests(TestCase):
             effective_at=source_evidence.effective_at,
         )
 
+        service_task = StaffTask.objects.create(
+            run=run, code="fixture:reception-in-service-history",
+            template_code=StaffWorkName.RECEPTION_SERVICE.value,
+            status=StaffTask.Status.AVAILABLE, target=reception,
+            available_at=simulation_start, expires_at=simulation_start + 3_600,
+        )
+        history_requests = []
+        for offset, (status, sequence, code, started_at, closed_at, response_value) in enumerate((
+                (ReceptionServiceRequest.Status.QUEUED, 1, "reception-api-queued", None, None,
+                 {"hidden": "queued response"}),
+                (ReceptionServiceRequest.Status.IN_SERVICE, 2, "reception-api-in-service",
+                 simulation_start + 240, None, {"hidden": "in-service response"}),
+                (ReceptionServiceRequest.Status.ABANDONED, 4, "reception-api-abandoned",
+                 simulation_start + 60, simulation_start + 270, {"hidden": "abandoned response"}),
+                (ReceptionServiceRequest.Status.TIMED_OUT, 5, "reception-api-timed-out",
+                 None, response_event.simulation_time, {"hidden": "timed-out response"}),
+        ), start=1):
+            trigger_event = WorldEvent.objects.create(
+                run=run, sequence=response_event.sequence + offset,
+                simulation_time=simulation_start, kind="reception_inquiry_prompt_injected",
+                actors=[guest.code], location=reception,
+            )
+            inquiry = ReceptionInquiryNeed.objects.create(
+                run=run, requester=guest, code=f"road-question-{code}",
+                question_code="road_status", trigger_event=trigger_event,
+                created_at=simulation_start,
+            )
+            history_requests.append(ReceptionServiceRequest.objects.create(
+                run=run, inquiry=inquiry, code=code, sequence=sequence,
+                queued_at=simulation_start, deadline_at=simulation_start + 600,
+                status=status,
+                observed_busy=(status != ReceptionServiceRequest.Status.DELIVERED),
+                observed_queue_ahead=offset,
+                service_task=(service_task
+                              if status == ReceptionServiceRequest.Status.IN_SERVICE else None),
+                service_started_at=started_at,
+                closed_at=closed_at,
+                causal_event=trigger_event,
+                response=response_value,
+            ))
+
         run_detail = self.client.get(reverse("run-detail", args=[run.pk])).json()
         guest_detail = self.client.get(reverse("person-detail", args=[run.pk, guest.code])).json()
         other_detail = self.client.get(reverse("person-detail", args=[run.pk, other_person.code])).json()
 
         self.assertEqual(run_detail["reception_service"]["capacity"], 1)
         self.assertEqual(run_detail["reception_service"]["requests"]["delivered"], 1)
-        self.assertEqual(guest_detail["reception_service_history"][0]["response"]["status"], "closed")
-        self.assertEqual(guest_detail["reception_service_history"][0]["source_event_sequence"], report_event.sequence)
+        self.assertEqual(guest_detail["reception_service_history"], [
+            {
+                "id": history_requests[0].code,
+                "question_code": "road_status",
+                "status": ReceptionServiceRequest.Status.QUEUED,
+                "queued_at": simulation_start,
+                "deadline_at": simulation_start + 600,
+                "remaining_seconds": 300,
+                "observed_busy": True,
+                "observed_queue_ahead": 1,
+                "service_started_at": None,
+                "response_delivered_at": None,
+                "closed_at": None,
+                "response": None,
+                "source_event_sequence": None,
+                "causal_event_sequence": history_requests[0].causal_event.sequence,
+                "response_event_sequence": None,
+            },
+            {
+                "id": history_requests[1].code,
+                "question_code": "road_status",
+                "status": ReceptionServiceRequest.Status.IN_SERVICE,
+                "queued_at": simulation_start,
+                "deadline_at": simulation_start + 600,
+                "remaining_seconds": None,
+                "observed_busy": True,
+                "observed_queue_ahead": 2,
+                "service_started_at": simulation_start + 240,
+                "response_delivered_at": None,
+                "closed_at": None,
+                "response": None,
+                "source_event_sequence": None,
+                "causal_event_sequence": history_requests[1].causal_event.sequence,
+                "response_event_sequence": None,
+            },
+            {
+                "id": request.code,
+                "question_code": "road_status",
+                "status": ReceptionServiceRequest.Status.DELIVERED,
+                "queued_at": simulation_start,
+                "deadline_at": simulation_start + 600,
+                "remaining_seconds": None,
+                "observed_busy": False,
+                "observed_queue_ahead": 0,
+                "service_started_at": simulation_start + 30,
+                "response_delivered_at": response_event.simulation_time,
+                "closed_at": response_event.simulation_time,
+                "response": request.response,
+                "source_event_sequence": report_event.sequence,
+                "causal_event_sequence": trigger.sequence,
+                "response_event_sequence": response_event.sequence,
+            },
+            {
+                "id": history_requests[2].code,
+                "question_code": "road_status",
+                "status": ReceptionServiceRequest.Status.ABANDONED,
+                "queued_at": simulation_start,
+                "deadline_at": simulation_start + 600,
+                "remaining_seconds": None,
+                "observed_busy": True,
+                "observed_queue_ahead": 3,
+                "service_started_at": simulation_start + 60,
+                "response_delivered_at": None,
+                "closed_at": simulation_start + 270,
+                "response": None,
+                "source_event_sequence": None,
+                "causal_event_sequence": history_requests[2].causal_event.sequence,
+                "response_event_sequence": None,
+            },
+            {
+                "id": history_requests[3].code,
+                "question_code": "road_status",
+                "status": ReceptionServiceRequest.Status.TIMED_OUT,
+                "queued_at": simulation_start,
+                "deadline_at": simulation_start + 600,
+                "remaining_seconds": None,
+                "observed_busy": True,
+                "observed_queue_ahead": 4,
+                "service_started_at": None,
+                "response_delivered_at": None,
+                "closed_at": response_event.simulation_time,
+                "response": None,
+                "source_event_sequence": None,
+                "causal_event_sequence": history_requests[3].causal_event.sequence,
+                "response_event_sequence": None,
+            },
+        ])
         self.assertEqual(other_detail["reception_service_history"], [])
         self.assertTrue(any(item["predicate"] == "reception_service_response"
                             for item in guest_detail["known_evidence"]))
