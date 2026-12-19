@@ -3,10 +3,10 @@
 ## Status and authority
 
 - Status: proposed implementation JIT; this plan authorizes no source or test edits by itself.
-- Audit base: manager integration branch `4a5cf402125ff08d2dba0e80784eaf73088ca560`.
+- Audit base: manager integration branch `7cfe660f6034249de89502cbb1d91f7a2477e9aa`.
 - Audit date: 2026-12-19.
 - Current owner assignment is plan-only. A later implementation needs a fresh goal, exact-current-integration-base refresh, and a new review before source edits.
-- The shared source decomposition parent is intentionally unchanged by this audit.
+- `world/engine.py` is byte-for-byte unchanged from the prior audited base `4a5cf402`; the intervening commits add the JIT route and integrate decision orchestration in `world/services.py`. This refresh updates the exact base without changing the selected engine boundary. The manager exact-plan review passed on `7cfe660f`; implementation remains a separate future slice with its own active goal and source-start review.
 
 ## Purpose and selected boundary
 

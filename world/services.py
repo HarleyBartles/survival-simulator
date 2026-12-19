@@ -8447,45 +8447,6 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
     return command_result
 
 
-def _room_visit_latest_outcome(visit):
-    outcome_kinds = (
-        RoomVisitEventName.DEADLINE_REACHED.value,
-        RoomVisitEventName.CLEANING_STARTED.value,
-        RoomVisitEventName.REFUSED.value,
-        RoomVisitEventName.SKIPPED.value,
-        RoomVisitEventName.KEY_USED.value,
-        RoomVisitEventName.ACCESS_BLOCKED.value,
-        StaffWorkEventName.COMPLETED.value,
-        StaffWorkEventName.FAILED.value,
-    )
-    for event in WorldEvent.objects.filter(
-            run=visit.run, sequence__gt=visit.causal_event.sequence,
-            kind__in=outcome_kinds).order_by("-sequence"):
-        payload = event.payload
-        if (payload.get("request_id") == visit.code
-                or payload.get("room_visit_id") == visit.code
-                or str(payload.get("activity_id", "")) == str(visit.activity_id)):
-            return {"event_kind": event.kind, "time": event.simulation_time,
-                    "outcome": payload.get("outcome") or event.kind}
-    return None
-
-
-def _room_visit_requester_payload(visit):
-    return {"role": "requester", "id": visit.code, "status": visit.status,
-            "purpose": visit.purpose, "room_id": visit.target.code, "room": visit.target.name,
-            "requested_at": visit.requested_at, "deadline_at": visit.deadline_at,
-            "latest_outcome": _room_visit_latest_outcome(visit)}
-
-
-def _room_visit_occupant_payload(response):
-    visit = response.request
-    return {"role": "occupant", "id": visit.code, "status": visit.status,
-            "purpose": visit.purpose, "room_id": visit.target.code, "room": visit.target.name,
-            "requester_name": visit.requester.name, "requested_at": visit.requested_at,
-            "deadline_at": visit.deadline_at, "response": response.status,
-            "responded_at": response.responded_at}
-
-
 def _latest_applied_decisions(latest_boundary, person_ids):
     if not person_ids:
         return []
@@ -8948,4 +8909,11 @@ from world.kitchen.preparations import (  # noqa: E402
     assign_meal_preparations as _assign_meal_preparations,
     meal_task_start_event as _meal_task_start_event,
     persist_meal_preparation_results as _persist_meal_preparation_results,
+)
+
+# Keep the historical service lookup surface while room-visit reads are separate.
+from world.service_domains.room_visit_projections import (  # noqa: E402
+    _room_visit_latest_outcome,
+    _room_visit_occupant_payload,
+    _room_visit_requester_payload,
 )
