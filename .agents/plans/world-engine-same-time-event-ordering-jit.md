@@ -3,10 +3,9 @@
 ## Status and authority
 
 - Status: proposed implementation JIT; this plan authorizes no source or test edits by itself.
-- Audit base: manager integration branch `7cfe660f6034249de89502cbb1d91f7a2477e9aa`.
+- Audit base: manager integration branch `a3a8783d04da4bf4a9836db1e7861c18e9a791fb`.
 - Audit date: 2026-12-19.
-- Current owner assignment is plan-only. A later implementation needs a fresh goal, exact-current-integration-base refresh, and a new review before source edits.
-- `world/engine.py` is byte-for-byte unchanged from the prior audited base `4a5cf402`; the intervening commits add the JIT route and integrate decision orchestration in `world/services.py`. This refresh updates the exact base without changing the selected engine boundary. The manager exact-plan review passed on `7cfe660f`; implementation remains a separate future slice with its own active goal and source-start review.
+- The exact-plan reviews passed at `7cfe660f6034249de89502cbb1d91f7a2477e9aa` before this implementation began. The manager integration refresh to `a3a8783d` adds the room-visit projection module and service compatibility change; `world/engine.py`, `world/test_engine.py`, and `world/run_runtime.py` remain unchanged, as do the selected helper, call site, and caller-owned index remapping. This refresh pins current integration state for final validation and handoff; it does not retroactively gate the already-authorized implementation.
 
 ## Purpose and selected boundary
 
@@ -16,7 +15,7 @@ This is a narrow helper boundary, not a decomposition of `_engine_boundary_strea
 
 ## Current source and callers
 
-- `world/engine.py` is 1,999 lines at the audit base. `_engine_boundary_stream` spans approximately lines 223-1945 and is one retained SimPy boundary operation with a rebuilt process/resource graph, deadline selection, boundary phases, event emission and serializable yields. Do not split it by phase or line range.
+- `world/engine.py` was 1,999 lines at source audit base `7cfe660f6034249de89502cbb1d91f7a2477e9aa` and remains unchanged through current integration `a3a8783d04da4bf4a9836db1e7861c18e9a791fb`. `_engine_boundary_stream` spans approximately lines 223-1945 and is one retained SimPy boundary operation with a rebuilt process/resource graph, deadline selection, boundary phases, event emission and serializable yields. Do not split it by phase or line range.
 - `_stable_same_time_event_order` is approximately lines 55-93. Its sole production call is inside `finalize_arrival_exposures` at approximately line 308. The caller owns same-time event collection, per-destination arrival priority construction, event-list reordering, and remapping private exposure-recipient ordinals after reorder.
 - Production engine imports are `world/run_runtime.py` (`EngineRuntime`) and `world/services.py` (one-shot boundary wrapper and private exposure contract constants). `world.services.advance_run` selects retained `RunRuntime.advance_one_boundary` when an owned runtime is supplied and the one-shot `advance_to_next_boundary` path otherwise. The worker/service remain the SQL commit, Run lock/revision/fence, provider recovery and invalidation owners.
 - The broad test/consumer imports include `world/test_engine.py`, `test_api.py`, `test_bedroom_occupancy.py`, `test_manager_coverage_scenarios.py`, `test_notice_exposure_candidates.py`, `test_profile_longitudinal_run.py`, `test_reception_service.py`, `test_room_inventory.py`, `test_staff_room_time_sharing.py`, `test_staff_room_coallocation.py`, and `test_services.py`. Other consumers use `EngineRuntime`, event-contract constants or `advance_to_next_boundary`; they do not call the selected ordering helper.
@@ -26,7 +25,7 @@ This is a narrow helper boundary, not a decomposition of `_engine_boundary_strea
 
 The selected helper runs after SimPy has collected one phase's events. It must preserve actor-causal order and destination arrival order without changing SimPy's own queue execution order. After reordering, the caller must continue to associate each private exposure-recipient entry with its exact arrival event ordinal; public event payloads must not gain private recipient metadata.
 
-Existing falsifiable behavior coverage at the audit base:
+Existing falsifiable behavior coverage at source audit base `7cfe660f6034249de89502cbb1d91f7a2477e9aa`, unchanged through current integration head `a3a8783d04da4bf4a9836db1e7861c18e9a791fb`:
 
 - `world/test_engine.py::ReconstructedSimPyTests.test_same_time_ordering_preserves_actor_and_destination_contracts_without_false_cycle` directly calls the compatibility name. Its fixture requires one actor's before/arrival order, another actor's arrival/after order, and the caller's destination arrival priority to all hold together.
 - `world/test_engine.py::ReconstructedSimPyTests.test_equal_time_arrivals_capture_prior_callback_only` exercises real SimPy arrival callbacks and verifies that later equal-time arrivals see earlier callback arrivals, while exposure metadata remains attached to the correctly reordered event.
