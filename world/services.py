@@ -86,6 +86,7 @@ from world.run_lifecycle import (
     record_observation_window_started as _record_observation_window_started,
 )
 from world.run_unit_of_work import RunOperationContext, run_unit_of_work
+from world.runtime.advance import prepare_advance_boundary
 from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, EvidenceKind,
                              EvidencePredicate, EvidenceSubjectKind, NoticeObservation,
                              NoticeObservationProjection,
@@ -5972,110 +5973,34 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
                 "no_future_work": False,
                 "decision_phase": "action",
             }
-    source_revision = run.revision
-    if runtime is not None:
-        runtime.assert_current(
-            run_id=run.pk, revision=source_revision, owner_id=owner_id,
-            fencing_generation=fencing_generation,
-        )
-    notice_watermark, notices_by_board = _guest_board_notices_before_advance(run)
-    typed_notice_posts_before = _current_typed_notice_posts(run, notice_watermark)
-    engine_snapshot = runtime.state if runtime is not None else _snapshot(run)
-    source_activity_arrivals = {
-        item["id"]: item.get("resource_requested_at") for item in engine_snapshot["activities"]
-    }
-    source_activity_snapshots = {item["id"]: item for item in engine_snapshot["activities"]}
-    source_person_locations = {item["id"]: item["location_id"] for item in engine_snapshot["people"]}
-    def complete_registered_intention(intention_code, person_state, activity_state):
-        return catalog.complete_intention(intention_code, {
-            "person": person_state,
-            "activity": activity_state,
-            "action_code": f"activity:{activity_state['activity_code']}",
-            "run_id": str(run.pk),
-            "simulation_time": engine_snapshot["simulation_time"],
-            "base_revision": source_revision,
-        })
-
-    result = (runtime.advance_one_boundary(
-        run_id=run.pk, revision=source_revision, owner_id=owner_id,
+    outcome = prepare_advance_boundary(
+        run, catalog,
+        runtime=runtime,
+        owner_id=owner_id,
         fencing_generation=fencing_generation,
-    ) if runtime is not None else advance_to_next_boundary(
-        engine_snapshot, intention_completion_handler=complete_registered_intention,
-    ))
-    _suppress_persisted_restaurant_passage_replays(run, result)
-    provider_work = None
-    if _advance_has_notice_provider_work(run, result):
-        provider_work, cached_result = _claim_advance_provider_work(
-            run, source_revision,
-            owner_id=owner_id,
-            fencing_generation=fencing_generation,
-        )
-        if cached_result is not None:
-            result = cached_result
-            if runtime is not None:
-                runtime.invalidate()
-    if provider_work is not None:
-        before_provider_call = None
-        if owner_id is not None:
-            before_provider_call = lambda: _revalidate_advance_provider_owner(
-                run.pk, source_revision, owner_id, fencing_generation,
-            )
-        provider_attempt_recorder = None
-        if run.provider_attempt_contract_version == 1:
-            invocation = ProviderInvocation.objects.get(
-                advance_provider_work=provider_work, owner_generation=fencing_generation,
-            )
-            provider_attempt_recorder = ProviderAttemptRecorder(
-                invocation, owner_id, fencing_generation,
-            )
-        try:
-            _prepare_completed_notice_generation(
-                run, result, before_provider_call=before_provider_call,
-                provider_attempt_recorder=provider_attempt_recorder,
-            )
-            _prepare_completed_notice_interpretations(
-                run, result, before_provider_call=before_provider_call,
-                provider_attempt_recorder=provider_attempt_recorder,
-            )
-        except Exception:
-            _persist_advance_provider_work(
-                provider_work, source_revision,
-                owner_id=owner_id,
-                fencing_generation=fencing_generation,
-                error_code="provider_work_failed",
-            )
-            raise
-        _persist_advance_provider_work(
-            provider_work, source_revision,
-            owner_id=owner_id,
-            fencing_generation=fencing_generation,
-            result=result,
-        )
-    elif provider_work is None and _advance_has_notice_provider_work(run, result):
-        # A completed claim supplied the provider outcomes for this exact revision.
-        pass
-    else:
-        _prepare_completed_notice_generation(run, result)
-        _prepare_completed_notice_interpretations(run, result)
-    replayed_notice_events = [
-        item for item in result.get("events", [])
-        if item.get("kind") == StaffWorkEventName.COMPLETED.value
-        and item.get("task_code") == StaffWorkName.GUEST_NOTICE_POSTING.value
-        and item.get("_skip_persist")
-    ]
-    if replayed_notice_events:
-        if any(item.get("kind") == StaffWorkEventName.COMPLETED.value
-               and item.get("task_code") == StaffWorkName.GUEST_NOTICE_POSTING.value
-               and not item.get("_skip_persist") for item in result.get("events", [])):
-            raise DecisionError("notice_post_conflict",
-                                "A replay boundary cannot mix applied and unapplied notice tasks")
-        if result["simulation_time"] > run.simulation_time:
-            raise DecisionError("notice_post_conflict",
-                                "The posted notice exists after the replayed engine boundary")
-        if runtime is not None:
-            runtime.invalidate()
-        return {"simulation_time": run.simulation_time, "event_count": 0,
-                "new_decisions": 0, "no_future_work": False, "replayed": True}
+        guest_board_notice_reader=_guest_board_notices_before_advance,
+        typed_notice_post_reader=_current_typed_notice_posts,
+        snapshot_builder=_snapshot,
+        advance_engine_boundary=advance_to_next_boundary,
+        suppress_persisted_passage_replays=_suppress_persisted_restaurant_passage_replays,
+        has_notice_provider_work=_advance_has_notice_provider_work,
+        claim_notice_provider_work=_claim_advance_provider_work,
+        revalidate_provider_owner=_revalidate_advance_provider_owner,
+        prepare_notice_generation=_prepare_completed_notice_generation,
+        prepare_notice_interpretations=_prepare_completed_notice_interpretations,
+        persist_notice_provider_work=_persist_advance_provider_work,
+    )
+    source_revision = outcome.source_revision
+    notice_watermark = outcome.notice_watermark
+    notices_by_board = outcome.notices_by_board
+    typed_notice_posts_before = outcome.typed_notice_posts_before
+    engine_snapshot = outcome.engine_snapshot
+    source_activity_arrivals = outcome.source_activity_arrivals
+    source_activity_snapshots = outcome.source_activity_snapshots
+    source_person_locations = outcome.source_person_locations
+    result = outcome.result
+    if outcome.disposition == "replayed":
+        return outcome.replay_response
     if result.get("no_future_work"):
         with transaction.atomic():
             current_run = Run.objects.select_for_update().get(pk=run.pk)
