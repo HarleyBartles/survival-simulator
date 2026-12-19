@@ -1561,6 +1561,16 @@ class HotelRunApiTests(TestCase):
         run = create_storm_hotel_run(person_count=12, seed=20261244, provider="scripted")
         day_receptionist = run.people.get(code="staff-reception")
         night_receptionist = run.people.get(code="staff-reception-2")
+        run.schedule = {
+            **run.schedule,
+            "staff_breaks": {
+                **run.schedule["staff_breaks"],
+                "overnight_cook_late": {"start_seconds": 22 * 3_600,
+                                         "end_seconds": 23 * 3_600},
+            },
+        }
+        run.save(update_fields=["schedule"])
+        late_overnight_cook = run.people.get(code="staff-cook-4")
         guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
         room = run.locations.get(party_code=guest.party_code)
         guest.location = room
@@ -1571,6 +1581,17 @@ class HotelRunApiTests(TestCase):
         guest_packet = guest_decision.packet
         self.assertIsNone(guest_packet["person"]["staff_profile"])
         self.assertNotIn("staff_schedule", guest_packet)
+
+        run.simulation_time = 22 * 3_600 + 30 * 60
+        run.save(update_fields=["simulation_time"])
+        custom_break_run_detail = self.client.get(reverse("run-detail", args=[run.pk])).json()
+        custom_break_person = next(
+            item for item in custom_break_run_detail["people"]
+            if item["id"] == late_overnight_cook.code
+        )
+        self.assertTrue(custom_break_person["staff_schedule"]["break_available"])
+        self.assertEqual(custom_break_person["staff_schedule"]["next_break_start"], 22 * 3_600)
+        self.assertEqual(custom_break_person["staff_schedule"]["next_break_end"], 23 * 3_600)
 
         expected = (
             (21_599, "off_shift", "day", False, 36_000),
