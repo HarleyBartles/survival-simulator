@@ -624,6 +624,91 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertFalse(MealPreparation.objects.filter(request=request).exists())
         self.assertEqual(task.owner_id, cook.id)
 
+    def test_meal_assignment_failure_rolls_back_advance_and_can_retry_once(self):
+        run = self.run
+        Activity.objects.filter(
+            run=run, person__role=Person.Role.GUEST, status__in=OPEN_ACTIVITY_STATUSES,
+        ).update(status=Activity.Status.CANCELLED, open_token=None, wait_reason="")
+        task = add_kitchen_work_fixture(run, code="atomic-meal-assignment")
+        request = run.meal_requests.get(status=MealRequestStatusName.PENDING.value)
+        cook = run.people.filter(
+            code__in=task.causal_event.actors,
+            role=Person.Role.STAFF,
+            job_code__in=[StaffJobName.COOK.value, StaffJobName.HEAD_CHEF.value],
+        ).order_by("code").first()
+        self.assertIsNotNone(cook)
+        Activity.objects.filter(
+            run=run, person=cook, status__in=OPEN_ACTIVITY_STATUSES,
+        ).update(status=Activity.Status.CANCELLED, open_token=None, wait_reason="")
+        cook.location = run.locations.get(code="kitchen")
+        cook.save(update_fields=["location"])
+
+        boundary = freeze_legacy_decisions(run, person_codes=[cook.code])
+        decision = boundary.decisions.get(person=cook)
+        packet = DecisionPacket.model_validate(decision.packet)
+        accept = next(option for option in packet.options
+                      if isinstance(option, StaffWorkOption)
+                      and option.task_id == task.code
+                      and option.action == StaffWorkActionName.ACCEPT)
+        decision.answer = {"option_id": accept.id}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+        original_save = MealPreparation.save
+
+        def save_then_fail(preparation, *args, **kwargs):
+            original_save(preparation, *args, **kwargs)
+            raise RuntimeError("injected preparation persistence failure")
+
+        failed_at = None
+        with patch.object(MealPreparation, "save", new=save_then_fail):
+            for _ in range(8):
+                run.refresh_from_db()
+                before = (run.simulation_time, run.revision)
+                try:
+                    advance_run(run)
+                except RuntimeError as error:
+                    self.assertEqual(str(error), "injected preparation persistence failure")
+                    failed_at = before
+                    break
+        self.assertIsNotNone(failed_at, "the real engine never reached meal preparation persistence")
+
+        request.refresh_from_db()
+        task.refresh_from_db()
+        run.refresh_from_db()
+        slot = run.meal_cook_slots.filter(cook=cook).order_by("slot_number").first()
+        slot.refresh_from_db()
+        self.assertEqual(request.status, MealRequestStatusName.PENDING.value)
+        self.assertFalse(MealPreparation.objects.filter(request=request).exists())
+        self.assertIsNone(slot.current_preparation_id)
+        self.assertFalse(run.events.filter(
+            kind=MealServiceEventName.ORDER_ASSIGNED.value, payload__request_id=request.pk,
+        ).exists())
+        self.assertEqual((run.simulation_time, run.revision), failed_at)
+        self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(task.owner_id, cook.id)
+
+        advance_run(run)
+        self.assertTrue(run.events.filter(
+            kind=MealServiceEventName.PREPARATION_STARTED.value,
+            payload__task_id=task.code,
+        ).exists())
+
+        request.refresh_from_db()
+        task.refresh_from_db()
+        run.refresh_from_db()
+        slot.refresh_from_db()
+        self.assertEqual(request.status, MealRequestStatusName.PREPARING.value)
+        self.assertEqual(MealPreparation.objects.filter(request=request).count(), 1)
+        self.assertIsNotNone(slot.current_preparation_id)
+        self.assertEqual(run.events.filter(
+            kind=MealServiceEventName.ORDER_ASSIGNED.value, payload__request_id=request.pk,
+        ).count(), 1)
+        self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(task.owner_id, cook.id)
+        self.assertGreater(run.revision, failed_at[1])
+
     def test_new_cook_start_assigns_pending_orders_through_advance_run(self):
         from world.services import _eligible_staff_codes, _ensure_meal_work
 
