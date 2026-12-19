@@ -135,8 +135,7 @@ class CapacityStudyRunApiTests(TestCase):
             return {
                 key: cls._without_run_local_event_references(item)
                 for key, item in value.items()
-                if key not in {"id", "pk", "activity_pk"}
-                and not key.endswith("_sequence")
+                if not key.endswith("_sequence")
                 and not key.endswith("_sequences")
             }
         if isinstance(value, list):
@@ -769,6 +768,29 @@ class CapacityStudyRunApiTests(TestCase):
 
 
 class CapacityStudyBootstrapReferenceRemappingTests(SimpleTestCase):
+    def test_guest_comparison_keeps_payload_ids_and_ignores_only_sequence_values(self):
+        baseline = {
+            "id": "meal-output-a",
+            "activity_pk": "semantic-activity-id",
+            "presence_cause_event_sequence": 41,
+        }
+        cook = {
+            "id": "meal-output-b",
+            "activity_pk": "semantic-activity-id",
+            "presence_cause_event_sequence": 92,
+        }
+
+        baseline_projection = CapacityStudyRunApiTests._without_run_local_event_references(
+            baseline,
+        )
+        cook_projection = CapacityStudyRunApiTests._without_run_local_event_references(cook)
+
+        self.assertEqual(baseline_projection, {
+            "id": "meal-output-a",
+            "activity_pk": "semantic-activity-id",
+        })
+        self.assertNotEqual(baseline_projection, cook_projection)
+
     def test_evidence_values_remap_weather_and_meal_event_references(self):
         guest_key_map = {
             "storm-start": "storm-start",
