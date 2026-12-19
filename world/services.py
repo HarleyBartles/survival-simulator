@@ -123,7 +123,8 @@ from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO,
                             INJECTED_LOCKED_RECEPTION_DOOR_SCENARIO,
                             STORM_HOTEL_SCENARIO,
                             create_storm_hotel_run)
-from world.scenario_contract import (BOOTSTRAP_RULESET_ID, LIVE_START,
+from world.scenario_contract import (BOOTSTRAP_RULESET_ID, CAPACITY_STUDY_BOOTSTRAP_RULESET_ID,
+                                     LIVE_START,
                                      DEFAULT_RECEPTION_SERVICE_CAPACITY,
                                      INJECTED_BREAKFAST_REPORT_AT, INJECTED_BREAKFAST_STOCKOUT_AT,
                                      INJECTED_RESTAURANT_ENTRANCE_REOPENED_AT,
@@ -347,9 +348,13 @@ DECISION_CLAIM_LEASE = timedelta(seconds=DECISION_CLAIM_LEASE_SECONDS)
 
 
 def _require_current_ruleset(run):
-    if run.bootstrap_ruleset != BOOTSTRAP_RULESET_ID:
-        raise DecisionError("incompatible_ruleset",
-                            "This run uses an older ruleset and cannot be advanced or changed safely")
+    if run.bootstrap_ruleset == BOOTSTRAP_RULESET_ID:
+        return
+    if (run.scenario == CAPACITY_STUDY_SCENARIO
+            and run.bootstrap_ruleset == CAPACITY_STUDY_BOOTSTRAP_RULESET_ID):
+        return
+    raise DecisionError("incompatible_ruleset",
+                        "This run uses an older ruleset and cannot be advanced or changed safely")
 
 
 def clock_label(simulation_time):
