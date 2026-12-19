@@ -1,6 +1,6 @@
 # `world.services` decision-claim state projection extraction JIT
 
-Status: implementation JIT for owner branch `codex/world-services-next-run-orchestration`, exact shared integration base `271f9297c4dc01d9ae2c109174c166f6478f45f6` (2026-12-19). This base contains the integrated advance provider-work claim lifecycle, Run/person-decision claim lifecycle, provider-resolution helper module, and housekeeping demand extraction. The scope is one pure claim-state projection moved into the existing `world/decision_claims.py`; it changes no claim, provider, Run, API or replay behavior. Obtain fresh exact-plan review before source edits.
+Status: implemented and integrated on the shared branch at `4a5cf402125ff08d2dba0e80784eaf73088ca560`. This JIT's implementation base was `271f9297c4dc01d9ae2c109174c166f6478f45f6`. Manager and independent exact-plan reviews passed; the unchanged projection moved into `world/decision_claims.py`, the service compatibility binding remains, and `world.test_api.HotelRunApiTests.test_run_detail_explains_fresh_and_expired_decision_claims` passed 1/1. The owner-isolated test helper was cleaned and verified absent. Keep this artifact through the manager's consolidated integration PR.
 
 ## Goal and bounded change
 
