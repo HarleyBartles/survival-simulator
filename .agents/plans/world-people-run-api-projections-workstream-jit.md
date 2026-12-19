@@ -2,9 +2,9 @@
 
 ## Status and exact base
 
-- Status: active workstream implementation plan; refreshed against the exact shared integration base below.
+- Status: first read-projection extraction delivered at shared PR #356 head `954ed8b189d95fe6f967368649f3746918b401a9`; retain this plan through PR merge under Completed Artifact Custody. The plan is no longer authorization for additional source edits; the current follow-on boundary is `.agents/plans/world-api-projections-responsibility-split-jit.md`.
 - Target: manager-owned `codex/repo-decomposition-integration`; owner changes remain in an isolated worktree and are handed off as reviewed commits for sequential integration.
-- Audit base: `be5a5b963e36afa60dc541d30eb28d722a9cc471`.
+- Original exact audit base: `be5a5b963e36afa60dc541d30eb28d722a9cc471`; implementation commit `7c9acf5cbd8ed9f601011e0c123dcff37f611bd9` is integrated as `954ed8b` on PR #356.
 - This is a behavior-preserving decomposition of the person-detail and Run API read/projection boundary. It adds no route, response field, model, migration, API contract, or simulation behavior.
 - This workstream plan supersedes the unstarted, narrower reception-history mapper JIT. Its five-status acceptance and requester/privacy requirements are carried forward below.
 

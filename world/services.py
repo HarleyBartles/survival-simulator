@@ -8100,11 +8100,13 @@ from world.service_domains.staff_profile_projections import (  # noqa: E402, F40
     _staff_schedule_projection,
 )
 
-# Keep historical service imports while read-only API projections own their queries and assembly.
-from world.api_projections import (  # noqa: E402, F401
+# Keep historical service imports while API projection modules own their queries and assembly.
+from world.api.projections.people import (  # noqa: E402, F401
     PERSON_HISTORY_PREVIEW_LIMIT,
+    serialize_person,
+)
+from world.api.projections.runs import (  # noqa: E402, F401
     _decision_input_signals,
     _latest_applied_decisions,
-    serialize_person,
     serialize_run,
 )
