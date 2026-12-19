@@ -10,7 +10,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | --- | --- | --- |
 | [0001](0001-use-a-django-react-and-mysql-stack.md) | Use Django, React and MySQL | Accepted; amended by 0053 |
 | [0002](0002-use-jev-for-person-decisions.md) | Use Jev for person decisions within world rules | Accepted |
-| [0003](0003-record-runs-for-replay-and-intervention.md) | Record runs for replay and intervention | Accepted |
+| [0003](0003-record-runs-for-replay-and-intervention.md) | Record runs for replay and intervention | Accepted; amended by 0057 |
 | [0004](0004-direct-choices-and-evolving-relationship-weights.md) | Use direct Jev choices and evolve relationship importance from outcomes | Accepted |
 | [0005](0005-seeded-family-identities-and-background.md) | Generate and record family identities and background | Accepted |
 | [0006](0006-age-aware-child-agency-and-guardian-travel.md) | Model age-aware child agency and guardian-led travel | Accepted |
@@ -33,7 +33,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0023](0023-persist-scoped-room-visit-requests.md) | Persist scoped room-visit requests and private responses | Accepted |
 | [0024](0024-shared-spatial-geometry-for-simulation-and-display.md) | Derive spatial simulation and display from shared geometry | Accepted |
 | [0025](0025-recurring-staff-shift-schedules.md) | Represent recurring staff shifts as typed schedules | Accepted |
-| [0026](0026-local-system-one-with-hosted-jev-fallback.md) | Use local System One first with hosted Jev fallback | Accepted |
+| [0026](0026-local-system-one-with-hosted-jev-fallback.md) | Use local System One first with hosted Jev fallback | Accepted; amended by 0057 |
 | [0027](0027-event-scoped-personal-evidence-identity.md) | Enforce event-scoped personal evidence identity | Accepted |
 | [0028](0028-purposeful-pressure-deferral-for-singleton-choices.md) | Offer purposeful pressure deferral for singleton choices | Accepted |
 | [0029](0029-durable-demand-backed-meal-service.md) | Persist meal demand and production work as run state | Accepted, amended by 0031, 0032, 0034 and 0052 |
@@ -45,7 +45,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0035](0035-personal-use-of-assigned-bedrooms.md) | Restrict personal use of bedrooms to assigned guests | Accepted, amends 0009 |
 | [0036](0036-seeded-live-guest-sleep.md) | Model live guest sleep as a seeded sustained activity | Accepted, amends 0022 |
 | [0037](0037-capacity-limited-reception-service.md) | Model reception as a capacity-limited staffed service | Proposed |
-| [0038](0038-idempotent-boundary-provider-work.md) | Claim provider work for an engine boundary | Accepted; amends 0003 |
+| [0038](0038-idempotent-boundary-provider-work.md) | Claim provider work for an engine boundary | Accepted; amends 0003; amended by 0057 |
 | [0039](0039-explicit-party-meal-invitations.md) | Coordinate party meals through explicit invitations | Accepted; amends 0029, 0031 and 0034 |
 | [0040](0040-category-level-housekeeping-work.md) | Offer housekeeping work by category | Accepted; amends 0010 |
 | [0041](0041-party-table-joining.md) | Temporarily join restaurant two-tops for an accepted party | Accepted; amends 0039 |
@@ -64,6 +64,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0054](0054-curated-versioned-scenario-definitions.md) | Define curated, versioned simulation scenarios in code | Accepted; amends 0003, 0018 and 0051; amended by 0055 |
 | [0055](0055-matched-staffing-arm-guest-bootstrap.md) | Keep guest bootstrap history matched across staffing arms | Accepted; amends 0054 |
 | [0056](0056-meal-window-duty-and-cooking-takeover.md) | Keep meal-window duty until valid orders clear and keep cooking timers independent | Accepted; amends 0025, 0029, 0030 and 0034 |
+| [0057](0057-durable-provider-submission-history-and-ambiguous-recovery.md) | Persist provider submissions and stop on ambiguous delivery | Accepted; amends 0003, 0026 and 0038 |
 
 ## Writing and changing decisions
 

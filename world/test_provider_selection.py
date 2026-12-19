@@ -7,6 +7,7 @@ from django.urls import reverse
 
 from world.models import Run
 from world.services import create_run, resolve_decisions
+from world.test_runtime_fixtures import resolve_decisions_with_owner
 
 
 class ProviderSelectionTests(TestCase):
@@ -46,7 +47,7 @@ class ProviderSelectionTests(TestCase):
         from world.decision import ScriptedProvider
 
         with patch("world.services.provider_for", return_value=ScriptedProvider()) as provider_for:
-            resolve_decisions(run)
+            resolve_decisions_with_owner(run)
 
         provider_for.assert_called_once_with("scripted")
 

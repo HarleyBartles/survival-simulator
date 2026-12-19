@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-06
 - Supersedes: None
+- Amended by: [ADR-0057](0057-durable-provider-submission-history-and-ambiguous-recovery.md)
 
 ## Context
 

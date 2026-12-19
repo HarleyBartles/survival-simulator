@@ -51,6 +51,7 @@ class Run(models.Model):
     observation_end_seconds = models.PositiveBigIntegerField(null=True, blank=True)
     observation_boundary_pending_at = models.PositiveBigIntegerField(null=True, blank=True)
     history_contract_version = models.PositiveSmallIntegerField(null=True, blank=True)
+    provider_attempt_contract_version = models.PositiveSmallIntegerField(null=True, blank=True)
     history_coverage_from = models.PositiveBigIntegerField(null=True, blank=True)
     history_coverage_through = models.PositiveBigIntegerField(null=True, blank=True)
     history_coverage_through_sequence = models.PositiveIntegerField(null=True, blank=True)
@@ -89,6 +90,11 @@ class Run(models.Model):
 
     class Meta:
         constraints = [
+            models.CheckConstraint(
+                condition=Q(provider_attempt_contract_version__isnull=True)
+                | Q(provider_attempt_contract_version=1),
+                name="run_provider_attempt_version_valid",
+            ),
             models.CheckConstraint(
                 condition=(Q(scenario="capacity_study", guest_count__in=(60, 80))
                            | (~Q(scenario="capacity_study") & Q(guest_count__isnull=True))),
@@ -1232,6 +1238,116 @@ class DecisionRequest(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=["boundary", "person"], name="one_decision_per_boundary_person")]
         indexes = [models.Index(fields=["boundary", "status", "id"])]
+
+
+class ProviderInvocation(models.Model):
+    """Durable write-ahead record for one logical provider-backed resolution."""
+
+    class Status(models.TextChoices):
+        STARTED = "started", "Started"
+        COMPLETED = "completed", "Completed"
+        FAILED = "failed", "Failed"
+        AMBIGUOUS = "ambiguous", "Ambiguous"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="provider_invocations")
+    decision_request = models.ForeignKey(
+        DecisionRequest, on_delete=models.RESTRICT, null=True, blank=True,
+        related_name="provider_invocations",
+    )
+    advance_provider_work = models.ForeignKey(
+        AdvanceProviderWork, on_delete=models.RESTRICT, null=True, blank=True,
+        related_name="provider_invocations",
+    )
+    source_revision = models.PositiveIntegerField()
+    ordinal = models.PositiveIntegerField()
+    owner_generation = models.PositiveBigIntegerField()
+    claim_token = models.CharField(max_length=36)
+    requested_provider = models.CharField(max_length=24)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.STARTED)
+    resolution_code = models.CharField(max_length=64, blank=True, default="")
+    error_category = models.CharField(max_length=64, blank=True, default="")
+    answer_persisted = models.BooleanField(default=False)
+    result_persisted = models.BooleanField(default=False)
+    retry_of = models.ForeignKey(
+        "self", on_delete=models.RESTRICT, null=True, blank=True,
+        related_name="authorized_retries",
+    )
+    retry_authorization_event = models.ForeignKey(
+        "WorldEvent", on_delete=models.RESTRICT, null=True, blank=True,
+        related_name="authorized_provider_invocations",
+    )
+    started_at = models.DateTimeField(auto_now_add=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(Q(decision_request__isnull=False, advance_provider_work__isnull=True)
+                           | Q(decision_request__isnull=True, advance_provider_work__isnull=False)),
+                name="provider_invocation_one_source",
+            ),
+            models.UniqueConstraint(
+                fields=("decision_request", "ordinal"),
+                name="provider_invocation_decision_ordinal",
+            ),
+            models.UniqueConstraint(
+                fields=("advance_provider_work", "ordinal"),
+                name="provider_invocation_work_ordinal",
+            ),
+        ]
+        indexes = [models.Index(fields=("run", "status", "started_at"),
+                                name="prov_inv_run_status_idx")]
+
+
+class ProviderSubmission(models.Model):
+    """One inference HTTP POST, committed before sending, with a guarded terminal outcome."""
+
+    class Status(models.TextChoices):
+        STARTED = "started", "Started"
+        ANSWERED = "answered", "Answered"
+        PROVIDER_ERROR = "provider_error", "Provider error"
+        INVALID_RESPONSE = "invalid_response", "Invalid response"
+        AMBIGUOUS = "ambiguous", "Ambiguous"
+        CANCELLED_BEFORE_SEND = "cancelled_before_send", "Cancelled before send"
+
+    class Task(models.TextChoices):
+        PERSON_DECISION = "person_decision", "Person decision"
+        NOTICE_GENERATION = "notice_generation", "Notice generation"
+        NOTICE_INTERPRETATION = "notice_interpretation", "Notice interpretation"
+
+    class Provider(models.TextChoices):
+        SYSTEM_ONE = "system_one", "System One"
+        JEV = "jev", "Jev"
+        OLLAMA = "ollama", "Ollama"
+        OPENROUTER = "openrouter", "OpenRouter"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    invocation = models.ForeignKey(
+        ProviderInvocation, on_delete=models.RESTRICT, related_name="submissions",
+    )
+    ordinal = models.PositiveIntegerField()
+    task = models.CharField(max_length=32, choices=Task.choices)
+    provider = models.CharField(max_length=24, choices=Provider.choices)
+    model_code = models.CharField(max_length=64, blank=True, default="")
+    status = models.CharField(max_length=24, choices=Status.choices, default=Status.STARTED)
+    error_category = models.CharField(max_length=64, blank=True, default="")
+    input_tokens = models.PositiveIntegerField(null=True, blank=True)
+    output_tokens = models.PositiveIntegerField(null=True, blank=True)
+    elapsed_ms = models.PositiveIntegerField(null=True, blank=True)
+    fallback_from = models.ForeignKey(
+        "self", on_delete=models.RESTRICT, null=True, blank=True,
+        related_name="fallback_submissions",
+    )
+    started_at = models.DateTimeField(auto_now_add=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=("invocation", "ordinal"), name="provider_submission_ordinal",
+        )]
+        indexes = [models.Index(fields=("invocation", "status"),
+                                name="provider_submission_status_idx")]
 
 
 class Evidence(models.Model):

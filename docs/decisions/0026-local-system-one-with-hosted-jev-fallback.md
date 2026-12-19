@@ -4,6 +4,7 @@
 - Date: 2026-12-10
 - Supersedes: None
 - Amends: [ADR-0002](0002-use-jev-for-person-decisions.md), [ADR-0003](0003-record-runs-for-replay-and-intervention.md)
+- Amended by: [ADR-0057](0057-durable-provider-submission-history-and-ambiguous-recovery.md)
 
 ## Context
 

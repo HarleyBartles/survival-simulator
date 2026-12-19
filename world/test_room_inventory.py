@@ -25,6 +25,9 @@ from world.codex import ActivityKindName, ActivityStageName
 from world.engine import advance_to_next_boundary
 from world.test_staff_fixtures import (LegacyJointChoiceServiceTests,
                                        freeze_legacy_decisions as freeze_decisions)
+from world.test_runtime_fixtures import (advance_run_with_owner,
+                                         freeze_decisions_with_owner,
+                                         resolve_decisions_with_owner)
 
 
 class RoomInventoryTests(SimpleTestCase):
@@ -372,15 +375,15 @@ class RoomInventoryScenarioTests(LegacyJointChoiceServiceTests, TestCase):
             self.assertEqual(api_response.status_code, 409)
             self.assertEqual(api_response.json()["error"], "incompatible_ruleset")
         with self.assertRaisesRegex(DecisionError, "older ruleset") as freeze_error:
-            freeze_decisions(run)
+            freeze_decisions_with_owner(run)
         self.assertEqual(freeze_error.exception.code, "incompatible_ruleset")
         with patch("world.services.provider_for") as provider_factory:
             with self.assertRaises(DecisionError) as resolve_error:
-                resolve_decisions(run)
+                resolve_decisions_with_owner(run)
         self.assertEqual(resolve_error.exception.code, "incompatible_ruleset")
         provider_factory.assert_not_called()
         with self.assertRaises(DecisionError) as advance_error:
-            advance_run(run)
+            advance_run_with_owner(run)
         self.assertEqual(advance_error.exception.code, "incompatible_ruleset")
         self.assertEqual(run.events.count(), before_events)
         run.refresh_from_db()
@@ -391,7 +394,7 @@ class RoomInventoryScenarioTests(LegacyJointChoiceServiceTests, TestCase):
                      if item["role"] == Person.Role.GUEST and item["party_code"] == legacy_room.party_code)
         self.assertEqual(owner["party_code"], legacy_room.party_code)
         fresh_run = create_run(person_count=12, seed=61515, provider="scripted")
-        self.assertTrue(resolve_decisions(fresh_run)["applied"])
+        self.assertTrue(resolve_decisions_with_owner(fresh_run)["applied"])
 
     def test_travel_rechecks_room_assignment_before_arrival_and_releases_activity(self):
         run = create_storm_hotel_run(person_count=12, seed=61513, provider="scripted")
@@ -464,7 +467,7 @@ class RoomInventoryScenarioTests(LegacyJointChoiceServiceTests, TestCase):
 
         with patch("world.services.provider_for") as provider_factory:
             with self.assertRaises(DecisionError) as raised:
-                resolve_decisions(run)
+                resolve_decisions_with_owner(run)
 
         self.assertEqual(raised.exception.code, "room_use_conflict")
         provider_factory.assert_not_called()

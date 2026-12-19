@@ -32,6 +32,7 @@ from world.codex import (DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAP
                          STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS)
 from world.models import Boundary, DecisionRequest, Run, WorldEvent
 from world.run_runtime_worker import RunRuntimeWorker
+from world.run_runtime_commands import acquire_run_lease, release_run_lease, renew_run_lease
 from world.restaurant_tables import restaurant_table_definitions
 from world.roster_validation import StaffRosterValidationRequest
 from world.run_schedule import resolve_run_schedule
@@ -727,6 +728,20 @@ class Command(BaseCommand):
                 "no profiling was attempted"
             )
         run = Run.objects.get(pk=run_id)
+        rebuild_owner_id = None
+        rebuild_fencing_generation = None
+        cleanup_rebuild_owner = None
+        if options["runtime_mode"] == "rebuild":
+            rebuild_owner_id = uuid4()
+            rebuild_fencing_generation = acquire_run_lease(
+                run_id, rebuild_owner_id, lease_seconds=max(120, int(wall_limit) + 120),
+            )
+
+            def cleanup_owner():
+                release_run_lease(run_id, rebuild_owner_id, rebuild_fencing_generation)
+
+            cleanup_rebuild_owner = cleanup_owner
+            atexit.register(cleanup_rebuild_owner)
         worker = None
         cleanup_worker = None
 
@@ -790,6 +805,11 @@ class Command(BaseCommand):
                 terminal_reason = "fresh_claim_requires_external_owner"
                 break
             action = "resolve" if outstanding or all_answered else "advance"
+            if rebuild_owner_id is not None:
+                renew_run_lease(
+                    run_id, rebuild_owner_id, rebuild_fencing_generation,
+                    lease_seconds=max(120, int(wall_limit) + 120),
+                )
             if action == "resolve" and provider == "jev":
                 new_choices = len(outstanding)
                 if choices + new_choices > choice_limit:
@@ -817,8 +837,13 @@ class Command(BaseCommand):
                 with sql_context:
                     with engine_context:
                         with provider_context:
-                            result = (services.resolve_decisions(run)
-                                      if action == "resolve" else services.advance_run(run))
+                            result = (services.resolve_decisions(
+                                run, runtime_owner_id=rebuild_owner_id,
+                                fencing_generation=rebuild_fencing_generation,
+                            ) if action == "resolve" else services.advance_run(
+                                run, owner_id=rebuild_owner_id,
+                                fencing_generation=rebuild_fencing_generation,
+                            ))
                 action_metrics = {
                     "method": "SERVICE", "path": f"/api/runs/{run_id}/{action}/",
                     "status_code": 200, "wall_seconds": time.perf_counter() - request_started,
@@ -1043,6 +1068,10 @@ class Command(BaseCommand):
                 pause_started = time.perf_counter()
                 with transaction.atomic():
                     current_run = Run.objects.select_for_update().get(pk=run_id)
+                    if rebuild_owner_id is not None:
+                        from world.run_runtime_commands import assert_run_lease_locked
+                        assert_run_lease_locked(run_id, rebuild_owner_id,
+                                                rebuild_fencing_generation)
                     current_run.status = Run.Status.PAUSED
                     current_run.save(update_fields=["status"])
                 request_calls.append({
@@ -1080,6 +1109,10 @@ class Command(BaseCommand):
             cleanup_worker()
             atexit.unregister(cleanup_worker)
 
+        if cleanup_rebuild_owner is not None:
+            cleanup_rebuild_owner()
+            atexit.unregister(cleanup_rebuild_owner)
+
         if isinstance(run, Run):
             run.refresh_from_db()
             if options["include_semantic_output"]:
@@ -1096,6 +1129,8 @@ class Command(BaseCommand):
         else:
             semantic_output_document = None
             semantic_output_sha256 = None
+        from world.provider_attempt_history import reconcile_run_provider_attempts
+        provider_attempt_history = reconcile_run_provider_attempts(run_id)
         memory_peaks = [item.get("memory", {}).get("peak_value") for item in rows
                         if item.get("memory", {}).get("peak_value") is not None]
         metadata = {
@@ -1119,6 +1154,7 @@ class Command(BaseCommand):
             "observation_end_seconds": requested_observation_end,
             "maximum_choice_requests": choice_limit if provider == "jev" else None,
             "choice_requests_issued": choices,
+            "provider_attempt_history": provider_attempt_history,
             "provider_transport_timeout_seconds": provider_timeout_seconds,
             "terminal_reason": terminal_reason, "elapsed_wall_seconds": time.monotonic() - started,
             "final_simulation_time": detail.get("simulation_time"),

@@ -1,8 +1,11 @@
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.db.models import Max
+from django.utils import timezone
 
-from world.models import AdvanceProviderWork, Run, RunRuntimeLease, WorldEvent
+from world.models import (
+    AdvanceProviderWork, ProviderInvocation, ProviderSubmission, Run, RunRuntimeLease, WorldEvent,
+)
 
 
 class Command(BaseCommand):
@@ -49,12 +52,27 @@ class Command(BaseCommand):
             if work.status == AdvanceProviderWork.Status.COMPLETED:
                 raise CommandError("Completed provider work cannot be reset.")
 
+            invocation = None
+            if run.provider_attempt_contract_version == 1:
+                invocation = ProviderInvocation.objects.select_for_update().filter(
+                    advance_provider_work=work,
+                ).order_by("ordinal").last()
+                if invocation is None:
+                    raise CommandError("Versioned provider work has no retained invocation history.")
+                now = timezone.now()
+                started = ProviderSubmission.objects.filter(
+                    invocation=invocation, status=ProviderSubmission.Status.STARTED,
+                )
+                started.update(status=ProviderSubmission.Status.AMBIGUOUS, completed_at=now,
+                               error_category="ambiguous_provider_outcome")
+
             sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
-            WorldEvent.objects.create(
+            retry_event = WorldEvent.objects.create(
                 run=run, sequence=sequence, simulation_time=run.simulation_time,
                 kind="provider_work_retry_authorized", actors=[],
                 payload={
                     "source_revision": work.source_revision,
+                    "replacement_source_revision": run.revision + 1,
                     "previous_status": work.status,
                     "operator": operator,
                     "reason": reason,
@@ -62,7 +80,25 @@ class Command(BaseCommand):
                     "confirm_no_worker": True,
                 },
             )
-            work.delete()
+            work.status = AdvanceProviderWork.Status.FAILED
+            work.error_code = "operator_retry_authorized"
+            work.completed_at = timezone.now()
+            work.save(update_fields=["status", "error_code", "completed_at"])
+            if invocation is not None and invocation.status == ProviderInvocation.Status.STARTED:
+                has_ambiguous = invocation.submissions.filter(
+                    status__in=(ProviderSubmission.Status.STARTED,
+                                ProviderSubmission.Status.AMBIGUOUS),
+                ).exists()
+                invocation.status = (ProviderInvocation.Status.AMBIGUOUS if has_ambiguous
+                                     else ProviderInvocation.Status.FAILED)
+                invocation.error_category = ("ambiguous_provider_outcome" if has_ambiguous
+                                             else "provider_error")
+                invocation.resolution_code = ("operator_retry_after_ambiguous" if has_ambiguous
+                                              else "operator_retry_without_submission")
+                invocation.completed_at = timezone.now()
+                invocation.save(update_fields=[
+                    "status", "error_category", "resolution_code", "completed_at",
+                ])
             run.revision += 1
             run.save(update_fields=["revision"])
 
