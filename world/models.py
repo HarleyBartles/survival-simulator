@@ -737,6 +737,9 @@ class StaffTask(models.Model):
         Location, on_delete=models.PROTECT, null=True, blank=True,
         related_name="meal_service_tasks",
     )
+    meal_service_window = models.CharField(max_length=24, null=True, blank=True)
+    meal_window_open_at = models.PositiveBigIntegerField(null=True, blank=True)
+    meal_window_close_at = models.PositiveBigIntegerField(null=True, blank=True)
     available_at = models.PositiveBigIntegerField()
     expires_at = models.PositiveBigIntegerField()
     owner = models.OneToOneField(Person, on_delete=models.PROTECT, null=True, blank=True,
@@ -862,6 +865,8 @@ class MealRequest(models.Model):
         choices=[(item.value, item.value.replace("_", " ").title()) for item in MealWindowName],
     )
     requested_at = models.PositiveBigIntegerField()
+    occurrence_open_at = models.PositiveBigIntegerField(null=True, blank=True)
+    occurrence_close_at = models.PositiveBigIntegerField(null=True, blank=True)
     sequence = models.PositiveIntegerField()
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
     causal_decision = models.ForeignKey("DecisionRequest", on_delete=models.SET_NULL,
@@ -927,7 +932,11 @@ class MealPreparation(models.Model):
     run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="meal_preparations")
     code = models.CharField(max_length=120)
     sequence = models.PositiveIntegerField()
-    request = models.OneToOneField(MealRequest, on_delete=models.PROTECT, related_name="preparation")
+    request = models.ForeignKey(MealRequest, on_delete=models.PROTECT, related_name="preparations")
+    active_request = models.ForeignKey(
+        MealRequest, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="active_preparations",
+    )
     task = models.ForeignKey(StaffTask, on_delete=models.PROTECT, related_name="meal_preparations")
     slot = models.ForeignKey(MealCookSlot, on_delete=models.PROTECT, related_name="preparations")
     status = models.CharField(max_length=16, choices=Status.choices)
@@ -951,6 +960,18 @@ class MealPreparation(models.Model):
                                            MealPreparationStatusName.CANCELLED.value],
                                completed_at__isnull=True)),
                 name="meal_preparation_completion_matches_status",
+            ),
+            models.UniqueConstraint(fields=["run", "active_request"],
+                                    name="unique_active_meal_request_attempt"),
+            models.CheckConstraint(
+                condition=(Q(status__in=[MealPreparationStatusName.PREPARING.value,
+                                         MealPreparationStatusName.PAUSED.value],
+                             active_request__isnull=False, active_request=F("request"))
+                           | Q(status__in=[MealPreparationStatusName.COMPLETE.value,
+                                          MealPreparationStatusName.FAILED.value,
+                                          MealPreparationStatusName.CANCELLED.value],
+                               active_request__isnull=True)),
+                name="meal_preparation_active_request_matches_status",
             ),
         ]
         indexes = [models.Index(fields=["run", "status", "due_at", "sequence"]),

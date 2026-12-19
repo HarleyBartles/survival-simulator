@@ -69,6 +69,7 @@ def add_kitchen_work_fixture(run, *, code="kitchen_preparation:001"):
         run=run, code=code, template_code=StaffWorkName.KITCHEN_PREPARATION.value,
         status=StaffTask.Status.AVAILABLE, target=run.locations.get(code=definition.location_code),
         meal_service_location=restaurant,
+        meal_service_window=MealWindowName.DINNER.value,
         available_at=run.simulation_time,
         expires_at=run.simulation_time + definition.demand_expiry_seconds,
         causal_event=request_event,

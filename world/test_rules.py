@@ -922,6 +922,89 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         self.assertTrue(any(isinstance(option, DecisionOption)
                             and option.activity_code == ActivityName.READ.value for option in options))
 
+    def test_rostered_cook_keeps_meal_window_duty_after_shift_until_queue_clears(self):
+        cook = PersonState(
+            id="cook-1", name="Morgan Cook", role="staff", age=31, gender="male",
+            location_id="kitchen", known_location_codes=["kitchen"],
+            needs={"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0.9, "danger": 0},
+            traits={"composure": 0.6, "risk_tolerance": 0.5, "social_preference": 0.4},
+            staff_profile={"job_code": "cook", "title": "Cook", "department": "kitchen",
+                           "reports_to": {"id": "head-chef", "name": "Taylor Chef",
+                                           "job_code": "head_chef"},
+                           "schedule_code": "day_cook_late", "shift_code": "day",
+                           "duty_state": "off_shift", "remaining_shift_seconds": 0},
+        )
+        kitchen = {"id": "kitchen", "name": "Kitchen", "activities": [],
+                   "access_roles": ["staff"], "setting": "staff_only"}
+        task = {"code": "kitchen-preparation:meal-window-1",
+                "template_code": StaffWorkName.KITCHEN_PREPARATION.value,
+                "status": "available", "target_location_id": "kitchen",
+                "target_location_name": "Kitchen", "owner_person_id": None,
+                "meal_service_window": "dinner", "meal_window_open_at": 61_200,
+                "meal_window_close_at": 72_000, "rostered_meal_window_duty": True,
+                "travel_seconds": 0, "service_seconds": 900, "expires_at": 80_000}
+
+        options = evaluate_options(
+            cook, [kitchen], reachable_location_codes={"kitchen"},
+            simulation_time=68_400, staff_tasks=[task],
+        )
+
+        accept = next(option for option in options if isinstance(option, StaffWorkOption)
+                      and option.task_id == task["code"]
+                      and option.action == StaffWorkActionName.ACCEPT)
+        self.assertEqual(accept.commitment, StaffWorkCommitmentName.SHIFT_DUTY)
+        self.assertTrue(accept.rostered_meal_window_duty)
+        self.assertFalse(accept.label.startswith("Volunteer:"))
+        self.assertIsNone(accept.remaining_shift_seconds)
+
+    def test_cook_starting_mid_meal_window_gets_shift_duty_but_no_extension(self):
+        cook = PersonState(
+            id="cook-overnight", name="Jordan Cook", role="staff", age=31, gender="male",
+            location_id="kitchen", known_location_codes=["kitchen"],
+            needs={"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0.9, "danger": 0},
+            traits={"composure": 0.6, "risk_tolerance": 0.5, "social_preference": 0.4},
+            staff_profile={"job_code": "cook", "title": "Cook", "department": "kitchen",
+                           "reports_to": {"id": "head-chef", "name": "Taylor Chef",
+                                           "job_code": "head_chef"},
+                           "schedule_code": "overnight_cook_early", "shift_code": "overnight",
+                           "duty_state": "on_shift", "remaining_shift_seconds": 39_600},
+        )
+        kitchen = {"id": "kitchen", "name": "Kitchen", "activities": [],
+                   "access_roles": ["staff"], "setting": "staff_only"}
+        task = {"code": "kitchen-preparation:dinner-1",
+                "template_code": StaffWorkName.KITCHEN_PREPARATION.value,
+                "status": "available", "target_location_id": "kitchen",
+                "target_location_name": "Kitchen", "owner_person_id": None,
+                "meal_service_window": "dinner", "meal_window_open_at": 61_200,
+                "meal_window_close_at": 72_000, "rostered_meal_window_duty": False,
+                "travel_seconds": 0, "service_seconds": 900, "expires_at": 80_000}
+
+        on_shift_options = evaluate_options(
+            cook, [kitchen], reachable_location_codes={"kitchen"},
+            simulation_time=19 * 3_600, staff_tasks=[task],
+        )
+        on_shift_accept = next(option for option in on_shift_options
+                               if isinstance(option, StaffWorkOption)
+                               and option.task_id == task["code"]
+                               and option.action == StaffWorkActionName.ACCEPT)
+        self.assertEqual(on_shift_accept.commitment, StaffWorkCommitmentName.SHIFT_DUTY)
+        self.assertFalse(on_shift_accept.rostered_meal_window_duty)
+
+        after_shift_profile = cook.staff_profile.model_copy(update={
+            "duty_state": "off_shift", "remaining_shift_seconds": 0,
+        })
+        after_shift = cook.model_copy(update={"staff_profile": after_shift_profile})
+        after_shift_options = evaluate_options(
+            after_shift, [kitchen], reachable_location_codes={"kitchen"},
+            simulation_time=21 * 3_600, staff_tasks=[task],
+        )
+        after_shift_accept = next(option for option in after_shift_options
+                                  if isinstance(option, StaffWorkOption)
+                                  and option.task_id == task["code"]
+                                  and option.action == StaffWorkActionName.ACCEPT)
+        self.assertEqual(after_shift_accept.commitment, StaffWorkCommitmentName.VOLUNTARY)
+        self.assertFalse(after_shift_accept.rostered_meal_window_duty)
+
     def test_pressure_deferral_review_backoff_is_monotonic_and_bounded(self):
         self.assertEqual(pressure_deferral_review_interval(0), 900)
         self.assertEqual(pressure_deferral_review_interval(1), 1_800)

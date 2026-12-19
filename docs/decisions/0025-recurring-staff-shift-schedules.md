@@ -1,6 +1,6 @@
 # ADR-0025: Represent recurring staff shifts as typed schedules
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0055](0055-meal-window-duty-and-cooking-takeover.md)
 - Date: 2026-12-10
 - Supersedes: None
 - Amends: [ADR-0015](0015-explicit-staff-reporting-and-role-work.md)

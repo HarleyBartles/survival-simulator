@@ -148,6 +148,7 @@ class MealServiceEventName(StrEnum):
     ORDER_ASSIGNED = "meal_order_assigned_to_cook"
     PREPARATION_STARTED = "meal_preparation_started"
     PREPARATION_PAUSED = "meal_preparation_paused"
+    PREPARATION_BURNT = "meal_preparation_burnt"
     ORDER_READY = "meal_order_ready"
     SERVED = "meal_served"
     REQUEST_CANCELLED = "meal_request_cancelled"
@@ -1924,6 +1925,7 @@ class StaffWorkOption(TypedModel):
     communication_intent: NoticeIntentName | None = None
     owner_person_id: str | None = None
     commitment: StaffWorkCommitmentName | None = None
+    rostered_meal_window_duty: StrictBool = False
     meal_demand: StaffWorkDemandContext | None = None
     remaining_shift_seconds: StrictInt | None = Field(default=None, ge=0)
     interrupts_activity: "ActivityInterruptionContext | None" = None
@@ -2534,8 +2536,9 @@ class DecisionPacket(TypedModel):
                         raise ValueError("only unowned available work can be accepted")
                     expected_commitment = (
                         StaffWorkCommitmentName.SHIFT_DUTY
-                        if self.person.staff_profile.duty_state in
+                        if (self.person.staff_profile.duty_state in
                         (StaffDutyStateName.ON_SHIFT, StaffDutyStateName.BREAK_AVAILABLE)
+                             or option.rostered_meal_window_duty)
                         else StaffWorkCommitmentName.VOLUNTARY
                         if self.person.staff_profile.duty_state == StaffDutyStateName.OFF_SHIFT
                         else None
@@ -2543,9 +2546,13 @@ class DecisionPacket(TypedModel):
                     if expected_commitment is None or option.commitment != expected_commitment:
                         raise ValueError("work acceptance must distinguish scheduled duty from voluntary help")
                     expected_remaining = (self.person.staff_profile.remaining_shift_seconds
-                                          if expected_commitment == StaffWorkCommitmentName.SHIFT_DUTY else None)
+                                          if self.person.staff_profile.duty_state == StaffDutyStateName.ON_SHIFT
+                                          else None)
                     if option.remaining_shift_seconds != expected_remaining:
                         raise ValueError("work option remaining shift time must match the frozen staff profile")
+                    if (option.rostered_meal_window_duty
+                            and option.task_code != StaffWorkName.KITCHEN_PREPARATION):
+                        raise ValueError("only meal-window kitchen duty may extend a rostered shift")
                     if option.interrupts_activity != expected_interruption:
                         raise ValueError("work acceptance must preserve the frozen activity interruption context")
                 elif option.action in (StaffWorkActionName.RESUME, StaffWorkActionName.RELEASE,

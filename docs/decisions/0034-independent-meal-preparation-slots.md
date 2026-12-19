@@ -1,6 +1,6 @@
 # ADR-0034: Model independent per-order meal preparation slots
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0055](0055-meal-window-duty-and-cooking-takeover.md)
 - Date: 2026-12-11
 - Supersedes: The batch assignment and capacity-policy mechanics in [ADR-0032](0032-assign-meal-batches-after-cook-acceptance.md) and [ADR-0033](0033-record-run-meal-batch-capacity-policy.md)
 - Amends: [ADR-0029](0029-durable-demand-backed-meal-service.md), [ADR-0031](0031-purposeful-meal-seat-waiting.md), [ADR-0032](0032-assign-meal-batches-after-cook-acceptance.md)
