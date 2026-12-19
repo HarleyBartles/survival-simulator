@@ -1,19 +1,19 @@
 # `world.services` decision-claim state projection extraction JIT
 
-Status: implementation JIT for owner branch `codex/world-services-next-run-orchestration`, exact shared integration base `e64456f501a4ff255311257999073b09ded965f8` (2026-12-19). This base contains the integrated advance provider-work claim lifecycle, Run/person-decision claim lifecycle, and provider-resolution helper module. The scope is one pure seven-line claim-state projection moved into the existing `world/decision_claims.py`; it changes no claim, provider, Run, API or replay behavior. Obtain fresh exact-plan review before source edits.
+Status: implementation JIT for owner branch `codex/world-services-next-run-orchestration`, exact shared integration base `271f9297c4dc01d9ae2c109174c166f6478f45f6` (2026-12-19). This base contains the integrated advance provider-work claim lifecycle, Run/person-decision claim lifecycle, provider-resolution helper module, and housekeeping demand extraction. The scope is one pure claim-state projection moved into the existing `world/decision_claims.py`; it changes no claim, provider, Run, API or replay behavior. Obtain fresh exact-plan review before source edits.
 
 ## Goal and bounded change
 
-Move only `_decision_claim_state(decision, now=None)` from `world/services.py:3256-3262` into `world/decision_claims.py`. Add it to the existing compatibility import from `world.decision_claims` in `world.services`, preserving `world.services._decision_claim_state` for its serializer call and any existing direct importers. Keep `DECISION_CLAIM_LEASE` available from `world.services`; `world.test_api` and `world.test_services` import this constant through that module.
+Move only `_decision_claim_state(decision, now=None)` from `world/services.py:3147-3154` into `world/decision_claims.py`. Add it to the existing compatibility import from `world.decision_claims` in `world.services`, preserving `world.services._decision_claim_state` for its serializer call and any existing direct importers. Keep `DECISION_CLAIM_LEASE` available from `world.services`; `world.test_api` and `world.test_services` import this constant through that module.
 
 Do not move `serialize_run`, `DecisionRequest` state transitions, the claim transaction helpers, Run command/fence logic, provider resolution, `resolve_decisions`, `freeze_decisions`, `_apply_boundary`, or any Runtime/lifecycle function. Do not add a module, test, endpoint or response field. Keep the helper body unchanged.
 
 ## Source and caller audit
 
-At exact integration head `e64456f501a4ff255311257999073b09ded965f8`:
+At exact integration head `271f9297c4dc01d9ae2c109174c166f6478f45f6`:
 
 - `world/decision_claims.py` already owns `DECISION_CLAIM_LEASE`, `_lock_run_and_decision`, and `_claim_decision`; it imports `django.utils.timezone` and uses the lease constant in the existing stale-claim transaction.
-- `_decision_claim_state` is seven lines at `world/services.py:3256-3262`. Its only production caller is in `serialize_run` (`world/services.py:8681-8900`), when constructing `pending_decisions`; the call is at line 8727.
+- `_decision_claim_state` is eight source lines at `world/services.py:3147-3154`. Its only production caller is in `serialize_run` (`world/services.py:8572+`), when constructing `pending_decisions`; the call is at line 8618. Session 2's housekeeping extraction changed earlier file offsets but not this helper or its caller.
 - The helper reads a `DecisionRequest`, performs no database access or writes, and returns `(claim_age_seconds, claim_is_stale)`. Age is a nonnegative truncated integer number of seconds or `None` when unclaimed. Staleness applies only to `CLAIMED`; a missing `claimed_at` is stale, otherwise elapsed time must be strictly greater than `DECISION_CLAIM_LEASE`. Preserve the helper's exact `now = now or timezone.now()` behavior and strict boundary comparison.
 - `config/urls.py` routes `GET /api/runs/<int:run_id>/` to `world.views.run_detail`; that path uses `serialize_run` and exposes `claim_age_seconds` and `claim_is_stale` on each pending-decision projection.
 - `world.test_api.HotelRunApiTests.test_run_detail_explains_fresh_and_expired_decision_claims` exercises the current end-to-end response for fresh, expired and pending claims. No direct patch target for `_decision_claim_state` was found. Existing tests also import `DECISION_CLAIM_LEASE` from `world.services`; preserve that binding.
@@ -42,7 +42,7 @@ That test asserts the API's projected timestamps, elapsed ages, stale/fresh dist
 
 ## Implementation, review and handoff
 
-1. Obtain fresh exact-plan review on this JIT/source map before editing source.
+1. Obtain fresh exact-plan review on this exact-base JIT/source map before editing source.
 2. Move the unchanged helper body to `world.decision_claims.py`; import it back into `world.services` next to the existing claim bindings.
 3. Run the focused API test above, an import identity check, and `git diff --check`. Verify `serialize_run` output keys and lease comparison are unchanged.
 4. Obtain fresh read-only exact-diff review on the final exact head; fix findings and repeat relevant validation/review.
