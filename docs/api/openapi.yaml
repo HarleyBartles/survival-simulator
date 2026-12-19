@@ -620,7 +620,42 @@ components:
         staff_tasks: { type: array, items: { type: object, additionalProperties: true } }
         decision_input_signals: { type: array, items: { type: object, additionalProperties: true } }
         counts: { type: object, additionalProperties: { type: integer } }
-        meal_service: { type: object, additionalProperties: true }
+        meal_service:
+          type: object
+          required: [orders, unresolved_orders, preparations, seats, active_preparations]
+          properties:
+            orders: { type: object, additionalProperties: { type: integer, minimum: 0 } }
+            unresolved_orders: { type: integer, minimum: 0 }
+            preparations: { type: object, additionalProperties: { type: integer, minimum: 0 } }
+            seats:
+              type: array
+              items:
+                type: object
+                required: [location_code, location_name, occupants, in_use, capacity]
+                properties:
+                  location_code: { type: string }
+                  location_name: { type: string }
+                  occupants: { type: integer, minimum: 0 }
+                  in_use: { type: integer, minimum: 0 }
+                  capacity: { type: integer, minimum: 0 }
+                additionalProperties: false
+            active_preparations:
+              type: array
+              items:
+                type: object
+                required: [code, status, location, task_status, cook_name, cook_person_id,
+                           slot_number, remaining_seconds]
+                properties:
+                  code: { type: string }
+                  status: { type: string, enum: [preparing, paused] }
+                  location: { type: string }
+                  task_status: { type: string }
+                  cook_name: { type: [string, 'null'] }
+                  cook_person_id: { type: [string, 'null'] }
+                  slot_number: { type: [integer, 'null'], minimum: 1, maximum: 6 }
+                  remaining_seconds: { type: integer, minimum: 0 }
+                additionalProperties: false
+          additionalProperties: false
         reception_service:
           type: object
           required: [capacity, service_seconds, requests, queued, in_service]

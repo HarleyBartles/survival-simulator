@@ -156,6 +156,20 @@ class OpenApiResponseContractTests(TestCase):
         detail = self.client.get(reverse("run-detail", args=[run_id]))
         detail_body = self.assert_json_contract(detail, "/api/runs/{run_id}/", "get", 200)
         self.assertEqual(detail_body["scenario_manifest"], created["scenario_manifest"])
+        released_preparation = dict(detail_body)
+        released_preparation["meal_service"] = dict(detail_body["meal_service"])
+        released_preparation["meal_service"]["active_preparations"] = [{
+            "code": "prep-underway", "status": "preparing", "location": "Restaurant",
+            "task_status": "available", "cook_name": None, "cook_person_id": None,
+            "slot_number": None, "remaining_seconds": 240,
+        }]
+        detail_operation = self.document["paths"]["/api/runs/{run_id}/"]["get"]["responses"]["200"]
+        if "$ref" in detail_operation:
+            detail_operation = self.document["components"]["responses"][
+                detail_operation["$ref"].rsplit("/", 1)[1]
+            ]
+        detail_schema = detail_operation["content"]["application/json"]["schema"]
+        validate_response(released_preparation, detail_schema, self.document)
 
         event_page = self.client.get(reverse("run-event-history", args=[run_id]))
         self.assert_json_contract(event_page, "/api/runs/{run_id}/events/", "get", 200)

@@ -1167,11 +1167,20 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
                                      if item["task_id"] == staff_task["id"]
                                      and item["status"] in (MealPreparationStatusName.PREPARING.value,
                                                              MealPreparationStatusName.PAUSED.value)]
+                unassigned_preparations = [item for item in task_preparations
+                                           if item.get("cook_person_id") is None]
                 task_orders = [item for item in meal_requests.values()
                                if item.get("service_location_code") == staff_task["meal_service_location_id"]
+                               and (staff_task.get("meal_service_window") is None
+                                    or (item.get("service_window") == staff_task.get("meal_service_window")
+                                        and item.get("occurrence_open_at")
+                                        == staff_task.get("meal_window_open_at")
+                                        and item.get("occurrence_close_at")
+                                        == staff_task.get("meal_window_close_at")))
                                and item["status"] == MealRequestStatusName.PENDING.value]
-                should_start = (any(item["status"] == MealPreparationStatusName.PAUSED.value
-                                    for item in task_preparations)
+                should_start = (bool(unassigned_preparations)
+                                or any(item["status"] == MealPreparationStatusName.PAUSED.value
+                                       for item in task_preparations)
                                 or (not task_preparations and bool(task_orders)))
                 if should_start:
                     state["events"].append({
@@ -1369,29 +1378,9 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
             if remaining is None:
                 remaining = max(0, item["due_at"] - now)
             item["remaining_seconds"] = remaining
+            if item.get("due_at") is None:
+                item["due_at"] = now + remaining
             yield env.timeout(remaining)
-            item["status"] = MealPreparationStatusName.COMPLETE.value
-            item["remaining_seconds"] = 0
-            item["completed_at"] = env.now
-            meal_request = meal_requests.get(str(item["activity_id"]))
-            if meal_request is None:
-                raise ValueError("A meal preparation must identify its durable meal request")
-            meal_request["status"] = MealRequestStatusName.READY.value
-            ready_event = meal_ready_events.get(str(item["activity_id"]))
-            if ready_event is not None and not ready_event.triggered:
-                ready_event.succeed()
-            state["events"].append({
-                "kind": MealServiceEventName.ORDER_READY.value,
-                "time": env.now,
-                "preparation_id": item["id"],
-                "task_id": item["task_id"],
-                "activity_id": item["activity_id"],
-                "person_id": item["person_id"],
-                "location_id": item["location_id"],
-                "cook_person_id": item["cook_person_id"],
-                "slot_number": item["slot_number"],
-                "causal_event_sequence": item.get("causal_event_sequence"),
-            })
 
         env.process(prepare_order())
 
@@ -1430,6 +1419,57 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
                     process.interrupt(ActivityFailureReason.MEAL_WINDOW_CLOSED.value)
         env.process(close_meal_window())
 
+    def settle_due_preparations(at):
+        due = sorted(
+            (item for item in meal_preparations
+             if item["status"] == MealPreparationStatusName.PREPARING.value
+             and item.get("due_at") is not None and item["due_at"] <= at),
+            key=lambda item: (item.get("sequence", 0), item["id"]),
+        )
+        for item in due:
+            task = work_tasks.get(item["task_id"])
+            cook = people.get(item.get("cook_person_id")) if item.get("cook_person_id") else None
+            activity = next((candidate for candidate in active
+                             if candidate.get("staff_task_id") == item["task_id"]
+                             and candidate.get("person_id") == item.get("cook_person_id")
+                             and candidate.get("status") == ActivityStatusName.RUNNING.value
+                             and candidate.get("stage") == ActivityStageName.SERVICE.value
+                             and task is not None
+                             and candidate.get("target_location_id") == task.get("target_location_id")), None)
+            attended = bool(
+                cook is not None and task is not None
+                and cook.get("location_id") == task.get("target_location_id")
+                and task.get("owner_person_id") == cook["id"]
+                and task.get("status") == StaffWorkStatusName.CLAIMED.value
+                and activity is not None and item.get("slot_number") is not None
+            )
+            kind = (MealServiceEventName.ORDER_READY.value if attended
+                    else MealServiceEventName.PREPARATION_BURNT.value)
+            item["status"] = (MealPreparationStatusName.COMPLETE.value if attended
+                              else MealPreparationStatusName.FAILED.value)
+            item["remaining_seconds"] = 0
+            item["completed_at"] = at if attended else None
+            meal_request = meal_requests.get(str(item["activity_id"]))
+            if attended:
+                if meal_request is None:
+                    raise ValueError("A meal preparation must identify its durable meal request")
+                meal_request["status"] = MealRequestStatusName.READY.value
+                ready_event = meal_ready_events.get(str(item["activity_id"]))
+                if ready_event is not None and not ready_event.triggered:
+                    ready_event.succeed()
+            elif meal_request is not None:
+                meal_request["status"] = MealRequestStatusName.PENDING.value
+            state["events"].append({
+                "kind": kind, "time": at,
+                "preparation_id": item["id"], "task_id": item["task_id"],
+                "request_id": item.get("request_id"), "scheduled_due_at": item.get("due_at"),
+                "activity_id": item["activity_id"], "person_id": item["person_id"],
+                "location_id": item["location_id"],
+                "cook_person_id": item.get("cook_person_id"),
+                "slot_number": item.get("slot_number"),
+                "causal_event_sequence": item.get("causal_event_sequence"),
+            })
+
     first_boundary = True
     while True:
         now = state["simulation_time"]
@@ -1452,6 +1492,7 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
         while env.peek() == now:
             env.step()
         finalize_arrival_exposures(now, phase_start)
+        settle_due_preparations(now)
 
         scenario_event_kinds = {item.value for item in ScenarioEventName}
         scenario_event_kinds.add(HousekeepingDemandEventName.GENERATION_DUE.value)
@@ -1890,6 +1931,13 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
         for activity in active:
             if activity["status"] == ActivityStatusName.RUNNING.value:
                 activity["remaining_seconds"] = max(0, activity.get("_stage_due_at", next_time) - next_time)
+        finish_phase_start = exposure_phase_start()
+        while env.peek() == next_time:
+            env.step()
+        finalize_arrival_exposures(next_time, finish_phase_start)
+        settle_due_preparations(next_time)
+        while env.peek() == next_time:
+            env.step()
         _retain_future_interruptions(state, next_time)
         yield state
         continue

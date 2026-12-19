@@ -63,6 +63,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0053](0053-run-owned-simpy-runtime.md) | Reuse a fenced SimPy runtime within each Run | Accepted; amends 0001, 0029 and 0013 |
 | [0054](0054-curated-versioned-scenario-definitions.md) | Define curated, versioned simulation scenarios in code | Accepted; amends 0003, 0018 and 0051; amended by 0055 |
 | [0055](0055-matched-staffing-arm-guest-bootstrap.md) | Keep guest bootstrap history matched across staffing arms | Accepted; amends 0054 |
+| [0056](0056-meal-window-duty-and-cooking-takeover.md) | Keep meal-window duty until valid orders clear and keep cooking timers independent | Accepted; amends 0025, 0029, 0030 and 0034 |
 
 ## Writing and changing decisions
 

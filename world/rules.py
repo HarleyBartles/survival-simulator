@@ -1057,15 +1057,18 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                     and simulation_time + task_travel_seconds >= reception_deadline):
                 continue
             duty_state = person.staff_profile.duty_state
+            task_duty_state = (StaffDutyStateName.ON_SHIFT
+                               if task.get("rostered_meal_window_duty") else duty_state)
             task_fits_shift = (
-                duty_state == StaffDutyStateName.ON_SHIFT
+                task_duty_state == StaffDutyStateName.ON_SHIFT
                 and person.staff_profile.schedule_code is not None
-                and staff_task_fits_schedule_window(
-                    person.staff_profile.schedule_code, simulation_time,
-                    task_travel_seconds, task_service_seconds, task_code)
+                and (bool(task.get("rostered_meal_window_duty"))
+                     or staff_task_fits_schedule_window(
+                         person.staff_profile.schedule_code, simulation_time,
+                         task_travel_seconds, task_service_seconds, task_code))
             )
             can_volunteer = (
-                duty_state == StaffDutyStateName.OFF_SHIFT
+                task_duty_state == StaffDutyStateName.OFF_SHIFT
                 and definition.allow_off_shift_volunteer
                 and task.get("expires_at", simulation_time) > simulation_time
             )
@@ -1163,12 +1166,13 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                     owner_person_id=owner_id,
                     commitment=(StaffWorkCommitmentName.SHIFT_DUTY
                                 if action == StaffWorkActionName.ACCEPT
-                                and duty_state == StaffDutyStateName.ON_SHIFT else
+                                and task_duty_state == StaffDutyStateName.ON_SHIFT else
                                 StaffWorkCommitmentName.VOLUNTARY
                                 if action == StaffWorkActionName.ACCEPT and can_volunteer else None),
+                    rostered_meal_window_duty=bool(task.get("rostered_meal_window_duty")),
                     meal_demand=meal_demand,
                     remaining_shift_seconds=(person.staff_profile.remaining_shift_seconds
-                                             if person.staff_profile.duty_state == StaffDutyStateName.ON_SHIFT
+                            if person.staff_profile.duty_state == StaffDutyStateName.ON_SHIFT
                                              else None),
                     interrupts_activity=(interruption if action == StaffWorkActionName.ACCEPT
                                          and interruption is not None else None),
@@ -1177,6 +1181,10 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                             + demand_reason
                             + (" Accepting is voluntary and does not count toward scheduled coverage."
                                if action == StaffWorkActionName.ACCEPT and can_volunteer else "")
+                            + (" This meal-window cook duty remains scheduled until its valid pre-close queue clears."
+                               if task.get("rostered_meal_window_duty")
+                               and person.staff_profile.duty_state == StaffDutyStateName.OFF_SHIFT
+                               else "")
                             + duty_reason
                             + intent_text
                             + (f" Accepting it interrupts your current {interruption.activity_code.value} "
