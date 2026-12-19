@@ -2,10 +2,10 @@
 
 ## Status and scope
 
-- Status: Proposed implementation JIT, audited at integration base `271f9297c4dc01d9ae2c109174c166f6478f45f6`.
+- Status: Proposed implementation JIT, refreshed to exact integration base `4a5cf402125ff08d2dba0e80784eaf73088ca560`. The bootstrap and movement sources are unchanged from the prior audit base `271f9297c4dc01d9ae2c109174c166f6478f45f6`; the intervening integration delta did not touch either source file.
 - Work type: one behavior-preserving helper consolidation. This plan does not authorize a change to the bootstrap model or seeded simulation behavior.
 - Target: remove the duplicate shortest-route algorithm from `world/bootstrap.py` and bind its existing `_route` name to `world.movement.route_between`.
-- Out of scope: extracting or restructuring `simulate_bootstrap_day`, moving its nested processes, changing option eligibility or order, changing RNG use, events, profiles, Run construction, persistence, transaction ownership, or the shared parent decomposition plan.
+- Out of scope: extracting or restructuring `simulate_bootstrap_day`, moving its nested processes, changing option eligibility or order, changing RNG use, events, profiles, Run construction, persistence, or transaction ownership. The parent decomposition plan now routes this follow-on as compatibility-preserving reuse, not phase extraction.
 
 ## Source evidence
 
@@ -21,7 +21,7 @@ The public-to-tests compatibility surface is narrow and should remain intact. `w
 
 ## Decision boundary
 
-The large `simulate_bootstrap_day` pipeline remains retained. The only candidate selected here is the small, already-named pure path-selection helper, because `world.movement` already owns and behavior-tests that responsibility. The nested `activity_options` closure is not selected: it combines current route reachability, mutable profile/supervisor snapshots, simulation time, typed state construction, and `build_options`; moving only its final adapter would split that projection without establishing a clearer owner. `_initial_history` remains in place because it consumes the per-person RNG and appends causal history while updating profile references. The parent decomposition plan's retain disposition for the ordered pipeline remains accurate and is not edited by this slice.
+The large `simulate_bootstrap_day` pipeline remains retained. The proposed follow-on is a small compatibility-preserving reuse of the existing pure route selector, not a decomposition of the bootstrap function or a claim that a new bootstrap phase has been identified. `world.movement` already owns and behavior-tests route selection. The nested `activity_options` closure is not selected: it combines current route reachability, mutable profile/supervisor snapshots, simulation time, typed state construction, and `build_options`; moving only its final adapter would split that projection without establishing a clearer owner. `_initial_history` remains in place because it consumes the per-person RNG and appends causal history while updating profile references. The parent decomposition plan continues to retain the ordered pipeline and routes only this narrowly bounded helper-reuse candidate.
 
 ## Implementation steps
 
@@ -40,7 +40,7 @@ The large `simulate_bootstrap_day` pipeline remains retained. The only candidate
 - Existing `world.test_capacity_study_scenario` and `world.test_scenario_bootstrap_events` tests continue to pass unchanged, preserving separated guest/staff bootstrap lanes, event-key remapping, causal references, and stable event order.
 - Do not add an import-shape or source-shape test. The new equal-cost route assertion is required because current `world.test_movement` covers only the shared helper and no existing bootstrap test asserts its prior tie result. Prove the test fails under a route-selection mutation before restoring the implementation.
 - Fresh exact-diff review confirms that the only behavior dependency changed is the pure route implementation, the `_route` binding remains, and no RNG call, event, profile state, transaction, or Run-persistence boundary moved.
-- Run `git diff --check`, compile the touched Python modules, focused suites, and the full Django suite. No migration, API contract, ADR, or parent-plan update is expected for this reuse-only change.
+- Run `git diff --check`, compile the touched Python modules, focused suites, and the full Django suite. No migration, API contract, or ADR change is expected for this reuse-only change.
 
 ## Stop conditions
 
