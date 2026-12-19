@@ -1739,7 +1739,10 @@ class ReconstructedSimPyTests(SimpleTestCase):
         state = staff_schedule_snapshot(
             18 * 3_600 - 1,
             [("day-cook", StaffScheduleName.DAY_COOK_LATE),
-             ("night-cook", StaffScheduleName.OVERNIGHT_COOK_EARLY)], [task])
+             ("night-cook", StaffScheduleName.OVERNIGHT_COOK_EARLY),
+             ("day-manager", StaffScheduleName.DAY_MANAGER)], [task])
+        next(person for person in state["people"] if person["id"] == "night-cook")[
+            "supervisor_id"] = "day-manager"
 
         result = advance_to_next_boundary(state)
 

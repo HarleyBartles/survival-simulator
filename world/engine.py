@@ -6,6 +6,8 @@ from collections import defaultdict
 import simpy
 
 from world.engine_event_ordering import stable_same_time_event_order as _stable_same_time_event_order
+from world.engine_staff_schedule_policy import (_break_window, _staff_is_on_shift,
+                                                _staff_schedule_transitions)
 
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityEventName, ActivityName, ActivityFailureReason,
@@ -19,12 +21,11 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          StaffWorkOfferStatusName,
                          RoomVisitEventName, StaffTaskOfferExpiryOutcomeName,
                          StaffScheduleEventName, StaffScheduleName, StaffWorkName,
-                         StaffWorkStatusName, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
+                         StaffWorkStatusName, STAFF_SCHEDULE_DEFINITIONS,
                          ScenarioEventName,
                          HousekeepingDemandEventName,
                          NoticeEventName,
-                         STAFF_WORK_DEFINITIONS, MEAL_SERVICE_WINDOWS, staff_duty_context,
-                         StaffDutyStateName, meal_seat_wait_seconds)
+                         STAFF_WORK_DEFINITIONS, MEAL_SERVICE_WINDOWS, meal_seat_wait_seconds)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.map_layout import doorway_between
 from world.room_use import personal_room_use_allowed
@@ -135,51 +136,6 @@ def _meal_window_close_at(person, activity, meal_windows=None, staff_break_windo
     if close_at <= started_at:
         close_at += SECONDS_PER_DAY
     return close_at
-
-
-def _break_window(schedule_code, schedule, staff_break_windows=None):
-    if staff_break_windows is None:
-        return schedule.break_start_seconds, schedule.break_end_seconds
-    schedule_name = StaffScheduleName(schedule_code)
-    override = staff_break_windows.get(schedule_name, staff_break_windows.get(schedule_name.value))
-    if override is None:
-        return schedule.break_start_seconds, schedule.break_end_seconds
-    if isinstance(override, dict):
-        return override["start_seconds"], override["end_seconds"]
-    return override.start_seconds, override.end_seconds
-
-
-def _staff_schedule_transitions(people, now, staff_break_windows=None, include_current=False):
-    day_start = now - (now % SECONDS_PER_DAY)
-    transitions = []
-    for person in people:
-        if person.get("role") != "staff" or not person.get("staff_schedule_code"):
-            continue
-        schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(person["staff_schedule_code"])]
-        shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
-        break_start, break_end = _break_window(person["staff_schedule_code"], schedule,
-                                               staff_break_windows)
-        daily_transitions = (
-            (shift.end_seconds, StaffScheduleEventName.SHIFT_ENDED),
-            (break_end, StaffScheduleEventName.BREAK_CLOSED),
-            (shift.start_seconds, StaffScheduleEventName.SHIFT_STARTED),
-            (break_start, StaffScheduleEventName.BREAK_OPENED),
-        )
-        for clock_time, event_name in daily_transitions:
-            due_at = day_start + clock_time
-            if due_at < now or (due_at == now and not include_current):
-                due_at += SECONDS_PER_DAY
-            transitions.append((due_at, person["id"], event_name.value,
-                                person["staff_schedule_code"]))
-    return transitions
-
-
-def _staff_is_on_shift(person, simulation_time, staff_break_windows=None):
-    schedule_code = person.get("staff_schedule_code")
-    if person.get("role") != "staff" or not schedule_code:
-        return False
-    _, duty_state, _ = staff_duty_context(schedule_code, simulation_time, staff_break_windows)
-    return duty_state != StaffDutyStateName.OFF_SHIFT
 
 
 def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runtime_state=None):
