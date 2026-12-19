@@ -9,6 +9,20 @@ STAFF_TASK_OFFER_EVENT_NAMES = frozenset({
 })
 
 
+def _person_meal_history_payload(item):
+    return {
+        "status": item.status,
+        "service_window": item.service_window,
+        "service_location": item.service_location.name,
+        "requested_at": item.requested_at,
+        "ready_at": item.ready_at,
+        "served_at": item.served_at,
+        "activity_status": item.activity.status,
+        "causal_event_sequence": item.causal_event.sequence,
+        "causal_decision_id": item.causal_decision_id,
+    }
+
+
 def _person_decision_history_payload(item, *, include_id=False):
     payload = {
         "time": item.boundary.simulation_time,

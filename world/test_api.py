@@ -1416,9 +1416,17 @@ class HotelRunApiTests(TestCase):
         run_person = next(item for item in run_detail["people"] if item["id"] == person.code)
         self.assertEqual(run_person["activity"]["wait_reason"],
                          ActivityWaitReasonName.MEAL_PREPARATION.value)
-        self.assertEqual(len(person_detail["meal_history"]), 1)
-        self.assertEqual(person_detail["meal_history"][0]["status"], MealRequestStatusName.PENDING.value)
-        self.assertEqual(person_detail["meal_history"][0]["causal_event_sequence"], event.sequence)
+        self.assertEqual(person_detail["meal_history"], [{
+            "status": MealRequestStatusName.PENDING.value,
+            "service_window": MealWindowName.DINNER.value,
+            "service_location": restaurant.name,
+            "requested_at": run.simulation_time,
+            "ready_at": None,
+            "served_at": None,
+            "activity_status": Activity.Status.WAITING_RESOURCE.value,
+            "causal_event_sequence": event.sequence,
+            "causal_decision_id": None,
+        }])
         self.assertEqual(other_detail["meal_history"], [])
 
     def test_run_detail_explains_fresh_and_expired_decision_claims(self):

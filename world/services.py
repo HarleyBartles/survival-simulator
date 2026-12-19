@@ -8622,13 +8622,7 @@ def serialize_person(run, code, *, bounded_history=False):
         "activity", "service_location", "causal_event",
     ).order_by("-sequence")[:12])
     recent_meal_requests.reverse()
-    meal_history = [{"status": request.status, "service_window": request.service_window,
-                     "service_location": request.service_location.name,
-                     "requested_at": request.requested_at, "ready_at": request.ready_at,
-                     "served_at": request.served_at, "activity_status": request.activity.status,
-                     "causal_event_sequence": request.causal_event.sequence,
-                     "causal_decision_id": request.causal_decision_id}
-                    for request in recent_meal_requests]
+    meal_history = [_person_meal_history_payload(request) for request in recent_meal_requests]
     seat_activity = person.activities.filter(
         status=Activity.Status.WAITING_RESOURCE,
         wait_reason=ActivityWaitReasonName.SEATING.value,
@@ -8746,6 +8740,7 @@ from world.person_history_payloads import (  # noqa: E402
     _person_activity_history_payload,
     _person_decision_history_payload,
     _person_event_history_payload,
+    _person_meal_history_payload,
 )
 STAFF_TASK_OFFER_EVENT_NAMES = _STAFF_TASK_OFFER_EVENT_NAMES
 
