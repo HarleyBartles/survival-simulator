@@ -78,7 +78,14 @@ from world.engine import (PHYSICAL_EXPOSURE_CONTRACT_VERSION,
                           PHYSICAL_EXPOSURE_CONTRACT_VERSION_KEY,
                           PHYSICAL_EXPOSURE_RECIPIENTS_KEY,
                           advance_to_next_boundary)
-from world.run_runtime import RunRuntime
+from world.run_lifecycle import (
+    _UNSET,
+    _next_event_sequence,
+    RunOperationContext,
+    continue_run_transaction,
+    create_run_runtime_from_sql,
+    record_observation_window_started as _record_observation_window_started,
+)
 from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, EvidenceKind,
                              EvidencePredicate, EvidenceSubjectKind, NoticeObservation,
                              NoticeObservationProjection,
@@ -362,7 +369,6 @@ def _time_share_holder_matches(request):
                 and allocation.causal_event.run_id == request.run_id
                 and allocation.causal_event.sequence == request.holder_allocation_event_sequence)
 logger = logging.getLogger(__name__)
-_UNSET = object()
 
 
 
@@ -1192,78 +1198,18 @@ def _advance_person_history_watermark(run):
                             "history_coverage_through_sequence"])
 
 
-def _next_event_sequence(run):
-    return (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
-
-
-def _record_observation_window_started(run, start_seconds, end_seconds, deferred_thresholds=None):
-    WorldEvent.objects.create(
-        run=run, sequence=_next_event_sequence(run), simulation_time=start_seconds,
-        kind="observation_window_started", actors=[], location=None,
-        payload={"interval_start_seconds": start_seconds, "interval_end_seconds": end_seconds,
-                 "deferred_thresholds": deferred_thresholds or []},
-    )
-
-
-@transaction.atomic
 def continue_run(run, *, observation_end_seconds=_UNSET, runtime_owner_id=None,
                  fencing_generation=None, command_id=None):
-    """Resume a paused run, explicitly opening another observation interval when needed."""
-    current_run = Run.objects.select_for_update().get(pk=run.pk)
-    _require_provider_attempt_owner(
-        current_run, runtime_owner_id, fencing_generation, operation="continuation",
+    """Compatibility entry point for the Run-owned continuation transaction."""
+    return continue_run_transaction(
+        run, observation_end_seconds=observation_end_seconds,
+        context=RunOperationContext(
+            run_id=run.pk, operation="continue", owner_id=runtime_owner_id,
+            fencing_generation=fencing_generation, command_id=command_id,
+        ),
+        require_provider_attempt_owner=_require_provider_attempt_owner,
+        record_observation_window_started=_record_observation_window_started,
     )
-    if runtime_owner_id is not None:
-        from world.run_runtime_commands import assert_run_lease_locked
-        assert_run_lease_locked(run.pk, runtime_owner_id, fencing_generation)
-    if current_run.status != Run.Status.PAUSED:
-        raise DecisionError("run_not_paused", "Pause the run before continuing it")
-    cap = current_run.observation_end_seconds
-    ended = cap is not None and current_run.simulation_time >= cap
-    if ended and observation_end_seconds is _UNSET:
-        raise DecisionError("observation_window_ended",
-                            "Choose a later observation end or explicitly continue without an end")
-    if not ended and observation_end_seconds is not _UNSET:
-        if cap is not None and observation_end_seconds != cap:
-            raise DecisionError("observation_window_active",
-                                "An observation end can change only after its boundary is reached")
-        if cap is None and observation_end_seconds is not None:
-            if type(observation_end_seconds) is not int or observation_end_seconds <= current_run.simulation_time:
-                raise ValueError("observation_end_seconds must be null or a later integer simulation time")
-            current_run.observation_end_seconds = observation_end_seconds
-            current_run.observation_boundary_pending_at = None
-            current_run.save(update_fields=["observation_end_seconds", "observation_boundary_pending_at"])
-            _record_observation_window_started(
-                current_run, current_run.simulation_time, observation_end_seconds,
-            )
-    if ended:
-        if observation_end_seconds is not None and (
-                type(observation_end_seconds) is not int
-                or observation_end_seconds <= current_run.simulation_time):
-            raise ValueError("observation_end_seconds must be null or a later integer simulation time")
-        previous_end_event = current_run.events.filter(
-            kind="observation_window_ended", simulation_time=current_run.simulation_time,
-        ).order_by("-sequence").first()
-        deferred_thresholds = (previous_end_event.payload.get("deferred_thresholds", [])
-                               if previous_end_event is not None else [])
-        current_run.observation_end_seconds = observation_end_seconds
-        current_run.observation_boundary_pending_at = current_run.simulation_time
-        _record_observation_window_started(
-            current_run, current_run.simulation_time, observation_end_seconds,
-            deferred_thresholds=deferred_thresholds,
-        )
-        current_run.save(update_fields=["observation_end_seconds", "observation_boundary_pending_at"])
-    current_run.status = Run.Status.RUNNING
-    current_run.save(update_fields=["status"])
-    if command_id is not None:
-        from world.run_runtime_commands import complete_run_command_locked
-        complete_run_command_locked(
-            current_run, command_id, runtime_owner_id, fencing_generation,
-            {"id": current_run.pk, "status": current_run.status,
-             "simulation_time": current_run.simulation_time,
-             "observation_end_seconds": current_run.observation_end_seconds},
-        )
-    return current_run
 
 
 @transaction.atomic
@@ -6007,27 +5953,15 @@ def _selected_intentions_requiring_action(run, domain_catalog=None):
 
 
 def create_run_runtime(run, *, owner_id=None, fencing_generation=None, domain_catalog=None):
-    catalog = domain_catalog or DOMAIN_CATALOG
-    run.refresh_from_db()
-    _require_current_ruleset(run)
-    snapshot = _snapshot(run)
-    engine_context = {"revision": run.revision, "simulation_time": snapshot["simulation_time"]}
-
-    def complete_registered_intention(intention_code, person_state, activity_state):
-        return catalog.complete_intention(intention_code, {
-            "person": person_state,
-            "activity": activity_state,
-            "action_code": f"activity:{activity_state['activity_code']}",
-            "run_id": str(run.pk),
-            "simulation_time": engine_context["simulation_time"],
-            "base_revision": engine_context["revision"],
-        })
-
-    return RunRuntime(
-        run_id=run.pk, revision=run.revision, snapshot=snapshot,
-        intention_completion_handler=complete_registered_intention,
-        owner_id=owner_id, fencing_generation=fencing_generation,
-        engine_context=engine_context,
+    """Compatibility entry point for rebuilding a runtime from authoritative SQL."""
+    return create_run_runtime_from_sql(
+        run, context=RunOperationContext(
+            run_id=run.pk, operation="runtime_reconstruction", owner_id=owner_id,
+            fencing_generation=fencing_generation,
+        ),
+        domain_catalog=domain_catalog, default_catalog=DOMAIN_CATALOG,
+        require_current_ruleset=_require_current_ruleset,
+        snapshot_builder=_snapshot,
     )
 
 
