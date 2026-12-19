@@ -129,6 +129,7 @@ from world.decision_resolution import (
     _provider_usage,
     _resolve_one,
 )
+from world.decision_orchestration import coordinate_decision_resolution
 from world.pressures import pressure_decimal
 from world.rules import (DOMAIN_CATALOG, _active_role_work_obligation, build_options,
                          build_packet, project_understanding)
@@ -5709,38 +5710,14 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
 
 def resolve_decisions(run, domain_catalog=None, *, runtime_owner_id=None,
                       fencing_generation=None, command_id=None):
-    run.refresh_from_db()
-    _require_provider_attempt_owner(
-        run, runtime_owner_id, fencing_generation, operation="decision resolution",
+    return coordinate_decision_resolution(
+        run, domain_catalog=domain_catalog, runtime_owner_id=runtime_owner_id,
+        fencing_generation=fencing_generation, command_id=command_id,
+        require_provider_attempt_owner=_require_provider_attempt_owner,
+        require_current_ruleset=_require_current_ruleset,
+        provider_factory=provider_for, resolve_one=_resolve_one,
+        apply_boundary=_apply_boundary,
     )
-    _require_current_ruleset(run)
-    boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
-    if boundary is None or boundary.status == Boundary.Status.APPLIED:
-        raise DecisionError("no_pending_boundary", "There is no unapplied decision boundary")
-    provider = None
-    for decision in boundary.decisions.order_by("id"):
-        if decision.status not in (DecisionRequest.Status.ANSWERED, DecisionRequest.Status.APPLIED):
-            if provider is None:
-                provider = provider_for(run.provider)
-            _resolve_one(
-                decision.id, provider, runtime_owner_id=runtime_owner_id,
-                fencing_generation=fencing_generation,
-            )
-    boundary.refresh_from_db()
-    if boundary.decisions.exclude(status=DecisionRequest.Status.ANSWERED).exclude(
-            status=DecisionRequest.Status.APPLIED).exists():
-        return {"applied": False, "waiting_for_provider": True, "activities_started": 0}
-    started = _apply_boundary(
-        boundary.id, domain_catalog=domain_catalog,
-        runtime_owner_id=runtime_owner_id, fencing_generation=fencing_generation,
-        command_id=command_id,
-    )
-    if started < 0:
-        if started == -1:
-            raise DecisionError("room_use_conflict",
-                                "The room's current assignment no longer permits this personal activity")
-        raise DecisionError("stale_boundary", "The frozen state changed before its choices were applied")
-    return {"applied": True, "waiting_for_provider": False, "activities_started": started}
 
 
 def _pending_notice_distribution_requests(run):
