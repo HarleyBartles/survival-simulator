@@ -1,6 +1,6 @@
 # Run decision-resolution coordinator extraction JIT
 
-Status: current-base implementation JIT for owner branch `codex/world-services-next-run-orchestration-4a5cf`, exact shared integration base `4a5cf402125ff08d2dba0e80784eaf73088ca560` (2026-12-19). The prior claim-state projection is integrated at this base. This bounded slice proposes moving only the coordinator body of `resolve_decisions` from `world/services.py` into a new `world/decision_orchestration.py`. No source edits are authorized until fresh exact-plan review passes.
+Status: completed implementation JIT. The `resolve_decisions` coordinator implementation is integrated on the shared integration branch at `7cfe660f6034249de89502cbb1d91f7a2477e9aa`; this plan records the reviewed source base `4a5cf402125ff08d2dba0e80784eaf73088ca560` and the delivered compatibility boundary. It grants no further source-edit authority. Keep this completed artifact through the integration PR; retire it only in a successor after refreshed `main` contains both this plan and the promoted implementation outcome.
 
 ## Bounded scope and recommendation
 
