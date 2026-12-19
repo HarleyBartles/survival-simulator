@@ -4428,6 +4428,142 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertTrue(run.events.filter(kind="housekeeping_clean_missed",
                                           payload__task_id=target_task.code).exists())
 
+    def test_housekeeping_replacement_cancels_pending_offer_and_room_visit(self):
+        run = create_run(person_count=20, seed=202612311, provider="scripted")
+        tick = SECONDS_PER_DAY + 6 * 3_600
+        guest_party_codes = run.people.filter(role=Person.Role.GUEST).order_by(
+            "party_code").values_list("party_code", flat=True).distinct()
+        occupied_rooms = list(run.locations.filter(
+            code__startswith="room-", party_code__in=guest_party_codes,
+        ).order_by("code")[:2])
+        self.assertEqual(len(occupied_rooms), 2)
+        guests = [run.people.filter(role=Person.Role.GUEST, party_code=room.party_code).order_by("code").first()
+                  for room in occupied_rooms]
+        for guest, room in zip(guests, occupied_rooms):
+            guest.location = room
+            guest.save(update_fields=["location"])
+
+        def emit_tick(at):
+            run.simulation_time = at
+            run.history_coverage_through = at
+            run.history_coverage_through_sequence = run.events.aggregate(value=Max("sequence"))["value"] or 0
+            run.save(update_fields=["simulation_time", "history_coverage_through",
+                                    "history_coverage_through_sequence"])
+            WorldEvent.objects.create(
+                run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+                simulation_time=at, kind="housekeeping_demand_generation_due",
+            )
+
+        emit_tick(tick)
+        first, _ = _ensure_housekeeping_work(run)
+        target_task = next(task for task in first if task.target_id == occupied_rooms[0].pk)
+        offered_task = next(task for task in first if task.target_id == occupied_rooms[1].pk)
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        manager = housekeeper.supervisor
+        guest = guests[0]
+        review_boundary = freeze_legacy_decisions(run, person_codes=[manager.code])
+        review_decision = review_boundary.decisions.get(person=manager)
+        offer = StaffWorkOffer.objects.create(
+            run=run, code=f"category-offer:{offered_task.code}",
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            offered_by=manager, offered_to=housekeeper,
+            candidate_task_codes=[offered_task.code], created_at=tick, expires_at=tick + 600,
+            status=StaffWorkOfferStatusName.PENDING.value, active_key=f"pending:{offered_task.code}",
+        )
+        offered_task.status = StaffTask.Status.OFFERED
+        offered_task.offered_by = manager
+        offered_task.offered_to = housekeeper
+        offered_task.offer_expires_at = tick + 600
+        offered_task.review_at = tick + 60
+        offered_task.review_decision = review_decision
+        offered_task.save(update_fields=["status", "offered_by", "offered_to", "offer_expires_at",
+                                         "review_at", "review_decision"])
+        target_task.status = StaffTask.Status.CLAIMED
+        target_task.owner = housekeeper
+        target_task.save(update_fields=["status", "owner"])
+        activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=target_task.template_code, status=Activity.Status.WAITING_ACCESS,
+            origin=housekeeper.location, target=target_task.target, route=[], route_index=0,
+            stage=ActivityStageName.ACCESS_CHECK.value, created_sequence=1,
+            started_at=tick, due_at=tick + 600, duration_seconds=600,
+            remaining_seconds=600, open_token=housekeeper.code, staff_task=target_task,
+        )
+        arrival = WorldEvent.objects.create(
+            run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=tick, kind=RoomVisitEventName.ARRIVED.value,
+            actors=[housekeeper.code], location=target_task.target,
+            payload={"activity_id": str(activity.pk), "task_id": target_task.code},
+        )
+        visit = create_room_visit_request(
+            run=run, requester=housekeeper, task=target_task, activity=activity,
+            requested_at=tick, arrival_event=arrival,
+        )
+        response = visit.responses.get(person=guest)
+
+        replacement_tick = tick + SECONDS_PER_DAY
+        emit_tick(replacement_tick)
+        _ensure_housekeeping_work(run)
+
+        target_task.refresh_from_db()
+        offered_task.refresh_from_db()
+        offer.refresh_from_db()
+        visit.refresh_from_db()
+        response.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(target_task.status, StaffTask.Status.EXPIRED)
+        self.assertIsNone(target_task.owner_id)
+        self.assertEqual(offered_task.status, StaffTask.Status.EXPIRED)
+        self.assertIsNone(offered_task.offered_by_id)
+        self.assertIsNone(offered_task.offered_to_id)
+        self.assertIsNone(offered_task.offer_expires_at)
+        self.assertIsNone(offered_task.review_at)
+        self.assertIsNone(offered_task.review_decision_id)
+        self.assertEqual(offer.status, StaffWorkOfferStatusName.EXPIRED.value)
+        self.assertIsNone(offer.active_key)
+        self.assertEqual(visit.status, RoomVisitRequest.Status.CANCELLED)
+        self.assertIsNone(visit.active_task_id)
+        self.assertEqual(response.status, RoomVisitResponse.Status.IGNORED)
+        self.assertEqual(response.responded_at, replacement_tick)
+        self.assertEqual(activity.status, Activity.Status.CANCELLED)
+        self.assertIsNone(activity.open_token)
+
+        missed = run.events.get(kind="housekeeping_clean_missed",
+                                payload__task_id=target_task.code)
+        self.assertEqual(missed.actors, [housekeeper.code])
+        self.assertEqual(missed.payload, {
+            "task_id": target_task.code,
+            "replacement_task_id": f"guest_room_cleaning:{target_task.target.code}:{replacement_tick:010d}",
+            "reason": "daily_demand_replaced",
+        })
+        cancelled = run.events.get(activity_pk=activity.pk, kind=ActivityEventName.CANCELLED.value)
+        self.assertEqual(cancelled.causal_event_sequence, missed.sequence)
+        self.assertEqual(cancelled.payload, {
+            "activity_id": str(activity.pk), "reason": "housekeeping_task_replaced",
+        })
+        replacement = run.staff_tasks.get(
+            run=run, target=target_task.target,
+            code=f"guest_room_cleaning:{target_task.target.code}:{replacement_tick:010d}",
+        )
+        available = replacement.causal_event
+        self.assertEqual(available.payload, {
+            "task_id": replacement.code,
+            "task_code": StaffWorkName.GUEST_ROOM_CLEANING.value,
+            "available_at": replacement_tick,
+        })
+        self.assertEqual(available.causal_event_sequence, missed.sequence)
+        self.assertLess(missed.sequence, cancelled.sequence)
+        self.assertLess(cancelled.sequence, available.sequence)
+        self.assertEqual(available.actors, sorted(set(available.actors)))
+        housekeeping_codes = set(run.people.filter(
+            role=Person.Role.STAFF, job_code=StaffJobName.HOUSEKEEPER.value,
+        ).values_list("code", flat=True))
+        direct_supervisor_codes = set(run.people.filter(
+            code__in=housekeeping_codes, supervisor__isnull=False,
+        ).values_list("supervisor__code", flat=True))
+        self.assertLessEqual(set(available.actors), housekeeping_codes | direct_supervisor_codes)
+        self.assertNotIn(guest.code, available.actors)
+
     def test_simpy_room_arrival_freezes_only_the_present_guests_before_cleaning(self):
         run = create_storm_hotel_run(person_count=20, seed=20261232, provider="scripted")
         housekeeper = run.people.get(job_code="housekeeper")

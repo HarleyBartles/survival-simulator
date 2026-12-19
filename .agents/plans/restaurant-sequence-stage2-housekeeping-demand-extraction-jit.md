@@ -1,6 +1,6 @@
 # Stage 2 housekeeping demand extraction JIT
 
-Status: implementation JIT for one behavior-preserving source extraction. This plan is refreshed to shared integration `codex/repo-decomposition-integration@06900909ab89bcf09d2a1be84b38d9799cd694f0`; refresh the source, import/caller map, parent plan and this base before implementation or handoff if the integration branch advances. The prior `c5f6cd0` baseline of the three existing housekeeping service tests passed 3/3; that result is historical until rerun on this exact base. No product behavior, API, schema, event vocabulary or runtime ownership changes are proposed.
+Status: implementation JIT for one behavior-preserving source extraction. This plan is refreshed to shared integration `codex/repo-decomposition-integration@e64456f501a4ff255311257999073b09ded965f8`; refresh the source, import/caller map, parent plan and this base before implementation or handoff if the integration branch advances. No product behavior, API, schema, event vocabulary or runtime ownership changes are proposed.
 
 ## Goal and boundary
 
@@ -14,10 +14,11 @@ Do not change demand policy, time boundaries, stable codes, expiry duration, hou
 
 - At the exact base, `world/services.py::_ensure_housekeeping_work` is called only by `advance_run`. Its caller runs after `Run.objects.select_for_update()` and fencing/revision checks inside the existing atomic Run advancement transaction.
 - The intervening integration commits `9721d5e` and `06900909` extract decision-claim lifecycle helpers to `world.decision_claims` and refresh the lifecycle plan. Their `world.services` changes are confined to the top import block, decision-claim helper removal near line 3250, and unrelated imports. They do not change `_ensure_housekeeping_work`, the `advance_run` callsite, `world/test_services.py`, or room-visit behavior. The new module must retain no dependency on `world.decision_claims`.
+- Integration `e64456f` adds the provider-resolution module and moves provider-resolution imports/helpers out of `world.services`. Its source diff changes the top import block and removes helpers below the housekeeping function; it does not change `_ensure_housekeeping_work`, its local compatibility wrapper, the `advance_run` callsite, `world/test_services.py`, or RoomVisitRequest creation/cancellation behavior. The new module must retain no dependency on `world.decision_resolution`.
 - The helper returns `(created_tasks, actors)`; `advance_run` adds those tasks to the in-memory task map and adds the actor codes to both affected and independently affected decision sets.
 - The helper allocates durable `WorldEvent.sequence` values through `_next_event_sequence(run)`, and uses the existing `OPEN_ACTIVITY_STATUSES`. Pass these into the extracted function rather than importing `services`.
 - The helper's model, history, schedule and codex dependencies can be imported directly from their owning modules. The new module must have no reverse dependency on `world.services`.
-- `world.services` remains a compatibility facade. Existing imports and test patch targets for `_ensure_housekeeping_work` continue to work; the `advance_run` callsite and argument shape remain unchanged. Since the intervening decision-claim extraction changes the shared top import block, use only the function-local import wrapper described above; do not add an import to either shared service import block.
+- `world.services` remains a compatibility facade. Existing imports and test patch targets for `_ensure_housekeeping_work` continue to work; the `advance_run` callsite and argument shape remain unchanged. Since the decision-claim and provider-resolution extractions change the shared top import block, use only the function-local import wrapper described above; do not add an import to either shared service import block.
 - The daily demand operation only consumes persisted Run state and writes inside the caller's transaction. SQL remains authoritative; no SimPy environment is introduced.
 
 ## Existing behavior and genuine test gaps
