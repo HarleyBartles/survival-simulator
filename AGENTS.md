@@ -13,6 +13,8 @@ Before changing simulation behavior, option generation, state, time, persistence
 
 At the start of design or implementation work, read the [ADR index](docs/decisions/README.md) and relevant decisions to understand the existing contracts and identify conflicts with the proposed work. Before handoff, review the implemented change against those ADRs and decide whether the work needs a new ADR or an existing decision modified or superseded. Follow the [ADR workflow](.agents/skills/adr-workflow/SKILL.md) for that assessment.
 
+Treat [.agents/design-principles.md](.agents/design-principles.md) as living guidance. When accepted user direction, an ADR/invariant change, or implementation evidence materially shifts a principle, update or retire the affected guidance in the same reviewed planning/decision slice. This is BAU; keep detailed contracts in their canonical ADRs and invariants, and do not use principles to settle open product decisions.
+
 The active integration target is `main`. Feature work should use a short-lived branch and a pull request into `main`. Merge only after a fresh, independent review is green and required checks are green; then fast-forward the main checkout before the next roadmap slice.
 
 ## Session-owned environments

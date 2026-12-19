@@ -2,6 +2,8 @@
 
 Use these principles to resolve open design questions and review proposed behavior. They are a concise decision rubric, not a replacement for the [simulation invariants](../docs/v2/simulation-invariants.md), accepted [architecture decisions](../docs/decisions/README.md), current roadmap, or user direction.
 
+This is living guidance. When an accepted user decision, ADR, invariant, roadmap direction, or implementation evidence materially changes a principle, update or retire the stale guidance as part of the same reviewed planning/decision slice. Keep detailed contracts in their canonical ADR or invariant; if the principle remains sound, leave this file unchanged.
+
 When a question remains open, first look for a current user decision, a relevant invariant or accepted ADR, and an existing code path with the same meaning. Precedent is useful evidence for consistency and reuse; it is not binding when it conflicts with a newer decision or the simulation's governing constraints. Record unresolved product choices instead of silently turning an analogy into policy.
 
 ## Principles

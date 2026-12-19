@@ -7,6 +7,8 @@ description: Use when designing, implementing, reviewing, profiling, or explaini
 
 When a design question is open, use the [simulation design principles](../../design-principles.md) as a decision rubric. Read [V2 simulation invariants](../../../docs/v2/simulation-invariants.md) next; they are the governing design constraints. Then inspect the current [feature map](../../roadmaps/version-two/feature-map.md), roadmap stage and JIT plan, and relevant code for matching precedent. Precedent informs consistency but does not override current user direction or governing invariants. Use [ADR workflow](../adr-workflow/SKILL.md) for durable architecture choices.
 
+When accepted direction or implementation evidence materially changes the design rubric, update or retire the affected principle in the same reviewed planning/ADR/roadmap slice. Keep detailed contracts in ADRs and invariants; do not preserve a principle that now points agents toward a superseded architecture.
+
 ## Model a behavior change
 
 1. State the person's decision trigger in terms of their own profile, drive, intention, condition, knowledge or observed situation.
