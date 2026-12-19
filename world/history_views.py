@@ -1,16 +1,11 @@
-from django.db.models import Q
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET
 
 from world.codex import MealServiceEventName
 from world.api.projections.person_state import reduce_person_state_events
-from world.models import Activity, Person, Run, WorldEvent
-from world.services import (
-    _person_activity_history_payload,
-    _person_decision_history_payload,
-    _person_event_history_payload,
-    clock_label,
-)
+from world.api.projections.people import _person_history_page
+from world.models import Person, Run, WorldEvent
+from world.services import clock_label
 
 
 DEFAULT_EVENT_PAGE_SIZE = 50
@@ -181,53 +176,13 @@ def person_history(request, run_id, person_code, stream):
     except ValueError as error:
         return JsonResponse({"error": "invalid_request", "message": str(error)}, status=400)
 
-    person = Person.objects.filter(run_id=run_id, code=person_code).only("id").first()
-    if person is None:
+    page = _person_history_page(
+        run_id=run_id,
+        person_code=person_code,
+        stream=stream,
+        limit=limit,
+        cursor=cursor,
+    )
+    if page is None:
         return JsonResponse({"error": "not_found"}, status=404)
-    person_id = person.pk
-
-    if stream == "decisions":
-        records = person.decisions.select_related(
-            "boundary",
-        ).filter(boundary__run_id=run_id).order_by("-id")
-        if cursor is not None:
-            records = records.filter(id__lt=cursor)
-        page_plus_one = list(records[:limit + 1])
-        has_older = len(page_plus_one) > limit
-        page = list(reversed(page_plus_one[:limit]))
-        items = [_person_decision_history_payload(item, include_id=True) for item in page]
-        next_cursor = page[0].pk if page and has_older else None
-    elif stream == "activities":
-        records = Activity.objects.filter(run_id=run_id, person_id=person_id).select_related(
-            "causal_decision",
-        ).order_by("-created_sequence", "-id")
-        if cursor is not None:
-            records = records.filter(
-                Q(created_sequence__lt=cursor[0])
-                | Q(created_sequence=cursor[0], id__lt=cursor[1])
-            )
-        page_plus_one = list(records[:limit + 1])
-        has_older = len(page_plus_one) > limit
-        page = list(reversed(page_plus_one[:limit]))
-        items = [_person_activity_history_payload(item, include_id=True) for item in page]
-        next_cursor = ({"created_sequence": page[0].created_sequence, "id": page[0].pk}
-                       if page and has_older else None)
-    else:
-        records = WorldEvent.objects.filter(
-            run_id=run_id, actors__contains=[person_code],
-        ).defer("payload").order_by("-sequence")
-        if cursor is not None:
-            records = records.filter(sequence__lt=cursor)
-        page_plus_one = list(records[:limit + 1])
-        has_older = len(page_plus_one) > limit
-        page = list(reversed(page_plus_one[:limit]))
-        items = [_person_event_history_payload(event, include_payload=False) for event in page]
-        next_cursor = page[0].sequence if page and has_older else None
-
-    return JsonResponse({
-        "stream": stream,
-        "records": items,
-        "has_older": has_older,
-        "next_cursor": next_cursor,
-        "limit": limit,
-    })
+    return JsonResponse(page)

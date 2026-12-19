@@ -1,6 +1,6 @@
 """Person-detail API projections and their ORM query ownership."""
 
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Q
 
 from world.codex import (
     ActivityWaitReasonName,
@@ -12,7 +12,7 @@ from world.codex import (
     meal_seat_wait_seconds,
 )
 from world.knowledge_projection import project_understanding
-from world.models import Activity, ReceptionServiceRequest, StaffTask
+from world.models import Activity, Person, ReceptionServiceRequest, StaffTask, WorldEvent
 from world.person_history_payloads import (
     _person_activity_history_payload,
     _person_decision_history_payload,
@@ -285,3 +285,56 @@ def serialize_person(run, code, *, bounded_history=False):
     if history_has_older is not None:
         result["history_has_older"] = history_has_older
     return result
+
+
+def _person_history_page(*, run_id, person_code, stream, limit, cursor):
+    person = Person.objects.filter(run_id=run_id, code=person_code).only("id").first()
+    if person is None:
+        return None
+    person_id = person.pk
+
+    if stream == "decisions":
+        records = person.decisions.select_related(
+            "boundary",
+        ).filter(boundary__run_id=run_id).order_by("-id")
+        if cursor is not None:
+            records = records.filter(id__lt=cursor)
+        page_plus_one = list(records[:limit + 1])
+        has_older = len(page_plus_one) > limit
+        page = list(reversed(page_plus_one[:limit]))
+        items = [_person_decision_history_payload(item, include_id=True) for item in page]
+        next_cursor = page[0].pk if page and has_older else None
+    elif stream == "activities":
+        records = Activity.objects.filter(run_id=run_id, person_id=person_id).select_related(
+            "causal_decision",
+        ).order_by("-created_sequence", "-id")
+        if cursor is not None:
+            records = records.filter(
+                Q(created_sequence__lt=cursor[0])
+                | Q(created_sequence=cursor[0], id__lt=cursor[1])
+            )
+        page_plus_one = list(records[:limit + 1])
+        has_older = len(page_plus_one) > limit
+        page = list(reversed(page_plus_one[:limit]))
+        items = [_person_activity_history_payload(item, include_id=True) for item in page]
+        next_cursor = ({"created_sequence": page[0].created_sequence, "id": page[0].pk}
+                       if page and has_older else None)
+    else:
+        records = WorldEvent.objects.filter(
+            run_id=run_id, actors__contains=[person_code],
+        ).defer("payload").order_by("-sequence")
+        if cursor is not None:
+            records = records.filter(sequence__lt=cursor)
+        page_plus_one = list(records[:limit + 1])
+        has_older = len(page_plus_one) > limit
+        page = list(reversed(page_plus_one[:limit]))
+        items = [_person_event_history_payload(event, include_payload=False) for event in page]
+        next_cursor = page[0].sequence if page and has_older else None
+
+    return {
+        "stream": stream,
+        "records": items,
+        "has_older": has_older,
+        "next_cursor": next_cursor,
+        "limit": limit,
+    }
