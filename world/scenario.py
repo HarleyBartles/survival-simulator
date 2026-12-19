@@ -25,6 +25,7 @@ from world.models import (Connection, Evidence, Location, MealCookSlot, Person, 
 from world.meal_capacity import (normalize_meal_preparation_seconds,
                                  normalize_meal_slot_capacity, seeded_cooking_skill)
 from world.map_layout import doorway_between, grid_capacity
+from world.hotel_layout_specs import build_hotel_layout_specs
 from world.knowledge import EvidenceKind, EvidencePredicate
 from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER, DecisionProviderCode
 from world.room_inventory import (STAFF_ROOM_COUNT_VALUES, ROOMS_PER_FLOOR as ROOM_SLOTS_PER_FLOOR,
@@ -305,151 +306,56 @@ def create_storm_hotel_run(*, person_count=12, guest_count=None, seed=None, prov
         raise ValueError("generated floor count exceeds the stored Location.floor maximum 32767")
     party_by_code = {party["code"]: party for party in parties}
 
-    location_specs = [
-        ("lobby", "Lobby", 0, 800, 400, 300, 200, 100, ["read"], {}, ["guest", "staff"], "", "quiet_public"),
-        ("reception", "Reception", 0, 850, 250, 200, 150, 20,
-         (["read"] if scenario == INJECTED_BREAKFAST_REPORT_SCENARIO else []),
-         ({"read": 4} if scenario == INJECTED_BREAKFAST_REPORT_SCENARIO else {}),
-         ["guest", "staff"], "", "quiet_public"),
-        ("manager-office", "Manager's office", 0, 1050, 250, 220, 150, 8, [], {}, ["staff"], "", "staff_only"),
-        ("staff-room", "Staff room", 0, 600, 250, 250, 150, 12,
-         ["eat", "read", "watch_tv", "rest", ActivityName.DRINK_WATER.value],
-         {"eat": 4, "read": 4, "watch_tv": 4, "rest": 4, ActivityName.DRINK_WATER.value: 12},
-         ["staff"], "", "staff_only"),
-        ("kitchen", "Kitchen", 0, 600, 0, 250, 250, 24, [ActivityName.DRINK_WATER.value],
-         {ActivityName.DRINK_WATER.value: 24},
-         ["staff"], "", "staff_only"),
-        ("security-post", "Security post", 0, 500, 540, 300, 150, 12, [ActivityName.DRINK_WATER.value],
-         {ActivityName.DRINK_WATER.value: 12}, ["staff"], "", "staff_only"),
-        ("corridor-f0", "Ground floor corridor", 0, 220, 400, 580, 140, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
-        ("restaurant", "Restaurant", 0, 350, 0, 250, 400, 100,
-         ["eat", ActivityName.DRINK_WATER.value],
-         {"eat": restaurant_seat_capacity, ActivityName.DRINK_WATER.value: 100},
-         ["guest", "staff"], "", "dining"),
-        ("lounge", "Lounge", 0, 100, 0, 250, 400, 100, ["drink_water", "watch_tv", "play_games", "read"],
-         {"drink_water": 100, "watch_tv": 4, "play_games": 4, "read": 4},
-         ["guest", "staff"], "", "communal"),
-        ("stairs-f0", "Ground floor stairs", 0, 0, 400, 220, 244, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
-    ]
-    for floor in range(1, guest_floor_count + 1):
-        location_specs.extend([
-            (f"stairs-f{floor}", f"Floor {floor} stairs", floor, 0, 400, 220, 244, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
-            (f"corridor-f{floor}", f"Floor {floor} corridor", floor, 220, 400, 100, 140, 100, [], {}, ["guest", "staff"], "", "quiet_public"),
-        ])
-    locations = {
-        code: Location.objects.create(
-            run=run, code=code, name=name, floor=floor, x=x + width / 2, y=y + height / 2,
-            map_geometry={"x": x, "y": y, "width": width, "height": height},
-            occupant_capacity=occupant_capacity,
-            activities=sorted(set(activities)),
-            capacities=capacities,
-            access_roles=access_roles,
-            known_to_roles=[Person.Role.STAFF] if setting == "staff_only" else
-            [Person.Role.GUEST, Person.Role.STAFF],
-            party_code=party_code, setting=setting)
-        for code, name, floor, x, y, width, height, occupant_capacity, activities, capacities,
-        access_roles, party_code, setting in location_specs
-    }
-    edges = [
-        ("lobby", "corridor-f0", 45), ("reception", "lobby", 30),
-        ("manager-office", "reception", 30), ("staff-room", "reception", 30),
-        ("staff-room", "kitchen", 30), ("restaurant", "kitchen", 30),
-        ("security-post", "corridor-f0", 35),
-        ("corridor-f0", "restaurant", 50), ("corridor-f0", "lounge", 55),
-        ("corridor-f0", "stairs-f0", 35),
-    ]
-    for floor in range(1, guest_floor_count + 1):
-        edges.extend([(f"stairs-f{floor - 1}", f"stairs-f{floor}", 75),
-                      (f"stairs-f{floor}", f"corridor-f{floor}", 35)])
-
-    room_geometries_by_floor = {floor: [] for floor in range(1, guest_floor_count + 1)}
-    for floor, position, party_code, is_staff_bedroom in room_specs:
-        room_index = (floor - 1) * ROOMS_PER_GUEST_FLOOR + position
-        party = party_by_code.get(party_code)
-        room_code = (f"staff-bedroom-{room_index:03}" if is_staff_bedroom
-                     else f"room-{room_index:03}")
-        column = (position - 1) // 2
-        is_upper = (position - 1) % 2 == 0
-        room_x = 220 + column * 105
-        room_y = 245 if is_upper else 540
-        room_geometry = {"x": room_x, "y": room_y, "width": 105, "height": 155}
-        occupant_capacity = 2 if is_staff_bedroom else BEDROOM_OCCUPANT_CAPACITY
-        sleeping_capacity = 2 if is_staff_bedroom else BEDROOM_SLEEPING_CAPACITY
-        if grid_capacity(room_geometry) < occupant_capacity:
-            raise ValueError("A guest room footprint is too small for its physical occupancy")
-        room_geometries_by_floor[floor].append(room_geometry)
-        activities = (["rest", ActivityName.SLEEP.value] if is_staff_bedroom else
-                      ["rest", ActivityName.SLEEP.value, "watch_tv", "read",
-                       ActivityName.DRINK_WATER.value])
-        capacities = ({"rest": sleeping_capacity, ActivityName.SLEEP.value: sleeping_capacity}
-                      if is_staff_bedroom else
-                      {"rest": sleeping_capacity, ActivityName.SLEEP.value: sleeping_capacity,
-                       "watch_tv": sleeping_capacity, "read": sleeping_capacity,
-                       ActivityName.DRINK_WATER.value: occupant_capacity})
-        locations[room_code] = Location.objects.create(
-            run=run, code=room_code,
-            name=(f"Staff bedroom {room_index}" if is_staff_bedroom else f"Room {room_index}"),
-            floor=floor,
-            x=room_x + 52.5, y=room_y + 77.5,
-            map_geometry=room_geometry,
-            occupant_capacity=occupant_capacity,
-            sleeping_capacity=sleeping_capacity,
-            activities=activities,
-            capacities=capacities,
-            designated_staff_bedroom=is_staff_bedroom,
-            access_roles=["staff"] if is_staff_bedroom else ["guest", "staff"],
-            known_to_roles=[Person.Role.STAFF],
-            party_code=party_code or "", setting="private",
+    staff_room_specs = ()
+    if not ratio_scenario and staff_room_count:
+        staff_room_specs = make_staff_room_inventory(
+            guest_floor_count=guest_floor_count, staff_room_count=staff_room_count,
         )
+    room_route_durations = [25 + route_rng.randrange(20) for _ in room_specs]
+    layout_specs = build_hotel_layout_specs(
+        guest_floor_count=guest_floor_count,
+        restaurant_seat_capacity=restaurant_seat_capacity,
+        injected_breakfast_report=scenario == INJECTED_BREAKFAST_REPORT_SCENARIO,
+        room_specs=room_specs,
+        room_route_durations=room_route_durations,
+        staff_room_specs=staff_room_specs,
+        rooms_per_guest_floor=ROOMS_PER_GUEST_FLOOR,
+        bedroom_occupant_capacity=BEDROOM_OCCUPANT_CAPACITY,
+        bedroom_sleeping_capacity=BEDROOM_SLEEPING_CAPACITY,
+        sleep_activity=ActivityName.SLEEP.value,
+        drink_water_activity=ActivityName.DRINK_WATER.value,
+        rest_activity="rest",
+    )
+
+    locations = {}
+    for location_spec in layout_specs["base_locations"]:
+        locations[location_spec["code"]] = Location.objects.create(
+            run=run, **location_spec["fields"],
+        )
+
+    for room_spec in layout_specs["room_locations"]:
+        fields = room_spec["fields"]
+        room_code = room_spec["code"]
+        if grid_capacity(fields["map_geometry"]) < fields["occupant_capacity"]:
+            raise ValueError("A guest room footprint is too small for its physical occupancy")
+        locations[room_code] = Location.objects.create(run=run, **fields)
+        party = party_by_code.get(fields["party_code"])
         if party:
-            if party["size"] > sleeping_capacity:
+            if party["size"] > fields["sleeping_capacity"]:
                 raise ValueError("A guest party is larger than the bedroom sleeping capacity")
             party["room"] = room_code
-        edges.append((room_code, f"corridor-f{floor}", 25 + route_rng.randrange(20)))
 
-    for floor, room_geometries in room_geometries_by_floor.items():
+    for floor, geometry in layout_specs["corridor_geometry_updates"]:
         corridor = locations[f"corridor-f{floor}"]
-        geometry = corridor.map_geometry.copy()
-        if room_geometries:
-            geometry["width"] = max(item["x"] + item["width"] for item in room_geometries) - geometry["x"]
         corridor.map_geometry = geometry
         corridor.x = geometry["x"] + geometry["width"] / 2
         corridor.occupant_capacity = min(corridor.occupant_capacity, grid_capacity(geometry))
         corridor.save(update_fields=["map_geometry", "x", "occupant_capacity"])
 
-    if not ratio_scenario and staff_room_count:
-        staff_rooms = make_staff_room_inventory(
-            guest_floor_count=guest_floor_count, staff_room_count=staff_room_count,
+    for location_spec in layout_specs["staff_floor_locations"]:
+        locations[location_spec["code"]] = Location.objects.create(
+            run=run, **location_spec["fields"],
         )
-        floor = guest_floor_count + 1
-        stairs = f"stairs-f{floor}"
-        corridor = f"corridor-f{floor}"
-        room_width = 105
-        corridor_width = ((len(staff_rooms) + 1) // 2) * room_width
-        for code, name, x, width, height in (
-            (stairs, "Staff floor stairs", 0, 220, 244),
-            (corridor, "Staff bedroom corridor", 220, corridor_width, 140),
-        ):
-            locations[code] = Location.objects.create(
-                run=run, code=code, name=name, floor=floor, x=x + width / 2,
-                y=400 + height / 2,
-                map_geometry={"x": x, "y": 400, "width": width, "height": height},
-                occupant_capacity=12, access_roles=["staff"], known_to_roles=["staff"],
-                setting="staff_only",
-            )
-        edges.extend([(f"stairs-f{guest_floor_count}", stairs, 75), (stairs, corridor, 35)])
-        for _, position, code in staff_rooms:
-            x = 220 + ((position - 1) // 2) * room_width
-            y = 245 if position % 2 else 540
-            locations[code] = Location.objects.create(
-                run=run, code=code, name=f"Staff bedroom {position}", floor=floor,
-                x=x + room_width / 2, y=y + 77.5,
-                map_geometry={"x": x, "y": y, "width": room_width, "height": 155},
-                designated_staff_bedroom=True, sleeping_capacity=2, occupant_capacity=2,
-                activities=["rest", "sleep"], capacities={"rest": 2, "sleep": 2},
-                access_roles=["staff"], known_to_roles=["staff"], setting="private",
-            )
-            edges.append((code, corridor, 30))
 
     if staff_room_time_sharing_enabled:
         StaffRoomSleepingPlace.objects.bulk_create([
@@ -462,7 +368,7 @@ def create_storm_hotel_run(*, person_count=12, guest_count=None, seed=None, prov
            for location in locations.values()):
         raise ValueError("A hotel space footprint is too small for its declared physical occupancy")
 
-    for origin, destination, duration in edges:
+    for origin, destination, duration in layout_specs["connections"]:
         door = doorway_between(locations[origin].map_geometry, locations[destination].map_geometry)
         Connection.objects.create(run=run, origin=locations[origin], destination=locations[destination],
                                   travel_seconds=duration, door=door)
@@ -523,9 +429,9 @@ def create_storm_hotel_run(*, person_count=12, guest_count=None, seed=None, prov
     ]
     bootstrap_connections = (
         [{"origin": origin, "destination": destination, "travel_seconds": duration}
-         for origin, destination, duration in edges]
+         for origin, destination, duration in layout_specs["connections"]]
         + [{"origin": destination, "destination": origin, "travel_seconds": duration}
-           for origin, destination, duration in edges]
+           for origin, destination, duration in layout_specs["connections"]]
     )
     meal_windows = tuple((name.value, (item.start_seconds, item.end_seconds))
                          for name, item in resolved_schedule.meal_windows.items())

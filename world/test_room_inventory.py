@@ -196,6 +196,70 @@ class RoomInventoryScenarioTests(LegacyJointChoiceServiceTests, TestCase):
             provider="scripted",
         )
 
+    def test_constructor_persists_ordered_layout_payloads_and_seeded_connection_specs(self):
+        run = self.make_test_run(person_count=12, seed=61308)
+
+        lobby = run.locations.get(code="lobby")
+        self.assertEqual(lobby.map_geometry,
+                         {"x": 800, "y": 400, "width": 300, "height": 200})
+        self.assertEqual(lobby.activities, ["read"])
+        room = run.locations.get(code="room-001")
+        self.assertEqual(room.floor, 1)
+        self.assertEqual(room.map_geometry,
+                         {"x": 220, "y": 245, "width": 105, "height": 155})
+        self.assertEqual((room.x, room.y), (272.5, 322.5))
+        self.assertEqual(room.known_to_roles, ["staff"])
+        self.assertEqual(room.activities, ["rest", "sleep", "watch_tv", "read", "drink_water"])
+        corridor = run.locations.get(code="corridor-f1")
+        self.assertEqual(corridor.map_geometry,
+                         {"x": 220, "y": 400, "width": 1050, "height": 140})
+        self.assertEqual(corridor.x, 745)
+
+        ordered_connections = list(run.connections.order_by("id").values_list(
+            "origin__code", "destination__code", "travel_seconds",
+        ))
+        self.assertEqual(ordered_connections[:4], [
+            ("lobby", "corridor-f0", 45), ("corridor-f0", "lobby", 45),
+            ("reception", "lobby", 30), ("lobby", "reception", 30),
+        ])
+        room_edge = run.connections.get(origin=room, destination=corridor)
+        reverse_room_edge = run.connections.get(origin=corridor, destination=room)
+        self.assertEqual(room_edge.travel_seconds, 43)
+        self.assertEqual(room_edge.door,
+                         {"axis": "horizontal", "x": 272.5, "y": 400.0})
+        self.assertEqual(reverse_room_edge.travel_seconds, room_edge.travel_seconds)
+        self.assertEqual(reverse_room_edge.door, room_edge.door)
+
+        injected = create_storm_hotel_run(
+            person_count=12, seed=61310, provider="scripted",
+            scenario=scenario.INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        reception = injected.locations.get(code="reception")
+        self.assertEqual(reception.activities, ["read"])
+        self.assertEqual(reception.capacities, {"read": 4})
+
+        management = create_storm_hotel_run(
+            person_count=112, seed=7311, provider="scripted",
+            scenario=scenario.MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO,
+            staff_room_count=6,
+        )
+        guest_floor = max(management.locations.filter(
+            sleeping_capacity__isnull=False, designated_staff_bedroom=False,
+        ).values_list("floor", flat=True))
+        staff_floor = guest_floor + 1
+        staff_room = management.locations.get(code="staff-bedroom-01")
+        self.assertEqual(staff_room.floor, staff_floor)
+        self.assertEqual(staff_room.known_to_roles, ["staff"])
+        self.assertEqual(staff_room.map_geometry,
+                         {"x": 220, "y": 245, "width": 105, "height": 155})
+        staff_corridor = management.locations.get(code=f"corridor-f{staff_floor}")
+        self.assertEqual(staff_corridor.map_geometry,
+                         {"x": 220, "y": 400, "width": 315, "height": 140})
+        staff_edge = management.connections.get(origin=staff_room, destination=staff_corridor)
+        self.assertEqual(staff_edge.travel_seconds, 30)
+        self.assertEqual(staff_edge.door,
+                         {"axis": "horizontal", "x": 272.5, "y": 400.0})
+
     def test_scenario_persists_balanced_bedrooms_assignments_and_connected_geometry(self):
         for person_count, seed in ((12, 61308), (100, 61309)):
             with self.subTest(person_count=person_count, seed=seed):
