@@ -299,6 +299,13 @@ class JevProvider:
                 submission_id = await start_current_submission(provider=self.name, model=self.model)
                 try:
                     response = await client.post(self.endpoint, json=body, headers=headers, timeout=self.timeout)
+                except asyncio.CancelledError:
+                    from world.provider_attempt_history import finish_current_submission_ambiguously_after_cancel
+                    await finish_current_submission_ambiguously_after_cancel(
+                        submission_id, provider=self.name,
+                        elapsed_ms=int((time.perf_counter() - submission_started) * 1_000),
+                    )
+                    raise
                 except httpx.HTTPError as error:
                     from world.provider_attempt_history import finish_current_submission
                     await finish_current_submission(
@@ -405,6 +412,26 @@ class SystemOneProvider:
         try:
             response = await client.request(method, f"{self.base_url}{path}", json=json_body,
                                             timeout=self.timeout)
+        except asyncio.CancelledError:
+            if track_inference:
+                from world.provider_attempt_history import finish_current_submission_ambiguously_after_cancel
+                await finish_current_submission_ambiguously_after_cancel(
+                    submission_id, provider=self.name,
+                    elapsed_ms=int((time.perf_counter() - submission_started) * 1_000),
+                )
+            raise
+        except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+            if track_inference:
+                from world.provider_attempt_history import finish_current_submission
+                await finish_current_submission(
+                    submission_id, provider=self.name,
+                    status="cancelled_before_send", error_code="network",
+                    elapsed_ms=int((time.perf_counter() - submission_started) * 1_000),
+                )
+                raise DecisionError("local_unavailable", "Local System One could not be reached",
+                                    retryable=True) from error
+            raise DecisionError("local_unavailable", "Local System One endpoint is unavailable",
+                                retryable=True) from error
         except httpx.HTTPError as error:
             if track_inference:
                 from world.provider_attempt_history import finish_current_submission

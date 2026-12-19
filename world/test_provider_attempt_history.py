@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import timedelta
 from uuid import uuid4
@@ -63,6 +64,22 @@ class ProviderAttemptHistoryPersistenceTests(TransactionTestCase):
         self.recorder = ProviderAttemptRecorder(
             self.invocation, self.owner_id, self.generation,
         )
+
+    def _complete_notice_history(self):
+        submission_id = self.recorder.start_submission(
+            task=ProviderSubmission.Task.NOTICE_GENERATION,
+            provider=ProviderSubmission.Provider.OLLAMA,
+            model_code="notice_local_qwen3_v1",
+        )
+        self.recorder.finish_submission(
+            submission_id, status=ProviderSubmission.Status.ANSWERED,
+        )
+        _persist_advance_provider_work(
+            self.work, self.work.source_revision,
+            owner_id=self.owner_id, fencing_generation=self.generation,
+            result={"notice": "A bounded result."},
+        )
+        return ProviderSubmission.objects.get(pk=submission_id)
 
     def test_lost_local_notice_response_is_recorded_before_post_and_never_falls_back(self):
         requests = []
@@ -143,6 +160,45 @@ class ProviderAttemptHistoryPersistenceTests(TransactionTestCase):
             reconcile_run_provider_attempts(self.run.pk)["coverage_status"], "verified",
         )
 
+    def test_local_notice_connect_failure_proves_no_delivery_and_allows_hosted_fallback(self):
+        transport_attempts = []
+        delivered_responses = []
+
+        def transport_handler(request):
+            transport_attempts.append(request.url.host)
+            if request.url.host == "local-qwen.test":
+                raise httpx.ConnectError("connection refused before establishment", request=request)
+            delivered_responses.append(request.url.host)
+            return httpx.Response(200, json={"choices": [{"message": {
+                "content": "Breakfast is unavailable and no reopening time is known."
+            }}]})
+
+        with bind_provider_attempt_recorder(
+                self.recorder, task=ProviderSubmission.Task.NOTICE_GENERATION):
+            generated = _generate_with_fallback(
+                "A bounded notice prompt.", lambda _text: "", max_tokens=20,
+                local_url="http://local-qwen.test", local_model="qwen3.5:4b",
+                hosted_model="hosted-test", hosted_api_key="test-key",
+                transport=httpx.MockTransport(transport_handler),
+            )
+
+        _persist_advance_provider_work(
+            self.work, self.work.source_revision,
+            owner_id=self.owner_id, fencing_generation=self.generation,
+            result={"notice": generated.text},
+        )
+
+        local, hosted = list(self.invocation.submissions.order_by("ordinal"))
+        self.assertEqual(transport_attempts, ["local-qwen.test", "openrouter.ai"])
+        self.assertEqual(delivered_responses, ["openrouter.ai"])
+        self.assertEqual(local.status, ProviderSubmission.Status.CANCELLED_BEFORE_SEND)
+        self.assertEqual(local.error_category, "network")
+        self.assertEqual(hosted.status, ProviderSubmission.Status.ANSWERED)
+        self.assertEqual(hosted.fallback_from_id, local.pk)
+        self.assertEqual(
+            reconcile_run_provider_attempts(self.run.pk)["coverage_status"], "verified",
+        )
+
     def test_failed_write_ahead_recording_prevents_the_notice_http_request(self):
         requests = []
 
@@ -171,6 +227,56 @@ class ProviderAttemptHistoryPersistenceTests(TransactionTestCase):
         summary = reconcile_run_provider_attempts(self.run.pk)
 
         self.assertEqual(summary["coverage_status"], "incomplete")
+
+    def test_reconciliation_rejects_unknown_submission_status(self):
+        submission = self._complete_notice_history()
+        self.assertEqual(reconcile_run_provider_attempts(self.run.pk)["coverage_status"], "verified")
+
+        ProviderSubmission.objects.filter(pk=submission.pk).update(status="unknown_outcome")
+
+        summary = reconcile_run_provider_attempts(self.run.pk)
+        self.assertEqual(summary["coverage_status"], "incomplete")
+        self.assertEqual(summary["submissions_by_outcome"], {"unknown": 1})
+
+    def test_reconciliation_rejects_unknown_invocation_status(self):
+        self._complete_notice_history()
+        self.assertEqual(reconcile_run_provider_attempts(self.run.pk)["coverage_status"], "verified")
+
+        ProviderInvocation.objects.filter(pk=self.invocation.pk).update(status="unknown_state")
+
+        self.assertEqual(reconcile_run_provider_attempts(self.run.pk)["coverage_status"], "incomplete")
+
+    def test_reconciliation_rejects_terminal_submission_without_completion_time(self):
+        submission = self._complete_notice_history()
+
+        ProviderSubmission.objects.filter(pk=submission.pk).update(completed_at=None)
+
+        self.assertEqual(reconcile_run_provider_attempts(self.run.pk)["coverage_status"], "incomplete")
+
+    def test_reconciliation_rejects_terminal_invocation_without_completion_time(self):
+        self._complete_notice_history()
+
+        ProviderInvocation.objects.filter(pk=self.invocation.pk).update(completed_at=None)
+
+        self.assertEqual(reconcile_run_provider_attempts(self.run.pk)["coverage_status"], "incomplete")
+
+    def test_reconciliation_rejects_invocation_with_a_stale_source_revision(self):
+        self._complete_notice_history()
+
+        ProviderInvocation.objects.filter(pk=self.invocation.pk).update(
+            source_revision=self.work.source_revision + 1,
+        )
+
+        self.assertEqual(reconcile_run_provider_attempts(self.run.pk)["coverage_status"], "incomplete")
+
+    def test_reconciliation_rejects_submission_task_inconsistent_with_claim_source(self):
+        submission = self._complete_notice_history()
+
+        ProviderSubmission.objects.filter(pk=submission.pk).update(
+            task=ProviderSubmission.Task.PERSON_DECISION,
+        )
+
+        self.assertEqual(reconcile_run_provider_attempts(self.run.pk)["coverage_status"], "incomplete")
 
     def test_stale_generation_cannot_start_a_submission(self):
         from world.run_runtime_commands import RunRuntimeOwnershipError
@@ -483,6 +589,152 @@ class DecisionProviderAttemptPersistenceTests(TransactionTestCase):
         self.assertEqual(
             reconcile_run_provider_attempts(run.pk)["coverage_status"], "ambiguous",
         )
+
+    def test_system_one_connect_failure_records_no_send_and_allows_one_jev_fallback(self):
+        run = create_run(person_count=12, seed=2026121811, provider="system_one")
+        owner_id = uuid4()
+        generation = acquire_run_lease(run.pk, owner_id, lease_seconds=300)
+        decision = run.boundaries.get(status="frozen").decisions.order_by("id").first()
+        local_connect_attempts = []
+        delivered_responses = []
+        hosted_deliveries = []
+
+        def local_transport(request):
+            local_connect_attempts.append(request.url.path)
+            raise httpx.ConnectError("connection refused before establishment", request=request)
+
+        def hosted_transport(request):
+            hosted_deliveries.append(request.url.path)
+            delivered_responses.append(request.url.host)
+            body = json.loads(request.content)
+            request_id = next(iter(body["questions"]))
+            option_ids = sorted(body["questions"][request_id]["criteria"])
+            selected = option_ids[0]
+            return httpx.Response(200, json={
+                "model": "jev-test-model", "usage": {"input_tokens": 100, "output_tokens": 2},
+                "answers": {request_id: {
+                    "type": "choice", "choice": selected,
+                    "probabilities": {item: float(item == selected) for item in option_ids},
+                }},
+            })
+
+        provider = SystemOneWithJevFallback(
+            local_provider=SystemOneProvider(
+                base_url="http://local-systemone.test",
+                transport=httpx.MockTransport(local_transport),
+            ),
+            hosted_provider=JevProvider(
+                route="typesafe", api_key="test-key",
+                transport=httpx.MockTransport(hosted_transport),
+            ), deadline_seconds=2,
+        )
+        with patch("world.systemone_context.count_prompt_tokens", return_value=1), \
+                patch.object(SystemOneProvider, "_verify_profile", new=AsyncMock()), \
+                patch("world.decision.schedule_provider_fallback_diagnostic"):
+            self.assertTrue(_resolve_one(
+                decision.pk, provider, runtime_owner_id=owner_id,
+                fencing_generation=generation,
+            ))
+
+        invocation = decision.provider_invocations.get()
+        submissions = list(invocation.submissions.order_by("ordinal"))
+        self.assertEqual(local_connect_attempts, ["/v1/systemone", "/v1/systemone"])
+        self.assertEqual(delivered_responses, ["api.typesafe.ai"])
+        self.assertEqual(hosted_deliveries, ["/v1/systemone"])
+        self.assertEqual(
+            [row.status for row in submissions],
+            [ProviderSubmission.Status.CANCELLED_BEFORE_SEND,
+             ProviderSubmission.Status.CANCELLED_BEFORE_SEND,
+             ProviderSubmission.Status.ANSWERED],
+        )
+        self.assertEqual(submissions[-1].fallback_from_id, submissions[-2].pk)
+        self.assertEqual(reconcile_run_provider_attempts(run.pk)["coverage_status"], "verified")
+
+    def test_outer_decision_deadline_records_cancelled_system_one_submission_as_ambiguous(self):
+        run = create_run(person_count=12, seed=2026121812, provider="system_one")
+        owner_id = uuid4()
+        generation = acquire_run_lease(run.pk, owner_id, lease_seconds=300)
+        decision = run.boundaries.get(status="frozen").decisions.order_by("id").first()
+        local_posts = []
+        hosted_factory_calls = []
+
+        class WaitingTransport(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request):
+                local_posts.append(request.url.path)
+                await asyncio.Event().wait()
+
+        provider = SystemOneWithJevFallback(
+            local_provider=SystemOneProvider(
+                base_url="http://local-systemone.test", transport=WaitingTransport(),
+            ),
+            hosted_factory=lambda: hosted_factory_calls.append(True), deadline_seconds=1.0,
+        )
+        with patch("world.systemone_context.count_prompt_tokens", return_value=1), \
+                patch.object(SystemOneProvider, "_verify_profile", new=AsyncMock()), \
+                patch("world.decision.schedule_provider_fallback_diagnostic"):
+            from world.decision import DecisionError
+
+            with self.assertRaises(DecisionError) as error:
+                _resolve_one(
+                    decision.pk, provider, runtime_owner_id=owner_id,
+                    fencing_generation=generation,
+                )
+
+        decision.refresh_from_db()
+        invocation = decision.provider_invocations.get()
+        submission = invocation.submissions.get()
+        self.assertEqual(error.exception.code, "provider_deadline_exceeded")
+        self.assertEqual(local_posts, ["/v1/systemone"])
+        self.assertEqual(hosted_factory_calls, [])
+        self.assertEqual(submission.status, ProviderSubmission.Status.AMBIGUOUS)
+        self.assertIsNotNone(submission.completed_at)
+        self.assertEqual(invocation.status, ProviderInvocation.Status.AMBIGUOUS)
+        self.assertIsNotNone(invocation.completed_at)
+        self.assertEqual(reconcile_run_provider_attempts(run.pk)["coverage_status"], "ambiguous")
+
+    def test_outer_decision_deadline_records_cancelled_jev_submission_as_ambiguous(self):
+        from world.decision import DecisionError
+
+        run = create_run(person_count=12, seed=2026121813, provider="system_one")
+        owner_id = uuid4()
+        generation = acquire_run_lease(run.pk, owner_id, lease_seconds=300)
+        decision = run.boundaries.get(status="frozen").decisions.order_by("id").first()
+        jev_posts = []
+
+        class LocalContextFailure:
+            name = "system_one"
+            model = "d1-test"
+
+            async def choose(self, _packet):
+                raise DecisionError("local_context_limit", "The local provider rejected this context")
+
+        class WaitingTransport(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request):
+                jev_posts.append(request.url.path)
+                await asyncio.Event().wait()
+
+        provider = SystemOneWithJevFallback(
+            local_provider=LocalContextFailure(),
+            hosted_provider=JevProvider(
+                route="typesafe", api_key="test-key", transport=WaitingTransport(),
+            ), deadline_seconds=1.0,
+        )
+        with patch("world.decision.schedule_provider_fallback_diagnostic"):
+            with self.assertRaises(DecisionError) as error:
+                _resolve_one(
+                    decision.pk, provider, runtime_owner_id=owner_id,
+                    fencing_generation=generation,
+                )
+
+        invocation = decision.provider_invocations.get()
+        submission = invocation.submissions.get()
+        self.assertEqual(error.exception.code, "provider_deadline_exceeded")
+        self.assertEqual(jev_posts, ["/v1/systemone"])
+        self.assertEqual(submission.provider, ProviderSubmission.Provider.JEV)
+        self.assertEqual(submission.status, ProviderSubmission.Status.AMBIGUOUS)
+        self.assertIsNotNone(submission.completed_at)
+        self.assertEqual(invocation.status, ProviderInvocation.Status.AMBIGUOUS)
+        self.assertEqual(reconcile_run_provider_attempts(run.pk)["coverage_status"], "ambiguous")
 
     def test_known_local_status_records_each_attempt_and_links_jev_fallback(self):
         run = create_run(person_count=12, seed=2026121806, provider="system_one")

@@ -249,11 +249,14 @@ def _generate_with_fallback(prompt, validator, *, max_tokens, local_url=None, lo
             fallback_reason = f"local_{code}"
         except (httpx.HTTPError, ValueError, json.JSONDecodeError) as error:
             code = str(error) if isinstance(error, ValueError) else "provider_error"
-            ambiguous = isinstance(error, httpx.HTTPError)
+            pre_send = isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout))
+            ambiguous = isinstance(error, httpx.HTTPError) and not pre_send
             finish_current_submission_sync(
                 local_submission, provider="ollama",
-                status="ambiguous" if ambiguous else "invalid_response",
-                error_code="ambiguous_provider_outcome" if ambiguous else "invalid_response",
+                status=("ambiguous" if ambiguous else
+                        "cancelled_before_send" if pre_send else "invalid_response"),
+                error_code=("ambiguous_provider_outcome" if ambiguous else
+                            "network" if pre_send else "invalid_response"),
                 elapsed_ms=int((time.perf_counter() - started) * 1000),
             )
             attempts.append(NoticeGenerationAttempt(
@@ -268,7 +271,7 @@ def _generate_with_fallback(prompt, validator, *, max_tokens, local_url=None, lo
                     prompt=prompt, fallback_reason="local_ambiguous_delivery", attempts=attempts,
                     ambiguous=True,
                 ) from error
-            fallback_reason = f"local_{code}"
+            fallback_reason = "local_connection_failed_before_send" if pre_send else f"local_{code}"
 
         if not hosted_api_key:
             attempts.append(NoticeGenerationAttempt(

@@ -1,5 +1,6 @@
 """Fenced, privacy-safe persistence for provider invocations and inference sends."""
 
+import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 from uuid import uuid4
@@ -158,6 +159,7 @@ class ProviderAttemptRecorder:
                         or previous.status not in (
                             ProviderSubmission.Status.PROVIDER_ERROR,
                             ProviderSubmission.Status.INVALID_RESPONSE,
+                            ProviderSubmission.Status.CANCELLED_BEFORE_SEND,
                         ) or previous.provider not in (
                             ProviderSubmission.Provider.SYSTEM_ONE,
                             ProviderSubmission.Provider.OLLAMA,
@@ -265,7 +267,8 @@ def finish_current_submission_sync(submission_id, *, provider, status, error_cod
     )
     if provider in ("system_one", "ollama"):
         if status in (ProviderSubmission.Status.PROVIDER_ERROR,
-                      ProviderSubmission.Status.INVALID_RESPONSE):
+                      ProviderSubmission.Status.INVALID_RESPONSE,
+                      ProviderSubmission.Status.CANCELLED_BEFORE_SEND):
             _last_local_submission.set(str(submission.pk))
         else:
             _last_local_submission.set(None)
@@ -289,6 +292,16 @@ async def finish_current_submission(submission_id, *, provider, status, error_co
         output_tokens=output_tokens,
     )
     return submission
+
+
+async def finish_current_submission_ambiguously_after_cancel(submission_id, *, provider, elapsed_ms=None):
+    """Persist uncertainty after request cancellation before propagating cancellation."""
+    if submission_id is None:
+        return None
+    return await asyncio.shield(finish_current_submission(
+        submission_id, provider=provider, status=ProviderSubmission.Status.AMBIGUOUS,
+        error_code="ambiguous_provider_outcome", elapsed_ms=elapsed_ms,
+    ))
 
 
 def reconcile_run_provider_attempts(run_id):
@@ -320,17 +333,30 @@ def reconcile_run_provider_attempts(run_id):
         if has_decision == has_work or invocation.run_id != run.pk:
             invalid = True
             continue
+        if invocation.status not in ProviderInvocation.Status.values:
+            invalid = True
+        invocation_is_started = invocation.status == ProviderInvocation.Status.STARTED
+        if (invocation_is_started != (invocation.completed_at is None)
+                or (invocation.completed_at is not None
+                    and invocation.completed_at < invocation.started_at)):
+            invalid = True
         if invocation.requested_provider not in ALLOWED_REQUESTED_PROVIDERS:
             invalid = True
         if has_decision:
             source = invocation.decision_request
-            if (source.boundary.run_id != run.pk
+            if (source.status not in DecisionRequest.Status.values
+                    or source.boundary.run_id != run.pk
                     or invocation.source_revision != source.boundary.base_revision):
                 invalid = True
             by_decision.setdefault(source.pk, []).append(invocation)
         else:
             source = invocation.advance_provider_work
-            if source.run_id != run.pk or invocation.source_revision != source.source_revision:
+            if (source.status not in AdvanceProviderWork.Status.values
+                    or source.run_id != run.pk
+                    or invocation.source_revision != source.source_revision
+                    or ((source.status == AdvanceProviderWork.Status.CLAIMED)
+                        != (source.completed_at is None))
+                    or (source.completed_at is not None and source.completed_at < source.created_at)):
                 invalid = True
             by_work.setdefault(source.pk, []).append(invocation)
         if invocation.retry_of_id is not None or invocation.retry_authorization_event_id is not None:
@@ -382,16 +408,31 @@ def reconcile_run_provider_attempts(run_id):
                     or row.provider not in ProviderSubmission.Provider.values
                     or row.model_code not in ALLOWED_MODEL_CODES):
                 invalid = True
+            status_is_valid = row.status in ProviderSubmission.Status.values
+            if not status_is_valid:
+                invalid = True
+            submission_is_started = row.status == ProviderSubmission.Status.STARTED
+            if (submission_is_started != (row.completed_at is None)
+                    or (row.completed_at is not None and row.completed_at < row.started_at)):
+                invalid = True
+            if (invocation.decision_request_id is not None
+                    and row.task != ProviderSubmission.Task.PERSON_DECISION):
+                invalid = True
+            if (invocation.advance_provider_work_id is not None
+                    and row.task == ProviderSubmission.Task.PERSON_DECISION):
+                invalid = True
             by_task[row.task] = by_task.get(row.task, 0) + 1
             by_provider[row.provider] = by_provider.get(row.provider, 0) + 1
             by_model[row.model_code or "unspecified"] = by_model.get(row.model_code or "unspecified", 0) + 1
-            by_outcome[row.status] = by_outcome.get(row.status, 0) + 1
+            outcome_code = row.status if status_is_valid else "unknown"
+            by_outcome[outcome_code] = by_outcome.get(outcome_code, 0) + 1
             if row.fallback_from_id is not None:
                 fallback_count += 1
                 prior = row.fallback_from
                 if (prior.invocation_id != invocation.pk or prior.ordinal >= row.ordinal
                         or prior.status not in (ProviderSubmission.Status.PROVIDER_ERROR,
-                                                ProviderSubmission.Status.INVALID_RESPONSE)
+                                                ProviderSubmission.Status.INVALID_RESPONSE,
+                                                ProviderSubmission.Status.CANCELLED_BEFORE_SEND)
                         or prior.provider not in (ProviderSubmission.Provider.SYSTEM_ONE,
                                                   ProviderSubmission.Provider.OLLAMA)
                         or row.provider not in (ProviderSubmission.Provider.JEV,
@@ -418,13 +459,16 @@ def reconcile_run_provider_attempts(run_id):
             unresolved_ambiguous = True
         if invocation.status == ProviderInvocation.Status.COMPLETED:
             if invocation.decision_request_id is not None:
-                if not invocation.answer_persisted or invocation.decision_request.answer is None:
+                if (invocation.decision_request.status not in (
+                        DecisionRequest.Status.ANSWERED, DecisionRequest.Status.APPLIED,
+                    ) or not invocation.answer_persisted or invocation.decision_request.answer is None):
                     invalid = True
             elif (not invocation.result_persisted or invocation.advance_provider_work.status
                   != AdvanceProviderWork.Status.COMPLETED
                   or invocation.advance_provider_work.result is None):
                 invalid = True
-        elif invocation.status == ProviderInvocation.Status.AMBIGUOUS:
+        elif invocation.status in (ProviderInvocation.Status.AMBIGUOUS,
+                                   ProviderInvocation.Status.FAILED):
             source_status = (invocation.decision_request.status if invocation.decision_request_id is not None
                              else invocation.advance_provider_work.status)
             if source_status not in (DecisionRequest.Status.FAILED, AdvanceProviderWork.Status.FAILED):
