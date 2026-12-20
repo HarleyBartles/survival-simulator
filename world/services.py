@@ -90,6 +90,7 @@ from world.runtime.snapshot import build_run_snapshot
 from world.runtime.advance_completion import complete_advance_when_no_future_work
 from world.reception.arrivals import persist_reception_arrivals
 from world.reception.service_execution import apply_reception_service_transitions
+from world.reception.service_delivery import deliver_completed_reception_services
 from world.runtime.advance_persistence import persist_advance_snapshot_state
 from world.runtime.advance_events import materialize_advance_events
 from world.runtime.advance_candidates import (
@@ -3376,172 +3377,23 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
         independently_affected.update(
             reception_service_transitions.independently_affected_person_codes,
         )
-        reception_service_completions = [
-            item for item in result["events"]
-            if item["kind"] == ReceptionServiceEventName.SERVICE_COMPLETED.value
-        ]
-        completion_requesters = dict(current_run.reception_service_requests.filter(
-            code__in=[item["request_id"] for item in reception_service_completions],
-        ).values_list("code", "inquiry__requester_id"))
-        reception_service_completions.sort(
-            key=lambda item: (item["time"], completion_requesters.get(item["request_id"]),
-                              item["request_id"] or ""),
+        reception_service_delivery = deliver_completed_reception_services(
+            current_run,
+            result["events"],
+            event_rows,
+            people_by_code,
+            locations_by_code,
+            tasks,
+            current_evidence_for_people=_current_evidence_for_people,
+            queue_staff_room_coallocation=_queue_staff_room_coallocation,
+            queue_staff_room_time_share=_queue_staff_room_time_share,
+            management_coverage_scenarios=MANAGEMENT_COVERAGE_SCENARIOS,
         )
-        for item in reception_service_completions:
-            request = ReceptionServiceRequest.objects.select_for_update().select_related(
-                "inquiry__requester", "service_task", "causal_event",
-            ).get(run=current_run, code=item["request_id"])
-            worker = people_by_code[item["person_id"]]
-            completion_event = next((event for event in event_rows
-                                     if event.kind == ReceptionServiceEventName.SERVICE_COMPLETED.value
-                                     and event.payload.get("request_id") == request.code), None)
-            if (request.status != ReceptionServiceRequest.Status.IN_SERVICE
-                    or request.service_task_id is None or request.service_task.code != item["task_id"]
-                    or completion_event is None):
-                raise DecisionError("stale_reception_service_completion",
-                                    "Reception service completion no longer matches its request")
-            requester = request.inquiry.requester
-            if requester.location_id != locations_by_code["reception"].pk:
-                WorldEvent.objects.create(
-                    run=current_run,
-                    sequence=(current_run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
-                    simulation_time=item["time"],
-                    kind=ReceptionServiceEventName.REQUEST_ABANDONED.value,
-                    actors=[worker.code], location=locations_by_code["reception"],
-                    causal_event_sequence=completion_event.sequence,
-                    causal_decision_id=completion_event.causal_decision_id,
-                    payload={"request_id": request.code, "inquiry_id": request.inquiry.code,
-                             "reason": "requester_not_present_at_delivery"},
-                )
-                request.status = ReceptionServiceRequest.Status.ABANDONED
-                request.closed_at = item["time"]
-                request.save(update_fields=["status", "closed_at"])
-                task = tasks.get(request.service_task.code, request.service_task)
-                task.status = StaffTask.Status.EXPIRED
-                task.owner = None
-                task.offered_by = None
-                task.offered_to = None
-                task.offer_expires_at = None
-                task.completed_at = None
-                task.save(update_fields=["status", "owner", "offered_by", "offered_to",
-                                         "offer_expires_at", "completed_at"])
-                affected.add(worker.code)
-                independently_affected.add(worker.code)
-                continue
-            source_record = None
-            offered_room = None
-            if request.inquiry.question_code == ReceptionQuestionName.STAFF_ACCOMMODATION.value:
-                offered_room = Location.objects.select_for_update().filter(
-                    run=current_run, sleeping_capacity__isnull=False, party_code="",
-                    designated_staff_bedroom=bool(current_run.staff_room_count),
-                ).exclude(staff_allocations__run=current_run).exclude(occupants__run=current_run)
-                offered_room = offered_room.order_by("code").first()
-                response = ({"result": "room_offered", "offer_id": f"room-offer:{request.code}",
-                             "room_code": offered_room.code}
-                            if offered_room is not None else
-                            {"result": "no_room_available",
-                             "message": "Reception has no unallocated staff room available now."})
-            elif request.inquiry.question_code == ReceptionQuestionName.STAFF_ROOM_TIME_SHARING.value:
-                source_evidence = None
-                response = {"result": "request_received",
-                            "message": "Reception will contact a room holder privately if a suitable place is available."}
-            else:
-                current_staff_evidence = _current_evidence_for_people(
-                    current_run, [worker], item["time"],
-                )[worker.code]
-                source_record = max(
-                    (record for record in current_staff_evidence
-                     if record.subject_id == "road" and record.predicate == ClaimPredicate.STATUS.value),
-                    key=lambda record: (record.effective_at, record.learned_at, record.evidence_id or 0),
-                    default=None,
-                )
-                if source_record is None:
-                    response = {"result": "no_current_update",
-                                "message": "The receptionist has no road report to share."}
-                else:
-                    response = {
-                        "result": "reported_status", "status": source_record.value,
-                        "framing": "latest report the receptionist knows",
-                        "effective_at": source_record.effective_at,
-                        "source": source_record.source,
-                        "source_event_sequence": source_record.source_event_sequence,
-                    }
-                source_evidence = (Evidence.objects.get(run=current_run, owner=worker,
-                                                        pk=source_record.evidence_id)
-                                   if source_record is not None else None)
-            if request.inquiry.question_code == ReceptionQuestionName.STAFF_ACCOMMODATION.value:
-                source_evidence = None
-            response_event = WorldEvent.objects.create(
-                run=current_run,
-                sequence=(current_run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
-                simulation_time=item["time"],
-                kind=ReceptionServiceEventName.RESPONSE_DELIVERED.value,
-                actors=sorted({request.inquiry.requester.code, worker.code}),
-                location=locations_by_code["reception"],
-                causal_event_sequence=completion_event.sequence,
-                causal_decision_id=completion_event.causal_decision_id,
-                payload={"request_id": request.code, "inquiry_id": request.inquiry.code,
-                         "response": response,
-                         "source_evidence_id": source_evidence.pk if source_evidence else None},
-            )
-            if (request.inquiry.question_code == ReceptionQuestionName.STAFF_ACCOMMODATION.value
-                    and current_run.scenario in MANAGEMENT_COVERAGE_SCENARIOS
-                    and offered_room is None):
-                _queue_staff_room_coallocation(
-                    current_run, requester, request, response_event,
-                )
-            if offered_room is not None:
-                StaffRoomOffer.objects.create(
-                    run=current_run, code=response["offer_id"], request=request,
-                    owner=requester, room=offered_room, offered_at=item["time"],
-                    expires_at=item["time"] + current_run.staff_room_offer_response_seconds,
-                    causal_event=response_event,
-                )
-            request.status = ReceptionServiceRequest.Status.DELIVERED
-            request.response_delivered_at = item["time"]
-            request.closed_at = item["time"]
-            request.source_evidence = source_evidence
-            request.response = response
-            request.response_event = response_event
-            request.save(update_fields=["status", "response_delivered_at", "closed_at",
-                                        "source_evidence", "response", "response_event"])
-            inquiry = request.inquiry
-            inquiry.status = ReceptionInquiryNeed.Status.ANSWERED
-            inquiry.answered_at = item["time"]
-            inquiry.resolved_by_request = request
-            inquiry.save(update_fields=["status", "answered_at", "resolved_by_request"])
-            if request.inquiry.question_code == ReceptionQuestionName.STAFF_ROOM_TIME_SHARING.value:
-                proposal = _queue_staff_room_time_share(current_run, requester, request)
-                if proposal is None:
-                    response = {
-                        "result": "not_completed",
-                        "message": "No eligible sleeping place could be arranged during this off-duty interval.",
-                    }
-                    response_event.payload = {**response_event.payload, "response": response}
-                    response_event.save(update_fields=["payload"])
-                else:
-                    response = {**response, "result": "request_received"}
-                request.response = response
-                request.save(update_fields=["response"])
-            Evidence.objects.get_or_create(
-                run=current_run, owner=inquiry.requester, event=response_event,
-                subject_kind=EvidenceSubjectKind.EVENT.value, subject_code=request.code,
-                predicate="reception_service_response",
-                defaults={"value": response, "kind": EvidenceKind.REPORTED.value,
-                          "source": "reception_service_delivery", "learned_at": item["time"],
-                          "effective_at": (source_record.effective_at if source_record else item["time"])},
-            )
-            if source_record is not None:
-                Evidence.objects.get_or_create(
-                    run=current_run, owner=inquiry.requester, event=response_event,
-                    subject_kind=EvidenceSubjectKind.WORLD.value, subject_code="road",
-                    predicate=ClaimPredicate.STATUS.value,
-                    defaults={"value": source_record.value, "kind": EvidenceKind.REPORTED.value,
-                              "source": source_record.source, "learned_at": item["time"],
-                              "effective_at": source_record.effective_at},
-                )
-            affected.add(inquiry.requester.code)
-            independently_affected.add(inquiry.requester.code)
+        reception_service_completions = (
+            reception_service_delivery.processed_completion_count
+        )
+        affected.update(reception_service_delivery.affected_person_codes)
+        independently_affected.update(reception_service_delivery.affected_person_codes)
         if reception_service_completions or reception_service_transitions.had_timeout_events:
             eligible_codes = _ensure_front_reception_service_task(
                 current_run, locations_by_code["reception"],

@@ -6,7 +6,7 @@
 - Owner head before this slice: `6feae58e9c3727a593e49e2c5326a42dd7774a80`.
 - Historical PR #363 integration checkpoints reported during this source map: manager `776dea759cdc09f8450951b04126175ad10abb06`, then Session 2 `b73087a5` (abbreviated). These are not an asserted current PR head; refresh the actual exact accumulation head at integration.
 - Session 2 owns the preceding `SERVICE_STARTED` and `REQUEST_TIMED_OUT` validation/persistence blocks. It confirmed that its current source work does not claim this `SERVICE_COMPLETED` loop or the shared task refill after it.
-- Source target on the exact owner base is the block in `world/services.py::advance_run` beginning with `reception_service_completions = [...]` (currently around lines 3876-4041). The shared task refill at the following `if reception_service_completions or reception_timeouts` remains in `advance_run`.
+- Source target on the exact owner base is the block in `world/services.py::advance_run` beginning with `reception_service_completions = [...]` (currently around lines 3876-4041). The shared task refill remains in `advance_run` after the delivery operation. Its current predicate combines `processed_completion_count` with `reception_service_transitions.had_timeout_events`; that flag preserves the prior timeout-list-presence semantics, including stale timeout rows.
 
 ## Responsibility and destination
 
@@ -54,7 +54,7 @@ Preserve the current sort key `(completion time, requester id, request code)`, r
 
 Keep response event actor sorting, location, completion-event causal sequence/decision and payload fields. Preserve source-evidence lookup and exact reference; allocate the response event from the same persisted event maximum; create offers with the same expiry; queue coallocation only for eligible management-coverage runs with no offered room; queue time-sharing only after the response event/request is persisted; and update the response event/request if the time-sharing proposal cannot be created. Keep inquiry answered state and response Evidence (plus the separately sourced road-status Evidence) at the same simulation times and effective times. Let all exceptions propagate into the existing `advance_run` transaction/runtime invalidation path.
 
-Keep the post-loop shared refill in `advance_run`, because it is conditioned on both service completions and Session 2's timeout list. Keep affected/review-code propagation in the caller. The engine's event row and returned item ordering are unchanged; no simulation behavior change is proposed.
+Keep the shared refill in `advance_run`, because it is conditioned on processed service completions or `reception_service_transitions.had_timeout_events`. The flag preserves the prior timeout-list-presence semantics, including stale timeout rows. Keep affected/review-code propagation in the caller. The engine's event row and returned item ordering are unchanged; no simulation behavior change is proposed.
 
 ## Existing behavior evidence
 
