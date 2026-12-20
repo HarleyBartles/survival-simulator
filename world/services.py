@@ -111,6 +111,10 @@ from world.notices.exposure_candidates import (
 from world.notices.distributions import (
     persist_manager_notice_distributions as _persist_manager_notice_distributions_impl,
 )
+from world.notices.generation import (
+    prepare_completed_notice_generation as _prepare_completed_notice_generation_impl,
+    prepare_manager_notice_distributions as _prepare_manager_notice_distributions_impl,
+)
 from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, EvidenceKind,
                              EvidencePredicate, EvidenceSubjectKind, NoticeObservation,
                              NoticeObservationProjection,
@@ -3984,33 +3988,12 @@ def _record_typed_notice_observations(run, result, engine_event_rows, old_posts,
 
 
 def _prepare_manager_notice_distributions(run):
-    prepared = []
-    for request, option, source in _pending_notice_distribution_requests(run):
-        assignments = [
-            (item.board_id.value,
-             [claim.value for claim in NOTICE_CLAIM_BUNDLES[item.claim_bundle_id]])
-            for item in option.board_assignments
-        ]
-        compositions = generate_notice_distribution(
-            option.mode.value, assignments,
-            board_audiences={board_id.value: definition["audience"].value
-                             for board_id, definition in NOTICE_BOARD_DEFINITIONS.items()},
-        )
-        prepared.append({
-            "request_id": request.pk,
-            "source_report_event_sequence": source.sequence,
-            "simulation_time": run.simulation_time,
-            "mode": option.mode.value,
-            "assignments": [
-                {"board_id": assignment.board_id.value,
-                 "claim_bundle_id": assignment.claim_bundle_id.value,
-                 "claim_ids": [claim.value for claim in NOTICE_CLAIM_BUNDLES[assignment.claim_bundle_id]],
-                 "text": compositions[assignment.board_id.value].text,
-                 "phrase_ids": list(compositions[assignment.board_id.value].phrase_ids)}
-                for assignment in option.board_assignments
-            ],
-        })
-    return prepared
+    return _prepare_manager_notice_distributions_impl(
+        run, _pending_notice_distribution_requests(run),
+        generate_distribution=generate_notice_distribution,
+        claim_bundles=NOTICE_CLAIM_BUNDLES,
+        board_definitions=NOTICE_BOARD_DEFINITIONS,
+    )
 
 
 def _persist_manager_notice_distributions(run, distributions, locations_by_code):
@@ -4032,79 +4015,27 @@ def _persist_manager_notice_distributions(run, distributions, locations_by_code)
 
 def _prepare_completed_notice_generation(run, result, *, before_provider_call=None,
                                          provider_attempt_recorder=None):
-    """Generate text outside the persistence transaction and attach it to this engine step."""
-    for event in list(result.get("events", [])):
-        if (event.get("kind") != StaffWorkEventName.COMPLETED.value
-                or event.get("task_code") != StaffWorkName.GUEST_NOTICE_POSTING.value):
-            continue
-        task = run.staff_tasks.select_related("causal_event").get(code=event["task_id"])
-        existing_posts = run.events.filter(
-            kind=NoticeEventName.POSTED.value, payload__task_id=task.code,
-        ).order_by("sequence")
-        existing_post = existing_posts.first()
-        if existing_post is not None:
-            if (existing_posts.count() != 1
-                    or existing_post.payload.get("notice_id") != f"{task.code}:posted"
-                    or existing_post.payload.get("board_id") != NOTICE_BOARD_ID
-                    or not run.events.filter(
-                        kind=StaffWorkEventName.COMPLETED.value,
-                        payload__task_id=task.code,
-                    ).exists()):
-                raise DecisionError("notice_post_conflict",
-                                    "The task already has an inconsistent or duplicate posted notice")
-            event["_skip_persist"] = True
-            event.pop("notice_result", None)
-            continue
-        person = run.people.get(code=event["person_id"])
-        intent = NoticeIntentName(event.get("communication_intent")
-                                  or (task.causal_event.payload.get("communication_intent")
-                                      if task.causal_event_id else ""))
-        source_evidence = Evidence.objects.filter(
-            run=run, owner=person, subject_kind="world", subject_code="restaurant",
-            predicate="restaurant_meal_service_report",
-            event__kind=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
-        ).order_by("-learned_at", "-id").first()
-        if (source_evidence is None or not all(
-                source_evidence.value.get(claim.value) is True
-                for claim in NOTICE_CLAIM_BUNDLES[intent])):
-            raise DecisionError("notice_source_evidence_missing",
-                                "The notice wording request is not grounded in the manager's report")
-        claims = [NOTICE_CLAIM_TEXT[claim] for claim in NOTICE_CLAIM_BUNDLES[intent]]
-        try:
-            if before_provider_call is not None:
-                before_provider_call()
-            with bind_provider_attempt_recorder(
-                    provider_attempt_recorder, task=ProviderSubmission.Task.NOTICE_GENERATION):
-                generated = generate_notice(claims)
-        except NoticeGenerationError as error:
-            if error.ambiguous:
-                raise
-            event["kind"] = StaffWorkEventName.PAUSED.value
-            event["outcome"] = "Notice wording failed; the manager retains the owned task."
-            task_state = next(item for item in result["staff_tasks"] if item["id"] == task.code)
-            task_state.update({"status": StaffWorkStatusName.PAUSED.value,
-                               "owner_person_id": person.code, "completed_at": None,
-                               "review_at": None, "review_decision_id": None})
-            activity = next(item for item in result["activities"]
-                            if str(item["id"]) == str(event["activity_id"]))
-            activity.update({"status": ActivityStatusName.INTERRUPTED.value,
-                             "remaining_seconds": activity["duration_seconds"],
-                             "open_token": None})
-            activity.pop("completed_at", None)
-            result["events"].append({
-                "kind": NoticeEventName.GENERATION_FAILED.value,
-                "time": event["time"], "person_id": person.code,
-                "actor_ids": [person.code], "location_id": task.target.code,
-                "causal_event_sequence": (task.causal_event.sequence if task.causal_event_id else None),
-                "task_id": task.code, "intent": intent.value,
-                "claim_ids": [claim.value for claim in NOTICE_CLAIM_BUNDLES[intent]],
-                "source_event_sequence": (task.causal_event.payload.get("source_event_sequence")
-                                           if task.causal_event_id else source_evidence.event.sequence),
-                "failure": error.as_payload(),
-            })
-        else:
-            event["notice_result"] = generated.as_payload()
-    result["_manager_notice_distributions"] = _prepare_manager_notice_distributions(run)
+    return _prepare_completed_notice_generation_impl(
+        run, result, before_provider_call=before_provider_call,
+        provider_attempt_recorder=provider_attempt_recorder,
+        generate_notice=generate_notice,
+        prepare_distributions=_prepare_manager_notice_distributions,
+        evidence_model=Evidence,
+        decision_error_cls=DecisionError,
+        notice_generation_error_cls=NoticeGenerationError,
+        notice_intent_cls=NoticeIntentName,
+        notice_claim_bundles=NOTICE_CLAIM_BUNDLES,
+        notice_claim_text=NOTICE_CLAIM_TEXT,
+        staff_work_event_name=StaffWorkEventName,
+        staff_work_name=StaffWorkName,
+        notice_event_name=NoticeEventName,
+        staff_work_status_name=StaffWorkStatusName,
+        activity_status_name=ActivityStatusName,
+        notice_board_id=NOTICE_BOARD_ID,
+        stockout_event_name=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
+        provider_task=ProviderSubmission.Task.NOTICE_GENERATION,
+        bind_attempt_recorder=bind_provider_attempt_recorder,
+    )
 
 
 def _prepare_completed_notice_interpretations(run, result, *, before_provider_call=None,
