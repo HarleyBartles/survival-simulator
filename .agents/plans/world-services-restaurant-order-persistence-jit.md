@@ -1,11 +1,11 @@
 # Restaurant meal-order and table-claim persistence JIT
 
-Status: Exact-plan review PASS for the owner dependency chain; implementation exact-diff review PASS on the owner candidate. The manager is integrating the candidate into PR #361 and will complete combined-head review and hosted validation.
+Status: Exact-plan review PASS for the owner dependency chain; implementation exact-diff review PASS on the owner candidate. The candidate is carried into manager PR #362; combined-head review and hosted validation are pending.
 Owner implementation base: `95365d8cf79b1dfa00d19dbb82768ea255daf061` (includes the previously extracted post-eating service-completion dependency).
-Current main and PR #361 base: `9ca062fbc5092b74cb126509557bb93deccf4618`.
-PR #361 head before this batch: `95d441d3f8e4ca952ef70f350783bf1d02e2a908`.
+Current main and PR #362 base: `55b8645a014811a9a1be46b76c33f938f7ee53e7`.
+The prior PR #361 candidate head was `95d441d3f8e4ca952ef70f350783bf1d02e2a908`; its service-completion implementation is now on main at `55b8645a`.
 Parent workstream: [Hotel operations service-domain decomposition](hotel-operations-service-domains-workstream-jit.md).
-Adjacent completed candidate: [Restaurant post-eating service completion](world-services-restaurant-meal-service-completion-jit.md), integrated in PR #361 as `3dcc877f`.
+Adjacent completed candidate: [Restaurant post-eating service completion](world-services-restaurant-meal-service-completion-jit.md), integrated in PR #361 and main at `55b8645a`.
 
 ## Objective and selected boundary
 

@@ -1,8 +1,8 @@
 # Restaurant party-meal proposal context extraction JIT
 
-Status: Exact-plan review PASS; implementation candidate ready for exact-diff review.
+Status: Exact-plan and owner exact-diff reviews PASS. Candidate is carried into manager PR #362; combined-head review and hosted validation are pending.
 Exact owner base: `1ee672848e412ef03b4de5b76ec1dad2518e1df6`.
-Current main: `9ca062fbc5092b74cb126509557bb93deccf4618`.
+Current main and PR #362 base: `55b8645a014811a9a1be46b76c33f938f7ee53e7`.
 Parent workstream: [Hotel operations service-domain decomposition](hotel-operations-service-domains-workstream-jit.md).
 
 ## Objective and source boundary
