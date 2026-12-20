@@ -2,7 +2,7 @@
 
 ## Authority and exact base
 
-This is the next bounded read-projection slice in Session 4's active People/history API decomposition goal. The owner branch is `codex/s4-restaurant-seat-wait-projection` at exact source base `ad3d30ce1c55f3d4cea4ff925f98b042e0e253f0`, the manager-reported PR #361 integration head. This base includes the reviewed reception service-history projection batch and the equivalent previously reviewed staff/roster batches. Exact current main is `9ca062fbc5092b74cb126509557bb93deccf4618`. The only intervening `world/people/projections.py` change from the owner source candidate is the staff payload import moving to `world.staff_work.projections`; the meal seat-wait block and Run API test file are unchanged. Refresh this plan/source map if PR #361 advances before the candidate is frozen.
+This is the next bounded read-projection slice in Session 4's active People/history API decomposition goal. The owner branch is `codex/s4-restaurant-seat-wait-projection` at exact rolling integration base `95d441d3f8e4ca952ef70f350783bf1d02e2a908`, the current PR #361 head. Exact current main is `9ca062fbc5092b74cb126509557bb93deccf4618`. Relative to the previously reviewed PR #361 head `ad3d30ce1c55f3d4cea4ff925f98b042e0e253f0`, the intervening changes extract restaurant meal completion persistence into `world/restaurant/meal_service_completion.py` and update its source plan/parent map. They do not change the selected person-detail seat-wait projection, its callers, or its Run API test. The current source map was rechecked against 95d441d3. Refresh this plan/source map if PR #361 advances before the candidate is frozen.
 
 ## Source map and responsibility
 
@@ -23,7 +23,7 @@ The existing `world/runs/tests/test_run_projection_api.py::HotelRunApiTests::tes
 ## Acceptance and validation
 
 - Existing behavior test continues to prove only the owning person's detail exposes the observed seat queue, and the public Run event does not expose `people_ahead`.
-- Added assertions prove the deadline is request time plus the owner's patience-derived duration and remaining time is clamped against current Run simulation time.
+- Added assertions prove the deadline is request time plus the owner's patience-derived duration and remaining time is clamped against current Run simulation time. The fixture places the deadline in the past, so removing the clamp yields a negative value and fails.
 - Keep the existing service choice tests unchanged; this slice does not alter frozen decision packet construction or wait/leave choice validation.
 - Run focused Run projection API and restaurant meal-wait tests. Run `manage.py check`, compileall, Ruff on changed files and `git diff --check`. Compare any Ruff finding on `world/people/projections.py` with exact-base output.
 - Demonstrate the new deadline or remaining-time assertion fails after a temporary targeted mutation of the projection formula, then restore and rerun the focused test.
