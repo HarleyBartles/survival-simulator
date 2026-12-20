@@ -1639,6 +1639,41 @@ class PhysicalExposureCandidatePersistenceTests(TestCase):
                 location=self.destination, candidate_at=source.simulation_time,
             )
 
+    def test_candidate_coverage_cursor_includes_late_event_on_both_advance_paths(self):
+        for ended in (False, True):
+            with self.subTest(observation_window_ended=ended):
+                run = create_storm_hotel_run(
+                    person_count=20, seed=202612160 + int(ended), provider="scripted",
+                )
+                self.run = run
+                self.actor, self.recipient = list(
+                    run.people.filter(role=Person.Role.GUEST).order_by("code")[:2]
+                )
+                self.destination = run.locations.get(code="reception")
+                result = self._arrival_result()
+                result["observation_window_ended"] = ended
+                late_events = []
+
+                def append_late_history_event(current_run, advance_result, *_args):
+                    last_sequence = current_run.events.aggregate(value=Max("sequence"))["value"] or 0
+                    late_events.append(WorldEvent.objects.create(
+                        run=current_run, sequence=last_sequence + 1,
+                        simulation_time=advance_result["simulation_time"],
+                        kind="candidate_coverage_late_history_marker", actors=[],
+                        location=self.destination,
+                    ))
+
+                with patch("world.services._record_typed_notice_observations",
+                           side_effect=append_late_history_event):
+                    self._apply_result(result)
+
+                self.run.refresh_from_db()
+                self.assertTrue(late_events)
+                self.assertEqual(
+                    self.run.physical_candidate_coverage_through_sequence,
+                    late_events[0].sequence,
+                )
+
     def test_candidate_restricts_source_and_location_but_allows_run_cascade(self):
         source_run = Run.objects.create(seed=202612161)
         recipient_run = Run.objects.create(seed=202612162)
