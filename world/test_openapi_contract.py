@@ -7,7 +7,7 @@ from django.test import RequestFactory, SimpleTestCase, TestCase, override_setti
 from django.urls import URLPattern, URLResolver, resolve, reverse
 from tools.openapi_contract import load_openapi_document, validate_response
 from world.decision import DecisionError
-from world.test_capacity_study_scenario import capacity_study_roster
+from world.scenarios.tests.fixtures import capacity_study_roster
 from world.models import Run
 from world.scenario import create_storm_hotel_run
 from world.services import freeze_decisions

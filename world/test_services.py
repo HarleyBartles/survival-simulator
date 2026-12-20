@@ -1362,7 +1362,7 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
         slot.save(update_fields=["current_preparation"])
         request.status = MealRequestStatusName.PREPARING.value
         request.save(update_fields=["status"])
-        Activity.objects.create(
+        cook_activity = Activity.objects.create(
             run=self.run, person=cook, kind=ActivityKindName.STAFF_WORK.value,
             activity_code=StaffWorkName.KITCHEN_PREPARATION.value,
             staff_task=task, status=Activity.Status.RUNNING, origin=kitchen, target=kitchen,
@@ -1377,14 +1377,33 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
         request.refresh_from_db()
         preparation.refresh_from_db()
         slot.refresh_from_db()
+        task.refresh_from_db()
+        cook_activity.refresh_from_db()
         self.assertEqual(preparation.status, MealPreparation.Status.COMPLETE)
         self.assertIsNone(slot.current_preparation_id)
         self.assertEqual(request.status, MealRequestStatusName.READY.value)
         self.assertEqual(request.ready_at, self.run.simulation_time + 1)
-        self.assertEqual(self.run.events.filter(
+        ready_event = self.run.events.get(
             kind=MealServiceEventName.ORDER_READY.value,
             payload__preparation_id=preparation.code,
-        ).count(), 1)
+        )
+        self.assertEqual(task.status, StaffTask.Status.COMPLETE)
+        self.assertIsNone(task.owner_id)
+        self.assertEqual(task.completed_at, self.run.simulation_time + 1)
+        self.assertEqual(cook_activity.status, Activity.Status.COMPLETE)
+        self.assertEqual(cook_activity.completed_at, self.run.simulation_time + 1)
+        staff_completion = self.run.events.get(
+            kind=StaffWorkEventName.COMPLETED.value,
+            payload__task_id=task.code,
+        )
+        activity_completion = self.run.events.get(
+            kind=ActivityEventName.COMPLETED.value,
+            activity_pk=cook_activity.pk,
+        )
+        self.assertLess(ready_event.sequence, staff_completion.sequence)
+        self.assertLess(staff_completion.sequence, activity_completion.sequence)
+        self.assertEqual(staff_completion.causal_event_sequence, ready_event.sequence)
+        self.assertEqual(activity_completion.causal_event_sequence, staff_completion.sequence)
         self.assertGreaterEqual(float(guest.__class__.objects.get(pk=guest.pk).hunger), 0.9)
 
         resolve_decisions(self.run)
@@ -3567,6 +3586,42 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         )
 
         self.assertIsNone(selected)
+
+    def test_overdue_room_cleaning_is_selected_before_recently_cleaned_room(self):
+        run = create_storm_hotel_run(person_count=100, seed=202612182, provider="scripted")
+        self._rewind_fixture_run(run, 2 * 86_400 + 12 * 3_600)
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        recent_room, overdue_room = list(
+            run.locations.filter(party_code__gt="").order_by("code")[:2]
+        )
+        housekeeper.known_location_codes = sorted(
+            set(housekeeper.known_location_codes) | {recent_room.code, overdue_room.code}
+        )
+        housekeeper.save(update_fields=["known_location_codes"])
+        now = run.simulation_time
+        for room, completed_at in ((recent_room, now - 86_399), (overdue_room, now - 86_401)):
+            StaffTask.objects.create(
+                run=run, code=f"prior-clean:{room.code}",
+                template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+                status=StaffTask.Status.COMPLETE, target=room,
+                available_at=0, expires_at=1, completed_at=completed_at,
+            )
+        recent_task, overdue_task = [
+            StaffTask.objects.create(
+                run=run, code=f"fixture-clean:{room.code}",
+                template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+                status=StaffTask.Status.AVAILABLE, target=room,
+                available_at=run.simulation_time, expires_at=run.simulation_time + 86_400,
+            )
+            for room in (recent_room, overdue_room)
+        ]
+
+        selected, _route = _select_room_cleaning_task(
+            run, housekeeper, [recent_task.code, overdue_task.code], _adjacency(run),
+            StaffWorkCommitmentName.SHIFT_DUTY,
+        )
+
+        self.assertEqual(selected.pk, overdue_task.pk)
 
     def _pending_category_offer(self, *, offer_lifetime=60, task_lifetime=3_600):
         run = create_storm_hotel_run(person_count=20, seed=202612134, provider="scripted")

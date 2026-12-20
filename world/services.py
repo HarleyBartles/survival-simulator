@@ -2079,47 +2079,16 @@ def _staff_task_service_seconds(run, task_code, definition):
 
 def _select_room_cleaning_task(run, person, candidate_codes, graph, commitment):
     """Claim candidate selection stays deterministic and independent of provider target choice."""
-    definition = STAFF_WORK_DEFINITIONS[StaffWorkName.GUEST_ROOM_CLEANING]
-    if StaffTask.objects.filter(owner=person).exists():
-        return None, None
-    if not 21_600 <= run.simulation_time % 86_400 < 64_800:
-        return None, None
-    candidates = list(StaffTask.objects.select_for_update().filter(
-        run=run, code__in=candidate_codes,
-        template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
-        status=StaffTask.Status.AVAILABLE, owner__isnull=True,
-        available_at__lte=run.simulation_time, expires_at__gt=run.simulation_time,
-    ).select_related("target").order_by("target__code", "code"))
-    def priority(task):
-        completed = StaffTask.objects.filter(
-            run=run, target=task.target, template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
-            status=StaffTask.Status.COMPLETE,
-        ).order_by("-completed_at").first()
-        overdue = completed is None or completed.completed_at < task.available_at - 86_400
-        return (0 if overdue else 1, task.target.code, task.code)
-    candidates.sort(key=priority)
-    for task in candidates:
-        if (person.job_code not in {job.value for job in definition.eligible_jobs}
-                or task.target.code not in person.known_location_codes
-                or Person.Role.STAFF not in (task.target.access_roles or
-                                             [Person.Role.GUEST, Person.Role.STAFF])
-                or StaffTaskResponse.objects.filter(
-                    task=task, person=person, deferred_until__gt=run.simulation_time,
-                ).exists()):
-            continue
-        route = route_between(graph, person.location.code, task.target.code)
-        if route is None:
-            continue
-        if commitment == StaffWorkCommitmentName.VOLUNTARY:
-            if not definition.allow_off_shift_volunteer:
-                continue
-        if not _staff_work_fits_task_window(
-                person.staff_schedule_code, run.simulation_time,
-                sum(leg["seconds"] for leg in route), run.guest_room_cleaning_seconds,
-                StaffWorkName.GUEST_ROOM_CLEANING, run_schedule_for(run).staff_breaks):
-            continue
-        return task, route
-    return None, None
+    return _select_room_cleaning_task_impl(
+        run,
+        person,
+        candidate_codes,
+        graph,
+        commitment,
+        route_between=route_between,
+        staff_work_fits_task_window=_staff_work_fits_task_window,
+        schedule_for=run_schedule_for,
+    )
 
 
 def _resolve_staff_work_category_offer(offer, status, request, event=None):
@@ -2286,71 +2255,8 @@ def _ensure_housekeeping_work(run):
     )
 
 def _apply_meal_preparation_boundary(run, result, tasks, activities, persisted_events):
-    """Persist kitchen outcomes, then finish the generic cook task when empty."""
-    ready_by_task = _persist_meal_preparation_results(run, result, tasks, persisted_events)
-    pause_task_codes = {item["task_id"] for item in result["events"]
-                        if item["kind"] == StaffWorkEventName.PAUSED.value}
-    completed_cook_codes = set()
-    for task_code, source_event in sorted(ready_by_task.items()):
-        task = tasks[task_code]
-        if task.status != StaffTask.Status.CLAIMED or task_code in pause_task_codes:
-            continue
-        active_preparations = MealPreparation.objects.filter(
-            run=run, task=task,
-            status__in=(MealPreparationStatusName.PREPARING.value, MealPreparationStatusName.PAUSED.value),
-        ).exists()
-        pending_orders = MealRequest.objects.filter(
-            run=run, service_location=task.meal_service_location,
-            status=MealRequestStatusName.PENDING.value,
-        )
-        task_start_event = _meal_task_start_event(run, task)
-        if task_start_event is not None:
-            pending_orders = pending_orders.filter(
-                causal_event__sequence__lt=task_start_event.sequence,
-            )
-        pending_orders = pending_orders.exists()
-        if active_preparations or pending_orders:
-            continue
-        activity = next((candidate for candidate in activities.values()
-                         if candidate.staff_task_id == task.pk
-                         and candidate.status == Activity.Status.RUNNING), None)
-        if activity is None:
-            raise DecisionError("missing_cook_activity", "An empty cook commitment must have its active work activity")
-        cook_person = task.owner
-        cook_code = cook_person.code
-        completed_cook_codes.add(cook_code)
-        activity.status = Activity.Status.COMPLETE
-        activity.completed_at = result["simulation_time"]
-        activity.due_at = result["simulation_time"]
-        activity.remaining_seconds = 0
-        activity.open_token = None
-        activity.save(update_fields=["status", "completed_at", "due_at", "remaining_seconds", "open_token"])
-        task.status = StaffTask.Status.COMPLETE
-        task.owner = None
-        task.completed_at = result["simulation_time"]
-        task.save(update_fields=["status", "owner", "completed_at"])
-        event_sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
-        completion = WorldEvent.objects.create(
-            run=run, person=cook_person, activity_pk=activity.pk,
-            sequence=event_sequence, simulation_time=result["simulation_time"],
-            kind=StaffWorkEventName.COMPLETED.value, actors=[cook_code],
-            location=task.target, causal_event_sequence=source_event.sequence,
-            causal_decision=task.causal_decision,
-            payload={"activity_id": activity.pk, "task_id": task.code, "task_code": task.template_code,
-                     "outcome": STAFF_WORK_DEFINITIONS[StaffWorkName(task.template_code)].completion_outcome},
-        )
-        activity_event = WorldEvent.objects.create(
-            run=run, person=cook_person, activity_pk=activity.pk,
-            sequence=event_sequence + 1, simulation_time=result["simulation_time"],
-            kind=ActivityEventName.COMPLETED.value, actors=[cook_code],
-            location=task.target, causal_event_sequence=completion.sequence,
-            causal_decision=task.causal_decision,
-            payload={"activity_id": activity.pk, "activity_code": task.template_code,
-                     "location_id": task.target.code},
-        )
-        persisted_events[completion.sequence] = completion
-        persisted_events[activity_event.sequence] = activity_event
-    return completed_cook_codes
+    """Keep the historical service entry point for kitchen boundary persistence."""
+    return _apply_preparation_boundary_impl(run, result, tasks, activities, persisted_events)
 
 
 def _water_travel_target_and_route(run, person, option, graph):
@@ -2629,9 +2535,8 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                               "prior_intention": previous_intention,
                               "decision_phase": (packet.decision_envelope.phase.value
                                                  if packet.decision_envelope else "joint")}
-            pending_coallocation_approval = None
-            pending_time_share_action = None
-            pending_time_share_transfer = None
+            coallocation_choice_result = None
+            time_share_choice_result = None
             if not isinstance(selected, MealSeatWaitOption):
                 option_payload["reason"] = selected.reason
             if isinstance(selected, StaffTaskOfferOption):
@@ -2788,200 +2693,27 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                                        "staff_room_action": selected.action.value,
                                        "outcome": outcome})
             elif isinstance(selected, StaffRoomCoallocationOption):
-                recipient = StaffRoomCoallocationRecipient.objects.select_for_update().select_related(
-                    "request__requester", "request__room", "holder",
-                ).filter(run=run, request__code=selected.request_id, holder=person).first()
-                if (recipient is None
-                        or recipient.status != StaffRoomCoallocationRecipient.Status.DELIVERED
-                        or recipient.request.status != StaffRoomCoallocationRequest.Status.PENDING
-                        or recipient.delivered_at is None
-                        or recipient.response_deadline_at is None
-                        or recipient.response_deadline_at <= run.simulation_time):
-                    raise DecisionError("stale_staff_room_coallocation_response",
-                                        "This private room proposal is no longer awaiting your response")
-                proposal = StaffRoomCoallocationRequest.objects.select_for_update().select_related(
-                    "requester", "room",
-                ).get(pk=recipient.request_id)
-                # Keep the standard applied-decision event for causality, but do not write
-                # the private response, request ID, or selected action into its payload.
-                option_payload = {
-                    "option_id": "private-staff-room-response",
-                    "label": "Private accommodation response",
-                    "reason": "Your response was recorded privately.",
-                }
-                if not _coallocation_holders_match(proposal):
-                    _finish_staff_room_coallocation(
-                        proposal, StaffRoomCoallocationRequest.Status.CANCELLED,
-                        run.simulation_time, stale=True,
-                    )
-                elif not _coallocation_requester_is_eligible(proposal):
-                    _finish_staff_room_coallocation(
-                        proposal, StaffRoomCoallocationRequest.Status.NOT_COMPLETED,
-                        run.simulation_time,
-                    )
-                elif selected.action == "decline":
-                    recipient.status = StaffRoomCoallocationRecipient.Status.DECLINED
-                    recipient.responded_at = run.simulation_time
-                    recipient.save(update_fields=["status", "responded_at"])
-                    _finish_staff_room_coallocation(
-                        proposal, StaffRoomCoallocationRequest.Status.NOT_APPROVED,
-                        run.simulation_time,
-                    )
-                else:
-                    recipient.status = StaffRoomCoallocationRecipient.Status.ACCEPTED
-                    recipient.responded_at = run.simulation_time
-                    recipient.save(update_fields=["status", "responded_at"])
-                    all_recipients = list(proposal.recipients.select_for_update().order_by("id"))
-                    if all(item.status == StaffRoomCoallocationRecipient.Status.ACCEPTED
-                           for item in all_recipients):
-                        requester_eligible = _coallocation_requester_is_eligible(proposal)
-                        room = Location.objects.select_for_update().filter(
-                            pk=proposal.room_id, run=run, designated_staff_bedroom=True,
-                            sleeping_capacity__gte=1,
-                        ).first()
-                        active_grants = (StaffRoomAllocation.objects.select_for_update().filter(
-                            run=run, room=proposal.room,
-                        ).count() if room is not None else 0)
-                        room_limit = min(2, room.sleeping_capacity) if room is not None else 0
-                        if not requester_eligible or room is None or active_grants >= room_limit:
-                            _finish_staff_room_coallocation(
-                                proposal, StaffRoomCoallocationRequest.Status.NOT_COMPLETED,
-                                run.simulation_time,
-                            )
-                        elif not _coallocation_holders_match(proposal):
-                            _finish_staff_room_coallocation(
-                                proposal, StaffRoomCoallocationRequest.Status.CANCELLED,
-                                run.simulation_time, stale=True,
-                            )
-                        else:
-                            pending_coallocation_approval = (proposal, room)
+                from world.reception.coallocation_choices import apply_staff_room_coallocation_choice
+
+                coallocation_choice_result = apply_staff_room_coallocation_choice(
+                    run=run, person=person, selected=selected,
+                    finish_staff_room_coallocation=_finish_staff_room_coallocation,
+                    coallocation_holders_match=_coallocation_holders_match,
+                    coallocation_requester_is_eligible=_coallocation_requester_is_eligible,
+                )
+                option_payload = coallocation_choice_result.option_payload
             elif isinstance(selected, StaffRoomTimeSharingOption):
-                proposal = StaffRoomTimeShareRequest.objects.select_for_update().select_related(
-                    "requester", "holder", "sleeping_place__room", "reception_request",
-                    "reception_response_event",
-                ).filter(run=run, code=selected.request_id).first()
-                release_transfer = (StaffRoomTimeShareTransfer.objects.select_for_update().filter(
-                    request=proposal, run=run, successor=person,
-                    sleeping_place__generation=selected.sleeping_place_generation,
-                    transfer_event__sequence=selected.allocation_event_sequence,
-                ).select_related("sleeping_place__room", "transfer_event").first()
-                    if proposal is not None and selected.action == "release" else None)
-                if (proposal is None or not run.staff_room_time_sharing_enabled
-                        or (selected.action != "release" and (
-                            proposal.sleeping_place_generation != selected.sleeping_place_generation
-                            or proposal.holder_allocation_event_sequence != selected.allocation_event_sequence))
-                        or (selected.action == "release" and release_transfer is None)
-                        or (selected.action != "release" and (
-                            proposal.interval_end_at <= run.simulation_time
-                            or not _time_share_holder_matches(proposal)))):
-                    raise DecisionError("stale_staff_room_time_share", "This private time-sharing choice is stale")
-                private_payload = {"option_id": "private-staff-room-time-share",
-                                   "label": "Private accommodation choice",
-                                   "reason": "Your private accommodation choice was recorded."}
-                if selected.action == "release":
-                    grant = StaffRoomAllocation.objects.select_for_update().select_related(
-                        "room", "causal_event",
-                    ).filter(run=run, sleeping_place=release_transfer.sleeping_place,
-                             person=person, causal_event=release_transfer.transfer_event).first()
-                    active_sleep = Activity.objects.select_for_update().filter(
-                        run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
-                        activity_code=ActivityName.SLEEP.value, status=Activity.Status.RUNNING,
-                    ).exists()
-                    if (grant is None or active_sleep or person.location_id == grant.room_id):
-                        raise DecisionError("stale_staff_room_time_share_release",
-                                            "The temporary grant can be released only while awake and outside")
-                    option_payload.update({"room_code": grant.room.code, "outcome": "room_released"})
-                    release_event = WorldEvent.objects.create(
-                        run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                        kind=StaffAccommodationEventName.ROOM_RELEASED.value,
-                        actors=[person.code], location=person.location,
-                        causal_event_sequence=grant.causal_event.sequence,
-                        causal_decision=request, payload=option_payload.copy(),
-                    )
-                    next_event_sequence += 1
-                    Evidence.objects.create(
-                        run=run, owner=person, event=release_event,
-                        subject_kind=EvidenceSubjectKind.EVENT.value,
-                        subject_code=grant.room.code,
-                        predicate=EvidencePredicate.STAFF_ACCOMMODATION_OUTCOME.value,
-                        value={"outcome": "room_released", "room_code": grant.room.code},
-                        kind=EvidenceKind.EXPERIENCED.value,
-                        source=StaffAccommodationEventName.ROOM_RELEASED.value,
-                        learned_at=run.simulation_time, effective_at=run.simulation_time,
-                    )
-                    slot = StaffRoomSleepingPlace.objects.select_for_update().get(
-                        pk=grant.sleeping_place_id, run=run,
-                    )
-                    for pending in StaffRoomTimeShareRequest.objects.select_for_update().filter(
-                            sleeping_place=slot, holder=person,
-                            status__in=[StaffRoomTimeShareRequest.Status.PENDING_HOLDER,
-                                        StaffRoomTimeShareRequest.Status.PENDING_REQUESTER,
-                                        StaffRoomTimeShareRequest.Status.APPROVED]):
-                        _finish_staff_room_time_share(
-                            pending, StaffRoomTimeShareRequest.Status.CANCELLED, run.simulation_time,
-                        )
-                    slot.generation += 1
-                    slot.save(update_fields=["generation"])
-                    grant.delete()
-                    event_kind = StaffAccommodationEventName.ROOM_RELEASED.value
-                elif selected.action in ("holder_accept", "holder_decline", "requester_accept", "requester_decline"):
-                    role = (StaffRoomTimeShareConsent.Role.HOLDER
-                            if selected.action.startswith("holder_")
-                            else StaffRoomTimeShareConsent.Role.REQUESTER)
-                    expected_status = (StaffRoomTimeShareRequest.Status.PENDING_HOLDER
-                                       if role == StaffRoomTimeShareConsent.Role.HOLDER
-                                       else StaffRoomTimeShareRequest.Status.PENDING_REQUESTER)
-                    consent = StaffRoomTimeShareConsent.objects.select_for_update().filter(
-                        request=proposal, person=person, role=role,
-                        status=StaffRoomTimeShareConsent.Status.DELIVERED,
-                        response_deadline_at__gt=run.simulation_time,
-                    ).first()
-                    if (proposal.status != expected_status or consent is None
-                            or consent.delivered_at is None
-                            or run.simulation_time < consent.delivered_at):
-                        raise DecisionError("stale_staff_room_time_share_consent",
-                                            "This private consent request is no longer current")
-                    accepted = selected.action.endswith("accept")
-                    consent.status = (StaffRoomTimeShareConsent.Status.ACCEPTED if accepted
-                                      else StaffRoomTimeShareConsent.Status.DECLINED)
-                    consent.responded_at = run.simulation_time
-                    pending_time_share_action = (proposal, consent, selected.action)
-                    option_payload = private_payload
-                elif selected.action == "cancel":
-                    if (person.pk not in (proposal.requester_id, proposal.holder_id)
-                            or proposal.status not in (StaffRoomTimeShareRequest.Status.PENDING_HOLDER,
-                                                       StaffRoomTimeShareRequest.Status.PENDING_REQUESTER,
-                                                       StaffRoomTimeShareRequest.Status.APPROVED)):
-                        raise DecisionError("stale_staff_room_time_share_cancel",
-                                            "This agreement can no longer be cancelled")
-                    _finish_staff_room_time_share(
-                        proposal, StaffRoomTimeShareRequest.Status.CANCELLED, run.simulation_time,
-                    )
-                    option_payload = private_payload
-                elif selected.action == "handover":
-                    allocation = StaffRoomAllocation.objects.select_for_update().select_related(
-                        "room", "causal_event",
-                    ).filter(run=run, sleeping_place=proposal.sleeping_place,
-                             person=proposal.holder).first()
-                    active_sleep = Activity.objects.select_for_update().filter(
-                        run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
-                        activity_code=ActivityName.SLEEP.value, status=Activity.Status.RUNNING,
-                    ).exists()
-                    consents = {item.role: item.status for item in proposal.consents.select_for_update()}
-                    if (proposal.status != StaffRoomTimeShareRequest.Status.APPROVED
-                            or person.pk != proposal.holder_id or allocation is None or active_sleep
-                            or person.location_id == proposal.sleeping_place.room_id
-                            or run.simulation_time >= proposal.interval_end_at
-                            or consents.get(StaffRoomTimeShareConsent.Role.HOLDER)
-                            != StaffRoomTimeShareConsent.Status.ACCEPTED
-                            or consents.get(StaffRoomTimeShareConsent.Role.REQUESTER)
-                            != StaffRoomTimeShareConsent.Status.ACCEPTED
-                            or StaffRoomAllocation.objects.filter(run=run, person=proposal.requester).exists()
-                            or proposal.sleeping_place.ordinal > (proposal.sleeping_place.room.sleeping_capacity or 0)):
-                        raise DecisionError("stale_staff_room_time_share_handover",
-                                            "The awake, outside handover conditions no longer hold")
-                    pending_time_share_transfer = (proposal, allocation)
-                    option_payload = private_payload
+                from world.reception.time_sharing_choices import apply_staff_room_time_sharing_choice
+
+                time_share_choice_result = apply_staff_room_time_sharing_choice(
+                    run=run, person=person, request=request, selected=selected,
+                    option_payload=option_payload, next_event_sequence=next_event_sequence,
+                    finish_staff_room_time_share=_finish_staff_room_time_share,
+                    time_share_holder_matches=_time_share_holder_matches,
+                )
+                event_kind = time_share_choice_result.event_kind
+                option_payload = time_share_choice_result.option_payload
+                next_event_sequence = time_share_choice_result.next_event_sequence
             elif isinstance(selected, StaffRoomReleaseOption):
                 owner = Person.objects.select_for_update().select_related("location").get(
                     pk=person.pk, run=run,
@@ -3332,71 +3064,24 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                     causal_decision=request, payload=option_payload,
                 )
                 next_event_sequence += 1
-                if pending_coallocation_approval is not None:
-                    proposal, room = pending_coallocation_approval
-                    StaffRoomAllocation.objects.create(
-                        run=run, person=proposal.requester, room=room,
-                        allocated_at=run.simulation_time, causal_event=applied_event,
-                        sleeping_place=_assign_staff_room_sleeping_place(run, room),
+                if coallocation_choice_result is not None:
+                    from world.reception.coallocation_choices import (
+                        finalize_staff_room_coallocation_choice,
                     )
-                    _finish_staff_room_coallocation(
-                        proposal, StaffRoomCoallocationRequest.Status.APPROVED,
-                        run.simulation_time, room=room,
+
+                    finalize_staff_room_coallocation_choice(
+                        run=run, result=coallocation_choice_result, applied_event=applied_event,
+                        finish_staff_room_coallocation=_finish_staff_room_coallocation,
+                        assign_staff_room_sleeping_place=_assign_staff_room_sleeping_place,
                     )
-                if pending_time_share_action is not None:
-                    proposal, consent, action = pending_time_share_action
-                    consent.response_event = applied_event
-                    consent.save(update_fields=["status", "responded_at", "response_event"])
-                    if action == "holder_accept":
-                        proposal.status = StaffRoomTimeShareRequest.Status.PENDING_REQUESTER
-                        proposal.save(update_fields=["status"])
-                        StaffRoomTimeShareConsent.objects.create(
-                            request=proposal, person=proposal.requester,
-                            role=StaffRoomTimeShareConsent.Role.REQUESTER,
-                        )
-                    elif action == "requester_accept":
-                        proposal.status = StaffRoomTimeShareRequest.Status.APPROVED
-                        proposal.save(update_fields=["status"])
-                    else:
-                        _finish_staff_room_time_share(
-                            proposal, StaffRoomTimeShareRequest.Status.DECLINED, run.simulation_time,
-                        )
-                if pending_time_share_transfer is not None:
-                    proposal, allocation = pending_time_share_transfer
-                    source_allocation_event = allocation.causal_event
-                    transfer_event = WorldEvent.objects.create(
-                        run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                        kind=StaffAccommodationEventName.ROOM_TRANSFERRED.value,
-                        actors=sorted([proposal.holder.code, proposal.requester.code]),
-                        location=allocation.room,
-                        causal_event_sequence=source_allocation_event.sequence,
-                        causal_decision=request,
-                        payload={"room_code": allocation.room.code,
-                                 "sleeping_place_ordinal": proposal.sleeping_place.ordinal,
-                                 "previous_holder_id": proposal.holder.code,
-                                 "successor_id": proposal.requester.code},
+                if time_share_choice_result is not None:
+                    from world.reception.time_sharing_choices import finalize_staff_room_time_sharing_choice
+
+                    next_event_sequence = finalize_staff_room_time_sharing_choice(
+                        run=run, request=request, applied_event=applied_event,
+                        result=time_share_choice_result, next_event_sequence=next_event_sequence,
+                        finish_staff_room_time_share=_finish_staff_room_time_share,
                     )
-                    next_event_sequence += 1
-                    allocation.person = proposal.requester
-                    allocation.allocated_at = run.simulation_time
-                    allocation.causal_event = transfer_event
-                    allocation.save(update_fields=["person", "allocated_at", "causal_event"])
-                    StaffRoomTimeShareTransfer.objects.create(
-                        request=proposal, run=run, sleeping_place=proposal.sleeping_place,
-                        previous_holder=proposal.holder, successor=proposal.requester,
-                        transferred_at=run.simulation_time,
-                        source_allocation_event=source_allocation_event,
-                        transfer_event=transfer_event,
-                    )
-                    slot = StaffRoomSleepingPlace.objects.select_for_update().get(
-                        pk=proposal.sleeping_place_id, run=run,
-                    )
-                    slot.generation += 1
-                    slot.save(update_fields=["generation"])
-                    proposal.status = StaffRoomTimeShareRequest.Status.TRANSFERRED
-                    proposal.resolved_at = run.simulation_time
-                    proposal.save(update_fields=["status", "resolved_at"])
-                    StaffRoomTimeShareReservation.objects.filter(request=proposal).delete()
             elif event_kind == StaffWorkEventName.CLAIM_CONFLICT.value:
                 retry_person_codes.add(person.code)
             request.status = DecisionRequest.Status.APPLIED
@@ -5092,7 +4777,7 @@ from world.staff_work_payloads import (  # noqa: E402, F401
 )
 
 # Keep the historical `world.services` lookup surface while owning history payloads separately.
-from world.person_history_payloads import (  # noqa: E402, F401
+from world.history.person_payloads import (  # noqa: E402, F401
     STAFF_TASK_OFFER_EVENT_NAMES as _STAFF_TASK_OFFER_EVENT_NAMES,
     _person_activity_history_payload,
     _person_decision_history_payload,
@@ -5102,7 +4787,7 @@ from world.person_history_payloads import (  # noqa: E402, F401
 STAFF_TASK_OFFER_EVENT_NAMES = _STAFF_TASK_OFFER_EVENT_NAMES
 
 # Keep owner-scoped read helpers available at the historical service import path.
-from world.service_domains.person_knowledge_reads import (  # noqa: E402, F401
+from world.people.knowledge_reads import (  # noqa: E402, F401
     _current_evidence_for_people,
     _evidence_record,
     _knowledge,
@@ -5113,6 +4798,7 @@ from world.service_domains.person_knowledge_reads import (  # noqa: E402, F401
 
 # Keep historical private lookups while kitchen owns preparation persistence.
 from world.kitchen.preparations import (  # noqa: E402, F401
+    apply_preparation_boundary as _apply_preparation_boundary_impl,
     apply_meal_preparation_started as _apply_meal_preparation_started,
     assign_meal_preparations as _assign_meal_preparations,
     meal_task_start_event as _meal_task_start_event,
@@ -5132,11 +4818,16 @@ from world.housekeeping_visits import (  # noqa: E402
     resolve_touched_room_visits,
 )
 
+# Keep historical service lookup while housekeeping owns cleaning-task selection.
+from world.housekeeping.task_choices import (  # noqa: E402, F401
+    select_room_cleaning_task as _select_room_cleaning_task_impl,
+)
+
 # Route requester wait/leave persistence to its reception operation owner.
 from world.reception.service_choices import apply_service_wait_choice  # noqa: E402, F401
 
 # Keep the historical service lookup surface while room-visit reads are separate.
-from world.service_domains.room_visit_projections import (  # noqa: E402, F401
+from world.housekeeping.visit_projections import (  # noqa: E402, F401
     _room_visit_latest_outcome,
     _room_visit_occupant_payload,
     _room_visit_requester_payload,

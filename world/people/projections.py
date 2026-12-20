@@ -17,14 +17,14 @@ from world.history.person_history import (
     _person_detail_history_projection,
 )
 from world.models import Activity, ReceptionServiceRequest, StaffTask
-from world.person_history_payloads import (
+from world.history.person_payloads import (
     _person_meal_history_payload,
 )
-from world.service_domains.person_knowledge_reads import (
+from world.people.knowledge_reads import (
     _current_evidence_for_people,
     _knowledge,
 )
-from world.service_domains.room_visit_projections import (
+from world.housekeeping.visit_projections import (
     _room_visit_occupant_payload,
     _room_visit_requester_payload,
 )

@@ -413,6 +413,35 @@ class StaffRoomTimeSharingLifecycleTests(LegacyJointChoiceServiceTests, TestCase
         self.assertEqual(self.allocation.person_id, self.holder.pk)
         self.assertFalse(StaffRoomAllocation.objects.filter(run=self.run, person=self.requester).exists())
 
+    def test_holder_decline_persists_private_decline_without_transferring_room(self):
+        proposal, consent = self.create_delivered_proposal()
+        boundary = freeze_decisions(self.run, person_codes=[self.holder.code])
+        decision = boundary.decisions.get(person=self.holder)
+        decline = next(item for item in decision.packet["options"]
+                       if item["kind"] == "staff_room_time_sharing"
+                       and item["action"] == "holder_decline")
+        decision.answer = {"option_id": decline["id"], "provider": "scripted",
+                           "model": "time-share-test"}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        proposal.refresh_from_db()
+        consent.refresh_from_db()
+        self.allocation.refresh_from_db()
+        self.slot.refresh_from_db()
+        self.assertEqual(consent.status, StaffRoomTimeShareConsent.Status.DECLINED)
+        self.assertEqual(consent.response_event.kind, "decision_applied")
+        self.assertEqual(proposal.status, StaffRoomTimeShareRequest.Status.DECLINED)
+        self.assertFalse(StaffRoomTimeShareReservation.objects.filter(request=proposal).exists())
+        self.assertEqual(self.allocation.person_id, self.holder.pk)
+        self.assertFalse(StaffRoomAllocation.objects.filter(run=self.run, person=self.requester).exists())
+        self.assertFalse(proposal.consents.filter(role=StaffRoomTimeShareConsent.Role.REQUESTER).exists())
+        self.assertEqual(self.slot.generation, proposal.sleeping_place_generation)
+        self.assertNotIn("request_id", consent.response_event.payload)
+        self.assertNotIn("action", consent.response_event.payload)
+
     def test_frozen_packets_deliver_named_holder_context_without_requester_or_room_leak(self):
         inquiry, service_request = self.create_in_service_request()
         response_event = self.event(
