@@ -7,10 +7,7 @@ from django.db.models import Count, Prefetch
 from world.activity_status import OPEN_ACTIVITY_STATUSES
 from world.capacity_study import CAPACITY_STUDY_SCENARIO
 from world.codex import (
-    ActivityStageName,
-    INTENTION_DEFINITIONS,
     MealServiceEventName,
-    NEED_MODEL_FIELDS,
     SECONDS_PER_DAY,
     StaffWorkOfferStatusName,
 )
@@ -21,6 +18,7 @@ from world.api.projections.pending_decisions import (
     _latest_applied_decisions as _latest_applied_decisions,
     _pending_decisions_projection,
 )
+from world.api.projections.run_people import _run_person_projection
 from world.location_projections import _location_state
 from world.map_layout import marker_grid_for
 from world.models import (
@@ -36,14 +34,6 @@ from world.models import (
 )
 from world.run_schedule import run_schedule_for
 from world.scenario_manifest import scenario_manifest_payload
-from world.service_domains.room_visit_projections import (
-    _room_visit_occupant_payload,
-    _room_visit_requester_payload,
-)
-from world.service_domains.staff_profile_projections import (
-    _staff_profile_payload,
-    _staff_schedule_projection,
-)
 from world.staff_work_payloads import _staff_task_payload, _staff_work_offer_payload
 from world.time_format import clock_label
 
@@ -279,85 +269,14 @@ def serialize_run(run):
             for table in run.restaurant_tables.order_by("seat_capacity", "code")
         ],
         "people": [
-            {
-                "id": person.code,
-                "name": person.name,
-                "role": person.role,
-                "staff_profile": _staff_profile_payload(person),
-                "party_code": person.party_code,
-                "staff_schedule": _staff_schedule_projection(
-                    person, run.simulation_time, run
-                ),
-                "age": person.age,
-                "gender": person.gender,
-                "conditions": person.conditions,
-                "location_id": person.location.code,
-                "location_name": person.location.name,
-                "floor": person.location.floor,
-                "needs": {
-                    pressure: float(getattr(person, field))
-                    for field, pressure in NEED_MODEL_FIELDS.items()
-                },
-                "traits": person.traits,
-                "intention": person.intention or None,
-                "intention_label": (
-                    INTENTION_DEFINITIONS[person.intention].label
-                    if person.intention
-                    else None
-                ),
-                "staff_task": (
-                    _staff_task_payload(owned_tasks[person.pk])
-                    if person.pk in owned_tasks
-                    else None
-                ),
-                "staff_task_offers": offers_by_recipient.get(person.pk, []),
-                "room_visit": (
-                    _room_visit_occupant_payload(room_responses_by_occupant[person.pk])
-                    if person.pk in room_responses_by_occupant
-                    else _room_visit_requester_payload(
-                        room_visits_by_requester[person.pk]
-                    )
-                    if person.pk in room_visits_by_requester
-                    else None
-                ),
-                "activity": (
-                    {
-                        "kind": person.open_activities[0].kind,
-                        "activity_code": person.open_activities[0].activity_code,
-                        "staff_task_id": (
-                            person.open_activities[0].staff_task.code
-                            if person.open_activities[0].staff_task_id
-                            else None
-                        ),
-                        "status": person.open_activities[0].status,
-                        "stage": person.open_activities[0].stage,
-                        "wait_reason": person.open_activities[0].wait_reason,
-                        "service_window": person.open_activities[0].service_window_code,
-                        "origin_id": person.open_activities[0].origin.code,
-                        "target_id": person.open_activities[0].target.code,
-                        "target": person.open_activities[0].target.name,
-                        "route": person.open_activities[0].route,
-                        "route_index": person.open_activities[0].route_index,
-                        "current_leg": (
-                            person.open_activities[0].route[
-                                person.open_activities[0].route_index
-                            ]
-                            if person.open_activities[0].stage
-                            == ActivityStageName.TRAVEL.value
-                            and person.open_activities[0].route_index
-                            < len(person.open_activities[0].route)
-                            else None
-                        ),
-                        "started_at": person.open_activities[0].started_at,
-                        "due_at": person.open_activities[0].due_at,
-                        "remaining_seconds": person.open_activities[
-                            0
-                        ].remaining_seconds,
-                    }
-                    if person.open_activities
-                    else None
-                ),
-            }
+            _run_person_projection(
+                run=run,
+                person=person,
+                owned_task=owned_tasks.get(person.pk),
+                staff_task_offers=offers_by_recipient.get(person.pk, []),
+                room_visit_response=room_responses_by_occupant.get(person.pk),
+                room_visit_request=room_visits_by_requester.get(person.pk),
+            )
             for person in people
         ],
         "staff_tasks": [_staff_task_payload(task) for task in staff_tasks],

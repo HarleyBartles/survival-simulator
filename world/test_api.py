@@ -1730,6 +1730,24 @@ class HotelRunApiTests(TestCase):
         task.owner = cook
         task.status = StaffTask.Status.CLAIMED
         task.save(update_fields=["owner", "status"])
+        Activity.objects.create(
+            run=run,
+            person=cook,
+            kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=task.template_code,
+            status=Activity.Status.RUNNING,
+            origin=cook.location,
+            target=task.target,
+            route=[],
+            route_index=0,
+            stage=ActivityStageName.SERVICE.value,
+            created_sequence=1,
+            started_at=run.simulation_time,
+            due_at=run.simulation_time + 600,
+            duration_seconds=600,
+            remaining_seconds=600,
+            staff_task=task,
+        )
 
         detail = self.client.get(reverse("run-detail", args=[run.pk])).json()
         people = {person["id"]: person for person in detail["people"]}
@@ -1738,6 +1756,7 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(detail["staff_tasks"][0]["owner_id"], cook.code)
         self.assertEqual(people[cook.code]["staff_task"]["id"], task.code)
         self.assertIsNone(people["staff-cook-2"]["staff_task"])
+        self.assertEqual(people[cook.code]["activity"]["staff_task_id"], task.code)
         cook_detail = self.client.get(reverse("person-detail", args=[run.pk, cook.code])).json()
         self.assertEqual(cook_detail["staff_task"]["id"], task.code)
         self.assertEqual(cook_detail["staff_task"]["meal_service_location_id"],
