@@ -1,6 +1,6 @@
 # Guest notice-read history writer extraction JIT
 
-Status: active implementation candidate on exact base 8b9d8fe438132c721639fcc7c5f0a481bd0d29b0. The selected source is unchanged from the reviewed bc41 base; combined focused guest notice-read and notice-distribution behavior tests passed 23/23 on 8b9, with clean Django system checks. Final plan, source, and parent-document rereviews all pass.
+Status: active implementation candidate refreshed to exact base 6e09ec4dee51e38591afb8b26733b178cddff4c9. PR #356 advanced from 8b9 with the staff-category offer-choice extraction in a disjoint _apply_boundary hunk; the guest notice-read code is unchanged except for line movement. Fresh exact-base read-only review passed on owner HEAD ddedf68fccb0bfea76422c05739f21ce3a5afa27 plus this docs refresh. The 23 focused notice-read/distribution behavior tests passed on the exact 6e09 source with clean Django system checks; py_compile and git diff --check pass.
 
 ## Outcome
 
@@ -8,9 +8,9 @@ Move the complete persistence step for a completed guest notice-reading activity
 
 This is a structural change only. Keep provider interpretation and its durable provider-attempt path in their current owners, and leave the enclosing advance_run transaction/UoW, locks, revision/fence checks, event sequencing owner, activity completion, and response unchanged.
 
-## Exact source and ordering at base 8b9d8fe438132c721639fcc7c5f0a481bd0d29b0
+## Exact source and ordering at base 6e09ec4dee51e38591afb8b26733b178cddff4c9
 
-In world/services.py, advance_run iterates result["events"] and selects items carrying notice_read_result (around lines 6061-6103). For each:
+In world/services.py, advance_run iterates result["events"] and selects items carrying notice_read_result (around lines 5865-5870 at the service callsite). For each:
 
 1. Find the persisted activity completion event with sequence at or after boundary_first_event_sequence, matching the activity id. Missing completion raises the existing ValueError and must continue to abort/roll back the enclosing advance.
 2. Resolve the reader and the source notice event by their existing persisted identities.

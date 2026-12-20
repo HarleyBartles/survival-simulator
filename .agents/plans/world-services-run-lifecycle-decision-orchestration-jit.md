@@ -1,6 +1,6 @@
 # `world.services` Run lifecycle and decision orchestration workstream JIT
 
-Status: active workstream refreshed to exact shared integration head 8b9d8fe438132c721639fcc7c5f0a481bd0d29b0. The prior activity-experience and typed notice-observation writer batches are integrated on PR #356. Notice-observation owner commit 8c37185983dd5add77600d6b2ff413829bd26866 is integrated as 1b8d295d. The 1b8d..8b9 delta adds a person-detail projection behavior test; service and notice-observation source are unchanged. Combined hosted run 50566002837 was queued on 1b8d and does not cover the current base.
+Status: active workstream refreshed to exact shared integration head 6e09ec4dee51e38591afb8b26733b178cddff4c9. The prior activity-experience and typed notice-observation batches are integrated; the guest notice-read writer owner commit has been rebased here. The 8b9..6e09 source delta extracts staff-category offer choices inside _apply_boundary, disjoint from the guest notice-read writer.
 
 ## Goal and sequence
 
@@ -14,7 +14,7 @@ This workstream does not move the complete create_run, freeze_decisions, advance
 
 ## Exact-base source map and ownership
 
-At exact shared head 8b9d8fe438132c721639fcc7c5f0a481bd0d29b0, activity-experience history and the typed notice-observation event/Evidence writer are already integrated. The next source range is the guest notice-read result materializer in world/services.py around lines 6061-6103. It creates the causal READ event, calls the integrated observation wrapper for a matching public post, and writes owner-scoped interpretation Evidence. Existing tests exercise successful, failed, ambiguous, empty-board, same-boundary source, provider-work reuse/restart, and real-engine completion behavior. The enclosing advance_run transaction, event sequence, completion lookup, causal identity, service callbacks, and provider-attempt accounting remain unchanged. See world-services-notice-read-history-writer-jit.md for exact acceptance.
+At exact shared head 6e09ec4dee51e38591afb8b26733b178cddff4c9, activity-experience history and typed notice-observation event/Evidence writers are integrated. The guest notice-read materializer is a thin service call around world/services.py:5865-5870, with its implementation in world/notice_observations.py. The current integration delta moves staff category offer choices from a separate _apply_boundary hunk; it does not change this callsite or the notice-history module. Existing targeted notice-read tests cover causal READ event, explicit observation, interpretation Evidence, failure, recovery, privacy, same-boundary post identity and real-engine completion. The enclosing advance_run transaction and ordering remain unchanged. See world-services-notice-read-history-writer-jit.md.
 
 ### First batch: continuation and reconstruction
 
@@ -53,7 +53,7 @@ Every implementation batch must preserve:
 
 ## Peer ownership and integration
 
-The completed notice-observation owner commit is 8c37185983dd5add77600d6b2ff413829bd26866, integrated at 1b8d295d. Current owner branch codex/world-services-notice-read-history-20261220 starts on exact shared head 8b9d8fe438132c721639fcc7c5f0a481bd0d29b0. This candidate owns only the explicit guest notice-read history helper and its service wrapper; it leaves provider interpretation, provider-attempt reconciliation, notice-exposure-candidate persistence, advance transaction/call order, Session 1 scenario/engine source, Session 2 hotel operations, and Session 4 person/serializer projections unchanged.
+The completed notice-observation owner commit is 8c37185983dd5add77600d6b2ff413829bd26866, integrated at 1b8d295d. Owner commit ddedf68fccb0bfea76422c05739f21ce3a5afa27 is the current guest notice-read candidate, rebased on exact shared head 6e09ec4dee51e38591afb8b26733b178cddff4c9. This candidate owns only the explicit guest notice-read history helper and its service wrapper; it leaves provider interpretation, provider-attempt reconciliation, notice-exposure-candidate persistence, advance transaction/call order, Session 1 scenario/engine source, Session 2 hotel operations, and Session 4 person/serializer projections unchanged.
 
 ## Shared application-service foundation proposal
 
@@ -118,11 +118,9 @@ Deliver reviewed owner commits and exact base/head/test evidence to the manager 
 
 The typed notice-observation writer is integrated on PR #356 at 1b8d295d6c4dbb5b9d3ea7d87bfc26f245b0eac5 as world/notice_observations.py. It preserves service compatibility wrappers and Run transaction ownership; the consolidated hosted run is queued. The completed owner commit is 8c37185983dd5add77600d6b2ff413829bd26866.
 
-The next isolated candidate is the guest notice-read history materializer in advance_run around world/services.py:6257-6299. It appends a causal READ event, optionally records the explicit owner observation, and writes owner-scoped interpretation Evidence. Its exact source/caller/test boundary and ordering are recorded in world-services-notice-read-history-writer-jit.md. The provider interpreter and provider-attempt path stay in current owners. The candidate preserves the existing advance transaction and ordering. Owner branch codex/world-services-notice-read-history-20261220 starts from exact shared head 1b8d295d6c4dbb5b9d3ea7d87bfc26f245b0eac5. Fresh exact-plan review is required before source edits.
+Historical initial selection on 1b8d295d; superseded by the exact-base continuation checkpoint below.
 
 
-## Current continuation checkpoint (2026-12-20, exact shared head 8b9d8fe4)
+## Current continuation checkpoint (2026-12-20, exact shared head 6e09ec4d)
 
-PR #356 is at 8b9d8fe438132c721639fcc7c5f0a481bd0d29b0. Its only delta after bc41 is a separate person-projection behavior test; the guest notice-read service/module source is unchanged. The child JIT and owner branch are refreshed to exact base 8b9d8fe. The combined focused guest notice-read behavior and notice-distribution tests passed 23/23 on this exact head with clean Django system checks. py_compile and git diff --check pass. The fresh source review passed on bc41 and confirmed the selected source is unchanged at 8b9; the fresh documentation rereview passes.
-
-The owner helper survival-simulator-wt-43ce121c1c8bdcf1 was removed with the named exact-worktree cleanup. Verification found no project container, database volume, project network, active test process, or listener on ports 59802, 59803, and 59804.
+PR #356 advanced to 6e09ec4dee51e38591afb8b26733b178cddff4c9 with the staff-category offer-choice extraction. Its source hunk is inside _apply_boundary and disjoint from the guest notice-read helper and callsite. Owner commit ddedf68fccb0bfea76422c05739f21ce3a5afa27 is based on this exact shared head. The refreshed child JIT and exact-base source review pass; targeted notice-read and notice-distribution behavior tests pass 23/23 with clean Django system checks, and py_compile/git diff --check pass. The owner helper was removed with exact cleanup; no owner resource remains active.
