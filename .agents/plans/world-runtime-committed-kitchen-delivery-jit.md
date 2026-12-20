@@ -28,7 +28,7 @@ The owner added `EngineRuntimeStreamFailureTests.test_callback_failure_after_sim
 
 ## Fenced owner binding follow-up
 
-The same PR #363 candidate includes the reviewed owner-binding correction described in [world-runtime-fenced-owner-binding-jit.md](world-runtime-fenced-owner-binding-jit.md). `RunRuntime.assert_current` now requires the runtime `(owner_id, fencing_generation)` pair to equal the caller pair exactly. Ownerless direct calls remain valid only when both values are `None`; a fenced caller cannot advance an ownerless runtime. This is a fail-closed cache-identity check and does not change worker lease acquisition, SQL fencing or command receipts. The focused owner-bound/unowned/direct-call test proves rejection occurs before SimPy advances. The owner reports `world.test_engine` 88/88 and exact-diff review PASS; the combined PR gate remains required.
+The merged owner-binding correction is implemented in `world/run_runtime.py::RunRuntime.assert_current`: the runtime `(owner_id, fencing_generation)` pair must equal the caller pair exactly. Ownerless direct calls remain valid only when both values are `None`; a fenced caller cannot advance an ownerless runtime. This is a fail-closed cache-identity check and does not change worker lease acquisition, SQL fencing or command receipts. `RunRuntimeOwnerBindingTests` in `world/test_engine.py` covers bound, unowned and direct-call behavior. The remaining `stream.close()` exception-preservation coverage question is tracked separately from this completed owner-binding implementation.
 
 ## Governing contracts
 

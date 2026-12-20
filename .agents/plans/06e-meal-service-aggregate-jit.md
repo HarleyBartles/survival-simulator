@@ -1,6 +1,6 @@
 # Stage 6 Meal-Service Aggregate JIT
 
-Status: planning only. Initial source audit: `main@15ff2ecd9ba7b3c4d393c1da573908967eaf8f59`. This JIT defines a later read-only, single-Run aggregate slice after the [housekeeping cohort extractor](06e-housekeeping-cohort-extractor-jit.md). It authorizes no implementation, study arm, or Run. Refresh current main and review this JIT before implementation. The wider Stage 6 roster, Reception-capacity, D1/provider, profiler/source-pin, and budget gates remain independent and uncleared.
+Status: planning only. Initial source audit: `main@15ff2ecd9ba7b3c4d393c1da573908967eaf8f59`. This JIT defines a later read-only, single-Run meal aggregate slice. The implemented housekeeping cohort extractor is `world/management/commands/aggregate_housekeeping_cohorts.py`; this plan does not duplicate its daily room-obligation contract. It authorizes no implementation, study arm, or Run. Refresh current main and review this JIT before implementation. The wider Stage 6 roster, Reception-capacity, D1/provider, profiler/source-pin, and budget gates remain independent and uncleared.
 
 ## Purpose and boundary
 
@@ -57,14 +57,14 @@ Mutation proof must remove or corrupt one meaningful join/coverage guard and sho
 
 ## Dependencies and exclusions
 
-This is the next planned meal aggregate after the [housekeeping cohort extractor](06e-housekeeping-cohort-extractor-jit.md); it does not replace or extend that extractor. It does not clear Reception service-capacity work owned separately, typed roster/guest-count configuration, full profiler/source-pin/D1/provider/budget gates, or any Stage 6 execution gate. A plan or merge here does not authorize a study Run. Future execution requires a separately assigned implementation/execution goal, refreshed exact-main review, all then-current study prerequisites, and ordinary bounded resource handling under the canonical BAU policy. Escalate unusual shared-resource pressure or cross-session impact; normal owner-isolated resources within an assigned goal do not need extra manager clearance.
+This meal aggregate remains a separate planned capability from the implemented housekeeping cohort command at `world/management/commands/aggregate_housekeeping_cohorts.py`. It does not clear Reception service-capacity work owned separately, typed roster/guest-count configuration, full profiler/source-pin/D1/provider/budget gates, or any Stage 6 execution gate. A plan or merge here does not authorize a study Run. Future execution requires a separately assigned implementation/execution goal, refreshed exact-main review, all then-current study prerequisites, and ordinary bounded resource handling under the canonical BAU policy. Escalate unusual shared-resource pressure or cross-session impact; normal owner-isolated resources within an assigned goal do not need extra manager clearance.
 
 If implementation audit finds a desired measure cannot be reconstructed truthfully, keep it unavailable and define the smallest independent persisted-evidence prerequisite; do not alter Reception behavior or invent meal semantics to fill the gap.
 
 ## References
 
 - [Stage 6 roster-first capacity study JIT](06e-roster-first-capacity-study-jit.md)
-- [Stage 6 housekeeping cohort extractor JIT](06e-housekeeping-cohort-extractor-jit.md)
+- Implemented housekeeping cohort command: `world/management/commands/aggregate_housekeeping_cohorts.py`
 - [Stage 6 roadmap row](../roadmaps/version-two/roadmap.md)
 - [V2 simulation invariants](../../docs/v2/simulation-invariants.md)
 - [Meal-service design](../../docs/v2/meal-service-design.md)

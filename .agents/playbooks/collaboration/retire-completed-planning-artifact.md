@@ -18,7 +18,7 @@ An audit or merge confirms that a plan, specification, checkpoint or roadmap is 
 3. Classify the whole scope from current repository evidence, not filename, age, status field or completion marker. Confirm remaining deliverables, decisions, unresolved work, dependencies and useful context.
 4. Search for inbound links and duplicate claims. Separate durable decisions, current/future executable work, historical research and completed procedural detail. The successor slice performs retirement and link cleanup; it does not substitute unmerged promotion for the completing-slice work.
 5. Recheck linked plans, PRs, roadmap rows and active owner plans. Preserve future, mixed, active, uncertain or useful source artifacts. Explicitly record abandonment before treating an artifact as complete.
-6. For an eligible artifact, remove or move it to the established archive and update indexes and inbound links in the first substantive commit of the successor slice. Keep this with that slice's substantive work; do not create a cleanup-only PR.
+6. For an eligible artifact, remove or move it to the established archive and update indexes and inbound links in the first substantive commit of the successor slice. For the current user-authorized plan backlog, the focused custody sweep may be a cleanup-only PR and is itself the successor slice. It must use a merged base containing the plan and promoted durable content, preserve unresolved scope, and pass the same independent review and hosted checks as other PRs.
 7. Run local Markdown link checks and an exact diff review. Report the scoped inventory, promotions already present in the base, retirements, preserved future/mixed/uncertain items and evidence.
 
 ## Stop condition

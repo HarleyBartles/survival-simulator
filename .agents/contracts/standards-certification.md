@@ -2,7 +2,7 @@
 
 ## Completed artifact custody
 
-**Status: certified** against `agent-asset-marketplace@708377186f72af6d684666ec831e11f75ae38057`, `skills/completed-artifact-custody/references/standard.md`.
+**Status: subscribed** to `agent-asset-marketplace@708377186f72af6d684666ec831e11f75ae38057`, `skills/completed-artifact-custody/references/standard.md`. The user explicitly authorized the focused cleanup-only PR documented here as a local workflow exception; this exception is not attributed to or used to change the immutable external standard.
 
 ### Repository route
 
@@ -12,7 +12,7 @@ The immutable subscription is recorded in [`operating-standards.json`](operating
 
 At the first substantive commit of each successor slice, inspect plans and other planning artifacts in that slice's scope against current `main`, merged code and PR state, their full stated scope, active work and inbound links. Classify each artifact semantically. A status, checkbox, age, filename or merged PR alone is not proof of completion.
 
-Keep the artifact through the PR that completes its work. Retire it in the successor slice only when its full scope is delivered or explicitly abandoned, durable decisions and findings have been promoted to their canonical homes, and the successor base contains those outcomes. Update indexes and inbound links in the same focused change. Preserve active, future, mixed-scope and uncertain artifacts; when no successor slice exists, a completed artifact can remain tracked without being treated as current authority. Do not create cleanup-only work just to remove an artifact.
+Keep the artifact through the PR that completes its work. Retire it in the successor slice only when its full scope is delivered or explicitly abandoned, durable decisions and findings have been promoted to their canonical homes, and the successor base contains those outcomes. Update indexes and inbound links in the same focused change. Preserve active, future, mixed-scope and uncertain artifacts; when no successor slice exists, a completed artifact can remain tracked without being treated as current authority. The user explicitly authorized a focused cleanup-only successor PR for the present custody backlog. Apply every custody condition and the same independent-review and hosted-check requirements; do not treat this local exception as a change to the pinned standard.
 
 The live inventory route is `.agents/plans/README.md`; each plan is checked at use and at successor-slice start. The retirement playbook requires full-artifact reading, evidence review, promotion, link cleanup and exact-diff validation. Root contributor guidance points to the subscription and certification record. There is no checker or marker convention that substitutes for this review.
 
