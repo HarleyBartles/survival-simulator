@@ -118,6 +118,9 @@ from world.notices.generation import (
 from world.notices.interpretations import (
     prepare_completed_notice_interpretations as _prepare_completed_notice_interpretations_impl,
 )
+from world.notices.work_detection import (
+    has_notice_provider_work as _has_notice_provider_work_impl,
+)
 from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, EvidenceKind,
                              EvidencePredicate, EvidenceSubjectKind, NoticeObservation,
                              NoticeObservationProjection,
@@ -4068,26 +4071,17 @@ def _prepare_completed_notice_interpretations(run, result, *, before_provider_ca
 
 
 def _advance_has_notice_provider_work(run, result):
-    if _pending_notice_distribution_requests(run):
-        return True
-    for item in result.get("events", []):
-        if (item.get("kind") == StaffWorkEventName.COMPLETED.value
-                and item.get("task_code") == StaffWorkName.GUEST_NOTICE_POSTING.value):
-            return True
-        if item.get("kind") != ActivityEventName.COMPLETED.value:
-            continue
-        activity = run.activities.select_related("causal_decision", "person").filter(
-                pk=item.get("activity_id"), activity_code=ActivityName.READ.value,
-                target__code="reception", person__role=Person.Role.GUEST,
-        ).first()
-        if activity is None or activity.causal_decision_id is None:
-            continue
-        packet = DecisionPacket.model_validate(activity.causal_decision.packet)
-        selected = next((option for option in packet.options
-                         if option.id == (activity.causal_decision.answer or {}).get("option_id")), None)
-        if isinstance(selected, NoticeReadOption):
-            return True
-    return False
+    return _has_notice_provider_work_impl(
+        run, result,
+        pending_distribution_requests=_pending_notice_distribution_requests,
+        staff_work_event_name=StaffWorkEventName,
+        staff_work_name=StaffWorkName,
+        activity_event_name=ActivityEventName,
+        activity_name=ActivityName,
+        guest_role=Person.Role.GUEST,
+        decision_packet_cls=DecisionPacket,
+        notice_read_option_cls=NoticeReadOption,
+    )
 
 
 def _ensure_front_reception_service_task(run, reception):
