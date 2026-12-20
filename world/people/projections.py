@@ -28,7 +28,7 @@ from world.housekeeping.visit_projections import (
     _room_visit_occupant_payload,
     _room_visit_requester_payload,
 )
-from world.service_domains.staff_profile_projections import (
+from world.people.staff_profile_projections import (
     _staff_profile_payload,
     _staff_schedule_projection,
 )

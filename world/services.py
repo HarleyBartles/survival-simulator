@@ -4834,7 +4834,7 @@ from world.housekeeping.visit_projections import (  # noqa: E402, F401
 )
 
 # Keep historical staff-profile lookups while schedule reads are separate.
-from world.service_domains.staff_profile_projections import (  # noqa: E402, F401
+from world.people.staff_profile_projections import (  # noqa: E402, F401
     _staff_profile,
     _staff_profile_payload,
     _staff_schedule_projection,
