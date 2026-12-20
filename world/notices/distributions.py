@@ -13,6 +13,54 @@ from world.codex import (
 from world.models import DecisionRequest, NoticeBoardPost, WorldEvent
 
 
+def apply_manager_notice_distribution_choice(
+        *, run, person, selected, option_payload,
+        world_event_model, evidence_model, staff_role, manager_job_code,
+        source_report_event_kind, decision_error_cls, board_definitions, claim_bundles):
+    """Validate the manager's exact report-backed distribution choice."""
+    source_report = world_event_model.objects.select_for_update().filter(
+        run=run, sequence=selected.source_report_event_sequence,
+        kind=source_report_event_kind,
+    ).first()
+    source_evidence = evidence_model.objects.filter(
+        run=run, owner=person, event=source_report,
+        subject_kind="world", subject_code="restaurant",
+        predicate="restaurant_meal_service_report",
+    ).first() if source_report is not None else None
+    if (person.role != staff_role
+            or person.job_code != manager_job_code
+            or source_report is None or person.code not in source_report.actors
+            or source_report.payload.get("recipient_code") != person.code
+            or source_evidence is None
+            or source_evidence.value != source_report.payload.get("claims")):
+        raise decision_error_cls(
+            "stale_notice_distribution",
+            "The manager's source report is no longer valid",
+        )
+    for assignment in selected.board_assignments:
+        if assignment.board_id not in board_definitions:
+            raise decision_error_cls(
+                "invalid_notice_board", "The selected notice board is not configured",
+            )
+        claim_names = claim_bundles[assignment.claim_bundle_id]
+        if not all(source_evidence.value.get(claim.value) is True for claim in claim_names):
+            raise decision_error_cls(
+                "unsupported_notice_claim",
+                "The selected notice claims exceed the manager's report",
+            )
+    option_payload["notice_distribution"] = {
+        "source_report_event_sequence": source_report.sequence,
+        "mode": selected.mode.value,
+        "board_assignments": [
+            {"board_id": item.board_id.value,
+             "claim_bundle_id": item.claim_bundle_id.value,
+             "claim_ids": [claim.value for claim in claim_bundles[item.claim_bundle_id]]}
+            for item in selected.board_assignments
+        ],
+    }
+    return option_payload
+
+
 def persist_manager_notice_distributions(
         run, distributions, locations_by_code, *,
         decision_packet_cls,

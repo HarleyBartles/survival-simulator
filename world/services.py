@@ -2633,40 +2633,20 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                 reception_queue_changed = reception_queue_changed or choice_result.queue_changed
                 option_payload.update(choice_result.option_payload)
             elif isinstance(selected, NoticeDistributionOption):
-                source_report = WorldEvent.objects.select_for_update().filter(
-                    run=run, sequence=selected.source_report_event_sequence,
-                    kind=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
-                ).first()
-                source_evidence = Evidence.objects.filter(
-                    run=run, owner=person, event=source_report,
-                    subject_kind=EvidenceSubjectKind.WORLD.value,
-                    subject_code="restaurant", predicate="restaurant_meal_service_report",
-                ).first() if source_report is not None else None
-                if (person.role != Person.Role.STAFF
-                        or person.job_code != StaffJobName.HOTEL_MANAGER.value
-                        or source_report is None or person.code not in source_report.actors
-                        or source_report.payload.get("recipient_code") != person.code
-                        or source_evidence is None
-                        or source_evidence.value != source_report.payload.get("claims")):
-                    raise DecisionError("stale_notice_distribution",
-                                        "The manager's source report is no longer valid")
-                for assignment in selected.board_assignments:
-                    if assignment.board_id not in NOTICE_BOARD_DEFINITIONS:
-                        raise DecisionError("invalid_notice_board", "The selected notice board is not configured")
-                    claim_names = NOTICE_CLAIM_BUNDLES[assignment.claim_bundle_id]
-                    if not all(source_evidence.value.get(claim.value) is True for claim in claim_names):
-                        raise DecisionError("unsupported_notice_claim",
-                                            "The selected notice claims exceed the manager's report")
-                option_payload["notice_distribution"] = {
-                    "source_report_event_sequence": source_report.sequence,
-                    "mode": selected.mode.value,
-                    "board_assignments": [
-                        {"board_id": item.board_id.value,
-                         "claim_bundle_id": item.claim_bundle_id.value,
-                         "claim_ids": [claim.value for claim in NOTICE_CLAIM_BUNDLES[item.claim_bundle_id]]}
-                        for item in selected.board_assignments
-                    ],
-                }
+                from world.notices.distributions import apply_manager_notice_distribution_choice
+
+                option_payload = apply_manager_notice_distribution_choice(
+                    run=run, person=person, selected=selected, option_payload=option_payload,
+                    world_event_model=WorldEvent, evidence_model=Evidence,
+                    staff_role=Person.Role.STAFF,
+                    manager_job_code=StaffJobName.HOTEL_MANAGER.value,
+                    source_report_event_kind=(
+                        ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value
+                    ),
+                    decision_error_cls=DecisionError,
+                    board_definitions=NOTICE_BOARD_DEFINITIONS,
+                    claim_bundles=NOTICE_CLAIM_BUNDLES,
+                )
             elif isinstance(selected, NoticeReadOption):
                 board = Location.objects.filter(run=run, code="reception").first()
                 selected_notice = _reception_notice_event(run, selected.posted_event_sequence)
